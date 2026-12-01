@@ -9,9 +9,16 @@ import numpy as np
 import pytest
 from bed_reader import to_bed
 
+import summit
 from summit.context.cross_trait_zpass import load_array_artifact,write_array_artifact,ZMomentAccumulator
 from summit.context.reference_zpass_cli import file_sha256
 from summit.context.spec import array_sha256
+
+# Child process under an installed package: import the parent's summit (same
+# file), then run the script as __main__ with its own arguments.
+_INSTALLED_CHILD=('import runpy,sys,summit\n'
+    'assert summit.__file__==sys.argv[1],(summit.__file__,sys.argv[1])\n'
+    'sys.argv=sys.argv[2:];runpy.run_path(sys.argv[0],run_name="__main__")')
 
 
 def test_invalid_provenance_does_not_create_an_empty_artifact(tmp_path):
@@ -89,6 +96,11 @@ def test_fused_study_driver_publishes_complete_summary_and_z(tmp_path,monkeypatc
             # than finding an installed or absent native module by accident.
             launch=[sys.executable,str(script.parents[1]/'epistasis/checkout_python.py'),
                     'scripts.generalized_gxe.cross_trait_study']
+        elif Path(summit.__file__).resolve()!=script.parents[2]/'src/summit/__init__.py':
+            # A regular install (pip install .): the script puts this checkout's
+            # src/ first, which has no compiled modules. Children import the
+            # parent's installed package before running the script.
+            launch=[sys.executable,'-c',_INSTALLED_CHILD,summit.__file__,str(script)]
         else:
             launch=[sys.executable,str(script)]
         launch=['taskset','-c',','.join(map(str,module.CPUS)),*launch]
