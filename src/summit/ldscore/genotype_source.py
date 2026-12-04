@@ -93,6 +93,18 @@ def resolve_genotype_input(path: str) -> GenotypeInput:
     )
 
 
+def check_bed_size(bed_path: str, n_samples: int, n_variants: int) -> None:
+    """A PLINK 1 .bed holds 3 header bytes and ceil(N/4) bytes per variant; any other size means that its .fam or
+    .bim does not describe it, and the variants would be decoded from the wrong bytes."""
+    expected = 3 + int(n_variants) * ((int(n_samples) + 3) // 4)
+    actual = os.path.getsize(bed_path)
+    if actual != expected:
+        raise ValueError(
+            f"{bed_path} has {actual} bytes, but its .fam ({int(n_samples)} samples) and .bim "
+            f"({int(n_variants)} variants) give {expected}; the three files do not belong together."
+        )
+
+
 def read_fam_sample_ids(path: str) -> pd.DataFrame:
     samples = read_metadata_table(
         path, sep=r"\s+", header=None, usecols=[0, 1], names=["FID", "IID"],

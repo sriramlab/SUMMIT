@@ -18,6 +18,7 @@ The related pairs' share of in-sample LD scores (LD_REL_<column>) is written by 
   summit --geno PREFIX --covar FILE --relative-pairs FILE --out PREFIX
 """
 import argparse
+import os
 import sys
 
 from ..logger import Logger
@@ -118,6 +119,8 @@ def main(argv=None):
     d.add_argument("--nblocks", type=int, default=200, help="contiguous SNP blocks of the jackknife (default 200)")
     d.add_argument("--out", required=True)
     args = ap.parse_args(argv)
+    if os.path.dirname(args.out):
+        os.makedirs(os.path.dirname(args.out), exist_ok=True)
 
     if args.cmd == "moments":
         log = Logger()

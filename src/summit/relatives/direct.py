@@ -95,12 +95,16 @@ def _standardize(X):
 
 def class_grms(geno: str, lay: Layout, cls: np.ndarray, classes: list[str], cache: str, chunk: int = 4096, log=print):
     """A_c = (sum over SNPs of class c of x x') / M_c for the siblings (standardized among them), as float32 arrays in
-    `cache`, reused when present for the same individuals."""
+    `cache`, reused when present for the same individuals, genotype file and SNP counts of the classes."""
     os.makedirs(cache, exist_ok=True)
     meta_path = os.path.join(cache, "meta.json")
     meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
-    if meta.get("iid") != list(lay.iid) or meta.get("classes") != classes:
-        meta = {"iid": list(lay.iid), "classes": classes, "M": {}}
+    key = {"iid": list(lay.iid), "classes": classes, "geno": os.path.realpath(geno + ".bed"),
+           "n_snps": int(cls.size), "class_snps": [int(np.sum(cls == c)) for c in range(len(classes))]}
+    if any(meta.get(k) != v for k, v in key.items()):
+        if meta:
+            log(f"[direct] {cache} was made for other individuals, genotypes or classes; recomputing the class GRMs")
+        meta = {**key, "M": {}}
     fam = pd.read_csv(geno + ".fam", sep=r"\s+", header=None, usecols=[1], dtype=str).iloc[:, 0]
     perm = pd.Index(fam).get_indexer(lay.iid)
     if (perm < 0).any():

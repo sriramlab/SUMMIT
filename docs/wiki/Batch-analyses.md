@@ -12,7 +12,8 @@ summit --h2 sumstats/ --ldscores reference.gw.ldscore.gz \
 ```
 
 Fast h² supports HE weighting and chromosome jackknife. For integer SNP blocks,
-LDSC weighting, or chi-square clipping, use regular `--h2`.
+LDSC weighting, chi-square clipping, `--long-range-se` or `--jk-traces`, use
+regular `--h2`.
 
 For repeated annotation models, add `--h2-cache-dir cache/h2`. The default
 read/write cache can be reused when the SNP order is identical. After building

@@ -90,13 +90,20 @@ def _component_rg(gamma, v1, v2):
     return out
 
 
+def _replicate_totals(reps):
+    """Row sums over components; a replicate whose solve failed (every component NaN) has no total, where nansum
+    would give 0 and the jackknife would keep it."""
+    reps = np.asarray(reps, dtype=np.float64)
+    return np.where(np.isnan(reps).all(axis=1), np.nan, np.nansum(reps, axis=1))
+
+
 class RGResultWriter:
     @staticmethod
     def save_jackknife_text(fit: RGFit, path: str):
         p = fit.prepared
         R = p.jackknife.nrep
         K = p.trace_view.nbins
-        gamma_tot = np.nansum(fit.gamma_reps, axis=1)
+        gamma_tot = _replicate_totals(fit.gamma_reps)
         rg_tot = np.full(R + 1, np.nan, dtype=np.float64)
         h1_tot = np.asarray(fit.h2_fit1.h2_reps[:, -1], dtype=np.float64)
         h2_tot = np.asarray(fit.h2_fit2.h2_reps[:, -1], dtype=np.float64)
@@ -1323,7 +1330,7 @@ def fit_rg(
     )
     rg = np.column_stack([est, se])
 
-    gamma_tot_reps = np.nansum(gamma_reps, axis=1)
+    gamma_tot_reps = _replicate_totals(gamma_reps)
     est, se = p.jackknife.summarize(
         gamma_tot_reps,
         unit_sizes=p.unit_sizes,

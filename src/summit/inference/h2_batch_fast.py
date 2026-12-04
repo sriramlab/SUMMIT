@@ -67,9 +67,11 @@ def _parse_cov_rank_values(raw, expected: int) -> list[int | None]:
         if value < 0:
             raise ValueError(f"--cov-rank values must be non-negative; got {value}")
         vals.append(value)
-    if len(vals) != expected:
+    if len(vals) == 1:
+        vals = vals * expected
+    elif len(vals) != expected:
         raise ValueError(
-            f"--cov-rank must contain exactly {expected} value(s) for --h2; got {len(vals)}"
+            f"--cov-rank must contain 1 or {expected} value(s) for --h2; got {len(vals)}"
         )
     return vals
 
@@ -281,7 +283,7 @@ def _stream_trait_column(
         # does not use their values after source validation.
         a1_column = _find_column(columns, ["A1", "ALT"], default_position=1)
         a2_column = _find_column(columns, ["A2", "REF"], default_position=2)
-        n_column = _find_column(columns, ["OBS_CT", "obs_ct", "N", "n"], default_position=3)
+        n_column = _find_column(columns, ["OBS_CT", "obs_ct", "N", "n"])
         beta_column = _find_column(columns, ["BETA", "beta"])
         se_column = _find_column(columns, ["SE", "se", "STDERR", "stderr"])
         cov_rank_column = _find_column(columns, ["COV_RANK", "cov_rank", "P_EFF", "p_eff"])

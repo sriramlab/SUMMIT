@@ -42,6 +42,9 @@ static inline int64_t count_lines_plain(const std::string &path) {
     std::string line;
     while (std::getline(f, line)) {
         if (!line.empty() && line[0] == '#') continue;
+        // Blank or whitespace-only lines are not rows: the Python .fam/.bim readers skip them too, and counting them
+        // would change the number of samples and so the bytes per variant of the .bed.
+        if (line.find_first_not_of(" \t\r\v\f") == std::string::npos) continue;
         ++n;
     }
     return n;

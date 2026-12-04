@@ -16,6 +16,7 @@ from bed_reader import open_bed
 from .. import utils
 from .genotype_source import (
     PgenBlockReader,
+    check_bed_size,
     read_aligned_annotations,
     read_fam_sample_ids,
     read_psam_sample_ids,
@@ -457,6 +458,7 @@ class WindowedLDScore:
             self.bed_file = self.genotype_input.genotype_path
             self.G = open_bed(self.bed_file)
             self.nsamp0, self.nsnps = self.G.shape
+            check_bed_size(self.bed_file, self.nsamp0, self.nsnps)
             self.sample_ids = read_fam_sample_ids(self.fam_path)
             self.snplist = None
         else:

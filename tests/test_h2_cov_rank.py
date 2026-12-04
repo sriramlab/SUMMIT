@@ -1,4 +1,6 @@
 """h2 and rg use the GWAS covariate rank (COV_RANK / P_EFF, --cov-rank, --pheno-rg-cov) and then equal exact HE."""
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -106,3 +108,19 @@ def test_rg_with_pheno_rg_cov_equals_exact_he(tmp_path):
                   pheno_rg_cov=f"{s.dir / 'covar.txt'},{s.dir / 'covar.txt'}")._run()
     assert float(res["rg_fit"].rg_total[0]) == pytest.approx(rg_exact, rel=1e-6)
     assert float(res["h2_fit1"].h2[-1, 0]) == pytest.approx(e11[0] / e11.sum(), rel=1e-6)
+
+
+def test_cli_h2_passes_cov_rank(tmp_path):
+    """summit --h2 --cov-rank reaches the fit, as one value for every trait or one per trait."""
+    s = _setting(tmp_path)
+    exact = []
+    for y in s.y:
+        e = _exact(s, y, y)
+        exact.append(e[0] / e.sum())
+    for rank in (str(s.p), f"{s.p},{s.p}"):
+        r = subprocess.run([sys.executable, "-m", "summit", "--h2", str(s.dir / "plain"), "--ldscores", s.ld,
+                            "--njack", "10", "--cov-rank", rank, "--out", str(tmp_path / "h")],
+                           cwd=tmp_path, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[-2000:]
+        h2 = pd.read_csv(tmp_path / "h.results.tsv", sep="\t")["h2"].to_numpy()
+        np.testing.assert_allclose(h2, exact, rtol=1e-5)

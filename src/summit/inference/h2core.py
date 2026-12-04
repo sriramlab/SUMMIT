@@ -1185,12 +1185,14 @@ def fit_h2(
     if p.mass_Ak_rep is not None:
         sigma_core, pheno_var_reps = snp_var_weighted_to_unadjusted(sigma_core, p.Ak_rep, p.mass_Ak_rep)
         Ak_rep, Ak2_rep, AA_rep = p.mass_Ak_rep, p.mass_Ak2_rep, p.mass_AA_rep
+    sigma_g = sigma_core[:, :K]
+    # A replicate whose solve failed (every component NaN, e.g. a bin with no SNPs in it) has no total: nansum would
+    # give 0, which the jackknife would keep as a valid replicate.
+    h2_tot = np.where(np.isnan(sigma_g).all(axis=1), np.nan, np.nansum(sigma_g, axis=1))
+
     sigma_reps = np.zeros((R + 1, K + 2), dtype=np.float64)
     sigma_reps[:, :K + 1] = sigma_core
-    sigma_reps[:, K + 1] = np.nansum(sigma_core[:, :K], axis=1)
-
-    sigma_g = sigma_core[:, :K]
-    h2_tot = np.nansum(sigma_g, axis=1)
+    sigma_reps[:, K + 1] = h2_tot
 
     with np.errstate(divide="ignore", invalid="ignore"):
         w = sigma_g / Ak_rep

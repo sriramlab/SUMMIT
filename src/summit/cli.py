@@ -598,9 +598,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     regression.add_argument("--cov-rank", default=None, type=str,
-                        help=("Rank of the GWAS covariates other than the intercept, one value per trait "
-                              "(comma-separated); overrides COV_RANK/P_EFF in the sumstats. Default: the sumstats "
-                              "value, else 0."))
+                        help=("Rank of the GWAS covariates other than the intercept: one value for every trait, or "
+                              "one per trait (comma-separated, in the order of the files); overrides COV_RANK/P_EFF "
+                              "in the sumstats. Default: the sumstats value, else 0."))
 
 
     # Additional input
@@ -2167,7 +2167,9 @@ def _sumstats_median_n(path):
     from .sumstats.sumstats import _maybe_find_column
     hdr = utils._read_csv_maybe_chr_split(path, sep=r"\s+", compression="infer", nrows=0)
     cols = list(hdr.columns)
-    ncol = _maybe_find_column(cols, ["OBS_CT", "obs_ct", "N", "n"]) or utils._parse_column_name(hdr, ["N", "n"], 3)
+    ncol = _maybe_find_column(cols, ["OBS_CT", "obs_ct", "N", "n"])
+    if ncol is None:
+        raise ValueError(f"{path} needs a sample-size column named N or OBS_CT.")
     use = list(dict.fromkeys(c for c in (ncol, _maybe_find_column(cols, ["BETA", "beta"]),
                                          _maybe_find_column(cols, ["SE", "se", "STDERR", "stderr"])) if c is not None))
     df = pd.read_csv(path, sep=r"\s+", compression="infer", usecols=use).apply(pd.to_numeric, errors="coerce")
@@ -2282,6 +2284,15 @@ def _dispatch_h2_groups(args, log, prefix, tab):
         _refuse_partner_ldscores(f, f"the group file of {prefix}.n_groups.tsv")
     for b in base_of:
         _check_group_n(b, base_of[b], tab, prefix, log)
+    # --cov-rank gives one value for every trait or one per trait in the order of the directory; each group's fit
+    # gets the values of its own traits.
+    rank_of = None
+    if getattr(args, "cov_rank", None) is not None:
+        ranks = [t.strip() for t in str(args.cov_rank).split(",") if t.strip()]
+        if len(ranks) == len(base_of) and len(ranks) > 1:
+            rank_of = dict(zip(base_of, ranks))
+        elif len(ranks) != 1:
+            raise ValueError(f"--cov-rank must contain 1 or {len(base_of)} value(s) for --h2; got {len(ranks)}")
     log._log(f"[h2] {prefix}.n_groups.tsv: {len(base_of)} traits in {len(files)} LD-score groups; each trait is fitted "
              "with its own group's file (--ldscore-groups off fits every trait with --ldscores)")
     root = f"{args.out}.ldgroups"
@@ -2298,6 +2309,8 @@ def _dispatch_h2_groups(args, log, prefix, tab):
         a = copy.copy(args)
         a.h2, a.ldscores, a.ldscore_groups = sd, f, "off"
         a.out = os.path.join(root, str(k), "fit")
+        if rank_of is not None:
+            a.cov_rank = ",".join(rank_of[os.path.basename(p)] for p in utils._parse_sumdir(sd))
         _dispatch_h2(a, log)
         with open(f"{a.out}.results.tsv") as fh:
             merged.append(fh.read().splitlines())
@@ -2377,6 +2390,11 @@ def _dispatch_h2(args, log):
                 "--weight-mode ldsc is not implemented in --h2-batch-fast yet; use the regular "
                 "--h2 path for exact per-block IRWLS refits."
             )
+        if getattr(args, "long_range_se", None) is not None or getattr(args, "jk_traces", None) is not None:
+            raise ValueError(
+                "--long-range-se and --jk-traces are not available with --h2-batch-fast; use the regular "
+                "--h2 path."
+            )
         dispatch_h2_batch_fast(args, log)
         return
 
@@ -2396,6 +2414,7 @@ def _dispatch_h2(args, log):
         allow_neg_enr=args.allow_neg_enr,
         clip_nonfinite_vals=args.clip_nonfinite_vals,
         adjust_delta=args.adjust_delta,
+        cov_rank=args.cov_rank,
         enrich_mode=args.enrich_mode,
         jack_mode=args.jack_mode,
         write_jack=args.write_jack,

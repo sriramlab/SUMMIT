@@ -479,10 +479,18 @@ class Sumstats:
         else:
             a1col = utils._parse_column_name(hdr, ["A1", "ALT"], default_pos=1)
             a2col = utils._parse_column_name(hdr, ["A2", "REF"], default_pos=2)
+        # PLINK 2 --glm tables give REF, ALT and the tested allele A1, which can be either of them; the other allele
+        # is then the one of REF and ALT that is not A1 (REF alone would equal A1 where the tested allele is REF).
+        altcol = None
+        if (str(a1col).lower() == "a1" and _maybe_find_column(cols, ["A2"]) is None
+                and a2col == _maybe_find_column(cols, ["REF"])):
+            altcol = _maybe_find_column(cols, ["ALT"])
 
         ncol = _maybe_find_column(cols, ["OBS_CT", "obs_ct", "N", "n"])
         if ncol is None:
-            ncol = utils._parse_column_name(hdr, ["N", "n"], default_pos=3)
+            raise RuntimeError(
+                f"Phenotype [{name or path}] needs a sample-size column named N or OBS_CT."
+            )
 
         betacol = _maybe_find_column(cols, ["BETA", "beta"])
         secol = _maybe_find_column(cols, ["SE", "se", "STDERR", "stderr"])
@@ -499,6 +507,8 @@ class Sumstats:
                                "write them with `summit relatives append` from `moments --inbreeding`.")
 
         usecols = [idcol, a1col, a2col, ncol, betacol, secol]
+        if altcol is not None:
+            usecols.append(altcol)
         if covrankcol is not None:
             usecols.append(covrankcol)
         if relcol is not None:
@@ -511,7 +521,7 @@ class Sumstats:
             sep=r"\s+",
             compression="infer",
             usecols=usecols,
-            dtype={idcol: str, a1col: str, a2col: str},
+            dtype={idcol: str, a1col: str, a2col: str, **({altcol: str} if altcol is not None else {})},
         )
 
         rename_map = {
@@ -531,6 +541,9 @@ class Sumstats:
         df["SNP"] = df["SNP"].astype(str)
         df["A1"] = df["A1"].astype(str).str.upper()
         df["A2"] = df["A2"].astype(str).str.upper()
+        if altcol is not None:
+            df["A2"] = df["A2"].where(df["A1"] != df["A2"], df[altcol].astype(str).str.upper())
+            df = df.drop(columns=[altcol])
         df["N"] = pd.to_numeric(df["N"], errors="coerce")
         df["BETA"] = pd.to_numeric(df["BETA"], errors="coerce")
         df["SE"] = pd.to_numeric(df["SE"], errors="coerce")

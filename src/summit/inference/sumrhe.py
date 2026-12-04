@@ -690,8 +690,10 @@ class Sumrhe:
                 raise ValueError(f"--cov-rank values must be non-negative; got {v}")
             vals.append(v)
 
-        if len(vals) != expected:
+        if len(vals) == 1:
+            vals = vals * expected
+        elif len(vals) != expected:
             raise ValueError(
-                f"--cov-rank must contain exactly {expected} value(s) for --h2; got {len(vals)}"
+                f"--cov-rank must contain 1 or {expected} value(s) for --h2; got {len(vals)}"
             )
         return vals

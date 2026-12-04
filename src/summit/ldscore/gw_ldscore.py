@@ -26,6 +26,7 @@ from .._early_numa import attest_numa_policy_request
 
 from .genotype_source import (
     PgenBlockReader,
+    check_bed_size,
     read_fam_sample_ids,
     read_psam_sample_ids,
     read_pvar_variants,
@@ -1111,6 +1112,8 @@ def read_cov(
     if not {'FID', 'IID'}.issubset(cov.columns):
         raise ValueError("Covariate file must contain FID and IID columns.")
     cov[['FID', 'IID']] = cov[['FID', 'IID']].astype(str)
+    if cov.duplicated(subset=['FID', 'IID']).any():
+        raise ValueError("Covariate file contains duplicate FID/IID rows.")
 
     merged = fam.merge(cov, on=['FID','IID'], how='left', indicator=True)
     n_missing_in_cov = (merged['_merge'] != 'both').sum()
@@ -1257,6 +1260,7 @@ class GenomewideLDScore:
         if self.genotype_format == "bed":
             self.G = open_bed(self.genotype_input.genotype_path)
             self.nsamp, self.nsnps = self.G.shape
+            check_bed_size(self.genotype_input.genotype_path, self.nsamp, self.nsnps)
             self.sample_ids = read_fam_sample_ids(self.fam_path)
         else:
             self.G = None

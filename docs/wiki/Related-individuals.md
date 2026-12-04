@@ -356,7 +356,8 @@ population structure, and does not separate them. Sibling effects make the estim
 target the variance of direct minus sibling effects, as in sibling GWAS.
 
 The command computes one N × N GRM per annotation class of the siblings and keeps them
-in `--grm` for reuse. The SNP-block pass multiplies these matrices by the genotypes,
+in `--grm` for reuse by later runs with the same siblings, genotype file and number of
+SNPs in each class; otherwise it recomputes them. The SNP-block pass multiplies these matrices by the genotypes,
 so the run time grows with the square of the number of siblings.
 
 ## Simulations

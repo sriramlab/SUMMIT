@@ -55,7 +55,8 @@ by `summit relatives`, and rg additionally needs `--rel-m12`. See
 
 Optional `COV_RANK` or `P_EFF` gives the number of GWAS covariates other than
 the intercept, counting each indicator column of a categorical covariate;
-`--cov-rank` overrides it. For linearly independent covariates this count is
+`--cov-rank` overrides it (one value for every file, or one per file in the
+order of the files). For linearly independent covariates this count is
 their rank. h² and rg then reproduce HE regression on the GWAS sample
 exactly. Without it the value is 0, and h² reads about `(n - p - 1)/(n - 1)` of
 the exact value for p covariates, which matters only when p is not small
