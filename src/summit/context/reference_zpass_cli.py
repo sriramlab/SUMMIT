@@ -25,7 +25,25 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def authenticated_reference(manifest_path,reference_root,chromosome,master_input):
+def master_trait_name(manifest,master_input,master_trait=None):
+    """The trait source that the master input (the reference cohort's rows, context basis and fixed effects) is.
+
+    The manifest's trait_sources maps each trait input to its checksum. The master input must be one of them: the one
+    named by master_trait, or otherwise any source with its checksum."""
+    sources=manifest['trait_sources'];digest=file_sha256(master_input)
+    if master_trait is not None:
+        if master_trait not in sources:
+            raise ValueError(f'master trait {master_trait!r} is not among the manifest trait sources {sorted(sources)}')
+        if sources[master_trait]!=digest:
+            raise ValueError(f'master cohort checksum differs from that of trait source {master_trait!r}')
+        return master_trait
+    names=sorted(name for name,checksum in sources.items() if checksum==digest)
+    if not names:
+        raise ValueError(f'master cohort checksum differs from every manifest trait source {sorted(sources)}')
+    return names[0]
+
+
+def authenticated_reference(manifest_path,reference_root,chromosome,master_input,master_trait=None):
     """Validate sealed files before any genotype traversal."""
     manifest_path=Path(manifest_path);root=Path(reference_root)/f'chr{chromosome}'
     manifest=json.loads(manifest_path.read_text())
@@ -35,14 +53,13 @@ def authenticated_reference(manifest_path,reference_root,chromosome,master_input
     for name,checksum in record['files'].items():
         if file_sha256(root/name)!=checksum:
             raise ValueError(f'reference checksum differs: {name}')
-    if file_sha256(master_input)!=manifest['trait_sources']['height_raw']:
-        raise ValueError('master cohort checksum differs')
+    master_trait_name(manifest,master_input,master_trait)
     panel=next(p for p in manifest['panels'] if int(p['chromosome'])==chromosome)
     return manifest,panel,root,record
 
 
 def run_zpass(*,manifest_path,reference_root,chromosome,master_input,bed_prefix,
-              annotations_path,output,threads=1,width=128,native_module=None):
+              annotations_path,output,threads=1,width=128,native_module=None,master_trait=None):
     import pgenlib
     if Path(output).exists():
         raise FileExistsError(output)
@@ -54,7 +71,9 @@ def run_zpass(*,manifest_path,reference_root,chromosome,master_input,bed_prefix,
         if libc.prctl(41,1,0,0,0)!=0 or libc.prctl(42,0,0,0,0)!=1:
             raise RuntimeError('process-local THP guard failed')
     start=time.monotonic()
-    manifest,panel,root,record=authenticated_reference(manifest_path,reference_root,chromosome,master_input)
+    manifest,panel,root,record=authenticated_reference(manifest_path,reference_root,chromosome,master_input,
+                                                       master_trait)
+    master_trait=master_trait_name(manifest,master_input,master_trait)
     prefix=str(bed_prefix)
     for suffix,key in (('.bim','bim_sha256'),('.fam','fam_sha256')):
         if file_sha256(prefix+suffix)!=panel[key]:
@@ -104,7 +123,7 @@ def run_zpass(*,manifest_path,reference_root,chromosome,master_input,bed_prefix,
     if accumulator.variants!=m or operator.calls!=blocks:
         raise RuntimeError('one-pass Z traversal ledger is incomplete')
     provenance=dict(chromosome=chromosome,manifest_sha256=file_sha256(manifest_path),
-        reference_files=record['files'],master_input_sha256=file_sha256(master_input),
+        reference_files=record['files'],master_input_sha256=file_sha256(master_input),master_trait=master_trait,
         annotation_sha256=array_sha256(a),native_build=build,threads=threads,width=width,
         execution_ledger=dict(observed_genotype_passes=1,retained_variant_visits=m,
                               protected_tn_calls=operator.calls,repaired_columns=operator.repaired_columns),
@@ -117,19 +136,25 @@ def run_zpass(*,manifest_path,reference_root,chromosome,master_input,bed_prefix,
 
 def main(argv=None):
     parser=ArgumentParser(prog='summit reference zpass',description=__doc__)
-    parser.add_argument('--manifest',type=Path,required=True)
-    parser.add_argument('--reference-root',type=Path,required=True)
-    parser.add_argument('--chromosome',type=int,required=True)
-    parser.add_argument('--master-input',type=Path,required=True)
-    parser.add_argument('--geno',dest='bed_prefix',type=Path,required=True)
-    parser.add_argument('--annot',dest='annotations',type=Path,required=True)
-    parser.add_argument('--out',dest='output',type=Path,required=True)
+    parser.add_argument('--manifest',type=Path,required=True,help='MANIFEST.json of the sealed reference')
+    parser.add_argument('--reference-root',type=Path,required=True,
+                        help='folder holding the reference chromosome folders (chrN/)')
+    parser.add_argument('--chromosome',type=int,required=True,help='chromosome to traverse')
+    parser.add_argument('--master-input',type=Path,required=True,
+                        help='npz with the reference cohort rows, context basis phi and fixed-effect basis')
+    parser.add_argument('--master-trait',default=None,
+                        help='manifest trait source that the master input is (default: found by its checksum)')
+    parser.add_argument('--geno',dest='bed_prefix',type=Path,required=True,help='PLINK 1 prefix of the panel')
+    parser.add_argument('--annot',dest='annotations',type=Path,required=True,
+                        help='annotation matrix (.npy) of the panel variants')
+    parser.add_argument('--out',dest='output',type=Path,required=True,help='output .npz (must not exist)')
     parser.add_argument('--num-threads',type=int,default=1)
-    parser.add_argument('--block-size',dest='width',type=int,default=128)
+    parser.add_argument('--block-size',dest='width',type=int,default=128,help='variants per tile (default 128)')
     args=parser.parse_args(argv)
     result=run_zpass(manifest_path=args.manifest,reference_root=args.reference_root,
         chromosome=args.chromosome,master_input=args.master_input,bed_prefix=args.bed_prefix,
-        annotations_path=args.annotations,output=args.output,threads=args.num_threads,width=args.width)
+        annotations_path=args.annotations,output=args.output,threads=args.num_threads,width=args.width,
+        master_trait=args.master_trait)
     print(json.dumps(dict(output=str(args.output),seconds=result['seconds'])),flush=True)
 
 

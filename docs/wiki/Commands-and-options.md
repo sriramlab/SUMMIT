@@ -136,3 +136,94 @@ preparation. The PGS specification accepts the equivalent `genome_build`
 field. Labeled saved scales must be reused with the same label. PGS scoring
 rejects conflicting labels when both are supplied and always checks SNP
 positions and allele pairs, including when labels are omitted.
+
+## Less common options
+
+These options are for special cases. The defaults suit most analyses.
+
+### h² and rg estimation and output
+
+These apply to `--h2` and `--rg`, including the batch modes in [Batch analyses](Batch-analyses.md).
+
+| Option | Meaning |
+|---|---|
+| `--enrich-mode` | Enrichment definition for partitioned fits, `auto` (default), `overlap`, `non-overlap` or `both`. `overlap` divides the h² of an annotation's SNPs, including the shares of annotations that overlap it, by total h² and by the annotation's share of SNPs (its column sum over the SNP count); `non-overlap` puts the annotation's own component in the numerator. `auto` uses `overlap` when some SNP has more than one nonzero annotation and `non-overlap` otherwise. `both` keeps the `auto` choice in the results and adds both definitions to the log. Per-annotation h² always uses the overlap definition. |
+| `--allow-neg-enr` | Reports enrichment when total h² is zero or negative. By default enrichment is NaN wherever total h² is not positive, in the full fit or in a jackknife replicate. Negative enrichment with a positive total is reported either way. |
+| `--clip-nonfinite-vals` | Sets non-finite per-annotation h², tau and tau* values to 0 instead of NaN. It also switches the jackknife from omitting non-finite replicates (the default) to propagating them, so one such replicate makes that SE NaN. With `--weight-mode ldsc` it also sets non-finite enrichment and total h² to 0. |
+| `--jack-mode` | Center of the jackknife SE, `mean` (default, the block-size-weighted mean of the pseudovalues), `median` (their median) or `full` (the full-sample estimate). It changes SEs only; estimates are always the full-sample values. G×E fits do not use it. |
+| `--overlap-covariance-chisq-thr` | Leaves out of the summary-only overlap-covariance fit any SNP whose χ² for either trait, or the absolute product of its two z-scores, exceeds the threshold. Give a number, `auto` (max(80, 0.001 Nmax), Nmax the larger sample size of the two traits) or `none` (the default). It acts after `--max-chisq` and only when SUMMIT estimates the overlap covariance. |
+| `--bim` | A `.bim` file whose SNP order gives the rows of an annotation matrix without `CHR`, `BP` and `SNP` columns ([Input files](Input-files.md#ld-scores-and-annotations)). Without it such rows follow the LD-score file. It is ignored for annotation files with these columns and for a path that does not end in `.bim`. |
+| `--verbose` | `0` (default), `1`, `2` or `max` (the same as `2`); `--verbose` alone means `1`. Level 1 logs every parsed option and fuller χ² diagnostics with the ten largest values, rg also logs stage timings, and LD-score runs add progress messages. Level 2 also writes the `--write-jack` file and, where it is available, the `--write-normeq` file. |
+| `--write-jack` | Writes the jackknife replicates, without other verbose output, to `<out>.<phen>.jack` for h², `<out>.rg.jack` for rg and one `.rg.jack` file per pair in rg manifest mode. The last row is the full-sample fit. |
+| `--write-normeq` | Writes the full SCORE normal equations of an rg fit to `<out>.rg.scoreeq.json`. The file needs the number of overlapping participants, so only `--rg` with `--pheno-rg` writes it; other rg runs log that it was skipped. It needs HE weighting and constant per-SNP N, and `--rg-manifest-fast` refuses it. |
+| `--suppress` | Stops log messages from printing to the terminal. Log files are still written. |
+
+### LDSC weighting
+
+These apply only with `--weight-mode ldsc` in regular `--h2`, `--rg` and rg manifest runs ([Methods](Methods.md)). With the default HE weighting, `--ldscores-w` and `--ldsc-m` stop with an error and the IRWLS settings are unused.
+
+| Option | Meaning |
+|---|---|
+| `--ldscores-w` | One-column LD-score file for the LDSC overcounting weight. The default is the total of the primary LD scores. SNPs missing from the file are left out of the fit. With `--rg` it also weights the summary-only overlap-covariance fit under the default `--overlap-covariance-weight-mode ldsc`. |
+| `--ldsc-m` | LDSC `.l2.M` file of annotation sizes; with `@` the chromosome files are summed. By default M is the column sums of the full `--annot` file, or without `--annot` the number of SNPs in the LD-score file. With `--annot` the file must match those sums and serves as a check; without it, it sets M of a one-column fit. |
+| `--ldsc-irwls-iters` | Number of IRWLS weight updates in each LDSC fit, including every jackknife refit (default 3, at least 1). |
+| `--ldsc-irwls-tol` | Stops IRWLS early once the largest coefficient change is at most this value times max(1, largest coefficient). The default 0 always runs `--ldsc-irwls-iters` updates. |
+
+### Batch h² (`--h2-batch-fast`)
+
+See [Batch analyses](Batch-analyses.md#many-heritability-estimates).
+
+| Option | Meaning |
+|---|---|
+| `--h2-checkpoint-every` | Rewrites `<out>.results.tsv` with the traits fitted so far whenever their count passes a multiple of N, at the end of a batch (default 64). A new run does not resume from this file. |
+| `--h2-cache-verify-checksum` | With `--h2-cache-dir`, checks the SHA-256 of each cached array on every read and stops on a mismatch. It is slower and off by default. |
+
+### rg manifests
+
+`--make-rg-manifest PATH` builds a manifest for [rg manifest mode](Batch-analyses.md#many-genetic-correlations) from participant-level phenotypes. Each pair's `overlap_covariance` is the value `--pheno-rg` computes, from phenotypes residualized on an intercept and their own covariates. The mode runs alone, without `--h2`, `--rg`, `--geno` or `--ldscores`, and still needs `--out` for its log. The manifest has the columns `phen1 phen2 sumstats1 sumstats2 overlap_covariance cov_rank1 cov_rank2 n_overlap` and the phenotype and covariate paths used; `cov_rank` is the number of independent covariates.
+
+| Option | Meaning |
+|---|---|
+| `--phen-dir` | Required. A directory with one phenotype file per trait, named after the trait (for example `trait.pheno` or `trait.txt`), with a header, `FID IID` first and the phenotype last; or one table with `FID IID` and a column per trait. |
+| `--cov-dir` | Optional covariates, as a directory of per-trait files named the same way (for example `trait.cov`) or one shared table, with `FID IID` followed by covariates. Text covariates are one-hot encoded. |
+| `--sum-dir` | Required. A directory with one file per trait, named after it: the trait name alone, or the trait name, a character other than a letter or digit, and a name ending in `.sumstats`, `.sumstat`, `.txt`, `.tsv` or `.gz` (for `albumin`, `albumin.sumstats.gz` or `albumin_cov.sumstat`, but not `albumin2.sumstat`). A file that also fits a longer requested trait (`height_raw` for `height`) belongs to that trait. Or a `.tsv`, `.txt` or `.csv` table, gzipped or not, with `phen` and `sumstats` columns. |
+| `--phen-list` | Trait names in one column, with an optional header such as `phen`. Alone it needs `--all-pairwise`; with `--pair-list` every pair must use listed traits. |
+| `--pair-list` | Trait pairs in two columns, with an optional header such as `phen1 phen2`. A self-pair or a pair repeated in either order stops the run. |
+| `--all-pairwise` | With `--phen-list`, requests every unordered pair of the listed traits. |
+| `--allow-zero-rg-overlap` | Keeps pairs that share no participants and gives them overlap covariance 0. By default such a pair stops the run. |
+| `--pheno-rg-missing-values` | Comma-separated tokens read as missing in the phenotype column of `--pheno-rg` files and `--make-rg-manifest` phenotypes (default `-9`). A numeric token also matches spellings such as `-9.0`, and `NA`, `NaN` and other non-numeric entries are missing regardless. Blank fields cannot be detected in whitespace-delimited files. |
+| `--pheno-rg-cov-missing-values` | Tokens read as missing in `--pheno-rg-cov` and `--cov-dir` covariates (default `-9,NA,NaN,nan,.,None,NONE,null,NULL`). Rows with any missing covariate are dropped before residualization. |
+
+### LD-score computation
+
+These apply to `--geno` runs ([LD scores](LD-scores.md)).
+
+| Option | Meaning |
+|---|---|
+| `--impute-method` | Fills missing genotypes with the SNP mean (`mean`, default) or with a genotype drawn from Hardy-Weinberg frequencies at the observed allele frequency, seeded from `--seed` (`hwe`). `hwe` works for BED genome-wide and windowed LD scores; PGEN input and G×E references accept only `mean`. |
+| `--use-mailman` | Mailman algorithm for the genotype products of BED genome-wide LD scores. `auto` (default) uses it with 10 or fewer `--nvecs`, and `true` or `false` force the choice. It needs `--impute-method hwe` and is off with mean imputation whatever the setting. |
+| `--device` | `cpu` (default), `cuda` or `cuda:N` for BED genome-wide LD scores; other values stop with an error. CUDA needs a separately compiled `gwldcore_cuda` module that the standard build does not include, so SUMMIT logs `[GPU] disabled` and computes on the CPU ([LD scores](LD-scores.md#choosing-resources)). HWE imputation and Mailman also keep the CPU, PGEN input with `cuda` stops with an error, and G×E references always use the CPU. |
+| `--use-tp32` | Allows TF32 matrix arithmetic on the GPU in `--dtype float32` runs. It has no effect without the CUDA module and is ignored, with a warning, for `float64`. |
+
+### G×E
+
+See [G×E models](GxE-models.md).
+
+| Option | Meaning |
+|---|---|
+| `--gxe-max-condition` | Largest condition number accepted for the G×E normal equations, after the residual row is eliminated, in `--gxe-fit` and `--gxe-fit-batch` (default 1e12). A full fit or jackknife replicate above it, or of deficient rank, stops the run. |
+| `--allow-ill-conditioned-gxe` | Fits such systems anyway by a minimum-norm least-squares (pseudoinverse) solve and records `"identifiable": false` in `.gxe.fit.json`. |
+| `--gxe-missing-values` | Comma-separated tokens read as missing in the environment, covariate and phenotype files of G×E reference generation and `--gxe-score-reference` (default `-9,NA,NaN,nan,.,None,null`). Reference generation drops samples with a missing value; matched-cohort scoring stops, because its traits must be complete. |
+| `--gxe-parallel-environment-groups` | For multi-environment references (`--gxe-env-cols`), `2` splits the environments between two worker processes, each pinned with `taskset` to physical cores of one CPU socket and bound to that socket's NUMA memory, and `1` runs one group. `auto` (default) splits only with `--gxe-native-backend direct`, at least four environments, two sockets with at least eight allowed physical cores each, and at least 32 threads (`--num-threads`, or all those cores). `2` stops with an error when these are not met. |
+| `--gxe-explicit-openmp-placement` | Runs a direct single-group multi-environment reference in a fresh worker process pinned to `--num-threads` physical cores of one socket in the launch CPU mask, with explicit OpenMP thread placement and NUMA memory binding. It requires `--gxe-native-backend direct`, `--gxe-env-cols`, `--gxe-parallel-environment-groups 1` and `--num-threads`, and stops if no socket has enough allowed cores. |
+| `--gxe-explicit-openmp-memory-scope` | NUMA nodes bound under explicit placement, `selected-cpus` (default, the nodes of the chosen CPUs) or `selected-socket` (every node of their socket). Valid only with `--gxe-explicit-openmp-placement`. |
+
+### CPU and memory placement
+
+SUMMIT runs on the CPUs it was launched with, as set by `taskset` or a job scheduler. The main `summit` command reads these options at startup for LD scores, G×E, h², rg and manifests. Binary PCGC runs and subcommands do not use them; `summit pgs` has its own `--numa-mode` and `--numa-nodes`.
+
+| Option | Meaning |
+|---|---|
+| `--numa-mode` | NUMA policy over `--numa-nodes`, `interleave` (default), `membind`, `cpunodebind` or `preferred`. `membind` is applied through libnuma before numerical libraries load and stops if libnuma is missing. The other modes rerun SUMMIT under `numactl` when it is installed, or else apply the policy through libnuma when it is available. |
+| `--numa-nodes` | `all` (default) or a list such as `0` or `0,2-3`. `membind` nodes must be among those the process may use, and `preferred` takes one node. |
+| `--decode-threads-cap` | Upper limit on threads that decode genotype blocks (default 32). The decoder uses the smaller of this cap and the compute thread count, `--num-threads` or else the number of CPUs the process may run on. |

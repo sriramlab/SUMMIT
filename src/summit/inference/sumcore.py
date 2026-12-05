@@ -94,7 +94,10 @@ class Sumcore:
         self.verbose_level = utils._parse_verbose(verbose)
         parsed_write_jack, parsed_write_normeq = utils._parse_verbose_outputs(verbose)
         self.verbose_write_jack = bool(write_jack) or bool(parsed_write_jack)
-        self.verbose_write_normeq = bool(write_normeq) or bool(parsed_write_normeq)
+        # An explicit --write-normeq must be written or fail; the dump that --verbose 2 adds is skipped where it is
+        # unavailable (LDSC weighting, unknown overlap N, varying per-SNP N).
+        self.write_normeq_explicit = bool(write_normeq) or str(verbose).strip().lower() == "normeq"
+        self.verbose_write_normeq = self.write_normeq_explicit or bool(parsed_write_normeq)
         self.collect_diagnostics = bool(self.verbose_level >= 1)
         self.start_time = utils._get_time()
         if self.log is not None:
@@ -108,10 +111,14 @@ class Sumcore:
         if self.weight_mode == "he" and (ldscores_w is not None or ldsc_m is not None):
             raise ValueError("--ldscores-w and --ldsc-m require --weight-mode ldsc.")
         if self.weight_mode == "ldsc" and self.verbose_write_normeq:
-            raise ValueError(
-                "--write-normeq is unavailable for --weight-mode ldsc because "
-                "IRWLS uses replicate-specific normal equations."
-            )
+            if self.write_normeq_explicit:
+                raise ValueError(
+                    "--write-normeq is unavailable for --weight-mode ldsc because "
+                    "IRWLS uses replicate-specific normal equations."
+                )
+            self.verbose_write_normeq = False
+            if self.log is not None:
+                self.log._log("SCORE normal-equation dump skipped: unavailable for --weight-mode ldsc.")
         if ldscores_w is not None and ldscores_reg_w is not None:
             raise ValueError(
                 "Provide at most one main --ldscores-w input and legacy "
@@ -671,11 +678,21 @@ class Sumcore:
         if self.out is not None and self.verbose_write_normeq:
             info = intercept.info if isinstance(intercept.info, dict) else {}
             n_overlap = info.get("n_overlap", None)
-            if n_overlap is not None:
-                eq_path = f"{self.out}.rg.scoreeq.json"
-                RGResultWriter.save_score_normal_equations_json(rg_fit, eq_path)
+            if n_overlap is None:
                 if self.log is not None:
-                    self.log._log(f"Saved explicit full SCORE normal-equation dump to {eq_path}")
+                    self.log._log("SCORE normal-equation dump skipped: it needs the overlap N from --pheno-rg.")
+            else:
+                eq_path = f"{self.out}.rg.scoreeq.json"
+                try:
+                    RGResultWriter.save_score_normal_equations_json(rg_fit, eq_path)
+                except ValueError as exc:
+                    if self.write_normeq_explicit:
+                        raise
+                    if self.log is not None:
+                        self.log._log(f"SCORE normal-equation dump skipped: {exc}")
+                else:
+                    if self.log is not None:
+                        self.log._log(f"Saved explicit full SCORE normal-equation dump to {eq_path}")
 
         if self.log is not None and self.verbose_level >= 1:
             ordered = [

@@ -60,8 +60,14 @@ factorized different-person approximation and their own sample rows.
 ### Additional Z summaries
 
 `summit reference zpass` computes Z summaries from genotypes and saved reference
-scaling. The study driver can collect them during scoring with `--z-output`,
-avoiding another genotype pass.
+scaling. For one chromosome of a sealed reference (`--manifest`,
+`--reference-root`, `--chromosome`) it reads the panel genotypes (`--geno`),
+their annotation matrix (`--annot`) and the master input (`--master-input`),
+which holds the reference cohort's sample rows, context basis and fixed-effect
+basis, and writes the summaries to `--out`. The master input must be one of the
+manifest's trait sources: `--master-trait` names it, and otherwise SUMMIT finds
+it by its checksum. The study driver can collect the same summaries during
+scoring with `--z-output`, avoiding another genotype pass.
 
 Z summaries correct the ordered reference reconstruction for a single
 annotation, including a weighted annotation. Exact correction for arbitrary

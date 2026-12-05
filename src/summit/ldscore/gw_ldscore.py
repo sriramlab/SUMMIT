@@ -275,17 +275,9 @@ def _validated_thread_capacity(cfg: Mapping, caller_affinity_capacity: int) -> i
 
 
 def _parse_device_str(s: str) -> tuple[str, int | None]:
-    s = (s or "cpu").strip().lower()
-    if s == "cpu":
-        return "cpu", None
-    if s.startswith("cuda"):
-        if ":" in s:
-            try:
-                return "cuda", int(s.split(":", 1)[1])
-            except ValueError:
-                return "cuda", None
-        return "cuda", None
-    return "cpu", None
+    from ..cli_options import parse_device
+
+    return parse_device(s)
 
 
 def _pick_cuda_index_auto(gcu):
@@ -495,36 +487,6 @@ def apply_env(cfg: dict) -> int:
         except Exception:
             return set(range(os.cpu_count() or 1))
 
-    def _expand_affinity_to_all_allowed():
-        if os.name != "posix" or not hasattr(os, "sched_setaffinity"):
-            return
-        if not bool(cfg.get("force_affinity_all", False)):
-            return
-
-        target = None
-        try:
-            with open("/sys/devices/system/cpu/online", "r") as f:
-                s = f.read().strip()
-            cpus = set()
-            for part in s.split(","):
-                part = part.strip()
-                if not part:
-                    continue
-                if "-" in part:
-                    a, b = part.split("-", 1)
-                    a, b = int(a), int(b)
-                    cpus.update(range(a, b + 1))
-                else:
-                    cpus.add(int(part))
-            target = cpus
-        except Exception:
-            target = set(range(os.cpu_count() or 1))
-
-        try:
-            os.sched_setaffinity(0, target)
-        except Exception:
-            pass
-
     def _cpu_count_affinity() -> int:
         return len(_cpu_set_allowed())
 
@@ -560,7 +522,6 @@ def apply_env(cfg: dict) -> int:
             )
         maybe_wrap_with_numactl(mode=numa_mode, nodes=numa_nodes)
         maybe_apply_numa_with_libnuma(mode=numa_mode, nodes=numa_nodes)
-    _expand_affinity_to_all_allowed()
 
     n_aff = _cpu_count_affinity()
     validated_capacity = _validated_thread_capacity(cfg, n_aff)
@@ -577,13 +538,11 @@ def apply_env(cfg: dict) -> int:
     else:
         n_threads = max(1, validated_capacity)
 
+    # Genotype decoding stays within the compute thread count (--num-threads, else the CPUs the process may use).
     if "decode_threads" in cfg and cfg["decode_threads"] is not None:
-        dec = int(cfg["decode_threads"])
-        dec = max(1, min(dec, validated_capacity))
+        dec = max(1, min(int(cfg["decode_threads"]), n_threads))
     else:
-        cap = int(cfg.get("decode_threads_cap", 16))
-        cap = max(1, cap)
-        dec = min(cap, validated_capacity)
+        dec = min(max(1, int(cfg.get("decode_threads_cap", 16))), n_threads)
 
     decode_mem_cap_mb = int(cfg.get("decode_mem_cap_mb", 2048))
     if decode_mem_cap_mb < 64:

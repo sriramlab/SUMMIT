@@ -1,8 +1,8 @@
 """Manifest cov_rank1/cov_rank2 cells.
 
 A sumstats file is fitted with one covariate rank in every row (the trait cache holds one Sumstats per path): a value
-given in any row applies to the file, blanks give none, and different values for one file are refused. The results
-table reports the value the fit used."""
+given in any row applies to the file, a file without one uses its COV_RANK column (or 0), and different values for one
+file are refused. The results table reports the rank the fit used."""
 import pandas as pd
 import pytest
 
@@ -12,9 +12,9 @@ from test_h2_cov_rank import _setting
 H = ["phen1", "phen2", "sumstats1", "sumstats2", "overlap_covariance", "cov_rank1", "cov_rank2"]
 
 
-def _files(tmp_path):
+def _files(tmp_path, folder="plain"):
     s = _setting(tmp_path)
-    plain = s.dir / "plain"
+    plain = s.dir / folder                                        # "ranked" files have a COV_RANK column of s.p
     paths = {"a": str(plain / "t0.tsv"), "b": str(plain / "t1.tsv")}
     c = pd.read_csv(plain / "t1.tsv", sep="\t")
     c["BETA"] = c["BETA"].to_numpy()[::-1]                       # a third trait
@@ -46,23 +46,27 @@ def _h2(s, path, cov_rank):
 
 
 @pytest.mark.parametrize("fast", [False, True])
-@pytest.mark.parametrize("layout", ["same_column", "other_column", "partial_column"])
+@pytest.mark.parametrize("layout", ["same_column", "other_column", "partial_column", "file_column"])
 def test_manifest_reports_the_cov_rank_of_the_fit(tmp_path, fast, layout):
-    s, paths = _files(tmp_path)
+    s, paths = _files(tmp_path, "ranked" if layout == "file_column" else "plain")
     rows = {
         "same_column": [("a", "b", None, None), ("a", "c", s.p, None)],          # a: blank, then p (cov_rank1)
         "other_column": [("a", "b", None, 0), ("c", "a", None, s.p)],            # a: blank (cov_rank1), p (cov_rank2)
         "partial_column": [("a", "b", None, None), ("a", "c", None, s.p)],       # b: blank in a column with values
+        "file_column": [("a", "b", None, None), ("a", "c", None, 2)],            # blank: the files' COV_RANK
     }[layout]
-    want = {"same_column": {"a": s.p, "b": None, "c": None},
-            "other_column": {"a": s.p, "b": 0, "c": None},
-            "partial_column": {"a": None, "b": None, "c": s.p}}[layout]
+    given = {"same_column": {"a": s.p, "b": None, "c": None},                    # manifest value per file, if any
+             "other_column": {"a": s.p, "b": 0, "c": None},
+             "partial_column": {"a": None, "b": None, "c": s.p},
+             "file_column": {"a": None, "b": None, "c": 2}}[layout]
+    # the rank each fit used: the manifest value, else the file's COV_RANK (s.p in "ranked", none in "plain"), else 0
+    want = {k: (v if v is not None else (s.p if layout == "file_column" else 0)) for k, v in given.items()}
     res = _run(tmp_path, s, _manifest(tmp_path, paths, rows), fast, "out")
-    h2 = {k: _h2(s, paths[k], None if v is None else str(v)) for k, v in want.items()}
+    h2 = {k: _h2(s, paths[k], None if v is None else str(v)) for k, v in given.items()}
     for row in res.itertuples(index=False):
         for t, phen in ((1, row.phen1), (2, row.phen2)):
             got = getattr(row, f"cov_rank{t}")
-            assert (None if pd.isna(got) else int(got)) == want[phen]
+            assert not pd.isna(got) and int(got) == want[phen]
             assert getattr(row, f"h2_trait{t}") == pytest.approx(h2[phen], rel=1e-9)
 
 

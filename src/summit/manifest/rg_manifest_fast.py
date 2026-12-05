@@ -1261,8 +1261,8 @@ def dispatch_rg_manifest_fast(args, log, manifest_df, trait_meta, verbose_level:
                     phen2=row.phen2,
                     sumstats1=row.sumstats1,
                     sumstats2=row.sumstats2,
-                    cov_rank1=trait_meta[row.sumstats1]["cov_rank"],     # as used in the fit
-                    cov_rank2=trait_meta[row.sumstats2]["cov_rank"],
+                    cov_rank1=int(tr1.cov_rank),     # as fitted: manifest value, else COV_RANK, else 0
+                    cov_rank2=int(tr2.cov_rank),
                     intercept_rg_input=row.intercept_rg,
                     out_prefix=pair_prefix,
                     n_snps=active_n,

@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .cli_options import ArgumentParser, explicit_options
+from .cli_options import ArgumentParser, device_name, explicit_options
 
 
 def _canonicalize_cpu_affinity_mask(values):
@@ -605,10 +605,12 @@ def build_parser() -> argparse.ArgumentParser:
     output.add_argument("--suppress", action="store_true", default=False,
                         help="Suppress stdout logging; still write to the log file(s).")
     regression.add_argument("--allow-neg-enr", action="store_true", default=False,
-                        help="Allow negative enrichment estimates.")
+                        help="Report enrichment when total h2 is zero or negative (default: NaN there).")
     regression.add_argument("--clip-nonfinite-vals", action="store_true", default=False,
-                        help="Clip non-finite h2/tau values to 0.0 instead of propagating NaN.")
-    regression.add_argument("--enrich-mode", choices=["auto", "overlap", "non-overlap", "both"], default="auto")
+                        help=("Set non-finite per-annotation h2/tau values to 0.0; non-finite jackknife replicates "
+                              "then make the SE NaN instead of being omitted."))
+    regression.add_argument("--enrich-mode", choices=["auto", "overlap", "non-overlap", "both"], default="auto",
+                        help="Enrichment definition (default auto: overlap when annotations overlap, else non-overlap).")
 
     # SE / jackknife
     jackknife.add_argument("--njack", default=None, type=str, help=(
@@ -832,18 +834,17 @@ def build_parser() -> argparse.ArgumentParser:
             "This is independent of the sketch-panel budget."
         ),
     )
-    runtime.add_argument("--device", type=str, default="cpu",
-                        help="Device for GWLD computation.")
+    runtime.add_argument("--device", type=device_name, default="cpu",
+                        help=("Device for BED genome-wide LD scores: cpu (default), cuda or cuda:N. CUDA needs the "
+                              "separately built gwldcore_cuda module; without it SUMMIT uses the CPU."))
     runtime.add_argument("--use-tp32", action="store_true", default=False,
-                        help="Use TP32 for GPU-backed computation.")
-    runtime.add_argument("--numa-mode", default="interleave", choices=["interleave", "membind", "cpunodebind", "preferred"])
-    runtime.add_argument("--numa-nodes", default="all")
-    runtime.add_argument("--force-affinity-all", dest="force_affinity_all", default=False, type=str2bool,
-                        help=(
-                            "Expand CPU affinity to all online CPUs (true/false; "
-                            "default false preserves taskset/scheduler placement)."
-                        ))
-    runtime.add_argument("--decode-threads-cap", dest="decode_threads_cap", type=int, default=32)
+                        help="Allow TF32 arithmetic on the GPU in --dtype float32 runs.")
+    runtime.add_argument("--numa-mode", default="interleave", choices=["interleave", "membind", "cpunodebind", "preferred"],
+                        help="NUMA policy over --numa-nodes (default interleave).")
+    runtime.add_argument("--numa-nodes", default="all",
+                        help="NUMA nodes for --numa-mode: all (default) or a list such as 0,2-3.")
+    runtime.add_argument("--decode-threads-cap", dest="decode_threads_cap", type=int, default=32,
+                        help="Most threads for genotype decoding (default 32), within the compute thread count.")
 
     return parser
 
@@ -964,7 +965,6 @@ def _make_low_level_env(args):
         "malloc_arena_max": 2,
         "malloc_trim_threshold": 131072,
         "malloc_mmap_threshold": 131072,
-        "force_affinity_all": args.force_affinity_all,
         "decode_threads_cap": args.decode_threads_cap,
     }
     if getattr(args, "_gxe_group_worker_authenticated", False):
@@ -1703,7 +1703,6 @@ def _dispatch_parallel_gxe_environment_groups(args, columns, layout, log):
                 tokens, "--gxe-parallel-environment-groups", "1"
             )
             tokens = _replace_long_option(tokens, "--num-threads", record["threads"])
-            tokens = _replace_long_option(tokens, "--force-affinity-all", "false")
             tokens = _replace_long_option(
                 tokens, "--_gxe-multi-batch-manifest", group_manifest
             )
@@ -3087,8 +3086,8 @@ def _dispatch_rg_manifest(args, log):
             phen2=row.phen2,
             sumstats1=row.sumstats1,
             sumstats2=row.sumstats2,
-            cov_rank1=entry1.cov_rank,                      # the file's manifest cov_rank, as used in the fit
-            cov_rank2=entry2.cov_rank,
+            cov_rank1=int(entry1.sumstats.cov_rank),        # as fitted: manifest value, else COV_RANK, else 0
+            cov_rank2=int(entry2.sumstats.cov_rank),
             intercept_rg_input=row.intercept_rg,
             out_prefix=pair_prefix,
             n_snps=int(rg_fit.prepared.trace_view.nsnps),

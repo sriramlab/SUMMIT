@@ -36,9 +36,8 @@ trait_a trait_b trait_a.sumstats trait_b.sumstats 0 0 0
 `cov_rank1` and `cov_rank2` are optional. A value applies to its
 summary-statistics file in every row, so blank cells for that file take it and
 one file cannot be given two different values; a file without a value in any
-row uses its `COV_RANK` column (or 0). `manifest.results.tsv` reports each
-trait's manifest value as applied in the fit, blank when the manifest gave none
-(each pair's log gives the rank used).
+row uses its `COV_RANK` column (or 0). `manifest.results.tsv` reports the rank
+each trait was fitted with.
 
 ```bash
 summit --rg pairs.tsv --ldscores reference.gw.ldscore.gz \

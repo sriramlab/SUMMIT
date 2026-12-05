@@ -47,7 +47,7 @@ def test_unset_njack_resolves_per_analysis():
     "--align-alleles", "--nvec", "--num-thread", "--force_affinity_all", "--decode_threads_cap",
     "--adjust-delta", "--compact", "--h2-fast-reader", "--vchunk", "--vtiles", "--q-panel", "--reduce-blk",
     "--reduce-threads", "--malloc-arena-max", "--malloc-trim-threshold", "--malloc-mmap-threshold",
-    "--_gxe-probe-offset", "--gxe-native-target-panel-columns"])
+    "--_gxe-probe-offset", "--gxe-native-target-panel-columns", "--force-affinity-all"])
 def test_removed_or_abbreviated_options_fail_clearly(flag):
     from summit.cli import build_parser
     parser = build_parser()

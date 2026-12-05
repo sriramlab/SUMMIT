@@ -211,20 +211,37 @@ def _resolve_unique_named_file(directory: str | Path, phen: str, suffixes: Itera
     return candidates[0]
 
 
-def _resolve_unique_prefixed_file(directory: str | Path, phen: str, suffixes: Iterable[str], *, kind: str) -> str:
+def _names_trait_file(name: str, phen: str, suffixes: tuple[str, ...]) -> bool:
+    """Whether a file name is the trait name itself, or the trait name, a character other than a letter or digit,
+    and a name ending in one of the suffixes."""
+    if name == phen:
+        return True
+    return (
+        len(name) > len(phen)
+        and name.startswith(phen)
+        and not name[len(phen)].isalnum()
+        and name.endswith(suffixes)
+    )
+
+
+def _resolve_unique_prefixed_file(
+    directory: str | Path,
+    phen: str,
+    suffixes: Iterable[str],
+    *,
+    kind: str,
+    traits: Iterable[str] = (),
+    files: dict[str, Path] | None = None,
+) -> str:
     """
-    Resolve exactly one file matching the literal pattern
-
-        <phen>*<candidate suffix>
-
-    inside a directory.
+    Resolve the one file in a directory named for phen: phen itself, or phen followed by a character other than a
+    letter or digit and a name ending in one of the suffixes. A file that also fits a longer trait in traits whose
+    name begins with phen belongs to that trait. files (name -> path) can supply the directory's files.
 
     Examples for phen='albumin':
-      - albumin_cov.insample10.sumstat      -> match
-      - albumin.sumstats.gz                 -> match
-      - albumin                              -> match (kept for backward compatibility)
-      - xalbumin.sumstat                     -> no match
-      - albumin2.sumstat                     -> match, because it satisfies the literal prefix rule
+      - albumin.sumstats.gz, albumin_cov.insample10.sumstat, albumin -> match
+      - xalbumin.sumstat, albumin2.sumstat                         -> no match
+      - albumin_raw.sumstats when albumin_raw is also a listed trait  -> no match (it is albumin_raw's file)
     """
     d = Path(directory)
     if not d.is_dir():
@@ -235,34 +252,27 @@ def _resolve_unique_prefixed_file(directory: str | Path, phen: str, suffixes: It
         raise ValueError(f"Cannot resolve {kind} file for an empty phenotype name.")
 
     suffixes = tuple(dict.fromkeys(str(s) for s in suffixes))
-    candidates: list[str] = []
+    longer = [t for t in dict.fromkeys(str(t).strip() for t in traits) if len(t) > len(phen) and t.startswith(phen)]
+    if files is None:
+        files = {p.name: p for p in d.iterdir() if p.is_file()}
 
-    # Preserve old exact bare-name behavior.
-    direct = d / phen
-    if direct.is_file():
-        candidates.append(str(direct.resolve()))
-
-    for p in d.iterdir():
-        if not p.is_file():
-            continue
-        name = p.name
-        if not name.startswith(phen):
-            continue
-        if any(name.endswith(suf) for suf in suffixes):
-            candidates.append(str(p.resolve()))
-
-    candidates = sorted(set(candidates))
+    candidates = sorted({
+        str(path.resolve())
+        for name, path in files.items()
+        if _names_trait_file(name, phen, suffixes)
+        and not any(_names_trait_file(name, other, suffixes) for other in longer)
+    })
     if len(candidates) == 0:
         raise ValueError(
-            f"Could not find a unique {kind} file for phenotype '{phen}' in '{directory}'. "
-            f"Expected exactly one match to the pattern '{phen}*<valid suffix>'."
+            f"Could not find a {kind} file for phenotype '{phen}' in '{directory}'. Expected one file named "
+            f"'{phen}', or '{phen}' followed by a character other than a letter or digit and ending in one of "
+            f"{list(suffixes)}."
         )
     if len(candidates) > 1:
         raise ValueError(
             f"Multiple {kind} files matched phenotype '{phen}' in '{directory}': {candidates}"
         )
     return candidates[0]
-
 
 
 def _pair_output_stem(phen1: str, phen2: str) -> str:
@@ -400,6 +410,9 @@ class _SumstatsSource:
         if not self.path.exists():
             raise ValueError(f"Sumstats source '{source}' does not exist.")
         self._mapping = None
+        self._files = None
+        # Every requested trait: a directory file that fits a longer trait name belongs to that trait.
+        self.traits: tuple[str, ...] = ()
         if self.path.is_file() and ("," not in self.source):
             lower = self.path.name.lower()
             if lower.endswith((".tsv", ".tsv.gz", ".txt", ".txt.gz", ".csv", ".csv.gz")):
@@ -410,11 +423,15 @@ class _SumstatsSource:
 
     def resolve(self, phen: str) -> str:
         if self.path.is_dir():
+            if self._files is None:
+                self._files = {p.name: p for p in self.path.iterdir() if p.is_file()}
             return _resolve_unique_prefixed_file(
                 self.source,
                 phen,
                 _DEFAULT_SUMSTATS_SUFFIXES,
                 kind="sumstats",
+                traits=self.traits,
+                files=self._files,
             )
         if self._mapping is not None:
             hit = self._mapping.get(phen)
@@ -999,6 +1016,7 @@ def build_rg_manifest(
 
     if len(pairs) == 0:
         raise ValueError("No phenotype pairs were requested.")
+    sumstats_source_obj.traits = tuple(phen_order)
 
     if not phen_source_obj.is_dir:
         available = set(phen_source_obj.available_names() or [])

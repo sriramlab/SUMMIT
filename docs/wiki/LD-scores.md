@@ -100,8 +100,11 @@ block; smaller blocks reduce temporary memory. `--memory-gib` sets the
 sketch-panel or windowed-LD memory budget in GiB. Use an explicit budget on a cluster
 when the process cannot detect its scheduler allocation.
 
-CUDA is available for supported BED genome-wide runs. The default Monte Carlo
-diagnostic makes phase 2 run on the CPU; `--skip-ld-mc` keeps the CUDA path.
+`--device cuda` runs BED genome-wide LD scores on a GPU through a separately
+compiled `gwldcore_cuda` module. The standard build does not include it, so
+SUMMIT then logs `[GPU] disabled` and computes on the CPU. With the module, the
+default Monte Carlo diagnostic still runs phase 2 on the CPU; `--skip-ld-mc`
+keeps it on the GPU.
 
 ## Monte Carlo error
 
