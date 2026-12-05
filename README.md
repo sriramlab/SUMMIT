@@ -1,5 +1,7 @@
 # SUMMIT
 
+[![SUMMIT core tests](https://github.com/sriramlab/SUMMIT/actions/workflows/ldscore-tests.yml/badge.svg?branch=main)](https://github.com/sriramlab/SUMMIT/actions/workflows/ldscore-tests.yml)
+
 **S**ummary-statistics-based **U**nified **M**ethod for **M**ultivariate **I**nference of **T**raits
 
 SUMMIT estimates heritability and genetic correlation from GWAS summary
@@ -137,11 +139,14 @@ External datasets remain subject to their original access and use terms.
 ## Citation
 
 Jeong, M., Pazokitoroudi, A., Liu, Z., & Sankararaman, S. (2024).
-Scalable summary statistics-based heritability estimation method with individual
-genotype level accuracy. *Genome Research*, gr.279207.124.
+Scalable summary-statistics-based heritability estimation method with individual
+genotype level accuracy. *Genome Research*, 34(9), 1286–1293.
 [Paper](https://doi.org/10.1101/gr.279207.124).
 
 Jeong, M., Liu, Z., Ni, J., An, U., Han, S., Anand, A., Anand, P., Boffelli, M., &
 Sankararaman, S. (2026). Genome-wide LD scores enable robust heritability and genetic
 correlation estimation from summary statistics across genetic ancestries. *bioRxiv*,
 2026.10.20.760508. [Preprint](https://doi.org/10.64898/2026.10.20.760508).
+
+Both references are in [CITATION.cff](CITATION.cff). GitHub's "Cite this
+repository" button formats the first as APA or BibTeX.

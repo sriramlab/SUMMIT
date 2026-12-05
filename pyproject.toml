@@ -11,6 +11,8 @@ version = "1.0.1"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
 description = "Heritability, genetic correlation and gene-environment interaction from GWAS summary statistics and LD scores"
+authors = [{name = "Moonseong Jeong"}]
+keywords = ["heritability", "genetic correlation", "GWAS", "summary statistics", "LD scores", "gene-environment interaction", "statistical genetics"]
 dependencies = [
   "numpy>=1.25",
   "pandas>=2.0,<4",
@@ -24,6 +26,11 @@ dependencies = [
 
 [project.scripts]
 summit = "summit.entrypoint:main"
+
+[project.urls]
+Homepage = "https://github.com/sriramlab/SUMMIT"
+Documentation = "https://github.com/sriramlab/SUMMIT/wiki"
+Issues = "https://github.com/sriramlab/SUMMIT/issues"
 
 [tool.scikit-build]
 minimum-version = "0.5"

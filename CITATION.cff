@@ -1,0 +1,78 @@
+cff-version: 1.2.0
+message: "If you use SUMMIT, please cite the article below and, for genome-wide LD scores, the preprint listed under references."
+title: SUMMIT
+type: software
+abstract: >-
+  Heritability, genetic correlation and gene-environment interaction from GWAS
+  summary statistics and LD scores.
+authors:
+  - family-names: Jeong
+    given-names: Moonseong
+    orcid: "https://orcid.org/0009-0009-3836-2676"
+    affiliation: "Department of Computer Science, University of California, Los Angeles"
+license: MIT
+repository-code: "https://github.com/sriramlab/SUMMIT"
+url: "https://github.com/sriramlab/SUMMIT/wiki"
+keywords:
+  - heritability
+  - genetic correlation
+  - GWAS
+  - summary statistics
+  - LD scores
+  - gene-environment interaction
+  - statistical genetics
+preferred-citation:
+  type: article
+  title: "Scalable summary-statistics-based heritability estimation method with individual genotype level accuracy"
+  authors:
+    - family-names: Jeong
+      given-names: Moonseong
+      orcid: "https://orcid.org/0009-0009-3836-2676"
+    - family-names: Pazokitoroudi
+      given-names: Ali
+      orcid: "https://orcid.org/0000-0002-2839-2291"
+    - family-names: Liu
+      given-names: Zhengtong
+      orcid: "https://orcid.org/0009-0008-2467-9376"
+    - family-names: Sankararaman
+      given-names: Sriram
+      orcid: "https://orcid.org/0000-0003-1586-9641"
+  journal: Genome Research
+  volume: 34
+  issue: 9
+  start: 1286
+  end: 1293
+  year: 2024
+  doi: 10.1101/gr.279207.124
+references:
+  - type: article
+    title: "Genome-wide LD scores enable robust heritability and genetic correlation estimation from summary statistics across genetic ancestries"
+    authors:
+      - family-names: Jeong
+        given-names: Moonseong
+        orcid: "https://orcid.org/0009-0009-3836-2676"
+      - family-names: Liu
+        given-names: Zhengtong
+        orcid: "https://orcid.org/0009-0008-2467-9376"
+      - family-names: Ni
+        given-names: Jiayi
+      - family-names: An
+        given-names: Ulzee
+        orcid: "https://orcid.org/0000-0001-8066-7291"
+      - family-names: Han
+        given-names: Sungjoo
+      - family-names: Anand
+        given-names: Aakarsh
+        orcid: "https://orcid.org/0000-0003-0332-5612"
+      - family-names: Anand
+        given-names: Prateek
+        orcid: "https://orcid.org/0009-0004-8455-1308"
+      - family-names: Boffelli
+        given-names: Mayuko
+        orcid: "https://orcid.org/0009-0003-7504-928X"
+      - family-names: Sankararaman
+        given-names: Sriram
+        orcid: "https://orcid.org/0000-0003-1586-9641"
+    journal: bioRxiv
+    year: 2026
+    doi: 10.64898/2026.10.20.760508
