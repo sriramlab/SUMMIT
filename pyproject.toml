@@ -6,11 +6,11 @@ requires = [
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "gwldcore"
-version = "0.1.0"
+name = "summit-genetics"
+version = "1.0.0"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
-description = "Nanobind-backed genome-wide and windowed LD score native extensions"
+description = "Heritability, genetic correlation and gene-environment interaction from GWAS summary statistics and LD scores"
 dependencies = [
   "numpy>=1.25",
   "pandas>=2.0",

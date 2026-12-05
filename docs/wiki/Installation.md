@@ -53,13 +53,17 @@ CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install .
 Verify the commands:
 
 ```bash
+summit --version
 summit --help
 summit pgs --help
 summit reference --help
 ```
 
-The distribution is currently named `gwldcore`; its Python package and main
+The distribution is named `summit-genetics`; its Python package and main
 command are named `summit`. A normal install compiles the native modules.
+Versions before 1.0.0 were installed under the name `gwldcore`. To update such
+an installation, run `python -m pip uninstall gwldcore` first: pip does not
+replace a package installed under another name.
 
 ## Tested environments and hardware
 
