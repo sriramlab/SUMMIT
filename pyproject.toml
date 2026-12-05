@@ -7,7 +7,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "summit-genetics"
-version = "1.0.0"
+version = "1.0.1"
 license = {file = "LICENSE"}
 requires-python = ">=3.11"
 description = "Heritability, genetic correlation and gene-environment interaction from GWAS summary statistics and LD scores"
