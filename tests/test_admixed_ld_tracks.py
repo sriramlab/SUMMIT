@@ -367,3 +367,35 @@ def test_pooled_track_rg_and_the_merge_of_ld_halves(trk):
     assert kept["class_merge"]["merged"] == [] and kept["classes"] == ["m_a", "m_b"]
     with pytest.raises(ValueError, match="several traits"):
         track_rg(comp2, pres[0], f"{d}/annot_halves.tsv", f"{d}/x", merge_ld_halves=True, log=QUIET)
+
+
+def test_track_rg_from_another_folder(trk, tmp_path, monkeypatch):
+    """tracks.json and compose's json list their files as the commands were given them, relative to the working folder
+    of that step. track-rg finds them beside the jsons, from any working folder and after the folder has moved, and
+    never reads a file of the same relative name in its own working folder."""
+    import shutil
+    from summit.admixed_ld.compose import compose_ldscores
+    from summit.admixed_ld.tracks import track_rg, tractor_sumstats
+    d, truth = trk["dir"], trk["truth"]
+    a, b = tmp_path / "a", tmp_path / "b"
+    for p_ in (a / "ts", a / "ld", b / "ts"):
+        os.makedirs(p_)
+    monkeypatch.chdir(a)
+    rec = tractor_sumstats(f"{d}/tractor/sparse.0.tsv", "ts/t0", sources=["A", "E"], n_covariates=1, log=QUIET)
+    tractor_sumstats(f"{d}/tractor/sparse.1.tsv", "ts/t1", sources=["A", "E"], n_covariates=1, log=QUIET)
+    assert rec["files"]["A"] == "ts/t0.A.sumstats"                 # as given, relative to this folder
+    compose_ldscores(f"{d}/ref", ["ts/t0.A.sumstats"], f"{d}/annot1.tsv", "ld/c", sources=["A", "E"],
+                     generations=truth["generations"], mean_ancestry=rec["mean_ancestry_arg"],
+                     theta_sd=truth["theta_sd"], tracks=True, log=QUIET)
+    one = track_rg("ld/c", "ts/t0", f"{d}/annot1.tsv", "one", njack=10, log=QUIET)
+    two = track_rg("ld/c", ["ts/t0", "ts/t1"], f"{d}/annot1.tsv", "two", njack=10, log=QUIET)
+    for s in ("A", "E"):                                           # another trait's files under the same names
+        shutil.copy(a / "ts" / f"t1.{s}.sumstats", b / "ts" / f"t0.{s}.sumstats")
+    m = tmp_path / "moved"
+    shutil.move(str(a), str(m))
+    monkeypatch.chdir(b)
+    got = track_rg(str(m / "ld" / "c"), str(m / "ts" / "t0"), f"{d}/annot1.tsv", "one", njack=10, log=QUIET)
+    assert got["pairs"]["A_E"]["r"] == one["pairs"]["A_E"]["r"]
+    got = track_rg(str(m / "ld" / "c"), [str(m / "ts" / "t0"), str(m / "ts" / "t1")], f"{d}/annot1.tsv", "two",
+                   njack=10, log=QUIET)
+    assert got["pooled"]["r"] == two["pooled"]["r"]

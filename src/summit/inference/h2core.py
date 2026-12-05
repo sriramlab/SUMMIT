@@ -86,8 +86,6 @@ class H2MatchedMetadata:
     name: str
     used_summary: dict | None = None
     used_top: list | None = None
-    clip_count: int = 0
-    clip_threshold: float | None = None
 
 
 @dataclass(frozen=True)

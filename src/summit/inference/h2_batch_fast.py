@@ -89,8 +89,6 @@ def _trait_payload(item: _LoadedTrait) -> dict:
             "cov_rank": int(matched.cov_rank),
             "cov_rank_source": str(matched.cov_rank_source),
             "name": str(matched.name),
-            "clip_count": int(matched.clip_count),
-            "clip_threshold": matched.clip_threshold,
         },
         "summary_y_info": item.summary_y_info,
         "n_reported_keep": int(item.n_reported_keep),
@@ -109,8 +107,6 @@ def _loaded_from_payload(spec: _TraitSpec, payload: dict, load_seconds: float) -
         name=str(raw["name"]),
         used_summary=None,
         used_top=None,
-        clip_count=int(raw.get("clip_count", 0)),
-        clip_threshold=raw.get("clip_threshold"),
     )
     return _LoadedTrait(
         spec=spec,
@@ -132,10 +128,9 @@ def _parse_trait_column(
     chisq_threshold,
     chisq_action: str,
     compute_diagnostics: bool,
-    fast_reader: str,
 ) -> _LoadedTrait:
     """Load one trait and write its exact h2 moment onto the shared axis."""
-    if fast_reader == "stream" and not compute_diagnostics:
+    if not compute_diagnostics:
         streamed = _stream_trait_column(
             spec,
             trace,
@@ -188,15 +183,8 @@ def _parse_trait_column(
         active_column[active_rows] = True
 
     used_summary = used_top = None
-    clip_count = 0
-    clip_threshold = None
     if compute_diagnostics:
-        used_summary, used_top, clip_count, clip_threshold = aligned.diagnostics_for_keep(
-            reported_keep,
-            chisq_threshold=chisq_threshold,
-            chisq_action=chisq_action,
-            compute_diagnostics=True,
-        )
+        used_summary, used_top = aligned.diagnostics_for_keep(reported_keep, compute_diagnostics=True)
 
     matched = H2MatchedMetadata(
         nsnps=int(np.sum(reported_keep)),
@@ -207,8 +195,6 @@ def _parse_trait_column(
         name=str(ss.name),
         used_summary=used_summary,
         used_top=used_top,
-        clip_count=int(clip_count),
-        clip_threshold=clip_threshold,
     )
     info = {
         "mode": "beta_se_exact_fast_batch",
@@ -381,8 +367,8 @@ def _stream_trait_column(
         z_qc = z_qc[finite_qc]
 
     action = str(chisq_action).strip().lower()
-    if action not in {"drop", "clip", "warn", "none"}:
-        raise ValueError(f"Invalid chisq_action={chisq_action!r}")
+    if action not in {"drop", "none"}:
+        raise ValueError(f"Invalid chisq_action={chisq_action!r}; use 'drop' or 'none'.")
     threshold, _ = utils._resolve_chisq_threshold(n_scale, chisq_threshold)
     if action == "drop" and threshold is not None and np.isfinite(threshold) and threshold > 0.0:
         keep_qc = (z_qc * z_qc) <= float(threshold)
@@ -412,8 +398,6 @@ def _stream_trait_column(
         name=str(spec.phen),
         used_summary=None,
         used_top=None,
-        clip_count=0,
-        clip_threshold=None,
     )
     info = {
         "mode": "beta_se_exact_fast_batch",
@@ -443,7 +427,6 @@ def _load_trait_column(
     chisq_action: str,
     compute_diagnostics: bool,
     cache: H2TraitCache | None,
-    fast_reader: str,
 ) -> _LoadedTrait:
     if cache is None:
         return _parse_trait_column(
@@ -454,7 +437,6 @@ def _load_trait_column(
             chisq_threshold=chisq_threshold,
             chisq_action=chisq_action,
             compute_diagnostics=compute_diagnostics,
-            fast_reader=fast_reader,
         )
 
     started = time.monotonic()
@@ -485,7 +467,6 @@ def _load_trait_column(
             chisq_threshold=chisq_threshold,
             chisq_action=chisq_action,
             compute_diagnostics=compute_diagnostics,
-            fast_reader=fast_reader,
         )
         cache.write(entry, y_column, active_column, _trait_payload(item))
         return _LoadedTrait(
@@ -534,12 +515,6 @@ def dispatch_h2_batch_fast(args, log):
     """Run exact chromosome-jackknife h2 in bounded phenotype batches."""
     if args.ldscores is None:
         raise ValueError("--h2-batch-fast requires --ldscores.")
-    if str(args.chisq_action).strip().lower() == "clip":
-        raise ValueError(
-            "--h2-batch-fast does not currently support --chisq-action clip; "
-            "use drop, warn, or none."
-        )
-
     jk_spec = JackknifeSpec.parse(args.njack)
     if jk_spec.mode != "chr":
         raise ValueError(
@@ -565,9 +540,6 @@ def dispatch_h2_batch_fast(args, log):
     if checkpoint_every <= 0:
         raise ValueError("--h2-checkpoint-every must be positive.")
     workers = min(workers, batch_size, len(specs))
-    fast_reader = str(args.h2_fast_reader).strip().lower()
-    if fast_reader not in {"stream", "pandas"}:
-        raise ValueError("--h2-fast-reader must be stream or pandas.")
 
     started = time.monotonic()
     verbose_level = utils._parse_verbose(args.verbose)
@@ -587,11 +559,6 @@ def dispatch_h2_batch_fast(args, log):
         delta=None,
         snp_var_weights=not getattr(args, "snp_var_weights_off", False),
     )
-    if trace.annot_mass is not None and args.adjust_delta:
-        raise ValueError(
-            "--adjust-delta cannot be used with SNP-variance-weighted LD scores (V column); recompute the LD "
-            "scores with --snp-var-weights-off."
-        )
     trace_view = trace.materialize_view()
     jackknife = JackknifeDesign.from_trace_view(trace_view, jk_spec, log=log)
     # Build pandas' immutable lookup engine before concurrent readers share it.
@@ -682,7 +649,6 @@ def dispatch_h2_batch_fast(args, log):
                     chisq_action=args.chisq_action,
                     compute_diagnostics=compute_diagnostics,
                     cache=cache,
-                    fast_reader=fast_reader,
                 ): column
                 for column, spec in enumerate(batch_specs)
             }
@@ -726,7 +692,6 @@ def dispatch_h2_batch_fast(args, log):
                 n_scale=float(item.summary_y_info["n_scale"]),
                 summary_y_info=item.summary_y_info,
                 full_struct=full_struct,
-                adjust_delta=args.adjust_delta,
                 has_overlap=bool(np.any(overlap_rows & active_mask)),
                 full_mass=full_mass,
             )

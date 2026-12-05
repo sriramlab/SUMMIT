@@ -156,7 +156,6 @@ _GXE_BATCH_REFERENCE_OPTIONS = frozenset(
         "--gxe-genotype-scale",
         "--gxe-native-backend",
         "--gxe-native-workspace-gib",
-        "--gxe-native-target-panel-columns",
         "--nvecs",
         "--block-size",
         "--seed",
@@ -331,18 +330,12 @@ def build_parser() -> argparse.ArgumentParser:
                             "Use the exact chromosome-jackknife HE fast path for batched h2. "
                             "Summary statistics are loaded concurrently in bounded batches, "
                             "while one shared Trace and vectorized sufficient statistics are reused. "
-                            "Constrained LDSC and --chisq-action clip require regular h2."
+                            "Constrained LDSC requires regular h2."
                         ))
     batch.add_argument("--h2-batch-size", default=4, type=int,
                         help="Number of traits held in each bounded fast-h2 batch (default: 4).")
     batch.add_argument("--h2-workers", default=4, type=int,
                         help="Concurrent sumstat loaders used by --h2-batch-fast (default: 4).")
-    batch.add_argument("--h2-fast-reader", default="stream", type=str,
-                        choices=["stream", "pandas"],
-                        help=(
-                            "Sumstat reader for fast h2: chromosome-streamed compact buffers or "
-                            "the legacy all-file pandas reader (default: stream)."
-                        ))
     batch.add_argument("--h2-checkpoint-every", default=64, type=int,
                         help="Rewrite the atomic fast-h2 results checkpoint every N traits (default: 64).")
     batch.add_argument("--h2-cache-dir", default=None, type=str,
@@ -396,13 +389,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Maximum allowed GxE normal-equation condition number.")
     gxe.add_argument("--allow-ill-conditioned-gxe", action="store_true", default=False,
                         help="Solve a poorly identified GxE system by least squares after reporting diagnostics.")
-    parser.add_argument(
-        "--_gxe-probe-offset",
-        dest="_gxe_probe_offset",
-        default=0,
-        type=int,
-        help=argparse.SUPPRESS,
-    )
     modes.add_argument(
         "--gxe-score-reference",
         default=None,
@@ -431,7 +417,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    output.add_argument("--compact", action="store_true", help="Write a compact rg manifest with only the core columns needed downstream.",)
     cross.add_argument("--ldscores-h2-1", default=None, type=str,
                        help=("Cross-population rg (with --ldscores-h2-2): --ldscores holds the cross LD scores of the "
                              "two traits' samples (e.g. `summit admixed-ld compose --cross-source`), and trait 1's h2 is "
@@ -534,8 +519,8 @@ def build_parser() -> argparse.ArgumentParser:
     regression.add_argument("--ldsc-irwls-tol", default=0.0, type=float,
                         help="Optional relative LDSC IRWLS stopping tolerance; zero disables early stopping.")
     regression.add_argument("--chisq-action", default="drop", type=str,
-                        choices=["drop", "clip", "warn", "none"],
-                        help="What to do with high-chi^2 SNPs on the main analysis axis.")
+                        choices=["drop", "none"],
+                        help="drop (default) removes SNPs above --max-chisq; none keeps them.")
 
     cross.add_argument(
         "--overlap-covariance-rg",
@@ -654,8 +639,6 @@ def build_parser() -> argparse.ArgumentParser:
     jackknife.add_argument("--rg-se-method", default="jackknife", type=str,
                         choices=["jackknife", "delta", "robust", "kmoments"],
                         help="SE method for total rg.")
-    jackknife.add_argument("--adjust-delta", action="store_true", default=False,
-                        help="Apply delta-based deleted-source correction when Trace.delta is available.")
 
     # Allele alignment for rg
     cross.add_argument("--no-align-alleles", dest="align_alleles", action="store_false",
@@ -784,11 +767,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--gxe-native-workspace-gib", default=16.0, type=float,
         help="Hard allocation ceiling in GiB for each direct native GxE call.",
     )
-    gxe.add_argument(
-        "--gxe-native-target-panel-columns", default=64, type=int,
-        help=("Temporary panel width for the generic native raw-source target method. "
-              "The production opaque in-memory GxE target uses full-width GEMMs."),
-    )
     gxe.add_argument("--gxe-overwrite", action="store_true", default=False,
                         help="Explicitly permit replacement of existing fixed-prefix GxE generation or fit outputs.")
     ld.add_argument("--rand-dist", default="spherical", type=str, choices=["spherical", "gaussian", "normal", "rademacher"],
@@ -858,16 +836,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Device for GWLD computation.")
     runtime.add_argument("--use-tp32", action="store_true", default=False,
                         help="Use TP32 for GPU-backed computation.")
-    runtime.add_argument("--vchunk", type=int, default=None,
-                        help="Fixed V-chunk size.")
-    runtime.add_argument("--vtiles", type=int, default=None,
-                        help="Force number of V-tiles.")
-    runtime.add_argument("--q-panel", type=int, default=None)
-    runtime.add_argument("--reduce-blk", type=int, default=None)
-    runtime.add_argument("--reduce-threads", type=int, default=None)
-    runtime.add_argument("--malloc-arena-max", type=int, default=2)
-    runtime.add_argument("--malloc-trim-threshold", type=int, default=131072)
-    runtime.add_argument("--malloc-mmap-threshold", type=int, default=131072)
     runtime.add_argument("--numa-mode", default="interleave", choices=["interleave", "membind", "cpunodebind", "preferred"])
     runtime.add_argument("--numa-nodes", default="all")
     runtime.add_argument("--force-affinity-all", dest="force_affinity_all", default=False, type=str2bool,
@@ -992,12 +960,10 @@ def _make_low_level_env(args):
         "num_threads": args.num_threads,
         "numa_mode": args.numa_mode,
         "numa_nodes": args.numa_nodes,
-        "q_panel": args.q_panel,
-        "reduce_blk": args.reduce_blk,
-        "reduce_threads": args.reduce_threads,
-        "malloc_arena_max": args.malloc_arena_max,
-        "malloc_trim_threshold": args.malloc_trim_threshold,
-        "malloc_mmap_threshold": args.malloc_mmap_threshold,
+        # glibc settings inherited by worker processes started after this point
+        "malloc_arena_max": 2,
+        "malloc_trim_threshold": 131072,
+        "malloc_mmap_threshold": 131072,
         "force_affinity_all": args.force_affinity_all,
         "decode_threads_cap": args.decode_threads_cap,
     }
@@ -1042,10 +1008,8 @@ def _make_gxe_generator(args, log, verbose_on, low_level, *, env_col=None, out_p
         pheno_col=args.gxe_pheno_col,
         missing_values=tuple(x.strip() for x in args.gxe_missing_values.split(",") if x.strip()),
         overwrite=args.gxe_overwrite,
-        probe_offset=args._gxe_probe_offset,
         native_backend=args.gxe_native_backend if native_backend is None else native_backend,
         native_workspace_gib=args.gxe_native_workspace_gib,
-        native_target_panel_columns=args.gxe_native_target_panel_columns,
         env_col=env_col,
     )
 
@@ -2413,7 +2377,6 @@ def _dispatch_h2(args, log):
         chisq_action=args.chisq_action,
         allow_neg_enr=args.allow_neg_enr,
         clip_nonfinite_vals=args.clip_nonfinite_vals,
-        adjust_delta=args.adjust_delta,
         cov_rank=args.cov_rank,
         enrich_mode=args.enrich_mode,
         jack_mode=args.jack_mode,
@@ -2530,8 +2493,15 @@ def _cross_h2_ldscores(args, log):
     return (a, b)
 
 
+def _refuse_jk_traces_for_rg(args, log):
+    if getattr(args, "jk_traces", None) is not None:
+        log._log("!!! --jk-traces rescales h2 SEs only (--h2); for rg use --long-range-se. !!!")
+        raise SystemExit(1)
+
+
 def _dispatch_rg(args, log):
     _resolve_njack(args, DEFAULT_HE_NJACK)
+    _refuse_jk_traces_for_rg(args, log)
     if args.ldscores is None:
         log._log("!!! --ldscores must be provided for rg estimation. !!!")
         raise SystemExit(1)
@@ -2576,7 +2546,6 @@ def _dispatch_rg(args, log):
         drop_ambiguous=(not args.keep_ambiguous),
         allow_neg_enr=args.allow_neg_enr,
         report_tau=True,
-        adjust_delta=args.adjust_delta,
         cov_rank=args.cov_rank,
         write_jack=args.write_jack,
         write_normeq=args.write_normeq,
@@ -2767,7 +2736,9 @@ def _normalize_rg_manifest(path: str, log=None, *, require_intercept: bool = Tru
                 )
             name_to_path[phen] = spath
 
-            if cov_rank is not None:
+            # a blank cell is None here, or NaN once its column also holds values (pd.DataFrame(rows))
+            if cov_rank is not None and not pd.isna(cov_rank):
+                cov_rank = int(cov_rank)
                 prev_cov = path_to_cov.get(spath)
                 if prev_cov is not None and prev_cov != cov_rank:
                     raise ValueError(
@@ -2938,6 +2909,7 @@ def _load_manifest_trait_entry(
 
 def _dispatch_rg_manifest(args, log):
     _resolve_njack(args, DEFAULT_HE_NJACK)
+    _refuse_jk_traces_for_rg(args, log)
     if args.ldscores is None:
         log._log("!!! --ldscores must be provided for rg estimation. !!!")
         raise SystemExit(1)
@@ -3081,7 +3053,6 @@ def _dispatch_rg_manifest(args, log):
             chisq_action=args.chisq_action,
             report_tau=True,
             allow_neg_enr=args.allow_neg_enr,
-            adjust_delta=args.adjust_delta,
             cov_rank=None,
             trace_obj=shared_trace,
             sumstats_pair=(entry1.sumstats, entry2.sumstats),
@@ -3116,8 +3087,8 @@ def _dispatch_rg_manifest(args, log):
             phen2=row.phen2,
             sumstats1=row.sumstats1,
             sumstats2=row.sumstats2,
-            cov_rank1=row.cov_rank1,
-            cov_rank2=row.cov_rank2,
+            cov_rank1=entry1.cov_rank,                      # the file's manifest cov_rank, as used in the fit
+            cov_rank2=entry2.cov_rank,
             intercept_rg_input=row.intercept_rg,
             out_prefix=pair_prefix,
             n_snps=int(rg_fit.prepared.trace_view.nsnps),
@@ -3151,6 +3122,7 @@ def _dispatch_rg_manifest(args, log):
 
     summary_path = outdir / "manifest.results.tsv"
     results_df = pd.DataFrame(results_rows).sort_values("_row_id", kind="mergesort").drop(columns=["_row_id"])
+    results_df[["cov_rank1", "cov_rank2"]] = results_df[["cov_rank1", "cov_rank2"]].astype("Int64")
     results_df.to_csv(summary_path, sep="\t", index=False)
     log._log(f"[rg:manifest] saved batch summary to {summary_path}")
 

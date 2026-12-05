@@ -309,8 +309,8 @@ class Sumcore:
                     f"{' and '.join(unsupported)} cannot be used with SNP-variance-weighted LD scores (V column); "
                     "recompute the LD scores with --snp-var-weights-off."
                 )
-        if self.chisq_action not in ("drop", "clip", "warn", "none"):
-            raise ValueError("chisq_action must be one of {'drop','clip','warn','none'}")
+        if self.chisq_action not in ("drop", "none"):
+            raise ValueError("chisq_action must be 'drop' or 'none'")
         if self.intercept_weight_mode not in {"ldsc", "score"}:
             raise ValueError("overlap_covariance_weight_mode must be one of {'ldsc','score'}")
 

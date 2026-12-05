@@ -75,7 +75,9 @@ Panels drawn from a biobank have a little admixture between the sources, and the
 admixture LD when its kernel at zero distance is at least 3 jackknife standard errors above zero, and it records the
 panel's own background, which compose removes inside the band. Run it on every reference. `--from-fits` applies the
 fits of a cleaned reference to a converted or subset copy made from the same panels, where the panel genotypes are not
-available. The reference holds only panel aggregates and can be shared with the analysts.
+available. The reference holds only panel aggregates and can be shared with the analysts. `clean-panels` writes the
+cleaned files into a staging folder inside `--out` and moves them into place when all are written, so a run that stops
+leaves no partly cleaned reference; run the same command again.
 
 **Panel choice.** Each source needs a panel whose LD is that of the source. In All of Us the choice among the panels
 available to us moved the heritability ratio of curve mode by at most 1.7 points at array SNPs, while the same panels
@@ -338,7 +340,9 @@ With `--ld panel` the source's window LD is the anchor panel's, on the derived s
 of the cohort. A missing source makes the background term take up its admixture LD, in total but along the wrong
 frequency differences. A proxy panel from a related population attenuates the admixture LD by r⁴, with r the
 correlation of the true and proxy frequency differences, so we do not recommend proxies. `derive` reads the cohort's
-genotypes, and its output contains the cohort's allele frequencies of the derived source.
+genotypes, and its output contains the cohort's allele frequencies of the derived source. While it runs, `derive`
+keeps a provisional reference and the cohort's curve on it in a folder `OUT_provisional` next to `--out`, which it
+removes.
 
 ## Cross-population LD
 
@@ -451,7 +455,8 @@ model, σ_i² = e0_i²/(1 − h_ii), with h_ii the person's hat value under the 
 people from that population. They are on the per-allele scale, with effect variance proportional to one over the
 cohort's genotype variance. `track-rg` fits each pair of tracks with SUMMIT's cross-population equations with the noise
 covariance fixed at zero, and combines the classes as r = Σ_c τ_AE,c n_c / √(Σ_c τ_A,c n_c · Σ_c τ_E,c n_c), n_c the
-partners in class c.
+partners in class c. `track-rg` reads the files that `tractor-sumstats` and `compose --tracks` list in their json
+files from the folder of each json, so it can run from any folder and after those folders have moved.
 
 - Partition by five MAF classes (edges 0.01, 0.02, 0.05, 0.1, 0.2, 0.5), which take up the dependence of the effect
   variance on frequency between classes.

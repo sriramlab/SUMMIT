@@ -530,12 +530,7 @@ class Sumrhe:
         return y, info
 
     def _build_h2_matched_metadata(self, ss, aligned, keep_mask):
-        used_summary, used_top, clip_count, clip_threshold = aligned.diagnostics_for_keep(
-            keep_mask,
-            chisq_threshold=self.chisq_threshold,
-            chisq_action=self.chisq_action,
-            compute_diagnostics=True,
-        )
+        used_summary, used_top = aligned.diagnostics_for_keep(keep_mask, compute_diagnostics=True)
         return H2MatchedMetadata(
             nsnps=int(np.sum(keep_mask)),
             nsamp=float(ss.nsamp),
@@ -545,8 +540,6 @@ class Sumrhe:
             name=str(ss.name),
             used_summary=used_summary,
             used_top=used_top,
-            clip_count=clip_count,
-            clip_threshold=clip_threshold,
         )
 
     @staticmethod
@@ -653,7 +646,8 @@ class Sumrhe:
                     self.log._log(line)
 
             h2tot = fit.h2[-1, 0]
-            h2totse = fit.h2[-1, 1]
+            jk = self.jk_rescale[i] if i < len(self.jk_rescale) else None
+            h2totse = self._total_se(fit, jk)                   # the SE of results.tsv (h2_se)
             self.log._log(
                 "^^^ Phenotype "
                 + str(i)
@@ -662,6 +656,12 @@ class Sumrhe:
                 + " SE: "
                 + format(h2totse, ".5f")
             )
+            if jk is not None and np.isfinite(jk["factor"]):
+                what = "--long-range-se" if self.long_range is not None else "--jk-traces"
+                self.log._log(
+                    f"^^^ Phenotype {i} Total SNP heritability jackknife SE before the {what} correction: "
+                    f"{float(fit.h2[-1, 1]):.5f} (variance factor {float(jk['factor']):.6g})"
+                )
 
         self._write_results_table()
 

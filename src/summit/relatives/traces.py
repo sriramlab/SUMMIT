@@ -38,6 +38,7 @@ from .moments import (
     _center_impute,
     _covariate_basis,
     _auto_step,
+    _log_absent_covariates,
     pairs_within_sample,
     read_annotation_classes,
     read_relative_pairs,
@@ -81,8 +82,11 @@ def _load_units(geno, *, covar, pairs, kinship_col, kinship_min, closure, annot,
     ok = np.ones(n_all, dtype=bool)
     if covar is not None:
         cv = pd.read_csv(covar, sep=r"\s+", dtype={"FID": str, "IID": str}, keep_default_na=False)
+        if cv.duplicated(subset=["FID", "IID"]).any():
+            raise ValueError(f"{covar} has duplicate FID/IID rows.")
         cm = sample_ids.merge(cv, on=["FID", "IID"], how="left")
         ok &= ~cm.drop(columns=["FID", "IID"]).apply(pd.to_numeric, errors="coerce").isna().any(axis=1).to_numpy()
+        _log_absent_covariates(sample_ids, cv, covar, log)
     if keep is not None:
         kp = pd.read_csv(keep, sep=r"\s+", header=None, usecols=[0, 1], names=["FID", "IID"], dtype=str)
         ok &= sample_ids.merge(kp.assign(_k=True), on=["FID", "IID"], how="left")["_k"].fillna(False).to_numpy(bool)

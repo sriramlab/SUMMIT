@@ -290,7 +290,16 @@ def read_annotation_classes(annot: str, snps) -> tuple[np.ndarray, list[str]]:
     return out, cls
 
 
-def _read_inputs(geno, pheno, covar, pheno_cols):
+def _log_absent_covariates(sample_ids, cv, covar, log):
+    """Note genotyped individuals absent from the covariate file: they are left out, as those with missing values."""
+    key = lambda d: d["FID"].astype(str) + "\t" + d["IID"].astype(str)
+    absent = int((~key(sample_ids).isin(set(key(cv)))).sum())
+    if absent and log is not None:
+        log._log(f"[relatives] {absent} genotyped individual(s) are not in {covar}; they are left out, as individuals "
+                 "with missing covariates are.")
+
+
+def _read_inputs(geno, pheno, covar, pheno_cols, log=None):
     gi = resolve_genotype_input(geno)
     if gi.format != "bed":
         raise ValueError("Relative-pair moments currently read PLINK 1 BED input.")
@@ -309,18 +318,26 @@ def _read_inputs(geno, pheno, covar, pheno_cols):
     cov_ok = np.ones(n_all, dtype=bool)
     if covar is not None:
         cv = pd.read_csv(covar, sep=r"\s+", dtype={"FID": str, "IID": str}, keep_default_na=False)
+        if cv.duplicated(subset=["FID", "IID"]).any():
+            raise ValueError(f"{covar} has duplicate FID/IID rows.")
         cm = sample_ids.merge(cv, on=["FID", "IID"], how="left")
         vals = cm.drop(columns=["FID", "IID"]).apply(pd.to_numeric, errors="coerce")
         cov_ok = ~vals.isna().any(axis=1).to_numpy()
+        _log_absent_covariates(sample_ids, cv, covar, log)
     return sample_ids, bim, bed, n_all, M, list(pheno_cols), Yall, cov_ok
 
 
 def _covariate_basis(covar, sample_ids, idx):
+    """Orthonormal covariate basis of the complete-case sample `idx` (indices into the genotype samples).
+
+    read_cov requires every sample it is given to be in the covariate file, so it gets only this sample's rows:
+    genotyped individuals absent from the file are not in `idx` (cov_ok), like those with missing values."""
     if covar is None:
         return np.zeros((idx.size, 0))
-    C, _, keep_global = read_cov(cov_filename=covar, fam_filename=None, std=True, cov_impute_method="ignore",
-                                 logger=None, sample_idx=idx, ddof=1, sample_ids=sample_ids)
-    if not np.array_equal(np.asarray(keep_global), idx):
+    idx = np.asarray(idx, dtype=np.int64)
+    C, _, kept = read_cov(cov_filename=covar, fam_filename=None, std=True, cov_impute_method="ignore",
+                          logger=None, ddof=1, sample_ids=sample_ids.iloc[idx].reset_index(drop=True))
+    if not np.array_equal(idx[np.asarray(kept, dtype=np.int64)], idx):
         raise RuntimeError("Covariate sample selection disagrees with the complete-case set.")
     return np.asarray(C, dtype=np.float64)
 
@@ -404,7 +421,7 @@ def compute_relative_pair_totals(
         if log is not None:
             log._log(msg)
 
-    sample_ids, bim, bed, n_all, M, pheno_cols, Yall, cov_ok = _read_inputs(geno, pheno, covar, pheno_cols)
+    sample_ids, bim, bed, n_all, M, pheno_cols, Yall, cov_ok = _read_inputs(geno, pheno, covar, pheno_cols, log)
     groups = _complete_case_groups(Yall, cov_ok)
     union = np.zeros(n_all, dtype=bool)
     for gkey in groups:
@@ -721,7 +738,7 @@ def compute_relative_pair_moments(
         if log is not None:
             log._log(msg)
 
-    sample_ids, bim, bed, n_all, M, pheno_cols, Yall, cov_ok = _read_inputs(geno, pheno, covar, pheno_cols)
+    sample_ids, bim, bed, n_all, M, pheno_cols, Yall, cov_ok = _read_inputs(geno, pheno, covar, pheno_cols, log)
     rp = read_relative_pairs(pairs, sample_ids, kinship_col=kinship_col, kinship_min=kinship_min, closure=closure)
     _log(f"[relatives] {rp.npairs} unordered related pairs ({'family closure' if closure else 'as listed'}).")
     groups = _complete_case_groups(Yall, cov_ok)

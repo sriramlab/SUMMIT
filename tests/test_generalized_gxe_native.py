@@ -1062,3 +1062,25 @@ def test_native_result_adapts_directly_to_compact_closed_artifact(
     ] == 2
     np.testing.assert_array_equal(artifact.genetic_gram, result.genetic_gram)
     np.testing.assert_array_equal(artifact.same_person, result.same_person)
+
+
+@pytest.mark.parametrize("backend", ("dense", "packed"))
+def test_mean_imputed_genotypes_are_scaled_over_all_rows(tmp_path, backend):
+    # A missing call takes the observed mean, so it adds nothing to the centered sum of squares M2. Both decoders
+    # (dense, and the packed Mailman decoder in genotype.cpp) scale by the SD of that completed column over all
+    # N rows, sqrt(M2 / (N - 1)), as the NumPy oracle of _fixture does; not by the SD of the observed calls.
+    prefix, genotype, basis, fixed, annotations, _, probe_spec = _fixture(
+        tmp_path, q_count=2, annotation_count=1, seed=6202)
+    plan = _plan(genotype, basis, annotations, variant_width=5, probe_width=4, threads=1, source_probe_width=5)
+    _, result = _native(prefix=prefix, basis=basis, fixed=fixed, annotations=annotations, probe_spec=probe_spec,
+                        plan=plan, probe_width=4, backend=backend, threads=1, source_probe_width=5)
+    compact = open_bed(str(prefix) + ".bed", count_A1=False).read(dtype=np.float64)
+    n = compact.shape[0]
+    nobs = np.sum(~np.isnan(compact), axis=0)
+    m2 = np.nansum((compact - np.nanmean(compact, axis=0)) ** 2, axis=0)
+    missing = nobs < n
+    assert missing.any()
+    np.testing.assert_allclose(result.affine_inverse_scale, np.sqrt((n - 1) / m2), rtol=1e-14, atol=0.0)
+    assert not np.allclose(result.affine_inverse_scale[missing], np.sqrt((nobs[missing] - 1) / m2[missing]),
+                           rtol=1e-3, atol=0.0)
+    assert dict(result.telemetry)["packed_backend_used"] is (backend == "packed")

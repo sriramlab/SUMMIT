@@ -53,7 +53,7 @@ import numpy as np
 import pandas as pd
 
 from .model import contrast_pairs
-from .reference import Reference
+from .reference import PARTIAL, Reference
 
 LAM_BOUNDS = (0.005, 0.5)
 
@@ -145,26 +145,27 @@ def remove_panel_admixture(ref_path, panels: dict, out=None, *, match="position"
     or not the panel's admixture is removed."""
     from .compose import panel_background_record
     from .curve import genotype_curve
-    if out is not None and os.path.abspath(out) != os.path.abspath(ref_path):
-        if os.path.exists(os.path.join(out, "manifest.json")):
-            raise ValueError(f"{out} already holds a reference.")
-        shutil.copytree(ref_path, out, dirs_exist_ok=True)
-        ref_path = out
+    dst, finished = _destination(ref_path, out, log)
+    if finished:                                        # an interrupted run had written everything; now in place
+        return Reference(dst).manifest
     ref = Reference(ref_path)
     names = list(ref.names)
     k1 = len(names) - 1
     man = ref.manifest
-    kernels = {}
-    for s, prefix in panels.items():
-        i = ref.source_index(s)
-        src = man["sources"][i]
+    for s in panels:                                    # refused before anything is written
+        src = man["sources"][ref.source_index(s)]
         if "panel_admixture" in src:
             raise ValueError(f"The panel admixture of {s} was already removed from {ref_path}.")
         if src.get("derived") and src.get("ld") != "panel":
             raise ValueError(f"{s} is a derived source whose window LD comes from the cohort (ld '{src.get('ld')}'); "
                              "only panels with genotypes, and derived sources with a panel's LD (their anchors), can "
                              "be cleaned.")
-        cprefix = os.path.join(ref_path, f"panel_admixture_{s}")
+    stage = _stage(ref_path, dst, ref.chromosomes)
+    kernels = {}
+    for s, prefix in panels.items():
+        i = ref.source_index(s)
+        src = man["sources"][i]
+        cprefix = os.path.join(stage, f"panel_admixture_{s}")
         log(f"[admixed-ld] panel admixture: weighted-LD curve of the {s} panel ({prefix})")
         _, info = genotype_curve(prefix, ref_path, cprefix, sources=names, covar=None, match=match, max_cm=hi,
                                  cells_cm=0, per_chromosome=True, step=step, threads=threads, native=native,
@@ -189,20 +190,72 @@ def remove_panel_admixture(ref_path, panels: dict, out=None, *, match="position"
             + "; ".join(f"{names[a]}/{names[b]} A {f['A']:.2e} H {f['H']:.2e} lam {f['lam']:.3f}"
                         for (a, b), f in kern.fits.items())
             + ("" if removed_ok else f"; not removed (z below {z_min})"))
-    _apply_kernels(ref_path, ref, kernels, names, log)
-    with open(os.path.join(ref_path, "manifest.json"), "w") as f:
-        json.dump(man, f, indent=1)
+    _apply_kernels(dst, ref, kernels, names, log, stage)
+    _commit(dst, man)
     return man
 
 
-def _apply_kernels(ref_path, ref, kernels, names, log):
+def _destination(ref_path, out, log):
+    """The folder a cleaning writes: ref_path itself (out None or the same folder) or out. A cleaning writes its files
+    into a staging folder inside it (PARTIAL) and moves them into place only when all are written, the manifest last
+    (_commit), so a run that stops leaves the reference as it was (or a copy without a manifest) and the same command
+    run again starts afresh. A stage whose manifest was written is complete: its files are moved into place. Returns
+    (the folder, whether such a stage was finished)."""
+    dst = ref_path if out is None or os.path.abspath(out) == os.path.abspath(ref_path) else out
+    if _install(dst):
+        log(f"[admixed-ld] {dst}: an earlier run was stopped after it had written the cleaned reference; its files "
+            "are now in place")
+        return dst, True
+    if os.path.abspath(dst) != os.path.abspath(ref_path) and os.path.exists(os.path.join(dst, "manifest.json")):
+        raise ValueError(f"{dst} already holds a reference.")
+    return dst, False
+
+
+def _stage(ref_path, dst, chromosomes):
+    """An empty staging folder in dst. When dst is another folder, the other files of the reference at ref_path are
+    copied into it first; its chromosome files and manifest come from the stage."""
+    stage = os.path.join(dst, PARTIAL)
+    shutil.rmtree(stage, ignore_errors=True)            # left by a run that stopped before its manifest: never used
+    if os.path.abspath(dst) != os.path.abspath(ref_path):
+        skip = {"manifest.json", PARTIAL} | {f"chr{c}.npz" for c in chromosomes}
+        top = os.path.abspath(ref_path)                 # only the reference's own files; subfolders are copied whole
+        shutil.copytree(ref_path, dst, dirs_exist_ok=True,
+                        ignore=lambda d, names: [n for n in names if n in skip] if os.path.abspath(d) == top else [])
+    os.makedirs(stage)
+    return stage
+
+
+def _commit(dst, man):
+    """Write the manifest into the stage (the cleaning is complete once it is there) and move the stage into dst."""
+    tmp = os.path.join(dst, PARTIAL, "manifest.json.tmp")
+    with open(tmp, "w") as f:
+        json.dump(man, f, indent=1)
+    os.replace(tmp, os.path.join(dst, PARTIAL, "manifest.json"))
+    _install(dst)
+
+
+def _install(dst):
+    """Move a complete stage (one holding its manifest) into dst, the manifest last, and remove it. Returns whether
+    there was one. Moving again after an interruption finishes the move."""
+    stage = os.path.join(dst, PARTIAL)
+    if not os.path.isfile(os.path.join(stage, "manifest.json")):
+        return False
+    for f in sorted(os.listdir(stage)):
+        if f != "manifest.json":
+            os.replace(os.path.join(stage, f), os.path.join(dst, f))
+    os.replace(os.path.join(stage, "manifest.json"), os.path.join(dst, "manifest.json"))
+    os.rmdir(stage)
+    return True
+
+
+def _apply_kernels(ref_path, ref, kernels, names, log, stage):
     """Subtract D_j' Kt_p(d) D_k from the band covariances (and D_j' Kt_p(0) D_j from the variances of the people
     behind them: the panel variances vld of a derived source with a panel's LD, otherwise v) of each source whose
-    kernel is given, keeping the sampling variance (m22 - cov^2) of every covariance. Rewrites the chromosome files of
-    ref_path in place."""
+    kernel is given, keeping the sampling variance (m22 - cov^2) of every covariance. Reads the chromosome files of
+    ref and writes the new ones into stage, for the reference at ref_path."""
     removed = {i: 0.0 for i in kernels}
     for c in ref.chromosomes:
-        path = os.path.join(ref_path, f"chr{c}.npz")
+        path = os.path.join(ref.path, f"chr{c}.npz")
         with np.load(path, allow_pickle=False) as zf:
             z = {k: zf[k] for k in zf.files}
         P = np.column_stack([z[f"p_{t}"] for t in range(len(names))])
@@ -219,7 +272,7 @@ def _apply_kernels(ref_path, ref, kernels, names, log):
             vk = f"vld_{i}" if f"vld_{i}" in z else f"v_{i}"
             z[vk] = z[vk] - np.einsum("ja,ab,jb->j", D, kern(np.zeros(1))[0], D)
             removed[i] += float(np.abs(a).sum())
-        np.savez(path, **z)
+        np.savez(os.path.join(stage, f"chr{c}.npz"), **z)
     log("[admixed-ld] panel admixture removed: " + ", ".join(f"{names[i]} (sum |change| {v:.4g})"
                                                              for i, v in removed.items()) + f"; reference {ref_path}")
     return removed
@@ -254,11 +307,9 @@ def apply_panel_admixture(ref_path, fits_from, out=None, *, log=print):
     src_man = fits_from if not os.path.isdir(fits_from) else os.path.join(fits_from, "manifest.json")
     with open(src_man) as f:
         fm = json.load(f)
-    if out is not None and os.path.abspath(out) != os.path.abspath(ref_path):
-        if os.path.exists(os.path.join(out, "manifest.json")):
-            raise ValueError(f"{out} already holds a reference.")
-        shutil.copytree(ref_path, out, dirs_exist_ok=True)
-        ref_path = out
+    dst, finished = _destination(ref_path, out, log)
+    if finished:
+        return Reference(dst).manifest
     ref = Reference(ref_path)
     names = list(ref.names)
     man = ref.manifest
@@ -276,7 +327,6 @@ def apply_panel_admixture(ref_path, fits_from, out=None, *, log=print):
         log(f"[admixed-ld] panel admixture of {names[i]} from {src_man}: "
             + "; ".join(f"{k} A {f['A']:.2e} H {f['H']:.2e} lam {f['lam']:.3f}" for k, f in
                         fm["sources"][i]["panel_admixture"]["fits"].items()))
-    _apply_kernels(ref_path, ref, kernels, names, log)
-    with open(os.path.join(ref_path, "manifest.json"), "w") as f:
-        json.dump(man, f, indent=1)
+    _apply_kernels(dst, ref, kernels, names, log, _stage(ref_path, dst, ref.chromosomes))
+    _commit(dst, man)
     return man

@@ -185,10 +185,12 @@ def _panel_band_moments(pb, pt, pf, hv, j, k, v_fallback, chunk=20_000_000):
 def _inversion_parameters(geno, out, ref, known, name, src_meta, chrom, local, ki, pN_ref, vN, Pk, rv, r_idx, var_res,
                           M, K, c_mix, n_freq, var_p, *, covar, keep, match, cell_cm, threads, native, log):
     """Steps 3-4 of the inversion: the cohort's curve on a provisional reference (frequencies only), and m and
-    Kt_res(0) from the regression of its adjusted variances. Returns m, Kt_res(0), decays, the kernel."""
+    Kt_res(0) from the regression of its adjusted variances. Returns m, Kt_res(0), decays, the kernel. The provisional
+    reference and the curve are written to out_provisional, which the caller removes."""
     from .curve import genotype_curve
     prov = out + "_provisional"
-    os.makedirs(prov, exist_ok=True)
+    shutil.rmtree(prov, ignore_errors=True)                     # left by a run that was stopped
+    os.makedirs(prov)
     stats = {}
     for c in ref.chromosomes:
         sel = np.flatnonzero(chrom == c)
@@ -209,10 +211,11 @@ def _inversion_parameters(geno, out, ref, known, name, src_meta, chrom, local, k
                    match=match, dtype="float32", counted_allele=ref.manifest["counted_allele"], stats=stats,
                    products=dict(native=False, repaired_columns=0))
     sources = known + [name]
-    _, cinfo = genotype_curve(geno, prov, out + ".anchor", sources=sources, covar=covar, keep=keep, match=match,
-                              cell_cm=cell_cm, threads=threads, native=native, sample_factors=False, log=log)
+    _, cinfo = genotype_curve(geno, prov, os.path.join(prov, "anchor"), sources=sources, covar=covar, keep=keep,
+                              match=match, cell_cm=cell_cm, threads=threads, native=native, sample_factors=False,
+                              log=log)
     from .model import KernelMatrix
-    d_c = pd.read_csv(out + ".anchor.curve.tsv", sep="\t")
+    d_c = pd.read_csv(os.path.join(prov, "anchor.curve.tsv"), sep="\t")
 
     # ------------------------------------------------------------------ 4. m and Kt_res(0) from the adjusted variances
     Vm = np.column_stack([rv[f"v_{s}"].to_numpy()[r_idx] for s in known] + [vN])
@@ -413,10 +416,13 @@ def derive_source(geno, ref_path, out, *, name, known=None, panel=None, covar=No
     local = rv["LOCAL"].to_numpy()[r_idx]
     ki = [ref.source_index(s) for s in known]
     if ld == "inversion":
-        m_vec, k0, lam, kern = _inversion_parameters(
-            geno, out, ref, known, name, src_meta, chrom, local, ki, pN_ref, vN, Pk, rv, r_idx, var_res, M, K, c_mix,
-            n_freq, var_p, covar=covar, keep=keep, match=match, cell_cm=cell_cm, threads=threads, native=native,
-            log=log)
+        try:
+            m_vec, k0, lam, kern = _inversion_parameters(
+                geno, out, ref, known, name, src_meta, chrom, local, ki, pN_ref, vN, Pk, rv, r_idx, var_res, M, K,
+                c_mix, n_freq, var_p, covar=covar, keep=keep, match=match, cell_cm=cell_cm, threads=threads,
+                native=native, log=log)
+        finally:                                                 # the provisional reference and its curve
+            shutil.rmtree(out + "_provisional", ignore_errors=True)
         Dm = np.column_stack([Pk, pN_ref])
         Dm = Dm[:, :-1] - Dm[:, -1:]
     else:

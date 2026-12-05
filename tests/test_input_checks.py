@@ -145,3 +145,15 @@ def test_class_grm_cache_is_rebuilt_for_other_genotypes(tmp_path):
     reused, _ = class_grms(str(tmp_path / "g2"), lay, cls, ["all"], str(tmp_path / "grm"), log=quiet)
     fresh, _ = class_grms(str(tmp_path / "g2"), lay, cls, ["all"], str(tmp_path / "grm_fresh"), log=quiet)
     np.testing.assert_array_equal(np.asarray(reused[0]), np.asarray(fresh[0]))
+
+
+def test_clean_panels_into_an_existing_reference_keeps_its_log(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "manifest.json").write_text("{}")
+    (out / "clean-panels.log").write_text("the earlier run\n")
+    r = _summit("admixed-ld", "clean-panels", "--ref", str(tmp_path / "ref"), "--panel", str(tmp_path / "p"),
+                "--names", "A", "--out", str(out), cwd=tmp_path)
+    assert r.returncode != 0
+    assert "already holds a reference" in r.stdout + r.stderr
+    assert (out / "clean-panels.log").read_text() == "the earlier run\n"

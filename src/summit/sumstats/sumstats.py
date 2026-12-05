@@ -70,6 +70,14 @@ def harmonize_allele_codes(
     flip = keep & (swapped | (swapped_strand & ~direct))
     return keep, flip
 
+def _chisq_action(chisq_action) -> str:
+    """What to do with SNPs above the chi^2 threshold: 'drop' them or keep them ('none')."""
+    action = str(chisq_action).strip().lower()
+    if action not in ("drop", "none"):
+        raise ValueError(f"Invalid chisq_action={chisq_action!r}; use 'drop' or 'none'.")
+    return action
+
+
 def _chisq_summary(chisq: np.ndarray) -> dict:
     chisq = np.asarray(chisq, dtype=np.float64)
     finite = np.isfinite(chisq)
@@ -135,8 +143,6 @@ class MatchedSumstats:
     name: str
     used_summary: dict | None = None
     used_top: list | None = None
-    clip_count: int = 0
-    clip_threshold: float | None = None
     rel_m: np.ndarray | None = None   # per-SNP related-pair HE moment (subtracted from the h2 response)
 
     @property
@@ -165,8 +171,6 @@ class MatchedSumstats:
             name=self.name,
             used_summary=self.used_summary,
             used_top=self.used_top,
-            clip_count=self.clip_count,
-            clip_threshold=self.clip_threshold,
             rel_m=None if self.rel_m is None else self.rel_m[keep_mask],
         )
 
@@ -182,9 +186,7 @@ class AlignedSumstats:
 
     def keep_mask(self, *, chisq_threshold=None, chisq_action="drop") -> np.ndarray:
         mask = self.matched_mask()
-        action = str(chisq_action).strip().lower()
-        if action not in ("drop", "clip", "warn", "none"):
-            raise ValueError(f"Invalid chisq_action={chisq_action!r}")
+        action = _chisq_action(chisq_action)
 
         thr, _ = utils._resolve_chisq_threshold(self.sumstats.n_scale, chisq_threshold)
         if action != "drop" or thr is None or (not np.isfinite(float(thr))) or float(thr) <= 0.0:
@@ -212,9 +214,7 @@ class AlignedSumstats:
                 f"keep_mask must be length {self.trace.nsnps}; got {keep_mask.shape}."
             )
 
-        action = str(chisq_action).strip().lower()
-        if action not in ("drop", "clip", "warn", "none"):
-            raise ValueError(f"Invalid chisq_action={chisq_action!r}")
+        action = _chisq_action(chisq_action)
 
         if allowed_mask is None:
             allowed = self.keep_mask(chisq_threshold=chisq_threshold, chisq_action=chisq_action)
@@ -258,17 +258,6 @@ class AlignedSumstats:
                 a1[flip] = a2[flip]
                 a2[flip] = tmp
 
-        thr, _ = utils._resolve_chisq_threshold(self.sumstats.n_scale, chisq_threshold)
-        clip_count = 0
-        clip_threshold = None
-        if action == "clip" and thr is not None and np.isfinite(float(thr)) and float(thr) > 0.0:
-            thr = float(thr)
-            clip_threshold = thr
-            clip_mask = np.isfinite(chi2) & (chi2 > thr)
-            clip_count = int(np.sum(clip_mask))
-            if clip_count > 0:
-                np.minimum(chi2, thr, out=chi2)
-
         if compute_diagnostics:
             used_summary = _chisq_summary(chi2)
             used_top = _top_chisq_rows(snps, a1, a2, chi2, topk=10)
@@ -292,8 +281,6 @@ class AlignedSumstats:
             name=self.sumstats.name,
             used_summary=used_summary,
             used_top=used_top,
-            clip_count=clip_count,
-            clip_threshold=clip_threshold,
             rel_m=rel_m,
         )
 
@@ -301,11 +288,10 @@ class AlignedSumstats:
         self,
         keep_mask,
         *,
-        chisq_threshold=None,
-        chisq_action="drop",
         compute_diagnostics: bool = True,
         topk: int = 10,
     ):
+        """chi^2 summary and top SNPs of the SNPs in keep_mask, as (used_summary, used_top)."""
         keep_mask = np.asarray(keep_mask, dtype=bool)
         if keep_mask.ndim != 1 or keep_mask.size != self.trace.nsnps:
             raise ValueError(
@@ -316,24 +302,10 @@ class AlignedSumstats:
         if np.any(pos < 0):
             raise ValueError("keep_mask includes SNPs that are absent from the sumstats.")
 
-        action = str(chisq_action).strip().lower()
-        if action not in ("drop", "clip", "warn", "none"):
-            raise ValueError(f"Invalid chisq_action={chisq_action!r}")
+        if not compute_diagnostics:
+            return None, None
 
         chi2 = self.sumstats.chi2[pos].astype(np.float64, copy=True)
-        thr, _ = utils._resolve_chisq_threshold(self.sumstats.n_scale, chisq_threshold)
-        clip_count = 0
-        clip_threshold = None
-        if action == "clip" and thr is not None and np.isfinite(float(thr)) and float(thr) > 0.0:
-            thr = float(thr)
-            clip_threshold = thr
-            clip_mask = np.isfinite(chi2) & (chi2 > thr)
-            clip_count = int(np.sum(clip_mask))
-            if clip_count > 0:
-                np.minimum(chi2, thr, out=chi2)
-
-        if not compute_diagnostics:
-            return None, None, clip_count, clip_threshold
 
         used_summary = _chisq_summary(chi2)
 
@@ -355,7 +327,7 @@ class AlignedSumstats:
                     float(chi2[j]),
                 ))
 
-        return used_summary, used_top, clip_count, clip_threshold
+        return used_summary, used_top
 
 
 class Sumstats:

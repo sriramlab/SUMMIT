@@ -319,10 +319,15 @@ def read_aligned_annotations(
         rows = np.flatnonzero(~np.isfinite(arr).all(axis=1))[:10].tolist()
         raise ValueError(f"Annotation contains non-finite values; first bad rows: {rows}.")
     arr = np.asarray(arr, dtype=np.float64, order="C")
-    if np.any(arr < 0.0):
-        if log is not None:
-            log._log("[warn] Negative annotation values found; clipping to zero.")
-        arr = np.maximum(arr, 0.0)
+    negative = arr < 0.0
+    if np.any(negative):
+        cols = [annot_cols[k] for k in np.flatnonzero(negative.any(axis=0))]
+        rows = np.flatnonzero(negative.any(axis=1))[:10].tolist()
+        raise ValueError(
+            f"Annotation values must be non-negative; column(s) {cols[:10]} have negative values "
+            f"(first rows {rows}). LD scores weight each SNP by its annotation value, and the genome-wide "
+            "estimator by its square root, so a signed annotation cannot be used as it is."
+        )
     is_continuous = not bool(np.all(np.isin(np.unique(arr), [0.0, 1.0])))
     return annot_cols, arr, is_continuous
 

@@ -2465,3 +2465,116 @@ def test_overlapping_annotation_columns_in_curve_mode(fam, fam_groups, tmp_path)
         mo = pd.read_csv(tmp_path / fo.replace(".gw.ldscore.gz", ".gw.M"), sep="\t", header=None).to_numpy().ravel()
         ma = pd.read_csv(tmp_path / fa.replace(".gw.ldscore.gz", ".gw.M"), sep="\t", header=None).to_numpy().ravel()
         np.testing.assert_array_equal(mo, [ma[0] + ma[1], ma[2] + ma[3], ma[1] + ma[3]])
+
+
+def _panel_admixture_inputs(path):
+    """Panels of source A with 10% of source E (X) and of source E, and the reference of X and E (as in
+    test_panel_admixture_removed, whose gate X passes)."""
+    import admixed_ld_sim
+    rng = np.random.default_rng(11)
+    n_chr, spc = 8, 300
+    chrom = np.repeat(np.arange(1, n_chr + 1), spc)
+    cm = np.concatenate([np.sort(rng.uniform(0, 60.0, spc)) for _ in range(n_chr)])
+    M = cm.size
+    pE = rng.uniform(0.05, 0.95, M)
+    pA = np.clip(pE + rng.normal(0, 0.25, M), 0.03, 0.97)
+    founders = {s: (rng.random((40, M)) < p[None, :]).astype(np.int8) for s, p in (("A", pA), ("E", pE))}
+    hap = admixed_ld_sim._example._haplotypes
+    n = 800
+    hE, _ = hap(rng, {"E": founders["E"]}, cm, 2 * n, 3.0)
+    k = 0.9 * 0.1 / 0.05 ** 2 - 1
+    hX, _ = hap(rng, founders, cm, 2 * n, 3.0, anc=np.repeat(rng.beta(0.9 * k, 0.1 * k, n), 2), break_rate=0.08)
+    var = pd.DataFrame({"CHR": chrom.astype(str), "SNP": [f"sim{j:05d}" for j in range(M)], "CM": cm,
+                        "BP": np.rint(cm * 1e6).astype(np.int64) + 1, "A1": "A", "A2": "G"})
+    for nm, h in (("E", hE), ("X", hX)):
+        write_bed(path / nm, (h[0::2] + h[1::2]).astype(np.float64), var, nm)
+    build_reference([str(path / "X"), str(path / "E")], ["A", "E"], str(path / "ref"), match="id", log=lambda *a: None)
+    return {"A": str(path / "X"), "E": str(path / "E")}
+
+
+def test_panel_admixture_interrupted_and_run_again(tmp_path, monkeypatch):
+    """clean-panels writes the cleaned files to a staging folder and moves them into place only when all are written,
+    the manifest last: a run stopped while writing them, or while moving them, leaves a reference that the same call
+    run again cleans exactly once, as an uninterrupted run does, in place and into a copy."""
+    import shutil
+    from summit.admixed_ld import panel_admixture as pa
+    quiet = lambda *a, **k: None
+    panels = _panel_admixture_inputs(tmp_path)
+    ref = str(tmp_path / "ref")
+    pa.remove_panel_admixture(ref, panels, out=str(tmp_path / "once"), match="id", log=quiet)
+    man = json.load(open(tmp_path / "once" / "manifest.json"))
+    assert man["sources"][0]["panel_admixture"]["removed"]
+
+    def same_as_once(path):
+        m = json.load(open(os.path.join(path, "manifest.json")))
+        assert m == man
+        for c in man["chromosomes"]:
+            za, zb = np.load(tmp_path / "once" / f"chr{c}.npz"), np.load(os.path.join(path, f"chr{c}.npz"))
+            assert set(za.files) == set(zb.files)
+            for key in za.files:
+                np.testing.assert_array_equal(za[key], zb[key], err_msg=f"chr{c} {key}")
+        assert not os.path.exists(os.path.join(path, ".clean-panels.partial"))
+
+    def stop_at(fn_name, nth):
+        """Stop (an exception) at the nth chromosome file written (np.savez) or moved into place (os.replace)."""
+        real, seen = (np.savez if fn_name == "savez" else os.replace), [0]
+
+        def fn(*a, **k):
+            if os.path.basename(str(a[-1] if fn_name == "replace" else a[0])).startswith("chr"):
+                seen[0] += 1
+                if seen[0] == nth:
+                    raise KeyboardInterrupt("stopped")
+            return real(*a, **k)
+        monkeypatch.setattr(np if fn_name == "savez" else os, fn_name, fn)
+
+    for where, (fn_name, nth) in enumerate((("savez", 2), ("replace", 3))):
+        inplace = str(tmp_path / f"inplace{where}")
+        shutil.copytree(ref, inplace)
+        copy = str(tmp_path / f"copy{where}")
+        for target, out in ((inplace, None), (ref, copy)):
+            stop_at(fn_name, nth)
+            with pytest.raises(KeyboardInterrupt):
+                pa.remove_panel_admixture(target, panels, out=out, match="id", log=quiet)
+            monkeypatch.undo()
+            pa.remove_panel_admixture(target, panels, out=out, match="id", log=quiet)
+            same_as_once(out or target)
+    # the fits applied from another reference: the same
+    applied = str(tmp_path / "applied")
+    shutil.copytree(ref, applied)
+    stop_at("savez", 2)
+    with pytest.raises(KeyboardInterrupt):
+        pa.apply_panel_admixture(applied, str(tmp_path / "once"), log=quiet)
+    monkeypatch.undo()
+    pa.apply_panel_admixture(applied, str(tmp_path / "once"), log=quiet)
+    for c in man["chromosomes"]:
+        za, zb = np.load(tmp_path / "once" / f"chr{c}.npz"), np.load(os.path.join(applied, f"chr{c}.npz"))
+        for key in za.files:
+            np.testing.assert_array_equal(za[key], zb[key], err_msg=f"applied chr{c} {key}")
+
+
+def test_derive_leaves_nothing_beside_its_output(sim3, tmp_path, monkeypatch):
+    """derive's provisional reference and the cohort's curve on it (the anchor curve) are written to out_provisional,
+    which is removed once the inversion's parameters are made, whether or not the run then finishes."""
+    from summit.admixed_ld.derive import derive_source
+    d, S, names = sim3["dir"], sim3["S"], sim3["names"]
+    write_bed(str(tmp_path / "small"), S["panels"][2][:40], S["variants"], "s")
+    build_reference([str(d / "panelS0"), str(d / "panelS1")], names[:2], str(tmp_path / "ref2"), step=256,
+                    log=lambda *a: None)
+    run = lambda out: derive_source(str(d / "cohort"), str(tmp_path / "ref2"), out, name="S2",
+                                    panel=str(tmp_path / "small"), covar=str(d / "cohort.cov"), step=256,
+                                    log=lambda *a: None)
+    os.makedirs(tmp_path / "ok")
+    run(str(tmp_path / "ok" / "ref3"))
+    assert sorted(os.listdir(tmp_path / "ok")) == ["ref3"]
+    assert sorted(os.listdir(tmp_path / "ok" / "ref3")) == ["chr1.npz", "chr2.npz", "chr3.npz", "manifest.json"]
+    real = np.savez
+
+    def failing(f, *a, **k):                                   # the disk fills while the window LD is written
+        if os.path.basename(str(f)).startswith("chr") and "_provisional" not in str(f):
+            raise OSError("No space left on device")
+        return real(f, *a, **k)
+    monkeypatch.setattr(np, "savez", failing)
+    os.makedirs(tmp_path / "fail")
+    with pytest.raises(OSError, match="No space"):
+        run(str(tmp_path / "fail" / "ref3"))
+    assert sorted(os.listdir(tmp_path / "fail")) == ["ref3"]

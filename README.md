@@ -46,7 +46,7 @@ See the [user guide](https://github.com/sriramlab/SUMMIT/wiki) for the inputs an
 
 ## Install
 
-You need Conda, Python 3.10 or newer, and a C++17 compiler with OpenMP support.
+You need Conda, Python 3.11 or newer, and a C++17 compiler with OpenMP support.
 The environment file supplies the Python and numerical-library dependencies,
 including OpenBLAS headers. Linux and macOS (Apple Silicon and Intel) support
 the optimized native G×E backend with BED input. On macOS, first install the

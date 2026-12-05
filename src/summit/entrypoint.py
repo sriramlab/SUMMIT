@@ -6,6 +6,10 @@ import sys
 
 def main(argv=None):
     tokens = list(sys.argv[1:] if argv is None else argv)
+    if tokens == ["--version"]:
+        from . import __version__
+        print(f"summit {__version__}")
+        return 0
     if tokens[:1] == ["pcgc-cross"]:
         from .pcgc.cross_gxe_cli import main as cross_main
         return cross_main(tokens[1:])

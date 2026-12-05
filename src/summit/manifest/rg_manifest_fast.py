@@ -802,8 +802,6 @@ def _stack_rg_prepared(
 def dispatch_rg_manifest_fast(args, log, manifest_df, trait_meta, verbose_level: int, *, execution_plan=None):
     if str(args.rg_se_method).strip().lower() != "jackknife":
         raise ValueError("--rg-manifest-fast currently supports --rg-se-method jackknife only.")
-    if args.adjust_delta:
-        raise ValueError("--rg-manifest-fast currently does not support --adjust-delta.")
     parsed_write_jack, parsed_write_normeq = utils._parse_verbose_outputs(args.verbose)
     write_jack = bool(args.write_jack) or bool(parsed_write_jack)
     write_normeq_explicit = bool(args.write_normeq) or str(args.verbose).strip().lower() == "normeq"
@@ -1263,8 +1261,8 @@ def dispatch_rg_manifest_fast(args, log, manifest_df, trait_meta, verbose_level:
                     phen2=row.phen2,
                     sumstats1=row.sumstats1,
                     sumstats2=row.sumstats2,
-                    cov_rank1=row.cov_rank1,
-                    cov_rank2=row.cov_rank2,
+                    cov_rank1=trait_meta[row.sumstats1]["cov_rank"],     # as used in the fit
+                    cov_rank2=trait_meta[row.sumstats2]["cov_rank"],
                     intercept_rg_input=row.intercept_rg,
                     out_prefix=pair_prefix,
                     n_snps=active_n,
@@ -1289,6 +1287,7 @@ def dispatch_rg_manifest_fast(args, log, manifest_df, trait_meta, verbose_level:
                     )
 
     out = pd.DataFrame(results)
+    out[["cov_rank1", "cov_rank2"]] = out[["cov_rank1", "cov_rank2"]].astype("Int64")
     summary_path = outdir / "manifest.results.tsv"
     out.to_csv(summary_path, sep="\t", index=False)
     _log(log, f"[rg:manifest:fast] saved batch summary to {summary_path}")

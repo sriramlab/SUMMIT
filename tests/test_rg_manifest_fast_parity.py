@@ -127,7 +127,6 @@ def test_fast_multimodel_supplied_overlap_matches_separate_sumcore_he_fits(tmp_p
     }
     outdir = tmp_path / "fast"
     args = SimpleNamespace(
-        adjust_delta=False,
         align_alleles=True,
         allow_neg_enr=False,
         annot=union_annot,

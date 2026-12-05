@@ -115,8 +115,9 @@ contains either:
   named annotation columns; or
 - a numeric matrix with one row per input SNP, optionally headed by column names.
 
-Row order must match the genotype or LD-score SNP order. Omit `--annot` for a
-single-component model. Disjoint bins and overlapping annotations have different
+Row order must match the genotype or LD-score SNP order. Annotation values must
+be finite and non-negative; the LD-score commands refuse negative values. Omit
+`--annot` for a single-component model. Disjoint bins and overlapping annotations have different
 interpretations; see [Heritability and genetic correlation](Heritability-and-genetic-correlation.md).
 
 For chromosome-split h²/rg files, `@` expands to chromosomes 1–22, for example

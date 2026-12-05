@@ -240,6 +240,19 @@ def _se_type(path):
     return "OLS" if "OLS" in vals else ("HC" if vals <= {"HC", "HC1", "HC0", "HC2", "HC3"} else ",".join(sorted(vals)))
 
 
+def _beside(json_path, recorded):
+    """A file listed in a json of tractor-sumstats or compose: the file of that name beside the json, where both write
+    their files. The json lists each path as the command was given it, relative to that command's working directory,
+    so only the name is used; a listed absolute path is kept when no such file is beside the json."""
+    here = os.path.join(os.path.dirname(json_path), os.path.basename(recorded))
+    return recorded if os.path.isabs(recorded) and not os.path.exists(here) else here
+
+
+def _composed_files(tracks, tb):
+    """The files of the tracks block tb of `compose --tracks` prefix `tracks`, each found beside its json."""
+    return {k: dict(v, file=_beside(f"{tracks}.admixed_ld.json", v["file"])) for k, v in tb["files"].items()}
+
+
 def _track_files(sumstats, sources):
     """Per-track summary-statistic files in source order: a tractor-sumstats prefix (with PREFIX.tracks.json) or a
     list of files (in the order of compose's sources)."""
@@ -250,7 +263,7 @@ def _track_files(sumstats, sources):
         if missing:
             raise ValueError(f"{sumstats}.tracks.json has no track {', '.join(missing)} (it has "
                              f"{', '.join(rec['files'])}); name the tracks as compose's sources.")
-        return [rec["files"][s] for s in sources], rec
+        return [_beside(f"{sumstats}.tracks.json", rec["files"][s]) for s in sources], rec
     files = list(sumstats) if not isinstance(sumstats, str) else [x for x in sumstats.split(",") if x]
     if len(files) != len(sources):
         raise ValueError(f"Give one summary-statistic file per track ({len(sources)}: {', '.join(sources)}), in "
@@ -408,7 +421,7 @@ def write_merged(tracks, annot, members, out):
     t2["classes"] = list(members)
     t2["partner_counts"] = [float(sum(tb["partner_counts"][i] for i in idx[c])) for c in members]
     t2["partner_V_mass"] = {k: [float(sum(v[i] for i in idx[c])) for c in members] for k, v in tb["partner_V_mass"].items()}
-    for nm, rec in tb["files"].items():
+    for nm, rec in _composed_files(tracks, tb).items():
         df = pd.read_csv(rec["file"], sep="\t", dtype={"SNP": str, "CHR": str})
         if [c for c in df.columns if c not in ("CHR", "SNP", "BP", "V")] != cls:
             raise ValueError(f"{rec['file']}: its columns are not the classes {cls}.")
@@ -460,7 +473,7 @@ def _pooled_track_rg(tracks, sumstats, annot, out, *, njack, groups, allow_ols, 
     def fit_all(pre, annot_file, classes):
         with open(f"{pre}.admixed_ld.json") as fh:
             tb_ = json.load(fh)["tracks"]
-        fl, n, pv = tb_["files"], np.asarray(tb_["partner_counts"], np.float64), tb_["partner_V_mass"]
+        fl, n, pv = _composed_files(pre, tb_), np.asarray(tb_["partner_counts"], np.float64), tb_["partner_V_mass"]
         T, per, snps0, jk0, excluded = {}, {}, None, None, []
         for nm in names:
             res = _fit_pair(files[nm][0], files[nm][1], fl[f"track_{s}_{t}"]["file"], fl[f"track_{s}"]["file"],
@@ -572,7 +585,7 @@ def track_rg(tracks, sumstats, annot, out, *, external=None, cohort_track=None, 
     groups = parse_groups(groups, classes)
     masses = tb["partner_counts"]
     pv = tb["partner_V_mass"]
-    fl = tb["files"]
+    fl = _composed_files(tracks, tb)
     njack = njack if njack is not None else 200
     summary = dict(format="summit-admixed-ld-track-rg", version=1, tracks=tracks, sources=sources, annot=annot,
                    classes=classes, partners=tb.get("partners"), partner_counts=masses, weights=tb["weights"],

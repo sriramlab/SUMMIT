@@ -12,7 +12,7 @@ summit --h2 sumstats/ --ldscores reference.gw.ldscore.gz \
 ```
 
 Fast h² supports HE weighting and chromosome jackknife. For integer SNP blocks,
-LDSC weighting, chi-square clipping, `--long-range-se` or `--jk-traces`, use
+LDSC weighting, `--long-range-se` or `--jk-traces`, use
 regular `--h2`.
 
 For repeated annotation models, add `--h2-cache-dir cache/h2`. The default
@@ -32,6 +32,13 @@ A tab-delimited manifest specifies one pair per row:
 phen1 phen2 sumstats1 sumstats2 overlap_covariance cov_rank1 cov_rank2
 trait_a trait_b trait_a.sumstats trait_b.sumstats 0 0 0
 ```
+
+`cov_rank1` and `cov_rank2` are optional. A value applies to its
+summary-statistics file in every row, so blank cells for that file take it and
+one file cannot be given two different values; a file without a value in any
+row uses its `COV_RANK` column (or 0). `manifest.results.tsv` reports each
+trait's manifest value as applied in the fit, blank when the manifest gave none
+(each pair's log gives the rank used).
 
 ```bash
 summit --rg pairs.tsv --ldscores reference.gw.ldscore.gz \

@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import shutil
 import time
 
 import numpy as np
@@ -25,6 +26,7 @@ from ._io import AUTOSOMES, DosageBlocks, center_impute, check_match, genetic_po
 
 FORMAT = "summit-admixed-ld-reference"
 VERSION = 1
+PARTIAL = ".clean-panels.partial"         # the staging folder of clean-panels inside a reference (panel_admixture)
 
 
 def _products(threads, native=True):
@@ -188,6 +190,7 @@ def write_manifest(out, sources, *, window_kb, genetic_map, match, dtype, counte
                     genome_cm=float(sum(v["cm_length"] for v in stats.values())), products=products)
     if drop_ambiguous is not None:
         manifest["drop_ambiguous"] = bool(drop_ambiguous)
+    shutil.rmtree(os.path.join(out, PARTIAL), ignore_errors=True)   # a cleaning staged for what was here before
     with open(os.path.join(out, "manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)
     return manifest
@@ -198,6 +201,9 @@ class Reference:
 
     def __init__(self, path: str):
         self.path = path
+        if os.path.isfile(os.path.join(path, PARTIAL, "manifest.json")):
+            raise ValueError(f"{path} is incomplete: clean-panels was stopped while it moved the cleaned files into "
+                             "place. Run the same clean-panels command again to finish it.")
         with open(os.path.join(path, "manifest.json")) as f:
             self.manifest = json.load(f)
         if self.manifest.get("format") != FORMAT or int(self.manifest.get("version", 0)) != VERSION:

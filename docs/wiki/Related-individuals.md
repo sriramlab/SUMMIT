@@ -24,6 +24,8 @@ rg), run `bash example/related_individuals.sh` from the repository root.
   as given to the GWAS.
 - The GWAS covariates, `FID IID` followed by numeric columns, without an
   intercept column. Use exactly the covariates of the GWAS, including genotype PCs.
+  Individuals without a row in this file, or with a missing value, are left
+  out, as in a GWAS that drops them; the log gives the number without a row.
 - A pair table with `IID1 IID2`, optionally `FID1 FID2` and a kinship column.
 - GWAS summary statistics from ordinary least squares on all individuals with
   those covariates, for example PLINK 2 `--glm`. Mixed-model statistics
@@ -211,7 +213,8 @@ never below the jackknife SE.
 chromosome design and for 200 blocks (`--nblocks`), so one file serves
 `--njack 200` and `--njack chr`. Run it on the GWAS samples with the GWAS
 covariates and the fit's annotation. The results table then has `h2_se`
-(corrected), `h2_se_jk`, `jk_factor` and `long_range_rho`. The pass holds the
+(corrected), `h2_se_jk`, `jk_factor` and `long_range_rho`; the log's total h²
+line gives the corrected SE and the next line the jackknife SE. The pass holds the
 projected genotypes in memory (4 bytes per sample and SNP). With 8 MAF-LD bins
 and 100 probes it took 1.5 to 6.5 minutes on 16 cores for 3,400 to 12,000
 people and 0.4 to 1 million SNPs.
@@ -268,7 +271,8 @@ column, holding the related pairs' share of that LD score. Fit with this file
 as usual. `--h2` and `--rg` subtract LD_REL for summary
 statistics with `REL_M` and use the LD scores unchanged otherwise; the log says
 which. The LD-score step uses every sample with complete covariates, regardless
-of phenotype missingness, and computes LD_REL with the same samples, covariates,
+of phenotype missingness (every genotyped sample needs a row in the covariate
+file; give missing values as NA), and computes LD_REL with the same samples, covariates,
 annotation and `V` weights as the LD scores. Partitioned LD scores need no
 extra option, whatever the annotation. `--relative-pairs` reads BED or PGEN and
 applies to genome-wide LD scores only.

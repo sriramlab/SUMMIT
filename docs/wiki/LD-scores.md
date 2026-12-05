@@ -24,6 +24,9 @@ Outputs are `<out>.gw.ldscore.gz`, `<out>.gw.M`, and `<out>.gw.log`.
 `<out>.gw.mc.tsv` summarizes random-vector error by annotation. `<out>.gw.M`
 holds the annotation masses (SNP counts per annotation).
 
+Annotation values must be non-negative, because the genome-wide estimator
+weights each SNP by the square root of its annotation value.
+
 ## Covariates and SNP-variance weights
 
 With `--covar`, genome-wide LD scores are computed from genotypes adjusted

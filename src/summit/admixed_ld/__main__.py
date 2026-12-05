@@ -324,7 +324,9 @@ def main(argv=None):
                         "than 1%% get one file per sample size, listed in PREFIX.n_groups.tsv: the same-person and "
                         "background terms belong to each GWAS's sample)")
     m.add_argument("--n-tol", type=float, default=0.01, help=argparse.SUPPRESS)
-    m.add_argument("--max-annotation-atoms", type=int, default=64, help=argparse.SUPPRESS)
+    m.add_argument("--max-annotation-atoms", type=int, default=64,
+                   help="stop when the --annot columns form more than this many distinct combinations on "
+                        "the GWAS SNPs (default 64)")
     m.add_argument("--no-sample-factors", dest="release_sample_factors", action="store_false", default=True,
                    help="compose the same-person term under random mating even when the curve's pass wrote a sample "
                         "statistic next to it (PREFIX.sample_factors.json, listed in PREFIX.curve.json: used by "
@@ -557,6 +559,12 @@ def _start_log(a, log):
     if a.cmd in ("reference", "derive", "clean-panels"):
         if os.path.lexists(a.out) and not os.path.isdir(a.out):
             raise SystemExit(f"--out {a.out} exists and is not a folder; {a.cmd} writes a folder.")
+        if a.cmd == "clean-panels" and os.path.abspath(a.out) != os.path.abspath(a.ref):
+            from .reference import PARTIAL
+            # refused here, before the log below replaces the log of the reference already there
+            if (os.path.exists(os.path.join(a.out, "manifest.json"))
+                    and not os.path.isfile(os.path.join(a.out, PARTIAL, "manifest.json"))):
+                raise SystemExit(f"{a.out} already holds a reference.")
         os.makedirs(a.out, exist_ok=True)
         log.attach_file(os.path.join(a.out, f"{a.cmd}.log"), mode="w")
         return

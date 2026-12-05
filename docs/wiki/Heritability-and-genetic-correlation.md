@@ -35,7 +35,7 @@ without V are fitted as before. With `--snp-var-weights-off`, `--h2` and `--rg`
 stop with an error on a file with V, because its LD scores are valid only with
 the weights. Recompute the LD scores with `--snp-var-weights-off` for an
 ordinary file. Files with V do not yet support `--weight-mode ldsc`,
-`--adjust-delta`, `--rg-se-method robust` or `kmoments`, or `--rg-manifest-fast`.
+`--rg-se-method robust` or `kmoments`, or `--rg-manifest-fast`.
 
 ## Local ancestry
 
@@ -132,8 +132,8 @@ The default jackknife supports varying per-SNP N. The optional
 `--rg-se-method kmoments` and full SCORE normal-equation export require
 constant per-SNP sample sizes because they assume one shared sample matrix.
 
-`--max-chisq auto` uses `max(80, 0.001*Nmax)`; `--chisq-action` chooses `drop`,
-`clip`, `warn`, or `none`. Review the retained SNP counts in the log.
+`--max-chisq auto` uses `max(80, 0.001*Nmax)`. SNPs above the threshold are
+dropped; `--chisq-action none` keeps them. Review the retained SNP counts in the log.
 
 The default estimation mode is `--weight-mode he`. `--weight-mode ldsc` uses
 an iterative weighted LD-score regression with a fixed univariate intercept

@@ -88,8 +88,8 @@ def test_batch_h2_uses_the_covariate_rank(tmp_path):
     args = SimpleNamespace(
         trace=None, ldscores=s.ld, bim=None, annot=None, h2=str(s.dir / "ranked"), out=str(tmp_path / "fast"),
         max_chisq=None, chisq_action="drop", cov_rank=None, njack="chr", h2_workers=1, h2_batch_size=2,
-        h2_fast_reader="stream", h2_checkpoint_every=2, h2_cache_dir=None, h2_cache_mode="readwrite",
-        h2_cache_only=False, h2_cache_verify_checksum=False, verbose="0", write_jack=False, adjust_delta=False,
+        h2_checkpoint_every=2, h2_cache_dir=None, h2_cache_mode="readwrite",
+        h2_cache_only=False, h2_cache_verify_checksum=False, verbose="0", write_jack=False,
         enrich_mode="auto", allow_neg_enr=False, clip_nonfinite_vals=False, jack_mode="mean",
     )
     rows = dispatch_h2_batch_fast(args, Logger(suppress=True))

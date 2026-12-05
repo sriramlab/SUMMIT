@@ -288,7 +288,6 @@ def test_fast_manifest_harmonization_matches_prealigned_effects(tmp_path, multi_
             },
         )
     args = SimpleNamespace(
-        adjust_delta=False,
         align_alleles=True,
         allow_neg_enr=False,
         annot=annot,

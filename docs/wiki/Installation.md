@@ -2,7 +2,7 @@
 
 ## Requirements
 
-SUMMIT supports Linux and macOS. It requires Python 3.10 or newer,
+SUMMIT supports Linux and macOS. It requires Python 3.11 or newer,
 a C++17 compiler, OpenMP, and BLAS/LAPACK. Conda installs the numerical libraries
 and Python packages listed in `environment.yml`; install a compiler separately
 if one is unavailable on your system.

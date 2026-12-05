@@ -2244,6 +2244,8 @@ void phase2_compute_XtXz_bed_impl(const std::string &bed_prefix,
     std::mutex max_extreme_mutex;
     nb::gil_scoped_release nogil;
 
+    // A panel is split into one segment per annotation column it touches, so it has at most B segments.
+    std::vector<int> seg_k((size_t) B), seg_tcol0((size_t) B), seg_len((size_t) B);
     for (int q0 = 0; q0 < Q; q0 += QPANEL) {
         check_for_interrupt();
         const int q = std::min(QPANEL, Q - q0);
@@ -2253,9 +2255,7 @@ void phase2_compute_XtXz_bed_impl(const std::string &bed_prefix,
         auto t3 = std::chrono::high_resolution_clock::now();
         t.add_gemm(std::chrono::duration<double, std::milli>(t3 - t2).count());
 
-        int seg_k[512], seg_tcol0[512], seg_len[512], segments = 0;
-        if (B > 512)
-            throw std::runtime_error("B too large for fixed seg buffers");
+        int segments = 0;
         int g = q0, g_end = q0 + q;
         while (g < g_end) {
             const int k = g / nvecs;
@@ -2482,6 +2482,8 @@ static void phase2_accum_XtXz_chunk_impl(const std::string &bed_prefix,
     std::mutex max_extreme_mutex;
     nb::gil_scoped_release nogil;
 
+    // A panel is split into one segment per annotation column it touches, so it has at most B segments.
+    std::vector<int> seg_k((size_t) B), seg_tcol0((size_t) B), seg_len((size_t) B);
     for (int q0 = 0; q0 < Q; q0 += QPANEL) {
         check_for_interrupt();
         const int q = std::min(QPANEL, Q - q0);
@@ -2493,9 +2495,7 @@ static void phase2_accum_XtXz_chunk_impl(const std::string &bed_prefix,
             t.add_gemm(std::chrono::duration<double, std::milli>(t3 - t2).count());
         }
 
-        if (B > 512)
-            throw std::runtime_error("B too large for fixed seg buffers in phase2_accum_XtXz_bed");
-        int seg_k[512], seg_tcol0[512], seg_len[512], segments = 0;
+        int segments = 0;
         int g = q0, g_end = q0 + q;
         while (g < g_end) {
             const int k = g / tile_nvecs;
