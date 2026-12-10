@@ -17,7 +17,23 @@ The environment file installs OpenBLAS 0.3.31 or newer, including the `openblas`
 development package that supplies its headers. Keep NumPy and SUMMIT linked to
 the OpenBLAS in that environment; the native G×E backend checks this at runtime.
 
-## Standard installation
+## Install with conda
+
+SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and
+Apple Silicon). Create an environment with it:
+
+```bash
+conda create -n summit -c conda-forge -c bioconda summit
+conda activate summit
+summit --version
+```
+
+The package contains the compiled native modules, built for Python 3.11 and
+3.12 against OpenBLAS, so no compiler is needed. Install from source (below)
+for development, for other Python versions, or to compile the native modules
+for your own CPU (`-march=native`, the default of a source build).
+
+## Install from source
 
 Start with Conda installed, then follow the steps below to create a new SUMMIT
 environment.

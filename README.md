@@ -1,6 +1,7 @@
 # SUMMIT
 
 [![SUMMIT core tests](https://github.com/sriramlab/SUMMIT/actions/workflows/ldscore-tests.yml/badge.svg?branch=main)](https://github.com/sriramlab/SUMMIT/actions/workflows/ldscore-tests.yml)
+[![Bioconda](https://img.shields.io/conda/vn/bioconda/summit.svg)](https://anaconda.org/bioconda/summit)
 
 **S**ummary-statistics-based **U**nified **M**ethod for **M**ultivariate **I**nference of **T**raits
 
@@ -48,7 +49,16 @@ See the [user guide](https://github.com/sriramlab/SUMMIT/wiki) for the inputs an
 
 ## Install
 
-You need Conda, Python 3.11 or newer, and a C++17 compiler with OpenMP support.
+SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and Apple Silicon):
+
+```bash
+conda create -n summit -c conda-forge -c bioconda summit
+conda activate summit
+summit --version
+```
+
+To build from source instead, you need Conda, Python 3.11 or newer, and a C++17
+compiler with OpenMP support.
 The environment file supplies the Python and numerical-library dependencies,
 including OpenBLAS headers. Linux and macOS (Apple Silicon and Intel) support
 the optimized native G×E backend with BED input. On macOS, first install the
