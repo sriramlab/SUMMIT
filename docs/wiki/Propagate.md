@@ -58,14 +58,14 @@ matrix, and heterogeneity of effects across contexts adds further dimensions.
   fails for loci of very large effect.
 - **Genotype independent of the features.** The loadings average over the
   features of people regardless of their genotype. A feature that is itself
-  heritable violates this. For example, a G×E fit of HbA1c that conditions on
-  glucose-lowering treatment finds much smaller genetic effects in treated
-  people, and the propagated quantile matrix then predicts a top tail with
-  little heritability. Yet the treated are the people in the top tail, and
-  that tail carries the genetics of diabetes, which is what the measured
-  matrix shows. Treatment depends on diabetes liability, so the genotype is
-  not independent of it. Predictions involving such exposures describe the
-  genetics given the exposure, not the genetics of the measured tail.
+  heritable violates this. For example, suppose a G×E fit conditions on a
+  treatment and finds smaller genetic effects in treated people. If the
+  treated fill one tail of the trait, the propagated quantile matrix predicts
+  little heritability in that tail. But that tail also carries the genetics of
+  the disease that led to treatment, and the measured matrix shows it.
+  Treatment depends on disease liability, so the genotype is not independent
+  of it. Predictions involving such exposures describe the genetics given the
+  exposure, not the genetics of the measured tail.
 - **Fixed maps.** The ranks, cut-offs and strata of a target are those of the
   population and do not move with one variant, and strata variables (age,
   sex) do not depend on genotype.
