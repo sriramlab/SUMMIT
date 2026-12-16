@@ -28,6 +28,9 @@ def main(argv=None):
     if tokens[:1] == ["quantile"]:
         from .quantile.cli import main as quantile_main
         return quantile_main(tokens[1:])
+    if tokens[:1] == ["propagate"]:
+        from .propagate.cli import main as propagate_main
+        return propagate_main(tokens[1:])
     if tokens[:1] == ["pgs"]:
         from .prediction.cli import main as pgs_main
         return pgs_main(tokens[1:])
