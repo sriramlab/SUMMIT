@@ -21,6 +21,7 @@ and [Commands and options](wiki/Commands-and-options.md).
 - [Generalized G×E PCGC](wiki/Generalized-GxE-PCGC.md)
 - [Quantitative epistasis](wiki/Epistasis.md)
 - [Quantile genetics](wiki/Quantile-genetics.md)
+- [Propagating genetic models](wiki/Propagate.md)
 - [Polygenic scores](wiki/Polygenic-scores.md)
 
 ## Methods and Python APIs

@@ -32,6 +32,7 @@ results go to `example/out/`.
 | Supplied epistasis targets and backgrounds | [Quantitative epistasis](Epistasis.md) |
 | Shared genetic responses across traits | [Cross-trait response models](Cross-trait-analysis.md) |
 | Genetic covariance across quantiles of one trait (tails, spread) | [Quantile genetics](Quantile-genetics.md) |
+| Genetic covariance of a derived phenotype (a tail, a ratio, another scale) predicted from a fitted model | [Propagating genetic models](Propagate.md) |
 | Context-dependent covariance involving binary traits | [Generalized cross-trait PCGC](Generalized-cross-trait-PCGC.md) |
 | Binary traits with case–control ascertainment | [Additive PCGC](Binary-traits-and-PCGC.md), [generalized G×E PCGC](Generalized-GxE-PCGC.md) |
 | Context-dependent genetic prediction | [Polygenic scores](Polygenic-scores.md) |
@@ -49,6 +50,6 @@ results go to `example/out/`.
 The main `summit` command supports LD scores, h²/rg, one-environment G×E,
 and additive or generalized G×E PCGC. Quantitative generalized G×E fitting
 uses Python; `summit reference` provides planning and inspection. Epistasis
-uses `summit epistasis`, quantile genetics `summit quantile`, and PGS uses
-`summit pgs`. Each guide describes the available interfaces and statistical
-assumptions.
+uses `summit epistasis`, quantile genetics `summit quantile`, propagation of
+a fitted model `summit propagate`, and PGS uses `summit pgs`. Each guide
+describes the available interfaces and statistical assumptions.

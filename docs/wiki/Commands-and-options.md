@@ -22,6 +22,7 @@ as `summit pgs fit`.
 | Cross-trait reference Z moments | `summit reference zpass` |
 | Quantitative epistasis | `summit epistasis {make-inputs,train-direction,prepare,prepare-traits,fit,combine,followup,scale-free}` |
 | Genetic covariance across quantiles of one trait | `summit quantile {phenotypes,plan,collect,report}` |
+| Genetic covariance of derived phenotypes predicted from a fitted model | `summit propagate {loadings,predict}` |
 
 Quantitative generalized G×E fitting and cross-trait response models use
 Python APIs. See [Multiple environments](Multiple-environments.md) and
