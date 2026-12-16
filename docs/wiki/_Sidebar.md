@@ -20,6 +20,7 @@
 - [Multiple environments](Multiple-environments.md)
 - [Quantitative epistasis](Epistasis.md)
 - [Scale-free epistasis](Epistasis-scale-free.md)
+- [Quantile genetics](Quantile-genetics.md)
 - [Cross-trait response models](Cross-trait-analysis.md)
 - [Binary traits and PCGC](Binary-traits-and-PCGC.md)
 - [Generalized G×E PCGC](Generalized-GxE-PCGC.md)

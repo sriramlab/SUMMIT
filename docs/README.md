@@ -20,6 +20,7 @@ and [Commands and options](wiki/Commands-and-options.md).
 - [Binary traits and PCGC](wiki/Binary-traits-and-PCGC.md)
 - [Generalized G×E PCGC](wiki/Generalized-GxE-PCGC.md)
 - [Quantitative epistasis](wiki/Epistasis.md)
+- [Quantile genetics](wiki/Quantile-genetics.md)
 - [Polygenic scores](wiki/Polygenic-scores.md)
 
 ## Methods and Python APIs
