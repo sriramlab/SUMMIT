@@ -6,6 +6,8 @@ from typing import Sequence
 
 import numpy as np
 
+from ..core.tables import TableError
+
 
 class SeparationError(ValueError):
     pass
@@ -26,7 +28,7 @@ def fit_logistic_null(design: np.ndarray, y: np.ndarray, names: Sequence[str], *
     n, k = design.shape
     cases = float(y.sum())
     if cases < 1 or cases > n - 1:
-        raise ValueError(f"trait {trait!r} has {int(cases)} cases among {n} people; a binary trait needs both")
+        raise TableError(f"trait {trait!r} has {int(cases)} cases among {n} people; a binary trait needs both")
     beta = np.zeros(k)
     beta[0] = np.log(cases / (n - cases))
     eta = design @ beta

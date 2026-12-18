@@ -10,6 +10,12 @@ def main(argv=None):
         from . import __version__
         print(f"summit {__version__}")
         return 0
+    if tokens[:1] == ["sumstats"]:
+        from .commands.sumstats import main as sumstats_main
+        return sumstats_main(tokens[1:])
+    if tokens[:1] == ["report"]:
+        from .commands.report import main as report_main
+        return report_main(tokens[1:])
     if tokens[:1] == ["pcgc-cross"]:
         from .pcgc.cross_gxe_cli import main as cross_main
         return cross_main(tokens[1:])

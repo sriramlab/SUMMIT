@@ -22,15 +22,18 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                  covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
                  binary: bool | Sequence[str] = False, options: Options | None = None, text: bool = False,
                  overwrite: bool = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
-                 anchor_min: int = 512, argv: Sequence[str] = (), quiet: bool = False) -> Path:
+                 anchor_min: int = 512, keywords: Sequence[str] = (), status: str = "validated",
+                 warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False) -> Path:
+    """Summary statistics of every trait from genotypes, written to OUT.sumstats/. Returns that path."""
     opts = options or Options()
     final = bundle_mod.bundle_path(out)
     if final.exists() and not overwrite:
         raise FileExistsError(f"{final} already exists; pass --overwrite to replace it")
     log = RunLog(out, command="sumstats", argv=argv, quiet=quiet)
+    for text in warnings:
+        log.warn(text)
     try:
-        logistic_traits = _binary_traits(pheno, traits, binary, missing, log)
-        setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, logistic_traits, missing,
+        setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, binary, missing,
                         anchor_min=anchor_min, log=log)
         P, T, M = setup.P, setup.log_index.size, len(setup.bim)
         log.info(f"{M} variants, {P} trait(s) ({T} with the logistic model), {setup.n} people, "
@@ -61,6 +64,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             variants.to_csv(stage / "variants.tsv", sep="\t", index=False)
             manifest = core_io.make_header(
                 bundle_mod.KIND, bundle_mod.SCHEMA, command="sumstats", content=core_io.SHAREABLE,
+                keywords=list(keywords), status=status,
                 genotypes={"bim_sha256": core_io.sha256_file(setup.files.bim),
                            "fam_sha256": core_io.sha256_file(setup.files.fam), "variants": M,
                            "samples_in_files": setup.n_fam},
@@ -102,22 +106,9 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
     return final
 
 
-def _binary_traits(pheno, traits, binary, missing, log) -> list:
-    """Traits to analyse with the logistic model: with binary=True, every requested trait coded 0/1 or 1/2."""
-    if not binary:
-        return []
-    table = core_tables.read_table(pheno, columns=traits, missing=missing, label="--pheno")
-    if binary is True:
-        names = []
-        for name in table.columns:
-            values = table.column(name)
-            observed = np.unique(values[np.isfinite(values)])
-            if observed.size == 2 and (set(observed.tolist()) <= {0.0, 1.0} or set(observed.tolist()) <= {1.0, 2.0}):
-                names.append(name)
-        others = [name for name in table.columns if name not in names]
-        if others:
-            log.info(f"{len(others)} trait(s) are not coded 0/1 or 1/2 and get the linear model only")
-        if not names:
-            raise core_tables.TableError("binary was asked for, but no trait is coded 0/1 (or PLINK's 1/2)")
-        return names
-    return list(binary)
+def choose_block(n_people: int, memory_bytes: int, requested: int | None = None) -> int:
+    """Variants per block: the decoded block (float32, people x variants) takes at most a third of the memory."""
+    if requested:
+        return int(requested)
+    per_variant = 4 * max(1, n_people) * 1.25
+    return int(max(64, min(2048, (memory_bytes // 3) // per_variant)))

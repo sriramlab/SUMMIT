@@ -1,0 +1,188 @@
+"""summit sumstats: summary statistics of many traits from genotypes, in one pass over the genotype file."""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from typing import Sequence
+
+from ..core import cli as core_cli
+from ..core.genotype import GenotypeError
+from ..core.tables import TableError
+from ..gwas.null import SeparationError
+
+# errors whose messages are written for users (they name files, columns and counts, never values)
+USER_ERRORS = (core_cli.CommandError, FileExistsError, FileNotFoundError, TableError, GenotypeError, SeparationError)
+
+DESCRIPTION = """\
+Association statistics of every trait in a phenotype table, from PLINK 1 genotype files, in one pass over the
+genotypes. Each trait keeps its own missing values and its own covariates (a covariate that is constant among the
+people who have the trait is left out for that trait).
+
+Linear regression gives the same estimates as plink2 --glm: missing genotype calls are left out variant by variant.
+With the keyword binary, traits coded 0/1 (or PLINK's 1 = control, 2 = case) also get a logistic score test, with
+saddlepoint P values when the normal P value is below 0.05 and Firth-penalized odds ratios when it is below 1e-4.
+The linear estimates of a 0/1 trait are kept as well, since heritability and genetic correlation are estimated from
+them.
+
+The output PREFIX.sumstats/ holds aggregate statistics only. `summit report PREFIX.sumstats` describes it, and
+--text writes one table per trait.
+
+examples:
+  summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out out/gwas
+  summit sumstats binary --geno data/chr1-22 --pheno diseases.tsv --covar covar.tsv --out out/diseases --text
+"""
+
+
+def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
+    hidden = (lambda text: text) if show_all else (lambda text: argparse.SUPPRESS)
+    parser = argparse.ArgumentParser(
+        prog="summit sumstats [binary]", description=DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="--help-all lists every option.")
+    data = parser.add_argument_group("data")
+    data.add_argument("--geno", help="PLINK 1 genotype files: PREFIX for PREFIX.bed, .bim and .fam")
+    data.add_argument("--pheno", help="phenotype table: FID IID (or IID) then one column per trait")
+    data.add_argument("--trait", action="append", metavar="NAME",
+                      help="trait column(s) to analyse; repeat or separate with commas (default: every column)")
+    data.add_argument("--covar", help="covariate table: FID IID (or IID) then one column per covariate")
+    data.add_argument("--covariates", action="append", metavar="NAME",
+                      help="covariate column(s) to use (default: every column)")
+    data.add_argument("--categorical", action="append", metavar="NAME",
+                      help="covariate column(s) holding categories, coded as indicator columns")
+    data.add_argument("--keep", help="file of people to analyse: FID IID per line, or IID")
+    data.add_argument("--missing-values", default=None, metavar="LIST",
+                      help=hidden("entries read as missing, comma-separated (default: empty, NA, N/A, na, nan, NaN, -9)"))
+    model = parser.add_argument_group("binary traits (keyword binary)")
+    model.add_argument("--firth", choices=("exact", "approx", "off"), default="exact",
+                       help="Firth estimates refit all covariates (exact, default) or hold them at the null fit "
+                            "(approx, faster)")
+    model.add_argument("--firth-threshold", type=float, default=1e-4, metavar="P",
+                       help="P value below which Firth estimates are computed (default 1e-4)")
+    model.add_argument("--no-spa", action="store_true", help=hidden("normal P values only, no saddlepoint"))
+    model.add_argument("--min-mac", type=int, default=5,
+                       help=hidden("smallest minor-allele count tested in a binary trait (default 5)"))
+    output = parser.add_argument_group("output")
+    output.add_argument("--text", action="store_true", help="also write one table per trait (zstd- or gzip-compressed)")
+    tuning = parser.add_argument_group("numerics")
+    tuning.add_argument("--precision", choices=("single", "double"), default="single",
+                        help=hidden("precision of the genotype products (default single; sums are always in double)"))
+    tuning.add_argument("--vif", type=float, default=50.0,
+                        help=hidden("largest variance inflation of a variant by the covariates before it is skipped"))
+    tuning.add_argument("--block", type=int, default=None,
+                        help=hidden("variants per block (default: from the memory available, at most 2048)"))
+    tuning.add_argument("--sparse-maf", type=float, default=0.2,
+                        help=hidden("variants below this minor-allele frequency use the carrier lists"))
+    tuning.add_argument("--anchor-min", type=int, default=512,
+                        help=hidden("people needed for a missingness pattern to share products"))
+    core_cli.add_run_options(parser)
+    parser.add_argument("--help-all", action="store_true", help=argparse.SUPPRESS)
+    return parser
+
+
+def _plan(keywords, args, state, note) -> list[str]:
+    from ..core import genotype as core_genotype
+
+    files = core_genotype.resolve_bed(args.geno)
+    n = core_cli.count_lines(files.fam)
+    m = core_cli.count_lines(files.bim)
+    pheno_cols = core_cli.table_columns(args.pheno)
+    ids = 2 if pheno_cols[:2] and pheno_cols[0].lstrip("#") == "FID" else 1
+    traits = core_cli.split_list(args.trait) or pheno_cols[ids:]
+    absent = [t for t in traits if t not in pheno_cols]
+    if absent:
+        raise core_cli.CommandError(f"--pheno {args.pheno}: no column named {', '.join(map(repr, absent))}")
+    covs = []
+    if args.covar:
+        cols = core_cli.table_columns(args.covar)
+        cid = 2 if cols and cols[0].lstrip("#") == "FID" else 1
+        covs = core_cli.split_list(args.covariates) or cols[cid:]
+    from ..core.runtime import allowed_cpus, memory_budget
+    from ..gwas.run import choose_block
+
+    memory = memory_budget(args.memory_gib)
+    block = choose_block(n, memory, args.block)
+    P = len(traits)
+    T = P if "binary" in keywords else 0
+    k = len(covs)
+    setup_bytes = 8 * n * (3 * P + 2 * (k + 1) + T * (k + 6))
+    block_bytes = 4 * n * block * 1.25
+    out_bytes = m * (P * 16 + T * 20)
+    threads = args.threads or len(allowed_cpus())
+    words = " ".join(keywords) if keywords else "(no keyword)"
+    lines = [
+        f"summit sumstats {words}: {state} ({note})",
+        "inputs",
+        f"  genotypes   {files.bed}: {n} samples, {m} variants ({core_cli.human_bytes(os.path.getsize(files.bed))})",
+        f"  phenotypes  {args.pheno}: {P} trait(s): {', '.join(traits[:8])}{' ...' if P > 8 else ''}",
+        f"  covariates  {args.covar}: {k} column(s)" if args.covar else "  covariates  none (intercept only)",
+    ]
+    if args.keep:
+        lines.append(f"  keep        {args.keep}: {core_cli.count_lines(args.keep)} line(s)")
+    lines += [
+        "steps",
+        "  1. read the tables; per trait, the people with the trait and every covariate, and the covariates kept"
+        + ("; null logistic fits of the traits coded 0/1" if T else ""),
+        f"  2. one pass over the genotypes in blocks of {block} variants on {threads} thread(s): least squares for "
+        "every trait" + ("; score tests, saddlepoint P values and Firth fits for the binary traits" if T else ""),
+        f"  3. write {args.out}.sumstats/ (about {core_cli.human_bytes(out_bytes)})" + (" and text tables" if args.text else ""),
+        "resources",
+        f"  memory about {core_cli.human_bytes(setup_bytes + block_bytes)} of {core_cli.human_bytes(memory)} available; "
+        f"{threads} thread(s)",
+    ]
+    return lines
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if "--help-all" in argv:
+        build_parser(show_all=True).print_help()
+        return 0
+    parser = build_parser()
+    try:
+        keywords, args = core_cli.parse(parser, "sumstats", argv)
+        unknown = [w for w in keywords if w != "binary"]
+        state, note = core_cli.status("sumstats", keywords)
+        if state == core_cli.REFUSED or unknown:
+            raise core_cli.CommandError(
+                f"summit sumstats {' '.join(keywords)}: not available yet from genotypes; this version computes "
+                "summary statistics with no keyword or with binary")
+        missing = [name for name, value in (("--geno", args.geno), ("--pheno", args.pheno), ("--out", args.out))
+                   if not value]
+        if missing:
+            raise core_cli.CommandError(f"summit sumstats needs {', '.join(missing)}")
+        if args.dump_spec:
+            core_cli.write_spec(args.dump_spec, "sumstats", keywords, core_cli.spec_options(args))
+        if args.dry_run:
+            core_cli.print_plan(_plan(keywords, args, state, note))
+            return 0
+        return _run(keywords, args, state, note, argv)
+    except USER_ERRORS as error:
+        print(f"summit sumstats: error: {error}", file=sys.stderr)
+        return 2
+
+
+def _run(keywords, args, state, note, argv) -> int:
+    from ..core import runtime
+    from ..core.genotype import resolve_bed
+    from ..core.tables import DEFAULT_MISSING
+    from ..gwas.engine import Options
+    from ..gwas.run import choose_block, run_sumstats
+
+    threads = runtime.configure_threads(args.threads)
+    n = core_cli.count_lines(resolve_bed(args.geno).fam)
+    block = choose_block(n, runtime.memory_budget(args.memory_gib), args.block)
+    options = Options(block=block, threads=threads, precision=args.precision, sparse_maf=args.sparse_maf, vif=args.vif,
+                      min_mac=args.min_mac, spa=not args.no_spa,
+                      firth_threshold=0.0 if args.firth == "off" else args.firth_threshold,
+                      firth="approx" if args.firth == "approx" else "exact")
+    missing = DEFAULT_MISSING if args.missing_values is None else tuple(args.missing_values.split(","))
+    warnings = [f"summit sumstats {' '.join(keywords)} is experimental: {note}"] if state == core_cli.EXPERIMENTAL else []
+    core_cli.output_parent_ok(args.out)
+    run_sumstats(geno=args.geno, pheno=args.pheno, out=args.out, traits=core_cli.split_list(args.trait),
+                 covar=args.covar, covariates=core_cli.split_list(args.covariates),
+                 categorical=core_cli.split_list(args.categorical) or (), keep=args.keep,
+                 binary="binary" in keywords, options=options, text=args.text, overwrite=args.overwrite,
+                 missing=missing, anchor_min=args.anchor_min, keywords=keywords, status=state, warnings=warnings,
+                 argv=["sumstats", *argv], quiet=args.quiet)
+    return 0

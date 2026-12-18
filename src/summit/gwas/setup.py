@@ -87,8 +87,10 @@ class Setup:
 
 def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | None,
             covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
-            logistic_traits: Sequence[str] | None = (), missing: Sequence[str] = core_tables.DEFAULT_MISSING,
+            binary: bool | Sequence[str] = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
             anchor_min: int = 512, log=None) -> Setup:
+    """binary: False (linear model only), True (the logistic model too for every trait coded 0/1 or 1/2), or the
+    names of the traits that get it."""
     files = core_genotype.resolve_bed(geno)
     bim = core_genotype.read_bim(files.bim)
     fid, iid = core_genotype.read_fam(files.fam)
@@ -117,11 +119,11 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
         use &= core_tables.keep_mask(core_tables.read_keep(keep), fid, iid)
     rows0 = np.flatnonzero(use)
     if rows0.size < 10:
-        raise ValueError(f"only {rows0.size} people have every covariate and at least one trait")
+        raise core_tables.TableError(f"only {rows0.size} people have every covariate and at least one trait")
     logistic = np.zeros(len(trait_names), dtype=bool)
-    for name in (logistic_traits or ()):
+    for name in select_binary(ph, binary, log):
         if name not in trait_names:
-            raise ValueError(f"binary trait {name!r} is not among the traits analysed")
+            raise core_tables.TableError(f"binary trait {name!r} is not among the traits analysed")
         logistic[trait_names.index(name)] = True
     Yr = Y_all[rows0]
     for t in np.flatnonzero(logistic):
@@ -195,7 +197,7 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     for t, name in enumerate(trait_names):
         s = obs[:, t]
         if n_trait[t] < K + 2:
-            raise ValueError(f"trait {name!r} has {int(n_trait[t])} people, too few for {K} covariate columns")
+            raise core_tables.TableError(f"trait {name!r} has {int(n_trait[t])} people, too few for {K} covariate columns")
         Zs = Z[s]
         kept = core_design.independent_columns(Zs, first=0)
         colmask[t, kept] = 1
@@ -225,6 +227,30 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     if logistic.any():
         _prepare_logistic(setup, names, log)
     return setup
+
+
+def select_binary(table: core_tables.ParticipantTable, binary: bool | Sequence[str], log=None) -> list:
+    """Traits that get the logistic model (see prepare)."""
+    if binary is not True and binary:
+        return list(binary)
+    coded = []
+    for name in table.columns:
+        values = table.column(name)
+        observed = set(np.unique(values[np.isfinite(values)]).tolist())
+        if len(observed) == 2 and (observed <= {0.0, 1.0} or observed <= {1.0, 2.0}):
+            coded.append(name)
+    if not binary:
+        if coded and log:
+            log.info(f"{len(coded)} trait(s) coded as case/control ({', '.join(coded[:5])}"
+                     f"{', ...' if len(coded) > 5 else ''}) get the linear-probability model only; add the keyword "
+                     "binary for logistic tests")
+        return []
+    if not coded:
+        raise core_tables.TableError("binary was asked for, but no trait is coded 0/1 (or PLINK's 1/2)")
+    others = len(table.columns) - len(coded)
+    if others and log:
+        log.info(f"{others} trait(s) are not coded 0/1 or 1/2 and get the linear model only")
+    return coded
 
 
 def _prepare_logistic(setup: Setup, names: Sequence[str], log=None) -> None:
