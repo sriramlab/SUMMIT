@@ -114,6 +114,52 @@ class Bundle:
         return pd.read_csv(path, sep="\t", dtype={"SNP": str, "TRAIT": str})
 
 
+def parse_trait_spec(spec) -> tuple[Path, str | None] | None:
+    """PREFIX.sumstats:TRAIT (or PREFIX.sumstats, or PREFIX:TRAIT) as (directory, trait); None for anything else."""
+    text = str(spec)
+    candidates = []
+    if ":" in text:
+        head, trait = text.rsplit(":", 1)
+        candidates += [(Path(head), trait), (Path(head + ".sumstats"), trait)]
+    candidates += [(Path(text), None), (Path(text + ".sumstats"), None)]
+    for path, trait in candidates:
+        if is_bundle(path):
+            return path, (trait or None)
+    return None
+
+
+def frame_for_fit(path: Path, trait: str | None) -> pd.DataFrame:
+    """The linear-regression table of one trait, for SUMMIT's heritability and genetic-correlation fits. For a binary
+    trait these are the linear-probability estimates."""
+    b = Bundle(path)
+    if trait is None:
+        if len(b.traits) != 1:
+            raise ValueError(f"{path} holds {len(b.traits)} traits; name one as {path}:TRAIT "
+                             f"(traits: {', '.join(b.traits[:10])}{' ...' if len(b.traits) > 10 else ''})")
+        trait = b.traits[0]
+    if trait not in b.traits:
+        raise ValueError(f"{path} has no trait {trait!r}; it has {', '.join(b.traits[:10])}"
+                         f"{' ...' if len(b.traits) > 10 else ''}")
+    return b.linear_frame(trait)
+
+
+def read_like_csv(spec, **kwargs) -> pd.DataFrame | None:
+    """For readers of text summary statistics: the frame of a trait spec, honouring nrows, usecols and dtype."""
+    parsed = parse_trait_spec(spec)
+    if parsed is None:
+        return None
+    frame = frame_for_fit(*parsed)
+    usecols = kwargs.get("usecols")
+    if usecols is not None:
+        frame = frame[[c for c in frame.columns if c in set(usecols)]]
+    if kwargs.get("nrows") is not None:
+        frame = frame.iloc[: int(kwargs["nrows"])]
+    dtype = kwargs.get("dtype")
+    if isinstance(dtype, dict):
+        frame = frame.astype({k: v for k, v in dtype.items() if k in frame.columns})
+    return frame.reset_index(drop=True)
+
+
 def write_text(bundle: Bundle, trait: str, directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     frame = bundle.logistic_frame(trait) if trait in bundle.logistic else bundle.linear_frame(trait)

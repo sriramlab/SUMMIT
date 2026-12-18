@@ -325,6 +325,12 @@ def _path_spec_exists(path_spec) -> bool:
 
 
 def _read_csv_maybe_chr_split(path_spec, **kwargs):
+    if not _is_chr_split_spec(path_spec) and (":" in str(path_spec) or str(path_spec).endswith(".sumstats")
+                                              or os.path.isdir(str(path_spec) + ".sumstats")):
+        from .gwas.bundle import read_like_csv
+        frame = read_like_csv(path_spec, **kwargs)
+        if frame is not None:
+            return frame
     paths = _resolve_chr_split_paths(path_spec, require=True)
     if len(paths) == 1 and not _is_chr_split_spec(path_spec):
         return pd.read_csv(paths[0], **kwargs)
@@ -348,6 +354,10 @@ def _read_csv_maybe_chr_split(path_spec, **kwargs):
 
 
 def _check_file_or_chr_split_spec(path_spec, *, label: str = "file"):
+    if not _is_chr_split_spec(path_spec) and not os.path.isfile(str(path_spec)):
+        from .gwas.bundle import parse_trait_spec
+        if parse_trait_spec(path_spec) is not None:
+            return
     try:
         _resolve_chr_split_paths(path_spec, require=True)
     except Exception as e:
@@ -412,6 +422,13 @@ def _parse_sumdir(h2_path):
 
         _check_file_or_chr_split_spec(h2_path, label="h2 chromosome-split sumstats")
         return [_normalize_path_spec(h2_path)]
+    from .gwas.bundle import Bundle, parse_trait_spec
+    parsed = parse_trait_spec(h2_path)
+    if parsed is not None:
+        # a summit sumstats output: one trait (PREFIX.sumstats:TRAIT) or every trait in it
+        path, trait = parsed
+        traits = [trait] if trait else Bundle(path).traits
+        return [f"{path}:{t}" for t in traits]
     p = Path(h2_path)
     if p.is_dir():
         out = sorted(
@@ -437,6 +454,12 @@ def _parse_rg_pair(rg):
 
 
 def _phen_name_from_path(path: str) -> str:
+    text = str(path)
+    if ":" in text and not _is_chr_split_spec(text):
+        from .gwas.bundle import parse_trait_spec
+        parsed = parse_trait_spec(text)
+        if parsed is not None and parsed[1]:
+            return parsed[1]
     name = os.path.basename(path)
     for suf in (".sumstats.gz", ".sumstats", ".txt.gz", ".txt", ".tsv.gz", ".tsv", ".gz"):
         if name.endswith(suf):

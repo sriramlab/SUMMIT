@@ -16,6 +16,14 @@ def main(argv=None):
     if tokens[:1] == ["report"]:
         from .commands.report import main as report_main
         return report_main(tokens[1:])
+    if tokens[:1] in (["ldscore"], ["ldmatrix"], ["fit"]):
+        from .commands.translate import main as translate_main
+        return translate_main(tokens[0], tokens[1:])
+    if tokens[:1] in (["propagate"], ["pgs"], ["epistasis"]):
+        from .commands.translate import is_legacy
+        if not is_legacy(tokens[0], tokens[1:]):
+            from .commands.translate import main as translate_main
+            return translate_main(tokens[0], tokens[1:])
     if tokens[:1] == ["pcgc-cross"]:
         from .pcgc.cross_gxe_cli import main as cross_main
         return cross_main(tokens[1:])

@@ -97,7 +97,11 @@ def test_linear_only_run_suggests_binary_for_case_control_traits(data):
 
 def test_errors_name_the_problem(data, capsys):
     assert main(["sumstats", "gxe", *_args(data, "x")]) == 2
-    assert "not available yet" in capsys.readouterr().err
+    assert "summit sumstats gxe needs --ldscores" in capsys.readouterr().err
+    assert main(["sumstats", "nxe", *_args(data, "x")]) == 2
+    assert "is not available; keywords of summit sumstats" in capsys.readouterr().err
+    assert main(["sumstats", "binary", "quantile", *_args(data, "x")]) == 2
+    assert "ranks of a 0/1 trait are not defined" in capsys.readouterr().err
     assert main(["sumstats", "bogus", *_args(data, "x")]) == 2
     assert "unknown keyword 'bogus'" in capsys.readouterr().err
     assert main(["sumstats", "--pheno", "p.tsv", "--out", "x"]) == 2

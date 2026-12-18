@@ -119,6 +119,7 @@ def _header_columns(path):
 def _plan(args, log):
     import pandas as pd
 
+    from ..gwas.bundle import parse_trait_spec
     from .phenotypes import phenotype_names
     from .plan import common_snp_set, write_plan
 
@@ -143,6 +144,8 @@ def _plan(args, log):
             rank[r.phenotype] = int(r.cov_rank) if "cov_rank" in P.columns and str(r.cov_rank) not in ("", "nan") else k
     for n, f in files.items():
         for key in ("sumstats", "pheno", "covar"):
+            if key == "sumstats" and parse_trait_spec(f[key]) is not None:
+                continue
             if not os.path.exists(f[key]):
                 raise FileNotFoundError(f"{n}: {key} file {f[key]} not found")
     os.makedirs(args.out, exist_ok=True)

@@ -52,6 +52,10 @@ def fit_prefix(fits, a, b):
 def _read_sumstats(path):
     import pandas as pd
 
+    from ..gwas.bundle import read_like_csv
+    frame = read_like_csv(path)              # a `summit sumstats` directory given as PREFIX.sumstats:PHENOTYPE
+    if frame is not None:
+        return frame.rename(columns={"POS": "BP"})
     return pd.read_csv(path, sep=r"\s+")
 
 

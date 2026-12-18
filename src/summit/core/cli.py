@@ -21,10 +21,43 @@ REFUSED = "refused"
 
 # (command, keywords) -> (status, note). Keyword sets are sorted tuples. Combinations missing from the table are
 # refused with the note "not available".
+_SIM = "checked in simulations; checks on real data are in progress"
 STATUS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
+    ("ldscore", ()): (VALIDATED, "randomized LD scores, genome-wide or by SNP class"),
+    ("ldscore", ("relatives",)): (VALIDATED, "LD scores with the related pairs' share"),
+    ("ldscore", ("gxe",)): (VALIDATED, "one context per model; models with several contexts at once run through the "
+                                       "Python API in this version"),
+    ("ldscore", ("binary",)): (EXPERIMENTAL, "reference moments for two binary traits; " + _SIM),
+    ("ldscore", ("ancestry",)): (EXPERIMENTAL, "local-ancestry markers; " + _SIM),
+    ("ldscore", ("admixed",)): (EXPERIMENTAL, "LD scores of an admixed sample composed from source panels; " + _SIM),
+    ("ldmatrix", ("admixed",)): (EXPERIMENTAL, "regional LD of an admixed sample composed from source panels; " + _SIM),
     ("sumstats", ()): (VALIDATED, "least squares per trait, the same estimates as plink2 --glm"),
     ("sumstats", ("binary",)): (EXPERIMENTAL, "logistic score test with saddlepoint P values and Firth estimates; "
                                               "calibration checks against regenie and plink2 are in progress"),
+    ("sumstats", ("gxe",)): (VALIDATED, "additive and interaction statistics for one context per model"),
+    ("sumstats", ("quantile",)): (VALIDATED, "the 11 rank functions of a trait and their summary statistics"),
+    ("sumstats", ("relatives",)): (VALIDATED, "the related pairs' part of the statistics"),
+    ("sumstats", ("ancestry",)): (EXPERIMENTAL, "statistics per local-ancestry track; " + _SIM),
+    ("sumstats", ("binary", "quantile")): (REFUSED, "ranks of a 0/1 trait are not defined; use binary alone"),
+    ("fit", ()): (VALIDATED, "heritability and genetic correlation"),
+    ("fit", ("relatives",)): (VALIDATED, "heritability and genetic correlation keeping related people"),
+    ("fit", ("gxe",)): (VALIDATED, "G×E and context-dependent noise for one context"),
+    ("fit", ("binary",)): (VALIDATED, "liability-scale heritability by PCGC; the cross-trait step is experimental"),
+    ("fit", ("binary", "gxe")): (EXPERIMENTAL, "liability-scale G×E by PCGC; " + _SIM),
+    ("fit", ("quantile",)): (VALIDATED, "genetic correlations among the rank functions of a trait"),
+    ("fit", ("direct",)): (EXPERIMENTAL, "direct genetic effects from sibships; " + _SIM),
+    ("fit", ("ancestry",)): (EXPERIMENTAL, "genetic correlation across local-ancestry tracks; " + _SIM),
+    ("fit", ("binary", "quantile")): (REFUSED, "ranks of a 0/1 trait are not defined; use binary alone"),
+    ("fit", ("gxe", "relatives")): (REFUSED, "the G×E model does not include related pairs; drop related people, or "
+                                             "fit relatives without gxe"),
+    ("fit", ("ancestry", "gxe")): (REFUSED, "the G×E model does not include local-ancestry tracks"),
+    ("propagate", ()): (EXPERIMENTAL, "checked in simulations; on real data the level and aligned spread are "
+                                      "predicted, the heritability of the spread is not"),
+    ("report", ()): (VALIDATED, "describes and checks SUMMIT files"),
+    ("report", ("quantile",)): (VALIDATED, "tests on a cross-quantile genetic matrix"),
+    ("report", ("gxe",)): (VALIDATED, "describes and checks a G×E reference"),
+    ("pgs", ()): (VALIDATED, "polygenic-score weights and scores"),
+    ("epistasis", ()): (EXPERIMENTAL, "genotype-by-genotype interaction tests; " + _SIM),
 }
 
 

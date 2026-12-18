@@ -113,16 +113,55 @@ def _print_sumstats(d: dict, out) -> None:
         print(f"problem: {line}", file=out)
 
 
+def _other_engine(path: Path) -> list[str] | None:
+    """The engine command that describes a SUMMIT file other than a summary-statistics directory."""
+    if path.is_dir() and (path / "COMPLETE.json").is_file():
+        try:
+            kind = json.loads((path / "COMPLETE.json").read_text()).get("kind")
+        except (OSError, ValueError):
+            kind = None
+        if kind == "summit.prediction.models":
+            return ["pgs", "inspect", str(path)]
+    if "generalized-gxe-variant-ldscore" in path.name:
+        return ["reference", "inspect", str(path)]
+    return None
+
+
+def _print_run_record(path: Path) -> int:
+    record = json.loads(path.read_text())
+    keys = ("command", "keywords", "step", "status", "status_note", "summit_version", "created", "seconds",
+            "output_content")
+    for key in keys:
+        if record.get(key) not in (None, [], ""):
+            print(f"{key:<15} {record[key]}")
+    for i, line in enumerate(record.get("engine", []), 1):
+        print(f"engine {i:<8} {line}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(list(sys.argv[1:] if argv is None else argv))
+    argv = list(sys.argv[1:] if argv is None else argv)
+    from ..core import cli as core_cli
+
+    if argv and argv[0] in core_cli.KEYWORDS:
+        from .translate import main as translate_main
+        return translate_main("report", argv)
+    args = build_parser().parse_args(argv)
     path = Path(args.path)
     from ..gwas.bundle import is_bundle
 
     if not path.exists() and is_bundle(Path(str(path) + ".sumstats")):
         path = Path(str(path) + ".sumstats")
     if not is_bundle(path):
-        print(f"summit report: error: {args.path} is not an output this version of summit report reads "
-              "(it reads PREFIX.sumstats directories)", file=sys.stderr)
+        if path.name.endswith(".run.json") and path.is_file():
+            return _print_run_record(path)
+        engine = _other_engine(path)
+        if engine is not None:
+            from .translate import run_engine
+            return run_engine(engine)
+        print(f"summit report: error: {args.path} is not a file this version of summit report reads (it reads "
+              "summit sumstats outputs, run records OUT.run.json, polygenic-score weights and G×E references; "
+              "summit report quantile and summit report gxe take their own inputs)", file=sys.stderr)
         return 2
     try:
         d = describe_sumstats(path)
