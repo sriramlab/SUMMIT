@@ -173,8 +173,9 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     corr_sign = np.where(obs[r_idx, t_idx], 1, -1).astype(np.int8)
     n = rows.size
     if log:
-        log.info(f"{n} people analysed; {atom_start.size - 1} missingness pattern(s) in {group_start.size - 1} "
-                 f"anchor group(s); {int(per_row.sum())} individual corrections")
+        log.info(f"{n} people analysed; {atom_start.size - 1} pattern(s) of missing traits in "
+                 f"{group_start.size - 1} group(s) of people with the same covariate design; "
+                 f"{int(per_row.sum())} individual corrections")
 
     # covariates standardized over the analysed people; the intercept is column 0
     C = C_all[rows]

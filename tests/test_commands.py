@@ -99,7 +99,7 @@ def test_errors_name_the_problem(data, capsys):
     assert main(["sumstats", "gxe", *_args(data, "x")]) == 2
     assert "summit sumstats gxe needs --ldscores" in capsys.readouterr().err
     assert main(["sumstats", "nxe", *_args(data, "x")]) == 2
-    assert "is not available; keywords of summit sumstats" in capsys.readouterr().err
+    assert "use summit sumstats gxe" in capsys.readouterr().err
     assert main(["sumstats", "binary", "quantile", *_args(data, "x")]) == 2
     assert "ranks of a 0/1 trait are not defined" in capsys.readouterr().err
     assert main(["sumstats", "bogus", *_args(data, "x")]) == 2

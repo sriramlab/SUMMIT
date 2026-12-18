@@ -4,12 +4,36 @@ from __future__ import annotations
 import sys
 
 
+OVERVIEW = """usage: summit COMMAND [KEYWORD ...] [options]
+
+commands:
+  sumstats    GWAS summary statistics from genotypes and phenotypes
+  ldscore     LD scores from genotypes (reference or in-sample)
+  ldmatrix    regional LD matrices
+  fit         heritability, genetic correlation and the models named by the keywords
+  propagate   genetic covariance implied for derived phenotypes
+  pgs         polygenic-score weights and scores
+  epistasis   tests of gene-by-gene interaction
+  report      a readable description and check of a SUMMIT output
+
+keywords (after the command): gxe, nxe, quantile, binary, relatives, direct, ancestry, admixed
+
+summit COMMAND --help lists the keywords, steps and options of a command; summit --version prints the version.
+summit --help-flags lists the options of the previous, flag-based form (summit --h2, summit --rg, ...), which still
+works."""
+
+
 def main(argv=None):
     tokens = list(sys.argv[1:] if argv is None else argv)
     if tokens == ["--version"]:
         from . import __version__
         print(f"summit {__version__}")
         return 0
+    if tokens in ([], ["-h"], ["--help"]):
+        print(OVERVIEW)
+        return 0
+    if tokens[:1] == ["--help-flags"]:
+        tokens = ["--help"]          # the options of the previous, flag-based form
     if tokens[:1] == ["sumstats"]:
         from .commands.sumstats import main as sumstats_main
         return sumstats_main(tokens[1:])

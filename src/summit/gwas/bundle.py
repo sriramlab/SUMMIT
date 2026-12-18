@@ -33,8 +33,15 @@ def bundle_path(prefix: str | os.PathLike) -> Path:
 
 
 def is_bundle(path: str | os.PathLike) -> bool:
+    """A directory written by summit sumstats (its manifest.json names the kind; other SUMMIT outputs, such as
+    polygenic-score weights, also keep a manifest.json)."""
     p = Path(path)
-    return p.is_dir() and (p / "manifest.json").is_file()
+    if not (p.is_dir() and (p / "manifest.json").is_file()):
+        return False
+    try:
+        return core_io.read_json(p / "manifest.json").get("summit_file") == KIND
+    except (OSError, ValueError):
+        return False
 
 
 class Bundle:

@@ -904,7 +904,10 @@ def append_rel_m_to_sumstats(sumstats: str, rel_table: str, pheno: str, out: str
     invariant to allele orientation). If `moments` ran with `--inbreeding`, the diagonal-term values are written too
     (REL_S, REL_LAMBDA and REL_DIAG, the class's values with `annot`, and with `annot` one REL_DIAG_<class> column per
     class); for a per-SNP table they come from PREFIX.rel_m.tsv of the same run."""
-    ss = pd.read_csv(sumstats, sep=r"\s+")
+    from ..gwas.bundle import read_like_csv
+    ss = read_like_csv(sumstats)
+    if ss is None:
+        ss = pd.read_csv(sumstats, sep=r"\s+")
     snp_col = next((c for c in ("SNP", "ID", "snp", "rsid") if c in ss.columns), None)
     if snp_col is None:
         raise ValueError("Sumstats need a SNP/ID column.")

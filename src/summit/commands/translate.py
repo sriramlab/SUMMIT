@@ -57,6 +57,13 @@ class Context:
     extra: list[str]
 
 
+def _njack(value: str) -> str:
+    text = str(value).strip().lower()
+    if text == "chr" or (text.isdigit() and int(text) > 1):
+        return text
+    raise argparse.ArgumentTypeError("--njack takes a number of blocks (2 or more) or chr")
+
+
 # Options shared by the commands: name -> (argparse keywords, help). The engines' own spellings are in ROUTES.
 OPTION_HELP = {
     "geno": dict(help="genotypes: PREFIX of PLINK files PREFIX.bed, .bim and .fam"),
@@ -65,7 +72,8 @@ OPTION_HELP = {
     "covar": dict(help="covariate table: FID IID (or IID) then one column per covariate"),
     "contexts": dict(help="context table: FID IID then one column per context, such as age, sex or a treatment"),
     "context": dict(action="append", metavar="NAME",
-                    help="context column(s) of --contexts, each fitted as its own model (default: every column)"),
+                    help="context column(s) of --contexts, each its own model (summit ldscore gxe: default every "
+                         "column; later steps: the context whose reference to use)"),
     "keep": dict(help="people to analyse: FID IID per line, or IID"),
     "annot": dict(help="SNP annotation file (one column per SNP class); '@' stands for the chromosome number"),
     "ldscores": dict(help="LD scores made by summit ldscore (a file, or the --out prefix of summit ldscore)"),
@@ -78,7 +86,8 @@ OPTION_HELP = {
     "matrix": dict(action="store_true",
                    help="genetic correlation of every pair of traits: several --sumstats inputs, or one summit "
                         "sumstats output with several traits (--trait picks some); OUT is then a directory"),
-    "njack": dict(type=int, help="jackknife blocks (default 200)"),
+    "njack": dict(type=_njack, metavar="N|chr", help="jackknife blocks (default 200), or chr for one block per "
+                                                     "chromosome"),
     "seed": dict(type=int, help="random seed"),
     "block_size": dict(type=int, metavar="N", help="variants per genotype block"),
 }
@@ -100,13 +109,56 @@ def _ldscore_file(path: str) -> str:
                                 f"summit ldscore --geno ... --out {path}")
 
 
-def _gxe_reference(path: str) -> str:
-    if os.path.exists(path):
+def _gxe_reference(path: str, context: str | None = None) -> str:
+    """The G×E reference at the --out prefix of summit ldscore gxe (or its .gxe.ref.json). With several contexts in
+    one run the prefix holds one reference per context, and --context picks one."""
+    if path.endswith(".gxe.ref.json") and context is None:
         return path
-    if os.path.exists(path + ".gxe.ref.json"):
+    multi = _gxe_multi_references(path)
+    if context is not None:
+        if context in multi:
+            return multi[context]
+        if not multi and os.path.exists(path + ".gxe.ref.json"):
+            env = _reference_context(path + ".gxe.ref.json")
+            if env == context:
+                return path + ".gxe.ref.json"
+            raise core_cli.CommandError(f"the G×E reference {path} is for context {env!r}, not {context!r}")
+        if multi:
+            raise core_cli.CommandError(f"{path} has references for the contexts {', '.join(multi)}, not {context!r}")
+    elif os.path.exists(path + ".gxe.ref.json"):
         return path + ".gxe.ref.json"
+    elif multi:
+        raise core_cli.CommandError(f"{path} has one reference per context ({', '.join(multi)}); choose one with "
+                                    "--context")
     raise core_cli.CommandError(f"no G×E reference at {path} (looked for {path}.gxe.ref.json); make it with "
                                 f"summit ldscore gxe --geno ... --contexts ... --out {path}")
+
+
+def _gxe_multi_references(path: str) -> dict:
+    """Context -> reference file of a summit ldscore gxe run with several contexts (OUT.gxe.multi.json)."""
+    manifest = path + ".gxe.multi.json"
+    if not os.path.exists(manifest):
+        return {}
+    with open(manifest) as handle:
+        entries = json.load(handle).get("references", [])
+    base = os.path.dirname(manifest)
+    return {e["environment"]: os.path.join(base, os.path.basename(e["reference"])) for e in entries}
+
+
+def _reference_context(ref: str) -> str | None:
+    try:
+        with open(ref) as handle:
+            return json.load(handle).get("environment")
+    except (OSError, ValueError):
+        return None
+
+
+def _context_columns(path: str) -> list[str]:
+    """Column names of a context table (its header line only)."""
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt") as handle:
+        header = handle.readline().split()
+    return [c for c in header if c.lstrip("#") not in ("FID", "IID")]
 
 
 def _ld_header(path: str) -> list[str]:
@@ -143,6 +195,8 @@ def _tokens_for(ctx: Context, names: Sequence[str], mapping: dict) -> list[str]:
         flag = mapping[name]
         if value is True:
             out.append(flag)
+        elif isinstance(value, list) and name == "sumstats":
+            out += list(value) if flag == POSITIONAL else [flag, *value]
         elif isinstance(value, list):
             joined = ",".join(core_cli.split_list(value))
             out += [joined] if flag == POSITIONAL else [flag, joined]
@@ -172,6 +226,10 @@ def _generic(ctx: Context) -> list[Call]:
 def _fit_sumstats(ctx: Context) -> list[Call]:
     """summit fit [relatives]: heritability from one input, genetic correlation from two (or an rg manifest)."""
     a = ctx.args
+    if (a.geno or a.pheno) and "relatives" in ctx.keywords:
+        raise core_cli.CommandError("summit fit relatives starts from statistics that carry the related pairs' part "
+                                    "(summit sumstats relatives) and LD scores with LD_REL columns (summit ldscore "
+                                    "relatives); it does not run from --geno and --pheno")
     if a.geno or a.pheno:
         return _fit_from_genotypes(ctx)
     if not a.sumstats or not a.ldscores:
@@ -297,7 +355,9 @@ def _fit_gxe(ctx: Context) -> list[Call]:
     if not a.ldscores or not a.sumstats:
         raise core_cli.CommandError("summit fit gxe needs --ldscores (the reference made by summit ldscore gxe) and "
                                     "--sumstats (the PREFIX.TRAIT written by summit sumstats gxe)")
-    ref = _gxe_reference(a.ldscores)
+    ref = _gxe_reference(a.ldscores, core_cli.split_list(a.context)[0] if a.context else None)
+    if a.context and len(core_cli.split_list(a.context)) > 1:
+        raise core_cli.CommandError("summit fit gxe fits one context per run; give one --context")
     prefix = _one(ctx, "sumstats")
     files = {flag: prefix + suffix for flag, suffix in (("--gxe-gwas", ".gxe.gwas.tsv.gz"),
                                                          ("--gwis", ".gxe.gwis.tsv.gz"),
@@ -321,19 +381,23 @@ def _fit_binary(ctx: Context) -> list[Call]:
     """summit fit binary: PCGC from saved moments, or from genotypes and a table of people (both steps)."""
     a = ctx.args
     method = ["--binary-method", a.method or "pcgc"]
-    common = _tokens_for(ctx, ["threads", "memory_gib", "quiet"], FLAG)
+    common = _tokens_for(ctx, ["threads", "quiet"], FLAG)
     if a.geno or a.pheno:
         if not (a.geno and a.pheno and a.out):
             raise core_cli.CommandError("summit fit binary from genotypes needs --geno, --pheno (the table of people "
                                         "with case status and risks) and --out")
         prep = method + ["--make-binary-sumstats", a.pheno, "--geno", a.geno, "--out", a.out + ".moments"]
-        prep += _tokens_for(ctx, ["annot", "seed", "block_size"], dict(FLAG, annot="--annot")) + common + ctx.extra
+        prep += _tokens_for(ctx, ["annot", "seed", "block_size", "memory_gib"], dict(FLAG, annot="--annot")) + common
+        prep += ctx.extra
         s, l = _pcgc_files(a.out + ".moments")
         fit = method + ["--h2", s, "--ldscores", l, "--out", a.out] + _tokens_for(ctx, ["njack"], dict(njack="--njack"))
         return [Call(prep, label="reference and trait moments"), Call(fit + common, label="fit")]
     if not a.sumstats:
         raise core_cli.CommandError("summit fit binary needs --sumstats (moments made by summit fit binary --geno, or "
                                     "their prefix) or --geno and --pheno")
+    if a.memory_gib:
+        raise core_cli.CommandError("--memory-gib applies when summit fit binary starts from --geno; a fit of saved "
+                                    "moments needs little memory")
     s = _one(ctx, "sumstats")
     l = a.ldscores
     if not os.path.exists(s) and os.path.exists(_pcgc_files(s)[0]):
@@ -343,17 +407,66 @@ def _fit_binary(ctx: Context) -> list[Call]:
     return [Call(tokens + ctx.extra)]
 
 
+def _ldscore_gxe(ctx: Context) -> list[Call]:
+    """summit ldscore gxe: one reference for one context column, or one per column when the table has several (all
+    of them unless --context names some)."""
+    a = ctx.args
+    columns = _context_columns(a.contexts) if a.contexts and os.path.exists(a.contexts) else []
+    chosen = core_cli.split_list(a.context) if a.context else []
+    unknown = [c for c in chosen if columns and c not in columns]
+    if unknown:
+        raise core_cli.CommandError(f"--context {', '.join(unknown)} is not a column of {a.contexts} "
+                                    f"(its columns are {', '.join(columns)})")
+    if not chosen and len(columns) > 1:
+        chosen = columns
+    names = ["geno", "contexts", "covar", "annot", "threads", "memory_gib", "seed", "block_size", "out", "quiet",
+             "overwrite"]
+    tokens = _tokens_for(ctx, sorted(names, key=_order), dict(FLAG, geno="--geno", contexts="--env", covar="--covar",
+                                                               annot="--annot", overwrite="--gxe-overwrite"))
+    if chosen and not (len(chosen) == 1 and columns == chosen):
+        tokens += ["--gxe-env-cols", ",".join(chosen)]
+    return [Call(tokens + ctx.extra)]
+
+
+def _report_gxe(ctx: Context) -> list[Call]:
+    files = [t for t in ctx.extra if not t.startswith("-")]
+    if len(files) != 1 or not files[0].endswith("generalized-gxe-variant-ldscore-v1.npz"):
+        raise core_cli.CommandError("summit report gxe reads one multi-context variant reference "
+                                    "(NAME.generalized-gxe-variant-ldscore-v1.npz); for run records, summit sumstats "
+                                    "outputs and polygenic-score weights use summit report FILE")
+    return [Call(list(ctx.step.engine) + ctx.extra)]
+
+
+def _cross_m12(ctx: Context) -> list[Call]:
+    traits = core_cli.split_list(ctx.args.trait) or []
+    if len(traits) != 2:
+        raise core_cli.CommandError("summit sumstats relatives --step cross-m12 needs --trait A,B (two traits)")
+    tokens = ["relatives", "cross-m12", "--pheno1", traits[0], "--pheno2", traits[1]]
+    tokens += _tokens_for(ctx, ["annot", "out"], dict(annot="--annot", out="--out"))
+    return [Call(tokens + ctx.extra)]
+
+
 def _sumstats_gxe(ctx: Context) -> list[Call]:
     a = ctx.args
     if not a.ldscores:
         raise core_cli.CommandError("summit sumstats gxe needs --ldscores (the reference made by summit ldscore gxe)")
-    tokens = ["--gxe-score-reference", _gxe_reference(a.ldscores)]
-    names = ["geno", "contexts", "context", "covar", "pheno", "trait", "threads", "memory_gib", "out", "quiet",
-             "overwrite"]
-    tokens += _tokens_for(ctx, names, dict(FLAG, geno="--geno", contexts="--env", context="--gxe-env-cols",
-                                           covar="--covar", pheno="--gxe-pheno", trait="--gxe-pheno-cols",
-                                           overwrite="--gxe-overwrite"))
-    return [Call(tokens + ctx.extra)]
+    contexts = core_cli.split_list(a.context) if a.context else [None]
+    if contexts == [None] and _gxe_multi_references(a.ldscores) and not os.path.exists(a.ldscores + ".gxe.ref.json"):
+        contexts = list(_gxe_multi_references(a.ldscores))
+    traits = core_cli.split_list(a.trait) if a.trait else []
+    population = "--gxe-population-reference" in ctx.extra
+    if population and len(traits) > 1:
+        raise core_cli.CommandError("--gxe-population-reference scores one trait per run; give one --trait")
+    names = ["geno", "contexts", "covar", "pheno", "trait", "threads", "memory_gib", "quiet", "overwrite"]
+    mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno",
+                   trait="--gxe-pheno-col" if population else "--gxe-pheno-cols", overwrite="--gxe-overwrite")
+    calls = []
+    for context in contexts:
+        out = a.out if context is None or len(contexts) == 1 else f"{a.out}.{context}"
+        tokens = ["--gxe-score-reference", _gxe_reference(a.ldscores, context)]
+        tokens += _tokens_for(ctx, names, mapping) + ["--out", out]
+        calls.append(Call(tokens + ctx.extra, label="" if context is None else f"context {context}"))
+    return calls
 
 
 def _sumstats_quantile(ctx: Context) -> list[Call]:
@@ -363,6 +476,9 @@ def _sumstats_quantile(ctx: Context) -> list[Call]:
                if not v]
     if missing:
         raise core_cli.CommandError(f"summit sumstats quantile needs {', '.join(missing)}")
+    if a.keep:
+        raise core_cli.CommandError("summit sumstats quantile ranks every person in --pheno, so --keep would restrict "
+                                    "the GWAS but not the ranks; give a --pheno that holds only the people to analyse")
     trait = _one(ctx, "trait")
     phen = ["quantile", "phenotypes", "--pheno", a.pheno, "--trait", trait, "--out", a.out + ".phenotypes"]
     phen += _tokens_for(ctx, ["covar", "seed"], dict(covar="--covar", seed="--seed")) + ctx.extra
@@ -400,7 +516,7 @@ def _fit_quantile_plan(ctx: Context) -> list[Call]:
         pheno = pheno + ".{phenotype}.pheno.tsv"     # the --out of summit sumstats quantile, plus .phenotypes
     for name, value in (("--sumstats", s), ("--trait", trait), ("--pheno", pheno), ("--covar", a.covar),
                         ("--ldscores", a.ldscores and _ldscore_file(a.ldscores)), ("--annot", a.annot),
-                        ("--njack", a.njack), ("--out", a.out)):
+                        ("--njack", a.njack), ("--pairs", a.pairs), ("--out", a.out)):
         if value is not None:
             tokens += [name, str(value)]
     return [Call(tokens + ctx.extra)]
@@ -411,6 +527,18 @@ def _pgs(ctx: Context) -> list[Call]:
     inner = Context(ctx.command, ctx.keywords, step, ROUTES[("pgs", ())][step], ctx.args, ctx.extra)
     _check_options(inner)
     return _generic(inner)
+
+
+def _epistasis_options(step: str) -> dict:
+    """The shared options each epistasis step takes (its own --num-threads and --memory-gib where it has them)."""
+    options = dict(out="--out")
+    if step not in ("fit", "combine", "followup"):
+        options["threads"] = "--num-threads"
+    if step not in ("fit", "combine", "followup", "make-inputs"):
+        options["memory_gib"] = "--memory-gib"
+    if step == "prepare":
+        options["seed"] = "--seed"
+    return options
 
 
 # --------------------------------------------------------------------------------------------------- the table
@@ -436,24 +564,27 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
                  dict(FLAG, geno="--geno", annot="--annot", covar="--covar", pairs="--relative-pairs"),
                  ("geno", "pairs", "out"), older="--geno --relative-pairs"),
         "longrange": Step(("relatives", "longrange"), "long-range LD terms of the related pairs, for standard errors",
-                          _rel("out", "geno", "covar", "annot", "keep", "pairs", "seed"), ("geno", "pairs", "out")),
-        "traces": Step(("relatives", "traces"), "trace terms of the related pairs' kinship matrix",
-                       _rel("out", "geno", "covar", "annot", "keep", "pairs", "seed"), ("geno", "pairs", "out"))},
+                          _rel("out", "geno", "covar", "annot", "keep", "pairs", "seed"), ("geno", "out")),
+        "traces": Step(("relatives", "traces"), "trace terms of the kinship matrix for the jackknife (with --pairs, "
+                                                "the related pairs left out)",
+                       _rel("out", "geno", "covar", "annot", "keep", "pairs", "seed"), ("geno", "out"))},
     ("ldscore", ("gxe",)): {
         "": Step((), "LD scores of the genotype-by-context features, one model per context column "
                      "(OUT.gxe.ref.json lists the files)",
-                 dict(FLAG, geno="--geno", contexts="--env", context="--gxe-env-cols", covar="--covar", annot="--annot",
-                      overwrite="--gxe-overwrite"), ("geno", "contexts", "out"), older="--geno --env")},
+                 {n: None for n in ("geno", "contexts", "context", "covar", "annot", "threads", "memory_gib", "seed",
+                                    "block_size", "quiet", "overwrite")},
+                 ("geno", "contexts", "out"), build=_ldscore_gxe, older="--geno --env")},
     ("ldscore", ("binary",)): {
         "": Step(("pcgc-cross", "prepare"), "reference moments of a pair of binary traits, from the files listed in "
                                             "--config", dict(config=POSITIONAL, out="--out", threads="--num-threads",
                                                              memory_gib="--memory-gib", seed="--seed",
                                                              block_size="--block-size"), ("config", "out"))},
     ("ldscore", ("ancestry",)): {
-        "markers": Step(("local-ancestry", "markers"), "genotype-like files of local-ancestry markers",
-                        dict(out="--out"), ("out",)),
+        "markers": Step(("local-ancestry", "markers"), "genotype-like files of local-ancestry markers (each "
+                                                       "person's ancestry dosages and global ancestry)",
+                        dict(out="--out"), ("out",), content="participant-level"),
         "merge": Step(("local-ancestry", "merge"), "genotypes and local-ancestry markers in one file set",
-                      dict(out="--out", geno="--geno", annot="--annot"), ("geno", "out"))},
+                      dict(out="--out", geno="--geno", annot="--annot"), ("geno", "out"), content="participant-level")},
     ("ldscore", ("admixed",)): {
         "panel": Step(("admixed-ld", "reference"), "LD of each source population from its panel", ADMIXED, ("out",)),
         "clean": Step(("admixed-ld", "clean-panels"), "source-population LD with the panels' own admixture removed",
@@ -496,9 +627,9 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
         "": Step(("relatives", "moments"), "the related pairs' part of each trait's statistics (OUT.rel_m.tsv)",
                  _rel("out", "geno", "pheno", "trait", "covar", "annot", "pairs"), ("geno", "pheno", "pairs", "out")),
         "append": Step(("relatives", "append"), "summary statistics with the related pairs' column added",
-                       _rel("out", "sumstats", "pheno", "annot"), ("sumstats", "out")),
+                       _rel("out", "sumstats", "trait", "annot", trait="--pheno"), ("sumstats", "trait", "out")),
         "cross-m12": Step(("relatives", "cross-m12"), "the related pairs' term for a pair of traits",
-                          _rel("out", "annot"), ("out",))},
+                          _rel("out", "trait", "annot"), ("trait", "out"), build=_cross_m12)},
     ("sumstats", ("ancestry",)): {
         "": Step(("admixed-ld", "tractor-gwas"), "per-ancestry-track statistics from genotypes and local ancestry",
                  dict(ADMIXED, geno="--pgen", pheno="--pheno", covar="--covar", keep="--keep"), ("geno", "pheno", "out")),
@@ -509,7 +640,8 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
     ("fit", ("gxe",)): {
         "": Step((), "the variance of genetic effects across contexts and of the context-dependent noise "
                      "(OUT.gxe.results.tsv, OUT.gxe.fit.json)",
-                 {n: None for n in ("ldscores", "sumstats", "njack", "quiet", "overwrite")}, ("out",), build=_fit_gxe, older="--gxe-fit")},
+                 {n: None for n in ("ldscores", "context", "sumstats", "njack", "quiet", "overwrite")}, ("out",),
+                 build=_fit_gxe, older="--gxe-fit")},
     ("fit", ("binary",)): {
         "": Step((), "liability-scale heritability by PCGC, from saved moments, or from genotypes (both steps)",
                  {n: None for n in ("sumstats", "ldscores", "geno", "pheno", "annot", "method", "njack", "seed",
@@ -524,31 +656,34 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
     ("fit", ("quantile",)): {
         "": Step(("quantile", "plan"), "the common SNP set and one genetic-correlation command per pair of rank "
                                        "functions (OUT/commands.sh)",
-                 {n: None for n in ("sumstats", "trait", "pheno", "covar", "ldscores", "annot", "njack")},
+                 {n: None for n in ("sumstats", "trait", "pheno", "covar", "ldscores", "annot", "njack", "pairs")},
                  ("sumstats", "pheno", "covar", "ldscores", "out"), build=_fit_quantile_plan),
         "collect": Step(("quantile", "collect"), "the cross-quantile genetic matrix from the finished pair fits",
-                        dict(out="--out", trait="--trait", njack="--njack"), ("trait", "out"))},
+                        dict(out="--out", trait="--trait", njack="--njack", pairs="--pairs"), ("trait", "out"))},
     ("fit", ("direct",)): {
         "": Step(("relatives", "direct"), "heritability of direct genetic effects, from sibships",
                  _rel("out", "geno", "pheno", "trait", "covar", "annot"), ("geno", "pheno", "out"))},
     ("fit", ("ancestry",)): {
         "": Step(("admixed-ld", "track-rg"), "genetic correlation between local-ancestry tracks",
                  dict(out="--out", annot="--annot", sumstats="--sumstats", njack="--njack"), ("out",)),
-        "test": Step(("local-ancestry", "test"), "test of equal effects across local ancestries, with its interval",
+        "test": Step(("local-ancestry", "test"), "test of the local-ancestry heritability component, with its "
+                                                 "interval",
                      _rel("out", "geno", "pheno", "trait", "covar", "annot", "pairs"), ("geno", "pheno", "out"))},
     ("propagate", ()): {
         "loadings": Step(("propagate", "loadings"), "loadings of the derived phenotypes on the source trait's features "
                                                     "(reads the target sample's phenotypes, no genotypes)",
-                         dict(out="--out", pheno="--pheno", trait="--trait", covar="--covar", seed="--seed"),
+                         dict(out="--out", pheno="--pheno", trait="--trait", covar="--covar", seed="--seed",
+                              threads="--threads"),
                          ("pheno", "out")),
         "predict": Step(("propagate", "predict"), "the genetic covariance the source model implies for the derived "
                                                   "phenotypes, and its comparison with a fitted one",
-                        dict(out="--out"), ("out",))},
+                        dict(out="--out", threads="--threads"), ("out",))},
     ("report", ("quantile",)): {
         "": Step(("quantile", "report"), "tests and the liability-scale profile from a cross-quantile matrix",
                  dict(out="--out", seed="--seed"), ("out",))},
     ("report", ("gxe",)): {
-        "": Step(("reference", "inspect"), "a description and check of a G×E reference with several contexts", {})},
+        "": Step(("reference", "inspect"), "a description and check of a G×E reference with several contexts", {},
+                 build=_report_gxe)},
     ("pgs", ()): {
         "fit": Step(("pgs", "fit"), "polygenic-score weights", dict(config="--spec", out="--out",
                                                                     threads="--num-threads", memory_gib="--memory-gib",
@@ -557,15 +692,15 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
                       dict(config="--spec", weights="--models", out="--out", threads="--num-threads",
                            memory_gib="--memory-gib", block_size="--block-size"), ("config", "weights", "out"),
                       content="participant-level"),
-        "scale": Step(("pgs", "scale"), "the genotype scale of a target sample",
-                      dict(geno="--geno", out="--out", threads="--num-threads", memory_gib="--memory-gib",
-                           block_size="--block-size"), ("geno", "out")),
+        "scale": Step(("pgs", "scale"), "the genotype scale of the people the weights are fitted on",
+                      dict(geno="--geno", keep="--samples", out="--out", threads="--num-threads",
+                           memory_gib="--memory-gib", block_size="--block-size"), ("geno", "keep", "out")),
         "plan": Step(("pgs", "plan"), "the memory and time a fit would need", dict(config="--spec",
                                                                                    threads="--num-threads",
                                                                                    memory_gib="--memory-gib",
                                                                                    block_size="--block-size"),
                      ("config",))},
-    ("epistasis", ()): {name: Step(("epistasis", name), text, dict(out="--out")) for name, text in (
+    ("epistasis", ()): {name: Step(("epistasis", name), text, _epistasis_options(name)) for name, text in (
         ("make-inputs", "manifests of supplied targets"),
         ("prepare", "reference and trait moments"),
         ("scale-free", "statistics of focal context by background in one genotype pass"),
@@ -628,8 +763,9 @@ def build_parser(command: str, keywords: Sequence[str], show_all: bool = False) 
         if name in used:
             kwargs = dict(OPTION_HELP[name])
             group.add_argument("--" + name.replace("_", "-"), dest=name, **kwargs)
-    for name in OPTION_HELP:     # every shared option is accepted, so that a misplaced one gets a clear message
-        if name not in used:
+    assembled = any(step.build is not None for step in steps.values())
+    for name in OPTION_HELP:     # steps SUMMIT assembles itself accept every shared option, to name a misplaced one
+        if name not in used and assembled:
             kwargs = {k: v for k, v in OPTION_HELP[name].items() if k != "help"}
             parser.add_argument("--" + name.replace("_", "-"), dest=name, help=argparse.SUPPRESS, **kwargs)
     core_cli.add_run_options(parser)
@@ -669,6 +805,10 @@ def _check_options(ctx: Context) -> None:
         raise core_cli.CommandError(
             f"summit {ctx.command} {' '.join(ctx.keywords)}{label}: "
             f"{', '.join('--' + s.replace('_', '-') for s in stray)} not used by this step")
+    if ctx.args.memory_gib and ctx.step.build is None and "memory_gib" not in ctx.step.options:
+        label = f" --step {ctx.step_name}" if ctx.step_name else ""
+        raise core_cli.CommandError(f"summit {ctx.command} {' '.join(ctx.keywords)}".rstrip()
+                                    + f"{label}: --memory-gib not used by this step")
     absent = [name for name in ctx.step.required if getattr(ctx.args, name, None) in (None, False, [])]
     if absent and ctx.step.build is None:
         raise core_cli.CommandError(f"summit {ctx.command} {' '.join(ctx.keywords)}".rstrip()
@@ -742,9 +882,7 @@ def _record(ctx: Context, calls: list[Call], argv: Sequence[str], state: str, no
                                  step=ctx.step_name or None, status=state, status_note=note,
                                  argv=[ctx.command, *argv], engine=[c.show() for c in calls],
                                  output_content=ctx.step.content, seconds=round(seconds, 3))
-    target = ctx.args.out + ".run.json"
-    if os.path.isdir(ctx.args.out) and not os.path.exists(target):
-        target = os.path.join(ctx.args.out, "run.json")
+    target = ctx.args.out.rstrip("/") + ".run.json"   # beside an output folder, never inside one that is shared
     if os.path.exists(target):          # the record of an inner summit sumstats step: keep it under "engine_record"
         header["engine_record"] = core_io.read_json(target)
     core_io.write_json(target, header)
@@ -754,6 +892,11 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         keywords, rest = core_cli.split_keywords(argv)
+        if "nxe" in keywords:
+            if "gxe" not in keywords:
+                raise core_cli.CommandError(f"summit {command} nxe: the context-dependent noise (nxe) is estimated "
+                                            f"together with genotype-by-context effects; use summit {command} gxe")
+            keywords.remove("nxe")  # gxe always includes nxe
         keywords = tuple(sorted(keywords))
         state, note = core_cli.status(command, keywords)
         if not _routes(command, keywords):
@@ -761,6 +904,13 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
                 raise core_cli.CommandError(f"summit {command} {' '.join(keywords)}".rstrip() + f": {note}")
             offered = [" ".join(k) or "(no keyword)" for (c, k), (st, _) in core_cli.STATUS.items()
                        if c == command and st != core_cli.REFUSED]
+            if not keywords and any(t in ("-h", "--help", "--help-all") for t in rest):
+                print(f"usage: summit {command} KEYWORD [options]\n\nkeywords of summit {command}:")
+                for (c, k), (st, text) in core_cli.STATUS.items():
+                    if c == command and st != core_cli.REFUSED:
+                        print(f"  {' '.join(k) or '(no keyword)':<18} {st}: {text}")
+                print(f"\nsummit {command} KEYWORD --help lists the steps and options of one of them.")
+                return 0
             raise core_cli.CommandError(f"summit {command} {' '.join(keywords)}".rstrip()
                                         + f" is not available; keywords of summit {command}: {'; '.join(offered)}")
         parser = build_parser(command, keywords, show_all="--help-all" in rest)
@@ -771,9 +921,9 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
                 if step.engine in shown:
                     continue
                 shown.add(step.engine)
-                engine = " ".join(step.engine) if step.engine else "(flag form)"
-                print(f"\n--- options of the engine of {'--step ' + name if name else 'the default step'}: "
-                      f"summit {engine}", flush=True)
+                engine = " ".join(step.engine) if step.engine else step.older
+                print(f"\n--- further options of {'--step ' + name if name else 'the default step'} "
+                      f"(those of summit {engine}, the previous form):", flush=True)
                 run_engine([*step.engine, "--help"])
             return 0
         args, extra = _parse(parser, command, keywords, rest)
@@ -801,12 +951,20 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
         if args.out:
             core_cli.output_parent_ok(args.out)
         if state == core_cli.EXPERIMENTAL:
-            print(f"summit {command} {' '.join(keywords)} is experimental: {note}", file=sys.stderr)
+            print(" ".join(["summit", command, *keywords]) + f" is experimental: {note}", file=sys.stderr)
         start = time.time()
         for i, call in enumerate(calls, 1):
             if len(calls) > 1 and not args.quiet:
                 print(f"[summit {command}] step {i} of {len(calls)}: {call.label or call.show()}", file=sys.stderr)
-            status = call.function() if call.function else run_engine(call.tokens)
+            try:
+                status = call.function() if call.function else run_engine(call.tokens)
+            except (ValueError, MemoryError, RuntimeError, KeyError) as error:
+                if os.environ.get("SUMMIT_TRACEBACK"):
+                    raise
+                where = f" (step {i} of {len(calls)})" if len(calls) > 1 else ""
+                print(f"summit {command}: error{where}: {error}\n(set SUMMIT_TRACEBACK=1 to see where it arose)",
+                      file=sys.stderr)
+                return 2
             if status != 0:
                 print(f"summit {command}: step {i} stopped with status {status}: {call.show()}", file=sys.stderr)
                 return status

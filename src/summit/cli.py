@@ -1826,7 +1826,6 @@ def _dispatch_gxe_multi_reference(args, log, verbose_on, low_level):
         raise ValueError(
             "--gxe-env-cols names collide after filename normalization."
         )
-
     layout = _parallel_environment_layout(args, columns)
     if (
         bool(getattr(args, "gxe_explicit_openmp_placement", False))
@@ -1841,6 +1840,19 @@ def _dispatch_gxe_multi_reference(args, log, verbose_on, low_level):
     if layout is not None:
         _dispatch_parallel_gxe_environment_groups(args, columns, layout, log)
         return
+
+    # Every context run in this process shares one memory plan and full-precision arithmetic. An automatic budget
+    # is resolved once here: resolved per context, it would follow the memory the earlier contexts already hold.
+    explicit = explicit_options(sys.argv[1:])
+    dtype = getattr(args, "dtype", None)
+    if dtype is not None and np.dtype(dtype) != np.dtype(np.float64):
+        if "--dtype" in explicit:
+            raise ValueError(f"Several contexts in one run need --dtype float64 (got --dtype {dtype}).")
+        args.dtype = "float64"
+        log._log("[gxe:multi] several contexts: probe panels kept in float64.")
+    if hasattr(args, "memory_gib") and args.memory_gib in (None, "auto"):
+        args.memory_gib, _ = utils.resolve_memory_budget_gib("auto")
+        log._log(f"[gxe:multi] one automatic sketch budget for every context: {args.memory_gib:.3f} GiB.")
 
     estimators = []
     try:
@@ -1889,14 +1901,20 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
         if args.ld_wind_kb is not None:
             log._log("!!! --env is currently supported only for genome-wide LD scores (not --ld-wind-kb). !!!")
             raise SystemExit(1)
+        single_env_col = None
         if args.gxe_env_cols is not None:
-            log._log(
-                ">>> LD score mode: common-cohort multi-environment GxE "
-                f"references, --gxe-env-cols {args.gxe_env_cols}"
-            )
-            _dispatch_gxe_multi_reference(args, log, verbose_on, low_level)
-            return
-        log._log(f">>> LD score mode: genome-wide GxE cross/interaction LD scores, --env {args.env}")
+            named = [column.strip() for column in str(args.gxe_env_cols).split(",") if column.strip()]
+            if len(named) == 1:
+                single_env_col = named[0]   # one column of a wider context table: the one-context reference
+            else:
+                log._log(
+                    ">>> LD score mode: common-cohort multi-environment GxE "
+                    f"references, --gxe-env-cols {args.gxe_env_cols}"
+                )
+                _dispatch_gxe_multi_reference(args, log, verbose_on, low_level)
+                return
+        log._log(f">>> LD score mode: genome-wide GxE cross/interaction LD scores, --env {args.env}"
+                 + (f" (column {single_env_col})" if single_env_col else ""))
         unified_native_reference = bool(
             args.gxe_native_backend == "direct"
             and args.gxe_pheno is None
@@ -1906,6 +1924,7 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
             log,
             verbose_on,
             low_level,
+            env_col=single_env_col,
             native_backend=("python" if unified_native_reference else None),
         )
         try:

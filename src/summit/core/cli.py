@@ -72,6 +72,8 @@ def split_keywords(argv: Sequence[str]) -> tuple[list[str], list[str]]:
     while tokens and not tokens[0].startswith("-"):
         word = tokens[0]
         if word not in KEYWORDS:
+            if os.path.exists(word) or "/" in word or "." in word:
+                break  # a file argument (summit report gxe FILE)
             raise CommandError(f"unknown keyword {word!r}; keywords are {', '.join(KEYWORDS)}")
         if word in keywords:
             raise CommandError(f"keyword {word!r} is given twice")

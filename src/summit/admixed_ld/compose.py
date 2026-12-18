@@ -51,9 +51,14 @@ def _sumstats_files(paths):
     """The summary-statistic files of --sumstats: each file given, and for a directory every file in it that `summit
     --h2 DIR` reads (each regular file whose name does not start with a dot), so that compose and the fit see the same
     traits."""
+    from ..gwas.bundle import Bundle, parse_trait_spec
     files = []
     for p in paths:
-        if os.path.isdir(p):
+        parsed = parse_trait_spec(p)
+        if parsed is not None:          # the output of summit sumstats: one trait, or every trait
+            directory, trait = parsed
+            files += [f"{directory}:{trait}"] if trait else [f"{directory}:{t}" for t in Bundle(directory).traits]
+        elif os.path.isdir(p):
             found = sorted(str(x) for x in pathlib.Path(p).iterdir() if x.is_file() and not x.name.startswith("."))
             if not found:
                 raise ValueError(f"No summary-statistic files in the directory {p} (compose reads every file in it "
@@ -80,7 +85,10 @@ def _target_variants(snps_path, first_sumstats):
             return v.assign(COUNTED=v.A2.str.upper(), OTHER=v.A1.str.upper())
         df = pd.read_csv(snps_path, sep=r"\s+", dtype=str)
     else:
-        df = pd.read_csv(first_sumstats, sep=r"\s+", dtype=str, compression="infer")
+        from ..gwas.bundle import read_like_csv
+        df = read_like_csv(first_sumstats, dtype=str)
+        if df is None:
+            df = pd.read_csv(first_sumstats, sep=r"\s+", dtype=str, compression="infer")
     cols = {c.upper().lstrip("#"): c for c in df.columns}
     pick = {k: next((cols[x] for x in alts if x in cols), None)
             for k, alts in dict(SNP=("SNP", "ID"), CHR=("CHR", "CHROM"), BP=("BP", "POS"), A1=("A1", "ALT"),
@@ -97,6 +105,9 @@ def _target_variants(snps_path, first_sumstats):
 
 def _track_sumstats(path):
     """Whether a summary-statistic file is one local-ancestry track's (`tractor-sumstats` writes a TRACK column)."""
+    from ..gwas.bundle import parse_trait_spec
+    if parse_trait_spec(path) is not None:      # PREFIX.sumstats:TRAIT, written by summit sumstats: no tracks
+        return False
     head = pd.read_csv(path, sep=r"\s+", nrows=0, compression="infer")
     return "TRACK" in head.columns
 
@@ -1123,7 +1134,8 @@ def compose_ldscores(ref_path, sumstats, annot, out, *, sources=None, snps=None,
     tables, n_med, p_rank, p_from = [], [], [], []
     for f in files:
         try:
-            ss = Sumstats.from_file(f, name=os.path.basename(f), compute_diagnostics=False)
+            ss = Sumstats.from_file(f, name=f.rsplit(":", 1)[-1] if ":" in f else os.path.basename(f),
+                                    compute_diagnostics=False)
         except Exception as e:
             raise ValueError(f"Could not read the summary statistics {f}: {e}") from e
         ix = ss.index.get_indexer(snp_ids)

@@ -30,7 +30,10 @@ class RunLog:
         if self.prefix is not None:
             self.prefix.parent.mkdir(parents=True, exist_ok=True)
             self._handle = open(f"{self.prefix}.log", "wt", encoding="utf-8")
-        self.info(f"summit {command}" + (" " + " ".join(self.argv) if self.argv else ""))
+        words = list(self.argv or [])
+        if words[:1] == [command]:      # argv as recorded in headers starts with the command
+            words = words[1:]
+        self.info(f"summit {command}" + (" " + " ".join(words) if words else ""))
 
     def _emit(self, text: str) -> None:
         elapsed = time.perf_counter() - self.start

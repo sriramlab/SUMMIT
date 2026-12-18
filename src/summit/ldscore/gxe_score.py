@@ -424,6 +424,7 @@ def _validate_analysis_inputs(
         observed_transform,
     ) = read_env_and_cov(
         env_filename=str(env_path),
+        env_col=str(reference.payload["environment"]),  # a wider context table works: the reference names its column
         fam_filename=prefix + ".fam",
         cov_filename=None if covar_path is None else str(covar_path),
         std=True,
@@ -480,6 +481,7 @@ def _validate_reference_design_inputs(
         observed_transform,
     ) = read_env_and_cov(
         env_filename=str(env_path),
+        env_col=str(reference.payload["environment"]),  # a wider context table works: the reference names its column
         fam_filename=prefix + ".fam",
         cov_filename=None if covar_path is None else str(covar_path),
         std=True,
