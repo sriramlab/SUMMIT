@@ -114,7 +114,7 @@ def build_plan(rows, contexts, outcomes, covariates, *, analyses=None, strata=No
         raise ValueError(f'scales must be distinct members of {SCALES}')
     additive_scales = tuple(additive_scales)
     if not set(pattern_scales) <= set(scales) or not set(additive_scales) <= set(scales):
-        raise ValueError('pattern and additive scales must be among the analysed scales')
+        raise ValueError('pattern and additive scales must be among the analyzed scales')
     if type(n_groups) is not int or n_groups < 4:
         raise ValueError('at least four individual groups are required')
     if covariate_slopes not in ('class', 'common'):

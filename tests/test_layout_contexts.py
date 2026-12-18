@@ -75,6 +75,20 @@ def test_several_contexts_one_run_each_reference_scored_and_fitted(example, tmp_
                  "--out", str(tmp_path / "g")]) == 2
     assert main(["ldscore", "gxe", *shared, "--contexts", str(syn / "two.env"), "--context", "third",
                  "--out", str(tmp_path / "h"), "--dry-run"]) == 2
+    # genotype files reached through symbolic links give the same reference and statistics
+    (tmp_path / "links").mkdir()
+    for suffix in (".bed", ".bim", ".fam"):
+        (tmp_path / "links" / f"small{suffix}").symlink_to(syn / f"small{suffix}")
+    linked = ["--geno", str(tmp_path / "links" / "small"), "--covar", str(syn / "small.cov")]
+    _ok(["ldscore", "gxe", *linked, "--contexts", str(syn / "small.env"), "--out", str(tmp_path / "linked"),
+         *PROBES, "--quiet"])
+    for part in ("gxe", "gee", "gxx", "exg"):
+        assert _text(tmp_path / f"linked.{part}.ldscore.gz") == _text(tmp_path / f"narrow.{part}.ldscore.gz")
+    _ok(["sumstats", "gxe", "--ldscores", str(tmp_path / "narrow"), *linked, "--contexts", str(syn / "small.env"),
+         *pheno, "--out", str(tmp_path / "s_linked"), "--quiet"])
+    for part in ("gwas", "gwis"):
+        assert _text(tmp_path / f"s_linked.trait_a.gxe.{part}.tsv.gz") == \
+            _text(tmp_path / f"s_narrow.trait_a.gxe.{part}.tsv.gz")
 
 
 def _dry(argv, capsys):
@@ -111,3 +125,26 @@ def test_misplaced_options_are_named(tmp_path, capsys):
     assert "use summit fit gxe" in capsys.readouterr().err
     assert main(["report", "gxe", str(tmp_path / "x.gxe.ref.json")]) == 2
     assert "multi-context variant reference" in capsys.readouterr().err
+    assert main(["report", "gxe", str(tmp_path / "f.gxe.results.tsv")]) == 2
+    assert "plain table to open directly" in capsys.readouterr().err
+    assert main(["sumstats", "gxe", "--ldscores", str(tmp_path / "r"), "--geno", "g", "--pheno", "p",
+                 "--contexts", "e", "--overwrite", "--out", out]) == 2
+    assert "never replaces existing files" in capsys.readouterr().err
+
+
+def test_cross_trait_pcgc_prefix_and_participant_labels(tmp_path, capsys):
+    from summit.commands.translate import ROUTES
+    prefix = tmp_path / "pair"
+    for part in ("sumstats", "ldscores"):
+        (tmp_path / f"pair.cross.{part}.npz").write_bytes(b"")
+    text = _dry(["fit", "binary", "--step", "cross", "--sumstats", str(prefix), "--out", str(tmp_path / "f")], capsys)
+    assert f"--sumstats {prefix}.cross.sumstats.npz --ldscores {prefix}.cross.ldscores.npz" in text
+    assert main(["fit", "binary", "--step", "cross", "--sumstats", str(tmp_path / "x.npz"),
+                 "--out", str(tmp_path / "g"), "--dry-run"]) == 2
+    assert "needs --ldscores" in capsys.readouterr().err
+    steps = ROUTES[("epistasis", ())]
+    assert {n for n, s in steps.items() if s.content == "participant-level"} == {"make-inputs", "prepare",
+                                                                               "train-direction"}
+    text = _dry(["epistasis", "--step", "prepare", "--config", str(tmp_path / "c.json"), "--out",
+                 str(tmp_path / "e")], capsys)
+    assert "participant-level (keep it with the data)" in text

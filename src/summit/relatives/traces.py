@@ -47,7 +47,7 @@ from .moments import (
 from ..core.genotype import require_plink1
 from ..ldscore.genotype_source import read_fam_sample_ids, resolve_genotype_input
 
-_TRACES_STEP = "The jackknife-trace step (summit ldscore relatives --step traces or --step longrange)"
+_TRACES_STEP = "The related-pair trace steps (summit ldscore relatives --step traces and --step longrange)"
 from bed_reader import open_bed
 
 

@@ -5,8 +5,8 @@ Eleven phenotypes per trait, all functions of the rank of the trait within a str
   z                     rank-based inverse normal score, Phi^-1((rank - 0.5) / n_stratum)
   lo01 lo05 lo20        1 if the rank is in the lowest 1, 5 or 20% of the stratum
   hi50 hi20 hi05 hi01   1 if the rank is in the highest 50, 20, 5 or 1% of the stratum
-  hz2                   (z^2 - 1) / sqrt(2), the second Hermite function (spread; even)
-  hz3                   (z^3 - 3 z) / sqrt(6), the third Hermite function (odd)
+  hz2                   (z^2 - 1) / sqrt(2), the second normalized Hermite polynomial (spread; even)
+  hz3                   (z^3 - 3 z) / sqrt(6), the third normalized Hermite polynomial (odd)
   expz                  exp(z)
 
 An indicator at level tau regressed on genotype is, up to a constant, the score of quantile regression at tau, and ranking

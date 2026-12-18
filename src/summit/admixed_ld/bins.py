@@ -269,6 +269,7 @@ def make_bins(geno, out, *, keep=None, rows=None, step=None, threads=1, scores=F
 
 
 _FREQ_COLUMNS = ("A1_FREQ", "A1FREQ", "EAF", "AF", "AF1", "FREQ", "FREQ1", "FRQ", "MAF", "A1_AF")
+_ID_COLUMNS = (("SNP", "ID", "RSID"), ("CHR", "CHROM", "CHROMOSOME"), ("BP", "POS", "POSITION", "BASE_PAIR_LOCATION"))
 
 
 def maf_classes(out, *, sumstats=None, freq_col=None, ref=None, mean_ancestry=None, sources=None,
@@ -279,25 +280,30 @@ def maf_classes(out, *, sumstats=None, freq_col=None, ref=None, mean_ancestry=No
     if (sumstats is None) == (ref is None):
         raise ValueError("Give either --sumstats (with an allele-frequency column) or --ref with --mean-ancestry.")
     if sumstats is not None:
-        df = pd.read_csv(sumstats, sep=r"\s+", compression="infer", dtype={"SNP": str, "CHR": str})
+        from ..gwas.bundle import read_like_csv
+        df = read_like_csv(sumstats)
+        if df is None:
+            df = pd.read_csv(sumstats, sep=r"\s+", compression="infer", dtype=str)
         cols = {c.upper().lstrip("#"): c for c in df.columns}
         col = freq_col if freq_col is not None else next((cols[c] for c in _FREQ_COLUMNS if c in cols), None)
         if col is None or col not in df.columns:
             raise ValueError(f"{sumstats} has no allele-frequency column (looked for {', '.join(_FREQ_COLUMNS)}); "
                              "name it with --freq-col, or give --ref with --mean-ancestry.")
-        snp = cols.get("SNP", cols.get("ID"))
-        if snp is None:
-            raise ValueError(f"{sumstats} has no SNP column.")
+        snp, chrom, bp = (next((cols[c] for c in names if c in cols), None) for names in _ID_COLUMNS)
+        absent = [label for label, c in zip(("SNP", "CHR", "BP (or POS)"), (snp, chrom, bp)) if c is None]
+        if absent:
+            raise ValueError(f"{sumstats} has no {', '.join(absent)} column; the annotation needs each variant's "
+                             "ID, chromosome and position to match the summary statistics in summit fit.")
         f = pd.to_numeric(df[col], errors="coerce").to_numpy(np.float64)
-        ok = np.isfinite(f) & (f >= 0) & (f <= 1)
-        meta = pd.DataFrame({"SNP": df[snp].astype(str),
-                             "CHR": df[cols["CHR"]].astype(str) if "CHR" in cols else "0",
-                             "BP": pd.to_numeric(df[cols["BP"]], errors="coerce").fillna(0).astype(np.int64)
-                             if "BP" in cols else 0, "CM": 0.0})[ok].reset_index(drop=True)
+        position = pd.to_numeric(df[bp], errors="coerce").to_numpy(np.float64)
+        ok = np.isfinite(f) & (f >= 0) & (f <= 1) & np.isfinite(position)
+        meta = pd.DataFrame({"SNP": df[snp].astype(str), "CHR": df[chrom].astype(str),
+                             "BP": np.where(ok, position, 0).astype(np.int64), "CM": 0.0})[ok].reset_index(drop=True)
         maf = np.minimum(f[ok], 1.0 - f[ok])
         source = f"the allele frequencies of {sumstats} (column {col})"
         if (~ok).any():
-            log(f"[admixed-ld] bins: {int((~ok).sum())} SNPs without a frequency in {sumstats} are left out")
+            log(f"[admixed-ld] bins: {int((~ok).sum())} SNPs without a frequency or position in {sumstats} are "
+                "left out")
     else:
         from .reference import Reference
         if mean_ancestry is None:

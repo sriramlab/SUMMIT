@@ -27,7 +27,8 @@ STATUS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
     ("ldscore", ("relatives",)): (VALIDATED, "LD scores with the related pairs' share"),
     ("ldscore", ("gxe",)): (VALIDATED, "one context per model, one model per context column; models with several "
                                        "contexts at once run through the Python API"),
-    ("ldscore", ("binary",)): (EXPERIMENTAL, "reference moments for two binary traits; " + _SIM),
+    ("ldscore", ("binary",)): (EXPERIMENTAL, "reference moments for a pair of traits, binary or "
+                                               "quantitative; " + _SIM),
     ("ldscore", ("ancestry",)): (EXPERIMENTAL, "local-ancestry markers; " + _SIM),
     ("ldscore", ("admixed",)): (EXPERIMENTAL, "LD scores of an admixed sample composed from source panels; " + _SIM),
     ("ldmatrix", ("admixed",)): (EXPERIMENTAL, "regional LD of an admixed sample composed from source panels; " + _SIM),

@@ -74,7 +74,7 @@ OPTION_HELP = {
     "context": dict(action="append", metavar="NAME",
                     help="context column(s) of --contexts, each its own model (summit ldscore gxe: default every "
                          "column; later steps: the context whose reference to use)"),
-    "keep": dict(help="people to analyse: FID IID per line, or IID"),
+    "keep": dict(help="people to analyze: FID IID per line, or IID"),
     "annot": dict(help="SNP annotation file (one column per SNP class); '@' stands for the chromosome number"),
     "ldscores": dict(help="LD scores made by summit ldscore (a file, or the --out prefix of summit ldscore)"),
     "sumstats": dict(nargs="+", metavar="FILE",
@@ -424,6 +424,26 @@ def _fit_binary(ctx: Context) -> list[Call]:
     return [Call(tokens + ctx.extra)]
 
 
+def _fit_binary_cross(ctx: Context) -> list[Call]:
+    """summit fit binary --step cross: the pair's moments given as their two files, or as the prefix that
+    summit ldscore binary --config wrote them under."""
+    a = ctx.args
+    if not a.sumstats:
+        raise core_cli.CommandError("summit fit binary --step cross needs --sumstats: the pair's moments made by "
+                                    "summit ldscore binary --config, or their prefix")
+    s, l = _one(ctx, "sumstats"), a.ldscores
+    prefix_s, prefix_l = s + ".cross.sumstats.npz", s + ".cross.ldscores.npz"
+    if not os.path.exists(s) and os.path.exists(prefix_s):
+        s, l = prefix_s, l or prefix_l
+    if not l:
+        raise core_cli.CommandError("summit fit binary --step cross needs --ldscores with the pair's moments, or "
+                                    "--sumstats PREFIX alone for PREFIX.cross.sumstats.npz and "
+                                    "PREFIX.cross.ldscores.npz")
+    tokens = list(ctx.step.engine) + ["--sumstats", s, "--ldscores", l]
+    tokens += _tokens_for(ctx, ["njack", "threads", "memory_gib", "out"], dict(FLAG, njack="--njack"))
+    return [Call(tokens + ctx.extra)]
+
+
 def _ldscore_gxe(ctx: Context) -> list[Call]:
     """summit ldscore gxe: one reference for one context column, or one per column when the table has several (all
     of them unless --context names some)."""
@@ -450,7 +470,8 @@ def _report_gxe(ctx: Context) -> list[Call]:
     if len(files) != 1 or not files[0].endswith("generalized-gxe-variant-ldscore-v1.npz"):
         raise core_cli.CommandError("summit report gxe reads one multi-context variant reference "
                                     "(NAME.generalized-gxe-variant-ldscore-v1.npz); for run records, summit sumstats "
-                                    "outputs and polygenic-score weights use summit report FILE")
+                                    "outputs and polygenic-score weights use summit report FILE. A fit's "
+                                    ".gxe.results.tsv is a plain table to open directly")
     return [Call(list(ctx.step.engine) + ctx.extra)]
 
 
@@ -461,6 +482,10 @@ def _cross_m12(ctx: Context) -> list[Call]:
     tokens = ["relatives", "cross-m12", "--pheno1", traits[0], "--pheno2", traits[1]]
     tokens += _tokens_for(ctx, ["annot", "out"], dict(annot="--annot", out="--out"))
     return [Call(tokens + ctx.extra)]
+
+
+_NO_REPLACE = ("{command} never replaces existing files, so that a run that stops part way cannot leave old and new "
+               "files mixed; choose a new --out or remove the old files")
 
 
 def _sumstats_gxe(ctx: Context) -> list[Call]:
@@ -474,9 +499,11 @@ def _sumstats_gxe(ctx: Context) -> list[Call]:
     population = "--gxe-population-reference" in ctx.extra
     if population and len(traits) > 1:
         raise core_cli.CommandError("--gxe-population-reference scores one trait per run; give one --trait")
-    names = ["geno", "contexts", "covar", "pheno", "trait", "threads", "memory_gib", "quiet", "overwrite"]
+    if a.overwrite:
+        raise core_cli.CommandError(_NO_REPLACE.format(command="summit sumstats gxe"))
+    names = ["geno", "contexts", "covar", "pheno", "trait", "threads", "memory_gib", "quiet"]
     mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno",
-                   trait="--gxe-pheno-col" if population else "--gxe-pheno-cols", overwrite="--gxe-overwrite")
+                   trait="--gxe-pheno-col" if population else "--gxe-pheno-cols")
     calls = []
     for context in contexts:
         out = a.out if context is None or len(contexts) == 1 else f"{a.out}.{context}"
@@ -495,7 +522,7 @@ def _sumstats_quantile(ctx: Context) -> list[Call]:
         raise core_cli.CommandError(f"summit sumstats quantile needs {', '.join(missing)}")
     if a.keep:
         raise core_cli.CommandError("summit sumstats quantile ranks every person in --pheno, so --keep would restrict "
-                                    "the GWAS but not the ranks; give a --pheno that holds only the people to analyse")
+                                    "the GWAS but not the ranks; give a --pheno that holds only the people to analyze")
     trait = _one(ctx, "trait")
     phen = ["quantile", "phenotypes", "--pheno", a.pheno, "--trait", trait, "--out", a.out + ".phenotypes"]
     phen += _tokens_for(ctx, ["covar", "seed"], dict(covar="--covar", seed="--seed")) + ctx.extra
@@ -571,6 +598,10 @@ _FIT_PLAIN = Step((), "heritability (one input) or genetic correlation (two inpu
                   {n: None for n in ("sumstats", "ldscores", "annot", "njack", "seed", "geno", "pheno", "trait",
                                      "covar", "keep", "matrix", "threads", "memory_gib", "quiet", "overwrite")},
                   build=_fit_sumstats, older="--h2, --rg")
+
+# Epistasis steps whose outputs have a row per person: the ID lists and covariates of make-inputs, the cohort reference
+# of prepare (features, fixed effects and targets of each person) and the per-person solver of train-direction.
+_EPISTASIS_PARTICIPANT = frozenset({"make-inputs", "prepare", "train-direction"})
 
 ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
     ("ldscore", ()): {
@@ -665,7 +696,8 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
                                     "block_size", "threads", "memory_gib", "quiet")}, ("out",), build=_fit_binary, older="--binary-method pcgc"),
         "cross": Step(("pcgc-cross", "fit"), "liability-scale genetic covariance of two binary traits",
                       dict(out="--out", ldscores="--ldscores", sumstats="--sumstats", njack="--njack",
-                           threads="--num-threads", memory_gib="--memory-gib"), ("out",))},
+                           threads="--num-threads", memory_gib="--memory-gib"), ("out",),
+                      build=_fit_binary_cross)},
     ("fit", ("binary", "gxe")): {
         "": Step((), "liability-scale G×E by PCGC, from saved moments, or from genotypes (both steps)",
                  {n: None for n in ("sumstats", "ldscores", "geno", "pheno", "annot", "method", "njack", "seed",
@@ -717,7 +749,9 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
                                                                                    memory_gib="--memory-gib",
                                                                                    block_size="--block-size"),
                      ("config",))},
-    ("epistasis", ()): {name: Step(("epistasis", name), text, _epistasis_options(name)) for name, text in (
+    ("epistasis", ()): {name: Step(("epistasis", name), text, _epistasis_options(name),
+                                   content="participant-level" if name in _EPISTASIS_PARTICIPANT else "aggregate")
+                        for name, text in (
         ("make-inputs", "manifests of supplied targets"),
         ("prepare", "reference and trait moments"),
         ("scale-free", "statistics of focal context by background in one genotype pass"),
@@ -994,7 +1028,8 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
                 print(f"[summit {command}] step {i} of {len(calls)}: {call.label or call.show()}", file=sys.stderr)
             try:
                 status = call.function() if call.function else run_engine(call.tokens)
-            except (ValueError, MemoryError, RuntimeError, KeyError) as error:
+            except (ValueError, MemoryError, RuntimeError, KeyError, FileNotFoundError, IsADirectoryError,
+                    NotADirectoryError, FileExistsError, PermissionError) as error:
                 if os.environ.get("SUMMIT_TRACEBACK"):
                     raise
                 where = f" (step {i} of {len(calls)})" if len(calls) > 1 else ""

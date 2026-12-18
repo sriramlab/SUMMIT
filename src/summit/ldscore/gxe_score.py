@@ -283,11 +283,12 @@ def _stable_genotype_prefix(prefix: str, staging_dir: Path):
             flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
             if hasattr(os, "O_NOFOLLOW"):
                 flags |= os.O_NOFOLLOW
-            descriptor = os.open(source, flags)
+            # A symbolic link is resolved once; the descriptor then pins the file it named for the whole run.
+            descriptor = os.open(os.path.realpath(source), flags)
             observed = os.fstat(descriptor)
             if not stat.S_ISREG(observed.st_mode):
                 os.close(descriptor)
-                raise ValueError(f"PLINK input must be a regular non-symlink file: {source}.")
+                raise ValueError(f"Genotype input must be a regular file: {source}.")
             descriptors[extension] = descriptor
             destination = Path(stable_prefix + extension)
             destination.symlink_to(proc_fds / str(descriptor))

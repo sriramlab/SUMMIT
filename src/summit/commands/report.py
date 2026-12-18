@@ -91,7 +91,7 @@ def _print_sumstats(d: dict, out) -> None:
         print(f"status: {h['status']}", file=out)
     g = d["genotypes"] or {}
     print(f"genotypes: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
-          f"{d['people_analysed']} analysed", file=out)
+          f"{d['people_analysed']} analyzed", file=out)
     covs = d["covariates"] or []
     print(f"covariates: {', '.join(covs) if covs else 'none (intercept only)'}", file=out)
     print("traits:", file=out)

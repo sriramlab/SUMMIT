@@ -799,7 +799,7 @@ def release_coverage(tables, n_med, n_release, min_share=0.85, log=print, agains
     names = [t[0] for t in tables]
     whose = "the release's" if against == "release" else "the sample statistic's"
     detail = ", ".join(f"{names[i]} (N {n_med[i]:.0f}, {share[i]:.2f} of {int(n_release)})" for i in low)
-    log(f"[admixed-ld] WARNING (recorded flag gwas_sample_smaller_than_release): {low.size} trait(s) were analysed "
+    log(f"[admixed-ld] WARNING (recorded flag gwas_sample_smaller_than_release): {low.size} trait(s) were analyzed "
         f"in less than {min_share:.0%} of {whose} {int(n_release)} people: {detail}. Their LD can differ from "
         "the release's in the ancestry and relatedness of the people measured. Compose each alone (its own summary "
         "statistics) with the cohort's curve and the sample statistic of its own people (summit admixed-ld "
@@ -827,7 +827,7 @@ def se_regression_outliers(per_trait, log=print, max_m=0.05, max_kappa=0.25, min
                        zip(names, m1[odd], k1[odd], r2[odd]))
     log(f"[admixed-ld] WARNING (recorded flag se_regression_outlier_traits): the standard errors of {names.size} "
         f"trait(s) give other cohort quantities than the rest (median m {np.median(m1):.3f}, kappa_res(0) {km:.4f}): "
-        f"{detail}. Logistic, mixed-model or otherwise weighted SEs do this, and so does a trait analysed in another "
+        f"{detail}. Logistic, mixed-model or otherwise weighted SEs do this, and so does a trait analyzed in another "
         "subset of people or with other covariates; such a trait needs its own composition: for a GWAS sample of its "
         "own, compose it alone (its own summary statistics) with the cohort's curve and the sample statistic of its "
         "own people (summit admixed-ld sample-factors --keep <its people>).")

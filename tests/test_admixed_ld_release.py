@@ -131,6 +131,34 @@ def test_two_maf_classes_from_frequencies(small, tmp_path):
     assert rec["maf_classes"]["maf_low"] + rec["maf_classes"]["maf_high"] == rec["n_snps"]
     with pytest.raises(ValueError, match="no allele-frequency column"):
         maf_classes(str(tmp_path / "x"), sumstats=str(d / "ss" / "trait0.sumstats"), log=quiet)
+    # Other spellings of the position and chromosome columns (SUMMIT's own text tables say POS) give the same file.
+    pd.DataFrame({"ID": v.SNP, "#CHROM": v.CHR, "POS": v.BP, "A1_FREQ": f}).to_csv(tmp_path / "pos.tsv", sep="\t",
+                                                                                 index=False)
+    maf_classes(str(tmp_path / "p"), sumstats=str(tmp_path / "pos.tsv"), log=quiet)
+    pd.testing.assert_frame_equal(pd.read_csv(tmp_path / "p.maf2.annot.gz", sep="\t"), a)
+    pd.DataFrame({"SNP": v.SNP, "CHR": v.CHR, "A1_FREQ": f}).to_csv(tmp_path / "nopos.tsv", sep="\t", index=False)
+    with pytest.raises(ValueError, match=r"no BP \(or POS\) column"):
+        maf_classes(str(tmp_path / "n"), sumstats=str(tmp_path / "nopos.tsv"), log=quiet)
+
+
+def test_two_maf_classes_from_a_sumstats_directory(small, tmp_path):
+    """summit sumstats output (a .sumstats directory) gives the frequencies and positions, by trait or alone."""
+    from summit.entrypoint import main
+    from summit.gwas.bundle import Bundle
+    d, v = small["dir"], small["S"]["variants"]
+    y = np.random.default_rng(8).standard_normal(len(small["iid"]))
+    pd.DataFrame({"FID": small["iid"], "IID": small["iid"], "t1": y}).to_csv(tmp_path / "y.tsv", sep="\t",
+                                                                            index=False)
+    assert main(["sumstats", "--geno", str(d / "cohort"), "--pheno", str(tmp_path / "y.tsv"), "--threads", "1",
+                 "--out", str(tmp_path / "gw")]) in (0, None)
+    frame = Bundle(tmp_path / "gw.sumstats").linear_frame("t1")
+    for spec in (str(tmp_path / "gw.sumstats"), str(tmp_path / "gw.sumstats") + ":t1", str(tmp_path / "gw")):
+        out = str(tmp_path / f"b{len(spec)}")
+        maf_classes(out, sumstats=spec, log=quiet)
+        a = pd.read_csv(out + ".maf2.annot.gz", sep="\t")
+        poly = (frame.AF1 > 0) & (frame.AF1 < 1)
+        assert a.SNP.tolist() == frame.SNP[poly].tolist()
+        assert a.BP.tolist() == frame.POS[poly].astype(int).tolist() and (a.BP > 0).all()
 
 
 def test_release_folder_and_compose_from_it(small, tmp_path):

@@ -37,7 +37,10 @@ def scaled_file_operator(source, scale, rows, *, block_size=256, threads=1, nati
     if scale.variant_identity != source.variants.identity:
         raise ValueError("population genotype scale and source variant/allele axes disagree; check SNP order, alleles, and any saved genome-build label")
     if scale.provenance.get("population_scale") is not True:
-        raise ValueError("PCGC requires a scale explicitly declared to describe the population")
+        raise ValueError("PCGC needs the genotype scale of the population, and this scale is not declared as one "
+                         "(a summit pgs scale describes its training sample). Give --binary-scale a table with the "
+                         "columns SNP, A1, A2, MEAN and INV_SD from a sample of the population, where MEAN = 2f and "
+                         "INV_SD = 1/sqrt(2f(1-f)) for the A1 frequency f")
     if len(scale.mean) != len(source.variants.ids):
         raise ValueError("genotype scale and variant counts disagree")
     variants = (np.arange(len(source.variants.ids), dtype=np.int64) if variant_indices is None else

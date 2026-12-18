@@ -3295,7 +3295,8 @@ def main():
             raise SystemExit(1)
         if args.gxe_overwrite:
             log._log(
-                "!!! Wide GxE scoring is transactionally no-overwrite; choose a fresh --out prefix. !!!"
+                "!!! G×E scoring never replaces existing files, so that a run that stops part way cannot leave "
+                "old and new files mixed; choose a new --out or remove the old files. !!!"
             )
             raise SystemExit(1)
     if gxe_fit_batch_mode:
@@ -3321,7 +3322,8 @@ def main():
             raise SystemExit(1)
         if args.gxe_overwrite:
             log._log(
-                "!!! Batch GxE fitting is transactionally no-overwrite; choose fresh output prefixes. !!!"
+                "!!! Batch G×E fits never replace existing files, so that a run that stops part way cannot "
+                "leave old and new files mixed; choose new output prefixes or remove the old files. !!!"
             )
             raise SystemExit(1)
     if args.gxe_pheno_cols is not None and not gxe_score_mode:
@@ -3346,8 +3348,8 @@ def main():
             raise SystemExit(1)
         if args.gxe_overwrite:
             log._log(
-                "!!! Multi-environment batches are transactionally no-overwrite; "
-                "choose a fresh --out prefix. !!!"
+                "!!! Several-context G×E runs never replace existing files, so that a run that stops part way "
+                "cannot leave old and new files mixed; choose a new --out or remove the old files. !!!"
             )
             raise SystemExit(1)
 

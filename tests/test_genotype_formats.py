@@ -91,3 +91,36 @@ def test_fit_binary_from_genotypes_follows_the_preparation_format(tmp_path, outp
     assert main(["fit", "binary", "--sumstats", out + ".moments", "--out", again]) in (0, None)
     second = json.loads(Path(again + ".binary.json").read_text())
     assert second["marginal_total_standard_error"] == first["marginal_total_standard_error"]
+
+
+@pytest.mark.parametrize("argv, step", [
+    (["traces"], "summit ldscore relatives --step traces"),
+    (["longrange"], "summit ldscore relatives --step longrange"),
+    (["direct", "--sibships", "s.tsv", "--annot", "a.tsv", "--pheno", "p.tsv", "--covar", "c.tsv"],
+     "summit fit direct"),
+])
+def test_relatives_steps_refuse_plink2_by_name(tmp_path, argv, step):
+    from summit.relatives.__main__ import main as relatives_main
+    prefix = tmp_path / "geno"
+    _touch(prefix, (".pgen", ".pvar", ".psam"))
+    with pytest.raises(GenotypeError, match=f"{step} reads PLINK 1"):
+        relatives_main([argv[0], "--geno", str(prefix), *argv[1:], "--out", str(tmp_path / "o")])
+
+
+@pytest.mark.parametrize("argv, step", [
+    (["merge", "--markers", "m", "--annot", "a.tsv"], "summit ldscore ancestry --step merge"),
+    (["test", "--annot", "a.tsv", "--pheno", "p.tsv"], "summit fit ancestry --step test"),
+])
+def test_ancestry_steps_refuse_plink2_by_name(tmp_path, argv, step):
+    from summit.local_ancestry.__main__ import main as ancestry_main
+    prefix = tmp_path / "geno"
+    _touch(prefix, (".pgen", ".pvar", ".psam"))
+    with pytest.raises(GenotypeError, match=f"{step} reads PLINK 1"):
+        ancestry_main([argv[0], "--geno", str(prefix), *argv[1:], "--out", str(tmp_path / "o")])
+
+
+def test_missing_input_files_give_one_line(tmp_path, capsys):
+    rc = main(["ldscore", "admixed", "--step", "bins", "--sumstats", str(tmp_path / "absent.tsv"),
+               "--out", str(tmp_path / "o")])
+    err = capsys.readouterr().err
+    assert rc == 2 and "absent.tsv" in err and "Traceback" not in err

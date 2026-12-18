@@ -111,8 +111,10 @@ def shrink_orthogonal_covariance(covariance, factors, *, environment_metric=None
     """Shrink descending baseline-orthogonal eigen-directions of a prior.
 
     The baseline variance and amplification coefficients remain fixed. With
-    metric S=Cov(E), directions diagonalize S**(1/2) U S**(1/2), making their
-    order reflect prediction variance in the training environment distribution.
+    the context metric H = Cov(E), the directions diagonalize H**(1/2) S H**(1/2),
+    where S is the residual-response covariance (the Schur complement of the
+    baseline variance), so that their order reflects prediction variance in the
+    training distribution of the contexts.
     Factors are nonnegative and at most one. Unequal factors in a tied
     eigenspace are rejected because its individual directions are not defined.
     Supports homogeneous and per-annotation/per-SNP covariance arrays.

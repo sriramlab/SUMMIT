@@ -21,6 +21,7 @@ import argparse
 import os
 import sys
 
+from ..core.genotype import require_plink1, resolve_bed
 from ..logger import Logger
 from .moments import (append_rel_m_to_sumstats, compute_relative_pair_moments, compute_relative_pair_totals,
                       extract_rel_m12)
@@ -141,6 +142,7 @@ def main(argv=None):
         written = [args.out + ".rel_m.tsv"] + ([args.out + ".rel_m12.tsv"] if args.cross else [])
         log._log("[relatives] wrote " + ", ".join(written + ([args.out + ".tsv.gz"] if args.per_snp else [])))
     elif args.cmd == "traces":
+        require_plink1(args.geno, "summit ldscore relatives --step traces")
         log = Logger()
         log.attach_file(args.out + ".jktraces.log", mode="w")
         compute_jackknife_traces(
@@ -149,6 +151,7 @@ def main(argv=None):
             keep=args.keep, nblocks=args.nblocks, probes=args.probes, seed=args.seed, step_size=args.step_size, log=log,
         )
     elif args.cmd == "longrange":
+        require_plink1(args.geno, "summit ldscore relatives --step longrange")
         log = Logger()
         log.attach_file(args.out + ".longrange.log", mode="w")
         compute_long_range_sums(
@@ -158,6 +161,7 @@ def main(argv=None):
         )
     elif args.cmd == "direct":
         from .direct import direct_effects
+        args.geno = resolve_bed(args.geno, "summit fit direct").prefix
         log = Logger()
         log.attach_file(args.out + ".direct.log", mode="w")
         split = lambda v: None if v is None else [c.strip() for c in v.split(",") if c.strip()]

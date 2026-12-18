@@ -14,6 +14,7 @@ ancestry jointly. `test` tests the local-ancestry component and gives its interv
 """
 import argparse
 
+from ..core.genotype import resolve_bed
 from ..logger import Logger
 
 
@@ -64,9 +65,11 @@ def main(argv=None):
                       samples=args.samples, spacing=args.spacing, fill=args.fill, log=log._log)
     elif args.cmd == "merge":
         from .markers import merge_markers
+        args.geno = resolve_bed(args.geno, "summit ldscore ancestry --step merge").prefix
         merge_markers(args.geno, args.markers, args.annot, args.out, log=log._log)
     else:
         from .component import local_ancestry_test
+        args.geno = resolve_bed(args.geno, "summit fit ancestry --step test").prefix
         cols = None if args.pheno_cols is None else [c.strip() for c in args.pheno_cols.split(",") if c.strip()]
         local_ancestry_test(args.geno, args.annot, args.pheno, args.out, covar=args.covar, pheno_cols=cols,
                             pairs=args.pairs, kinship_col=args.kinship_col, kinship_min=args.kinship_min,
