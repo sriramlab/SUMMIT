@@ -731,7 +731,10 @@ gwldcore_configure_module(gwldcore)
 nanobind_add_module(winldcore NOMINSIZE ${SUMMIT_NATIVE_DIR}/winldcore.cpp)
 gwldcore_configure_module(winldcore)
 
-set(GWLDCORE_MODULE_TARGETS gwldcore winldcore)
+nanobind_add_module(gwascore NOMINSIZE ${SUMMIT_NATIVE_DIR}/gwascore.cpp)
+gwldcore_configure_module(gwascore)
+
+set(GWLDCORE_MODULE_TARGETS gwldcore winldcore gwascore)
 
 # The direct GxE context owns POSIX descriptors and a read-only BED mapping.
 # Linux-only affinity/NUMA operations remain guarded inside the implementation.

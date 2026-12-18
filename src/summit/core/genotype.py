@@ -79,10 +79,11 @@ def read_fam(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray]:
                         na_filter=False)
     if table.empty:
         raise GenotypeError(f"{path} lists no samples")
-    keys = pd.MultiIndex.from_arrays([table[0], table[1]])
+    fid, iid = table[0].to_numpy(dtype=object), table[1].to_numpy(dtype=object)
+    keys = pd.Index([f"{f} {i}" for f, i in zip(fid, iid)], dtype=object)
     if keys.has_duplicates:
         raise GenotypeError(f"{path}: {int(keys.duplicated().sum())} sample(s) repeat an FID and IID")
-    return table[0].to_numpy(dtype=str), table[1].to_numpy(dtype=str)
+    return fid, iid
 
 
 class BedFile:

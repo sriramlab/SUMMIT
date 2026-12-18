@@ -1,0 +1,122 @@
+"""`summit sumstats` from genotypes: read the inputs, run the genotype pass, write PREFIX.sumstats/."""
+from __future__ import annotations
+
+from dataclasses import asdict
+import os
+from pathlib import Path
+from typing import Sequence
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from ..core import io as core_io
+from ..core import tables as core_tables
+from ..core.log import RunLog
+from . import bundle as bundle_mod
+from .engine import Options, Outputs, run as run_pass
+from .setup import prepare
+
+
+def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | None = None, covar: str | None = None,
+                 covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
+                 binary: bool | Sequence[str] = False, options: Options | None = None, text: bool = False,
+                 overwrite: bool = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
+                 anchor_min: int = 512, argv: Sequence[str] = (), quiet: bool = False) -> Path:
+    opts = options or Options()
+    final = bundle_mod.bundle_path(out)
+    if final.exists() and not overwrite:
+        raise FileExistsError(f"{final} already exists; pass --overwrite to replace it")
+    log = RunLog(out, command="sumstats", argv=argv, quiet=quiet)
+    try:
+        logistic_traits = _binary_traits(pheno, traits, binary, missing, log)
+        setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, logistic_traits, missing,
+                        anchor_min=anchor_min, log=log)
+        P, T, M = setup.P, setup.log_index.size, len(setup.bim)
+        log.info(f"{M} variants, {P} trait(s) ({T} with the logistic model), {setup.n} people, "
+                 f"{setup.Z.shape[1]} covariate columns including the intercept")
+        with core_io.staged_directory(final, overwrite=overwrite) as stage:
+            def alloc(name, shape, dtype):
+                return np.lib.format.open_memmap(stage / f"{name}.npy", mode="w+", dtype=dtype, shape=shape)
+
+            outputs = Outputs(P, T, M, alloc)
+            summary = run_pass(setup, opts, outputs, log=log)
+            for name in ("beta", "se", "af", "n"):
+                getattr(outputs, name).flush()
+            if T:
+                for name in ("z", "p", "u", "info"):
+                    getattr(outputs, name).flush()
+            if outputs.firth:
+                rows = np.array([r[0] for r in outputs.firth])
+                trait_names = [setup.traits[setup.log_index[r[1]]] for r in outputs.firth]
+                beta = np.array([r[2] for r in outputs.firth])
+                lrt = np.array([r[3] for r in outputs.firth])
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    se = np.where(lrt > 0, np.abs(beta) / np.sqrt(lrt), np.nan)
+                firth = pd.DataFrame({"VARIANT_INDEX": rows, "SNP": setup.bim["SNP"].to_numpy()[rows],
+                                      "TRAIT": trait_names, "BETA": beta, "SE": se, "P": stats.chi2.sf(lrt, 1),
+                                      "CONVERGED": np.array([r[4] for r in outputs.firth], dtype=int)})
+                firth.to_csv(stage / "firth.tsv", sep="\t", index=False, float_format="%.8g")
+            variants = setup.bim[["CHR", "POS", "SNP", "A1", "A2"]]
+            variants.to_csv(stage / "variants.tsv", sep="\t", index=False)
+            manifest = core_io.make_header(
+                bundle_mod.KIND, bundle_mod.SCHEMA, command="sumstats", content=core_io.SHAREABLE,
+                genotypes={"bim_sha256": core_io.sha256_file(setup.files.bim),
+                           "fam_sha256": core_io.sha256_file(setup.files.fam), "variants": M,
+                           "samples_in_files": setup.n_fam},
+                people_analysed=setup.n,
+                effect_allele="A1 (.bim column 5)",
+                linear={"missing_calls": "dropped per variant (as plink2 --glm)", "vif_max": opts.vif,
+                        "precision": opts.precision},
+                logistic={"test": "score", "missing_calls": "minor-allele mean", "min_mac": opts.min_mac,
+                          "vif_max": opts.vif,
+                          "spa": "saddlepoint below normal P 0.05" if opts.spa else "off",
+                          "spa_carriers_only_below_maf": opts.spa_fast_maf,
+                          "firth_threshold": opts.firth_threshold,
+                          "firth": "covariate effects fixed at the null model"} if T else None,
+                covariates=list(setup.cov_names),
+                traits=[{**asdict(d)} for d in setup.designs],
+                options={k: v for k, v in asdict(opts).items()},
+                summary={k: v for k, v in summary.items() if k != "timing"},
+            )
+            core_io.write_json(stage / "manifest.json", manifest)
+        for name, seconds in summary["timing"].items():
+            log.time(name, seconds)
+        log.info(f"variants on the dense path {summary['dense']}, carrier path {summary['sparse']}; "
+                 f"missing-call corrections {summary['downdates']}")
+        if T:
+            log.info(f"saddlepoint P values {summary['spa']} ({summary['spa_fast']} carriers-only, "
+                     f"{summary['spa_failed']} fell back to normal); Firth fits {summary['firth']} "
+                     f"({summary['firth_failed']} did not converge)")
+        if text:
+            b = bundle_mod.Bundle(final)
+            for name in b.traits:
+                bundle_mod.write_text(b, name, final / "text")
+            log.info(f"text tables written to {final / 'text'}")
+        log.record.update({"output": str(final), "traits": P, "variants": M, "people": setup.n})
+        log.close("done")
+    except BaseException as error:
+        log.close("failed", error=f"{type(error).__name__}: {error}")
+        raise
+    return final
+
+
+def _binary_traits(pheno, traits, binary, missing, log) -> list:
+    """Traits to analyse with the logistic model: with binary=True, every requested trait coded 0/1 or 1/2."""
+    if not binary:
+        return []
+    table = core_tables.read_table(pheno, columns=traits, missing=missing, label="--pheno")
+    if binary is True:
+        names = []
+        for name in table.columns:
+            values = table.column(name)
+            observed = np.unique(values[np.isfinite(values)])
+            if observed.size == 2 and (set(observed.tolist()) <= {0.0, 1.0} or set(observed.tolist()) <= {1.0, 2.0}):
+                names.append(name)
+        others = [name for name in table.columns if name not in names]
+        if others:
+            log.info(f"{len(others)} trait(s) are not coded 0/1 or 1/2 and get the linear model only")
+        if not names:
+            raise core_tables.TableError("binary was asked for, but no trait is coded 0/1 (or PLINK's 1/2)")
+        return names
+    return list(binary)

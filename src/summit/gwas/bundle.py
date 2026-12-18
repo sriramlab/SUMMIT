@@ -1,0 +1,128 @@
+"""The output of `summit sumstats`: a directory PREFIX.sumstats/ holding aggregate statistics only.
+
+Contents:
+- manifest.json: the file header (what made it, the options) and one entry per trait (model, N, cases and controls for
+  binary traits, covariate rank and covariates left out);
+- variants.tsv: CHR POS SNP A1 A2, one row per variant in .bim order; A1 (the .bim column-5 allele) is the effect allele;
+- beta.npy, se.npy, af.npy, n.npy: traits x variants. For a binary trait these are the linear-probability (linear
+  regression of the 0/1 trait) estimates, which are the ones SUMMIT's heritability and genetic-correlation fits use;
+- logistic_z.npy, logistic_p.npy, logistic_u.npy, logistic_info.npy: binary traits x variants, the logistic score test:
+  z = U / sqrt(I), the two-sided P value (saddlepoint-calibrated below 0.05), the score U and its variance I;
+- firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
+- optionally text/<trait>.tsv.zst (or .gz): one table per trait.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from ..core import io as core_io
+
+KIND = "sumstats"
+SCHEMA = 1
+TEXT_LINEAR = ["CHR", "POS", "SNP", "A1", "A2", "AF1", "N", "BETA", "SE", "Z", "P", "COV_RANK"]
+
+
+def bundle_path(prefix: str | os.PathLike) -> Path:
+    prefix = os.fspath(prefix)
+    return Path(prefix if prefix.endswith(".sumstats") else prefix + ".sumstats")
+
+
+def is_bundle(path: str | os.PathLike) -> bool:
+    p = Path(path)
+    return p.is_dir() and (p / "manifest.json").is_file()
+
+
+class Bundle:
+    def __init__(self, path: str | os.PathLike) -> None:
+        self.path = Path(path)
+        self.manifest = core_io.read_json(self.path / "manifest.json")
+        if self.manifest.get("summit_file") != KIND:
+            raise ValueError(f"{self.path} is not a SUMMIT summary-statistics directory")
+        if int(self.manifest.get("schema", -1)) != SCHEMA:
+            raise ValueError(f"{self.path}: unsupported schema {self.manifest.get('schema')}")
+        self.traits = [t["name"] for t in self.manifest["traits"]]
+        self.logistic = [t["name"] for t in self.manifest["traits"] if t["model"] == "logistic"]
+        self._variants = None
+
+    @property
+    def variants(self) -> pd.DataFrame:
+        if self._variants is None:
+            self._variants = pd.read_csv(self.path / "variants.tsv", sep="\t", dtype={"CHR": str, "SNP": str,
+                                                                                    "A1": str, "A2": str})
+        return self._variants
+
+    def array(self, name: str) -> np.ndarray:
+        return np.load(self.path / f"{name}.npy", mmap_mode="r")
+
+    def trait_info(self, trait: str) -> dict:
+        for t in self.manifest["traits"]:
+            if t["name"] == trait:
+                return t
+        raise KeyError(f"{self.path} has no trait {trait!r}; it has {', '.join(self.traits)}")
+
+    def linear_frame(self, trait: str) -> pd.DataFrame:
+        """The linear-regression statistics of a trait, in SUMMIT's text summary-statistics columns."""
+        t = self.traits.index(trait)
+        info = self.trait_info(trait)
+        v = self.variants
+        beta = np.asarray(self.array("beta")[t], dtype=np.float64)
+        se = np.asarray(self.array("se")[t], dtype=np.float64)
+        n = np.asarray(self.array("n")[t])
+        z = beta / se
+        df = np.maximum(n - info["design_rank"] - 1, 1)
+        frame = pd.DataFrame({"CHR": v["CHR"], "POS": v["POS"], "SNP": v["SNP"], "A1": v["A1"], "A2": v["A2"],
+                              "AF1": np.asarray(self.array("af")[t], dtype=np.float64), "N": n, "BETA": beta, "SE": se,
+                              "Z": z, "P": 2.0 * stats.t.sf(np.abs(z), df), "COV_RANK": info["design_rank"] - 1})
+        return frame
+
+    def logistic_frame(self, trait: str) -> pd.DataFrame:
+        """The logistic results of a binary trait: BETA and SE are on the log odds-ratio scale (Firth where computed,
+        else the one-step estimate U / I with SE 1 / sqrt(I)); Z is the score statistic and P its calibrated P value."""
+        j = self.logistic.index(trait)
+        t = self.traits.index(trait)
+        v = self.variants
+        u = np.asarray(self.array("logistic_u")[j], dtype=np.float64)
+        info = np.asarray(self.array("logistic_info")[j], dtype=np.float64)
+        beta = u / info
+        se = 1.0 / np.sqrt(info)
+        p_firth = np.full(u.size, np.nan)
+        firth = np.zeros(u.size, dtype=bool)
+        table = self.firth()
+        if len(table):
+            sel = table[table["TRAIT"] == trait]
+            idx = sel["VARIANT_INDEX"].to_numpy()
+            beta[idx] = sel["BETA"].to_numpy()
+            se[idx] = sel["SE"].to_numpy()
+            p_firth[idx] = sel["P"].to_numpy()
+            firth[idx] = True
+        return pd.DataFrame({"CHR": v["CHR"], "POS": v["POS"], "SNP": v["SNP"], "A1": v["A1"], "A2": v["A2"],
+                             "AF1": np.asarray(self.array("af")[t], dtype=np.float64),
+                             "N": np.asarray(self.array("n")[t]),
+                             "BETA": beta, "SE": se, "Z": np.asarray(self.array("logistic_z")[j], dtype=np.float64),
+                             "P": np.asarray(self.array("logistic_p")[j], dtype=np.float64),
+                             "FIRTH": np.where(firth, "Y", "N"), "P_FIRTH": p_firth})
+
+    def firth(self) -> pd.DataFrame:
+        path = self.path / "firth.tsv"
+        if not path.exists():
+            return pd.DataFrame(columns=["VARIANT_INDEX", "SNP", "TRAIT", "BETA", "SE", "P", "CONVERGED"])
+        return pd.read_csv(path, sep="\t", dtype={"SNP": str, "TRAIT": str})
+
+
+def write_text(bundle: Bundle, trait: str, directory: Path) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    frame = bundle.logistic_frame(trait) if trait in bundle.logistic else bundle.linear_frame(trait)
+    try:
+        import zstandard  # noqa: F401
+        path, compression = directory / f"{trait}.tsv.zst", {"method": "zstd", "level": 3}
+    except ImportError:
+        path, compression = directory / f"{trait}.tsv.gz", {"method": "gzip", "compresslevel": 1}
+    tmp = path.with_name("." + path.name + ".tmp")
+    frame.to_csv(tmp, sep="\t", index=False, na_rep="NA", float_format="%.6g", compression=compression)
+    os.replace(tmp, path)
+    return path

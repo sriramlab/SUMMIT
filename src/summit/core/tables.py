@@ -59,13 +59,11 @@ class ParticipantTable:
 
         Returns the aligned values and counts: people matched, people of the table not among the given people.
         """
-        fid = np.asarray(fid, dtype=str)
-        iid = np.asarray(iid, dtype=str)
         if self.has_fid:
-            target = pd.MultiIndex.from_arrays([fid, iid])
-            own = pd.MultiIndex.from_arrays([self.fid, self.iid])
+            target = person_keys(fid, iid)
+            own = person_keys(self.fid, self.iid)
         else:
-            target = pd.Index(iid)
+            target = pd.Index(np.asarray(iid, dtype=object))
             if target.has_duplicates:
                 raise TableError(
                     f"{self.source} has no FID column, and the genotype samples repeat an IID; add an FID column so "
@@ -78,6 +76,11 @@ class ParticipantTable:
         counts = {"matched": int(found.sum()), "table_only": int(self.n_rows - found.sum()),
                   "given_only": int((~found).sum())}
         return out, counts
+
+
+def person_keys(fid: Sequence[str], iid: Sequence[str]) -> pd.Index:
+    """One key per person, "FID IID": identifiers come from whitespace-delimited files, so the space is unambiguous."""
+    return pd.Index([f"{f} {i}" for f, i in zip(fid, iid)], dtype=object)
 
 
 def _id_columns(header: list[str], source: str) -> tuple[list[str], bool]:
@@ -93,10 +96,10 @@ def _id_columns(header: list[str], source: str) -> tuple[list[str], bool]:
 
 def _parse_numeric(series: pd.Series, missing: frozenset[str]) -> tuple[np.ndarray, int]:
     """Numbers of a text column with missing entries as NaN, and the count of entries that are neither."""
-    text = series.astype(str).str.strip()
-    is_missing = text.isin(missing)
-    numbers = pd.to_numeric(text.where(~is_missing), errors="coerce").to_numpy(dtype=np.float64)
-    bad = np.isnan(numbers) & ~is_missing.to_numpy()
+    # fields of a whitespace-delimited file carry no surrounding whitespace, so no stripping is needed
+    is_missing = series.isin(missing).to_numpy()
+    numbers = pd.to_numeric(series.where(~is_missing), errors="coerce").to_numpy(dtype=np.float64)
+    bad = np.isnan(numbers) & ~is_missing
     # Spellings of NaN that pandas parses are only missing when listed; anything else unparsed is text.
     return numbers, int(bad.sum())
 
@@ -132,9 +135,9 @@ def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
     if raw.empty:
         raise TableError(f"{source} has a header but no rows")
 
-    iid = raw[ids[-1]].astype(str).to_numpy()
-    fid = raw[ids[0]].astype(str).to_numpy() if has_fid else iid.copy()
-    keys = pd.MultiIndex.from_arrays([fid, iid]) if has_fid else pd.Index(iid)
+    iid = raw[ids[-1]].to_numpy(dtype=object)
+    fid = raw[ids[0]].to_numpy(dtype=object) if has_fid else iid.copy()
+    keys = person_keys(fid, iid) if has_fid else pd.Index(iid)
     if keys.has_duplicates:
         raise TableError(f"{source}: {int(keys.duplicated().sum())} row(s) repeat a person already in the table")
     empty_ids = int(((fid == "") | (iid == "")).sum())
@@ -150,7 +153,7 @@ def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
     levels_kept: dict[str, list[str]] = {}
     for name in value_names:
         if name in categorical:
-            text = raw[name].astype(str).str.strip()
+            text = raw[name]
             observed = text[~text.isin(missing_set)]
             levels = sorted(observed.unique().tolist())
             if len(levels) > MAX_CATEGORICAL_LEVELS:
@@ -198,7 +201,8 @@ def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
 
 
 def read_keep(path: str | os.PathLike, *, label: str = "--keep") -> pd.Index:
-    """People listed in a keep file: FID IID per line (PLINK), or one IID per line; a #FID/#IID header line is allowed."""
+    """People listed in a keep file: FID IID per line (PLINK), or one IID per line; a #FID/#IID header line is allowed.
+    Returns person_keys (index named "FID IID") or IIDs."""
     source = f"{label} {os.fspath(path)}"
     rows = []
     with open(path, "rt", encoding="utf-8") as handle:
@@ -215,7 +219,8 @@ def read_keep(path: str | os.PathLike, *, label: str = "--keep") -> pd.Index:
     if widths == {1}:
         index = pd.Index([fields[0] for fields in rows])
     elif min(widths) >= 2:
-        index = pd.MultiIndex.from_arrays([[f[0] for f in rows], [f[1] for f in rows]])
+        index = person_keys([f[0] for f in rows], [f[1] for f in rows])
+        index.name = "FID IID"
     else:
         raise TableError(f"{source}: lines have one and several fields mixed")
     return index.drop_duplicates()
@@ -223,11 +228,11 @@ def read_keep(path: str | os.PathLike, *, label: str = "--keep") -> pd.Index:
 
 def keep_mask(keep: pd.Index, fid: Sequence[str], iid: Sequence[str]) -> np.ndarray:
     """Boolean mask of the given people that are in a keep list."""
-    if isinstance(keep, pd.MultiIndex):
-        target = pd.MultiIndex.from_arrays([np.asarray(fid, dtype=str), np.asarray(iid, dtype=str)])
+    if keep.name == "FID IID":
+        target = person_keys(fid, iid)
     else:
-        target = pd.Index(np.asarray(iid, dtype=str))
-    return target.isin(keep)
+        target = pd.Index(np.asarray(iid, dtype=object))
+    return np.asarray(target.isin(keep))
 
 
 def is_binary(values: np.ndarray) -> bool:

@@ -1,0 +1,206 @@
+"""The association engine of `summit sumstats` against float64 oracles on synthetic PLINK data."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+from summit.core.tables import TableError
+from summit.gwas import bundle as bundle_mod
+from summit.gwas.engine import Options
+from summit.gwas.null import SeparationError
+from summit.gwas.run import run_sumstats
+
+import gwas_helpers as H
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("gwas")
+    d = H.synthetic(tmp)
+    d["tmp"] = tmp
+    return d
+
+
+def _run(data, name, **kw):
+    opts = kw.pop("options", Options())
+    return bundle_mod.Bundle(run_sumstats(geno=str(data["prefix"]), pheno=str(data["tmp"] / "pheno.tsv"),
+                                          covar=str(data["tmp"] / "covar.tsv"), out=str(data["tmp"] / name),
+                                          options=opts, quiet=True, **kw))
+
+
+@pytest.fixture(scope="module")
+def linear_oracle(data):
+    return H.oracle_linear(data)
+
+
+@pytest.fixture(scope="module")
+def logistic_oracle(data):
+    return H.oracle_logistic(data)
+
+
+@pytest.fixture(scope="module")
+def binary_run(data):
+    return _run(data, "binary", binary=True, options=Options(firth_threshold=0.01))
+
+
+def _close(a, b, rtol, atol=0.0):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    assert np.array_equal(np.isnan(a), np.isnan(b)), f"NA pattern differs at {np.flatnonzero(np.isnan(a) != np.isnan(b))[:10]}"
+    ok = np.isfinite(a)
+    np.testing.assert_allclose(a[ok], b[ok], rtol=rtol, atol=atol)
+
+
+@pytest.mark.parametrize("anchor_min", [512, 40])
+@pytest.mark.parametrize("precision", ["single", "double"])
+def test_linear_matches_least_squares(data, linear_oracle, anchor_min, precision):
+    b = _run(data, f"lin_{anchor_min}_{precision}", anchor_min=anchor_min,
+             options=Options(precision=precision, block=64))
+    beta, se, nn = linear_oracle
+    tol = 2e-4 if precision == "single" else 2e-6
+    _close(b.array("beta"), beta, rtol=tol, atol=tol * np.nanmax(np.abs(beta)))
+    _close(b.array("se"), se, rtol=tol)
+    np.testing.assert_array_equal(b.array("n"), nn)
+    info = b.trait_info("q3")
+    assert info["dropped"] == ["sex"] and info["design_rank"] == 4
+    assert b.trait_info("q1")["design_rank"] == 5
+
+
+def test_code_paths_agree(data):
+    """Dense and carrier paths, block sizes and thread counts give the same numbers."""
+    ref = _run(data, "path_ref", binary=True, options=Options(precision="double", sparse_maf=0.0, block=4096))
+    for name, opts in {"sparse": Options(precision="double", sparse_maf=0.6, block=17),
+                       "threads": Options(precision="double", sparse_maf=0.2, block=33, threads=4)}.items():
+        other = _run(data, f"path_{name}", binary=True, options=opts)
+        for arr in ("beta", "se", "af", "logistic_u", "logistic_info", "logistic_z"):
+            _close(other.array(arr), ref.array(arr), rtol=2e-6, atol=1e-7)
+        np.testing.assert_array_equal(other.array("n"), ref.array("n"))
+        np.testing.assert_allclose(other.array("logistic_p"), ref.array("logistic_p"), rtol=1e-6, equal_nan=True)
+
+
+def test_logistic_score_matches_oracle(data, logistic_oracle, binary_run):
+    b = binary_run
+    assert b.logistic == ["b1", "b2", "b3"]
+    for j, t in enumerate((3, 4, 5)):
+        o = logistic_oracle[t]
+        valid = o["valid"]
+        U = np.asarray(b.array("logistic_u")[j], float)
+        I = np.asarray(b.array("logistic_info")[j], float)
+        assert np.array_equal(np.isfinite(U), valid)
+        np.testing.assert_allclose(U[valid], o["U"][valid], rtol=1e-4, atol=1e-4 * np.abs(o["U"]).max())
+        np.testing.assert_allclose(I[valid], o["I"][valid], rtol=1e-4)
+        z = np.asarray(b.array("logistic_z")[j], float)
+        np.testing.assert_allclose(z[valid], o["z"][valid], rtol=1e-4, atol=1e-5)
+
+
+def test_saddlepoint_p_values(data, logistic_oracle, binary_run):
+    b = binary_run
+    checked_exact = checked_fast = 0
+    for j, t in enumerate((3, 4, 5)):
+        o = logistic_oracle[t]
+        p = np.asarray(b.array("logistic_p")[j], float)
+        z = o["z"]
+        valid = o["valid"]
+        af = np.asarray(b.array("af")[t], float)
+        maf = np.minimum(af, 1 - af)
+        for v in np.flatnonzero(valid & (np.abs(z) > 1.96)):
+            g = o["gt"][:, v]
+            expect = H.spa_two_sided(g, o["mu"], o["U"][v] * (-1 if o["flip"][v] else 1), o["I"][v])
+            if maf[v] >= 0.012:
+                assert abs(np.log10(p[v]) - np.log10(expect)) < 2e-3, (v, p[v], expect)
+                checked_exact += 1
+            elif maf[v] < 0.008:
+                assert abs(np.log10(p[v]) - np.log10(expect)) < 0.1, (v, p[v], expect)
+                checked_fast += 1
+        normal = valid & (np.abs(z) <= 1.96)
+        from scipy import stats
+        np.testing.assert_allclose(p[normal], 2 * stats.norm.sf(np.abs(z[normal])), rtol=1e-4)
+    assert checked_exact >= 5 and checked_fast >= 1, (checked_exact, checked_fast)
+
+
+def test_firth_matches_one_dimensional_fit(data, logistic_oracle, binary_run):
+    table = binary_run.firth()
+    assert len(table) >= 3
+    for row in table.itertuples():
+        t = binary_run.traits.index(row.TRAIT)
+        o = logistic_oracle[t]
+        v = row.VARIANT_INDEX
+        b_minor, lrt = H.firth_offset(o["gt"][:, v], o["mu"], o["y"])
+        sign = -1.0 if o["flip"][v] else 1.0
+        assert row.CONVERGED == 1
+        assert abs(row.BETA - sign * b_minor) < 1e-5 * max(1.0, abs(b_minor))
+        from scipy import stats
+        assert abs(np.log10(row.P) - np.log10(stats.chi2.sf(lrt, 1))) < 1e-4
+    frame = binary_run.logistic_frame(table.TRAIT.iloc[0])
+    assert (frame["FIRTH"] == "Y").sum() == (table.TRAIT == table.TRAIT.iloc[0]).sum()
+
+
+def test_binary_traits_keep_linear_probability_estimates(data, linear_oracle, binary_run):
+    beta, se, _ = linear_oracle
+    _close(binary_run.array("beta")[3:], beta[3:], rtol=2e-4, atol=2e-4 * np.nanmax(np.abs(beta[3:])))
+    info = binary_run.trait_info("b3")
+    assert info["model"] == "logistic" and info["n_cases"] + info["n_controls"] == info["n"]
+    assert binary_run.trait_info("q1")["model"] == "linear"
+
+
+def test_manifest_and_text_tables(data, tmp_path):
+    b = _run(data, "text", binary=["b2"], text=True, options=Options(firth_threshold=0))
+    m = b.manifest
+    assert m["summit_file"] == "sumstats" and m["content"] == "aggregate"
+    assert [t["name"] for t in m["traits"]] == data["names"]
+    files = sorted(p.name for p in (b.path / "text").iterdir())
+    assert len(files) == 6 and all(f.endswith((".tsv.zst", ".tsv.gz")) for f in files)
+    import pandas as pd
+    lin = pd.read_csv(next((b.path / "text").glob("q1.tsv*")), sep="\t")
+    assert list(lin.columns) == bundle_mod.TEXT_LINEAR
+    assert (lin["COV_RANK"] == 4).all()
+    log_frame = pd.read_csv(next((b.path / "text").glob("b2.tsv*")), sep="\t")
+    assert {"Z", "P", "FIRTH"} <= set(log_frame.columns)
+    from summit.sumstats.sumstats import Sumstats
+    ss = Sumstats.from_file(str(next((b.path / "text").glob("q1.tsv*"))), name="q1")
+    assert ss is not None
+
+
+def test_outputs_hold_no_participant_identifiers(data):
+    b = _run(data, "ids", binary=True)
+    texts = [(b.path / "manifest.json").read_text(), (data["tmp"] / "ids.log").read_text(),
+             (data["tmp"] / "ids.run.json").read_text(), (b.path / "variants.tsv").read_text()]
+    if (b.path / "firth.tsv").exists():
+        texts.append((b.path / "firth.tsv").read_text())
+    import re
+    for text in texts:
+        assert not re.search(r"\bf?p\d+\b", text)
+
+
+def test_refuses_existing_output_and_bad_inputs(data, tmp_path):
+    with pytest.raises(FileExistsError):
+        _run(data, "binary", binary=True)
+    bad = tmp_path / "pheno_text.tsv"
+    lines = (data["tmp"] / "pheno.tsv").read_text().splitlines()
+    lines[1] = " ".join(lines[1].split()[:2] + ["high"] + lines[1].split()[3:])
+    bad.write_text("\n".join(lines) + "\n")
+    with pytest.raises(TableError, match="q1"):
+        run_sumstats(geno=str(data["prefix"]), pheno=str(bad), out=str(tmp_path / "x"), quiet=True)
+    with pytest.raises(TableError, match="binary"):
+        run_sumstats(geno=str(data["prefix"]), pheno=str(data["tmp"] / "pheno.tsv"), traits=["q1"], binary=True,
+                     out=str(tmp_path / "y"), quiet=True)
+    assert not (tmp_path / "y.sumstats").exists()
+    run = json.loads((tmp_path / "y.run.json").read_text())
+    assert run["status"] == "failed"
+
+
+def test_separated_trait_is_refused(data, tmp_path):
+    lines = (data["tmp"] / "pheno.tsv").read_text().splitlines()
+    cov = {l.split()[1]: l.split() for l in (data["tmp"] / "covar.tsv").read_text().splitlines()[1:]}
+    out = [lines[0]]
+    for line in lines[1:]:
+        f = line.split()
+        sex = cov[f[1]][3]
+        f[6] = sex                        # b2 (column 7) equals sex: perfect separation
+        out.append(" ".join(f))
+    path = tmp_path / "sep.tsv"
+    path.write_text("\n".join(out) + "\n")
+    with pytest.raises(SeparationError, match="sex"):
+        run_sumstats(geno=str(data["prefix"]), pheno=str(path), covar=str(data["tmp"] / "covar.tsv"),
+                     traits=["b2"], binary=True, out=str(tmp_path / "sep"), quiet=True)
