@@ -84,6 +84,7 @@ import numpy as np
 import pandas as pd
 from bed_reader import open_bed
 
+from ..core.genotype import require_plink1
 from ..ldscore.genotype_source import read_fam_sample_ids, resolve_genotype_input
 from ..ldscore.gw_ldscore import read_cov
 
@@ -300,9 +301,10 @@ def _log_absent_covariates(sample_ids, cv, covar, log):
 
 
 def _read_inputs(geno, pheno, covar, pheno_cols, log=None):
+    require_plink1(geno, "summit sumstats relatives")
     gi = resolve_genotype_input(geno)
     if gi.format != "bed":
-        raise ValueError("Relative-pair moments currently read PLINK 1 BED input.")
+        raise ValueError("summit sumstats relatives reads PLINK 1 genotype files (.bed, .bim, .fam).")
     sample_ids = read_fam_sample_ids(gi.sample_path)
     bim = pd.read_csv(gi.variant_path, sep=r"\s+", header=None,
                       names=["CHR", "SNP", "CM", "BP", "A1", "A2"], dtype={"SNP": str, "A1": str, "A2": str})

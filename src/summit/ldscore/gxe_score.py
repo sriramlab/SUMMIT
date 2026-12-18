@@ -25,6 +25,7 @@ import pandas as pd
 from bed_reader import open_bed
 from threadpoolctl import threadpool_limits
 
+from ..core.genotype import require_plink1
 from ..inference.gxe import (
     _population_same_individual_products,
     _validate_reference_design_diagnostics,
@@ -1413,6 +1414,7 @@ def score_phenotype_from_reference(
     if not np.isfinite(eps_var) or eps_var <= 0.0:
         raise ValueError("eps_var must be positive and finite.")
     num_threads = _validate_num_threads(num_threads)
+    require_plink1(bed_path, "summit sumstats gxe")
     prefix = os.path.abspath(_canonical_bfile_prefix(str(bed_path)))
 
     def run(
@@ -1768,6 +1770,7 @@ def score_phenotypes_from_reference(
     if not np.isfinite(eps_var) or eps_var <= 0.0:
         raise ValueError("eps_var must be positive and finite.")
     num_threads = _validate_num_threads(num_threads)
+    require_plink1(bed_path, "summit sumstats gxe")
     prefix = os.path.abspath(_canonical_bfile_prefix(str(bed_path)))
 
     # Trait names are needed to reserve every final path before genotype work.

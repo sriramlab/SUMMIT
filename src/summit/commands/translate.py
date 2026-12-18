@@ -377,6 +377,17 @@ def _pcgc_files(prefix: str) -> tuple[str, str]:
     return prefix + ".binary.sumstats.npz", prefix + ".binary.ldscores.npz"
 
 
+def _extra_value(extra: list[str], flag: str) -> str | None:
+    """The value of an engine option passed through unchanged (--flag VALUE or --flag=VALUE); the last one wins."""
+    value = None
+    for i, token in enumerate(extra):
+        if token == flag and i + 1 < len(extra):
+            value = extra[i + 1]
+        elif token.startswith(flag + "="):
+            value = token.split("=", 1)[1]
+    return value
+
+
 def _fit_binary(ctx: Context) -> list[Call]:
     """summit fit binary: PCGC from saved moments, or from genotypes and a table of people (both steps)."""
     a = ctx.args
@@ -389,8 +400,12 @@ def _fit_binary(ctx: Context) -> list[Call]:
         prep = method + ["--make-binary-sumstats", a.pheno, "--geno", a.geno, "--out", a.out + ".moments"]
         prep += _tokens_for(ctx, ["annot", "seed", "block_size", "memory_gib"], dict(FLAG, annot="--annot")) + common
         prep += ctx.extra
-        s, l = _pcgc_files(a.out + ".moments")
-        fit = method + ["--h2", s, "--ldscores", l, "--out", a.out] + _tokens_for(ctx, ["njack"], dict(njack="--njack"))
+        if _extra_value(ctx.extra, "--binary-output-format") == "combined":
+            inputs = ["--h2", a.out + ".moments.binary.npz"]
+        else:
+            s, l = _pcgc_files(a.out + ".moments")
+            inputs = ["--h2", s, "--ldscores", l]
+        fit = method + inputs + ["--out", a.out] + _tokens_for(ctx, ["njack"], dict(njack="--njack"))
         return [Call(prep, label="reference and trait moments"), Call(fit + common, label="fit")]
     if not a.sumstats:
         raise core_cli.CommandError("summit fit binary needs --sumstats (moments made by summit fit binary --geno, or "
@@ -402,6 +417,8 @@ def _fit_binary(ctx: Context) -> list[Call]:
     l = a.ldscores
     if not os.path.exists(s) and os.path.exists(_pcgc_files(s)[0]):
         s, l = _pcgc_files(s)[0], l or _pcgc_files(s)[1]
+    elif not os.path.exists(s) and os.path.exists(s + ".binary.npz"):
+        s = s + ".binary.npz"
     tokens = method + ["--h2", s] + (["--ldscores", l] if l else [])
     tokens += _tokens_for(ctx, ["njack", "out"], dict(FLAG, njack="--njack")) + common
     return [Call(tokens + ctx.extra)]
@@ -743,7 +760,7 @@ def build_parser(command: str, keywords: Sequence[str], show_all: bool = False) 
     parser = argparse.ArgumentParser(
         prog=f"summit {command} {words}".rstrip(), description=description, allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Options not listed here are passed to the engine of the step unchanged; --help-all shows them.")
+        epilog="Options not listed here go unchanged to the program that runs the step; --help-all lists them.")
     named = [n for n in steps if n]
     if named:
         if "" in steps:
@@ -824,6 +841,32 @@ def _existing_outputs(out: str | None) -> list[str]:
     return sorted(found)
 
 
+def _data_lines(path: str) -> int:
+    """Lines of a .fam/.bim/.psam/.pvar file less its header lines (those starting with #)."""
+    header = 0
+    with open(path, "rb") as handle:
+        for line in handle:
+            if not line.startswith(b"#"):
+                break
+            header += 1
+    return core_cli.count_lines(path) - header
+
+
+def _describe_genotypes(value: str) -> str:
+    """Samples and variants of a PLINK 1 or PLINK 2 genotype input, for --dry-run."""
+    trios = {"PLINK 1": (".bed", ".fam", ".bim"), "PLINK 2": (".pgen", ".psam", ".pvar")}
+    base = value
+    for suffixes in trios.values():
+        for suffix in suffixes:
+            if value.endswith(suffix):
+                base = value[: -len(suffix)]
+    found = []
+    for label, (data, samples, variants) in trios.items():
+        if all(os.path.exists(base + s) for s in (data, samples, variants)):
+            found.append(f"{label}, {_data_lines(base + samples)} samples, {_data_lines(base + variants)} variants")
+    return "; ".join(found) if found else "no PLINK 1 (.bed, .bim, .fam) or PLINK 2 (.pgen, .pvar, .psam) files"
+
+
 def plan(ctx: Context, calls: list[Call], state: str, note: str) -> list[str]:
     words = " ".join(ctx.keywords) if ctx.keywords else "(no keyword)"
     lines = [f"summit {ctx.command} {words}{' --step ' + ctx.step_name if ctx.step_name else ''}: {state} ({note})",
@@ -836,14 +879,7 @@ def plan(ctx: Context, calls: list[Call], state: str, note: str) -> list[str]:
         if not value:
             continue
         if name == "geno":
-            base = value[:-4] if value.endswith((".bed", ".pgen")) else value
-            fam = next((base + s for s in (".fam", ".psam") if os.path.exists(base + s)), None)
-            bim = next((base + s for s in (".bim", ".pvar") if os.path.exists(base + s)), None)
-            if fam and bim:
-                lines.append(f"  {name:<10} {value}: {core_cli.count_lines(fam)} samples, "
-                             f"{core_cli.count_lines(bim)} variants")
-            else:
-                lines.append(f"  {name:<10} {value}: not found as PLINK files")
+            lines.append(f"  {name:<10} {value}: {_describe_genotypes(value)}")
         elif os.path.isfile(value):
             lines.append(f"  {name:<10} {value}: {core_cli.count_lines(value)} line(s), "
                          f"{len(core_cli.table_columns(value))} column(s)")

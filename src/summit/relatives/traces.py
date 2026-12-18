@@ -44,7 +44,10 @@ from .moments import (
     read_annotation_classes,
     read_relative_pairs,
 )
+from ..core.genotype import require_plink1
 from ..ldscore.genotype_source import read_fam_sample_ids, resolve_genotype_input
+
+_TRACES_STEP = "The jackknife-trace step (summit ldscore relatives --step traces or --step longrange)"
 from bed_reader import open_bed
 
 
@@ -72,9 +75,10 @@ def _load_units(geno, *, covar, pairs, kinship_col, kinship_min, closure, annot,
             log._log(msg)
 
     t0 = time.time()
+    require_plink1(geno, _TRACES_STEP)
     gi = resolve_genotype_input(geno)
     if gi.format != "bed":
-        raise ValueError("Jackknife traces currently read PLINK 1 BED input.")
+        raise ValueError(f"{_TRACES_STEP} reads PLINK 1 genotype files (.bed, .bim, .fam).")
     sample_ids = read_fam_sample_ids(gi.sample_path)
     bim = pd.read_csv(gi.variant_path, sep=r"\s+", header=None,
                       names=["CHR", "SNP", "CM", "BP", "A1", "A2"], dtype={"SNP": str, "CHR": str})

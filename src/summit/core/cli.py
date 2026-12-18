@@ -21,19 +21,20 @@ REFUSED = "refused"
 
 # (command, keywords) -> (status, note). Keyword sets are sorted tuples. Combinations missing from the table are
 # refused with the note "not available".
-_SIM = "checked in simulations; checks on real data are in progress"
+_SIM = "checked in simulations only"
 STATUS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
     ("ldscore", ()): (VALIDATED, "randomized LD scores, genome-wide or by SNP class"),
     ("ldscore", ("relatives",)): (VALIDATED, "LD scores with the related pairs' share"),
-    ("ldscore", ("gxe",)): (VALIDATED, "one context per model; models with several contexts at once run through the "
-                                       "Python API in this version"),
+    ("ldscore", ("gxe",)): (VALIDATED, "one context per model, one model per context column; models with several "
+                                       "contexts at once run through the Python API"),
     ("ldscore", ("binary",)): (EXPERIMENTAL, "reference moments for two binary traits; " + _SIM),
     ("ldscore", ("ancestry",)): (EXPERIMENTAL, "local-ancestry markers; " + _SIM),
     ("ldscore", ("admixed",)): (EXPERIMENTAL, "LD scores of an admixed sample composed from source panels; " + _SIM),
     ("ldmatrix", ("admixed",)): (EXPERIMENTAL, "regional LD of an admixed sample composed from source panels; " + _SIM),
     ("sumstats", ()): (VALIDATED, "least squares per trait, the same estimates as plink2 --glm"),
     ("sumstats", ("binary",)): (EXPERIMENTAL, "logistic score test with saddlepoint P values and Firth estimates; "
-                                              "calibration checks against regenie and plink2 are in progress"),
+                                              "P values match regenie's on simulated data, not checked on real "
+                                              "data"),
     ("sumstats", ("gxe",)): (VALIDATED, "additive and interaction statistics for one context per model"),
     ("sumstats", ("quantile",)): (VALIDATED, "the 11 rank functions of a trait and their summary statistics"),
     ("sumstats", ("relatives",)): (VALIDATED, "the related pairs' part of the statistics"),

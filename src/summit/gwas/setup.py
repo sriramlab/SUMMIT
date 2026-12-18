@@ -91,7 +91,7 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
             anchor_min: int = 512, log=None) -> Setup:
     """binary: False (linear model only), True (the logistic model too for every trait coded 0/1 or 1/2), or the
     names of the traits that get it."""
-    files = core_genotype.resolve_bed(geno)
+    files = core_genotype.resolve_bed(geno, "summit sumstats")
     bim = core_genotype.read_bim(files.bim)
     fid, iid = core_genotype.read_fam(files.fam)
     n_fam = fid.size

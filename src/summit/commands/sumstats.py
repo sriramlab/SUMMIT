@@ -84,7 +84,7 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
 def _plan(keywords, args, state, note) -> list[str]:
     from ..core import genotype as core_genotype
 
-    files = core_genotype.resolve_bed(args.geno)
+    files = core_genotype.resolve_bed(args.geno, "summit sumstats")
     n = core_cli.count_lines(files.fam)
     m = core_cli.count_lines(files.bim)
     pheno_cols = core_cli.table_columns(args.pheno)
@@ -180,7 +180,7 @@ def _run(keywords, args, state, note, argv, record_keywords=None) -> int:
     from ..gwas.run import choose_block, run_sumstats
 
     threads = runtime.configure_threads(args.threads)
-    n = core_cli.count_lines(resolve_bed(args.geno).fam)
+    n = core_cli.count_lines(resolve_bed(args.geno, "summit sumstats").fam)
     block = choose_block(n, runtime.memory_budget(args.memory_gib), args.block)
     options = Options(block=block, threads=threads, precision=args.precision, sparse_maf=args.sparse_maf, vif=args.vif,
                       min_mac=args.min_mac, spa=not args.no_spa,

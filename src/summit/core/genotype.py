@@ -27,8 +27,33 @@ class BedFiles:
     fam: str
 
 
-def resolve_bed(path: str | os.PathLike) -> BedFiles:
+PGEN_SUFFIXES = (".pgen", ".pvar", ".psam")
+
+
+def pgen_prefix(path: str | os.PathLike) -> str | None:
+    """The prefix when `path` names PLINK 2 files: a .pgen, .pvar or .psam path, or a prefix that has a .pgen and no
+    .bed. None otherwise."""
+    raw = os.fspath(path)
+    for suffix in PGEN_SUFFIXES:
+        if raw.endswith(suffix):
+            return raw[: -len(suffix)]
+    if Path(raw + ".pgen").is_file() and not Path(raw + ".bed").is_file():
+        return raw
+    return None
+
+
+def require_plink1(path: str | os.PathLike, what: str = "This step") -> None:
+    """Refuse PLINK 2 input, with the conversion command, for readers of PLINK 1 files only."""
+    prefix = pgen_prefix(path)
+    if prefix is not None:
+        raise GenotypeError(f"{what} reads PLINK 1 genotype files (.bed, .bim, .fam), and {os.fspath(path)} is in "
+                            f"PLINK 2 format. Convert it once with: plink2 --pfile {prefix} --make-bed --out "
+                            f"{prefix}_bed (dosages become hard calls), then give --geno {prefix}_bed")
+
+
+def resolve_bed(path: str | os.PathLike, what: str = "This step") -> BedFiles:
     """The .bed/.bim/.fam trio of a prefix (a path ending in one of the three suffixes is accepted)."""
+    require_plink1(path, what)
     raw = os.fspath(path)
     for suffix in (".bed", ".bim", ".fam"):
         if raw.endswith(suffix):
