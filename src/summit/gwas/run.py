@@ -73,7 +73,8 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                           "spa": "saddlepoint below normal P 0.05" if opts.spa else "off",
                           "spa_carriers_only_below_maf": opts.spa_fast_maf,
                           "firth_threshold": opts.firth_threshold,
-                          "firth": "covariate effects fixed at the null model"} if T else None,
+                          "firth": ("all covariates refitted, penalized likelihood-ratio test" if opts.firth == "exact"
+                                    else "covariate effects fixed at the null model (approximate)")} if T else None,
                 covariates=list(setup.cov_names),
                 traits=[{**asdict(d)} for d in setup.designs],
                 options={k: v for k, v in asdict(opts).items()},

@@ -73,6 +73,7 @@ class Setup:
     muZ: np.ndarray = field(default=None)      # T x K  sum_i mu_i z_i over the trait's people
     weight_sum: np.ndarray = field(default=None)  # T  sum_i mu_i (1 - mu_i)
     eta: np.ndarray = field(default=None)      # n x T  logit(mu) (0 outside the trait's people)
+    null_coef: np.ndarray = field(default=None)  # T x K  null logistic coefficients on Z (0 on columns not kept)
     sp0: np.ndarray = field(default=None)      # T  sum_i log(1 + exp(eta_i)) over the trait's people
 
     @property
@@ -235,6 +236,7 @@ def _prepare_logistic(setup: Setup, names: Sequence[str], log=None) -> None:
     ybin = np.zeros((n, T))
     C_blocks, L_list, kept_list = [], [], []
     muZ = np.zeros((T, K))
+    null_coef = np.zeros((T, K))
     for j, t in enumerate(setup.log_index):
         s = setup.obs[:, t]
         kept = np.flatnonzero(setup.colmask[t])
@@ -242,6 +244,7 @@ def _prepare_logistic(setup: Setup, names: Sequence[str], log=None) -> None:
         y = setup.Y[s, t]
         null = fit_logistic_null(Zt, y, [names[c] for c in kept], trait=setup.traits[t])
         m = null.mu
+        null_coef[j, kept] = null.coefficients
         w = m * (1.0 - m)
         mu[s, j] = m
         resid[s, j] = y - m
@@ -261,6 +264,7 @@ def _prepare_logistic(setup: Setup, names: Sequence[str], log=None) -> None:
     setup.mu, setup.resid, setup.weight, setup.ybin = mu, resid, weight, ybin
     setup.C_blocks, setup.L, setup.kept, setup.muZ = C_blocks, L_list, kept_list, muZ
     setup.weight_sum = weight.sum(0)
+    setup.null_coef = null_coef
     with np.errstate(divide="ignore"):
         eta = np.where(mu > 0, np.log(mu) - np.log1p(-mu), 0.0)
     setup.eta = np.ascontiguousarray(eta)

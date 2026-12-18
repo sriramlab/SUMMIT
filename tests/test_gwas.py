@@ -119,11 +119,45 @@ def test_saddlepoint_p_values(data, logistic_oracle, binary_run):
     assert checked_exact >= 5 and checked_fast >= 1, (checked_exact, checked_fast)
 
 
-def test_firth_matches_one_dimensional_fit(data, logistic_oracle, binary_run):
+def _trait_design(data, t):
+    """The oracle's design for trait t: intercept and standardized covariates over the trait's people."""
+    use, Y = H.analysis_people(data)
+    s = use & np.isfinite(Y[:, t])
+    Z = np.column_stack([np.ones(s.sum()), data["covar"][s]])
+    Z = (Z - Z.mean(0)) / np.where(Z.std(0) > 0, Z.std(0), 1)
+    Z[:, 0] = 1
+    return s, Z
+
+
+def test_firth_exact_matches_logistf(data, logistic_oracle, binary_run):
     table = binary_run.firth()
-    assert len(table) >= 3
+    assert len(table) >= 3 and (table.CONVERGED == 1).all()
     for row in table.itertuples():
         t = binary_run.traits.index(row.TRAIT)
+        o = logistic_oracle[t]
+        v = row.VARIANT_INDEX
+        s, Zt = _trait_design(data, t)
+        xm = np.where(o["flip"][v], 2 - data["X"][s, v], data["X"][s, v])
+        use, _ = H.analysis_people(data)
+        mean = np.nanmean(np.where(o["flip"][v], 2 - data["X"][use, v], data["X"][use, v]))
+        xm = np.where(np.isfinite(xm), xm, mean)
+        null = H.firth_logistf(Zt, o["y"], np.arange(Zt.shape[1]), np.zeros(Zt.shape[1]))[0]
+        b, lrt = H.firth_exact(Zt, xm, o["y"], null)
+        sign = -1.0 if o["flip"][v] else 1.0
+        assert abs(row.BETA - sign * b) < 1e-6 * max(1.0, abs(b)), (row.BETA, sign * b)
+        from scipy import stats
+        assert abs(np.log10(row.P) - np.log10(stats.chi2.sf(lrt, 1))) < 1e-6
+        assert abs(row.SE - abs(row.BETA) / np.sqrt(lrt)) < 1e-6 * row.SE
+    frame = binary_run.logistic_frame(table.TRAIT.iloc[0])
+    assert (frame["FIRTH"] == "Y").sum() == (table.TRAIT == table.TRAIT.iloc[0]).sum()
+
+
+def test_firth_approx_matches_one_dimensional_fit(data, logistic_oracle):
+    b = _run(data, "firth_approx", binary=True, options=Options(firth_threshold=0.01, firth="approx"))
+    table = b.firth()
+    assert len(table) >= 3
+    for row in table.itertuples():
+        t = b.traits.index(row.TRAIT)
         o = logistic_oracle[t]
         v = row.VARIANT_INDEX
         b_minor, lrt = H.firth_offset(o["gt"][:, v], o["mu"], o["y"])
@@ -132,8 +166,7 @@ def test_firth_matches_one_dimensional_fit(data, logistic_oracle, binary_run):
         assert abs(row.BETA - sign * b_minor) < 1e-5 * max(1.0, abs(b_minor))
         from scipy import stats
         assert abs(np.log10(row.P) - np.log10(stats.chi2.sf(lrt, 1))) < 1e-4
-    frame = binary_run.logistic_frame(table.TRAIT.iloc[0])
-    assert (frame["FIRTH"] == "Y").sum() == (table.TRAIT == table.TRAIT.iloc[0]).sum()
+    assert b.manifest["logistic"]["firth"].endswith("(approximate)")
 
 
 def test_binary_traits_keep_linear_probability_estimates(data, linear_oracle, binary_run):

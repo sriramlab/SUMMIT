@@ -220,3 +220,46 @@ def firth_offset(gt, mu, y):
     from scipy.optimize import minimize_scalar
     res = minimize_scalar(lambda b: -pen(b), bounds=(-20, 20), method="bounded", options={"xatol": 1e-12})
     return res.x, 2 * (pen(res.x) - pen(0.0))
+
+
+def firth_logistf(X, y, free, beta0, max_iter=200):
+    """Penalized log-likelihood maximized over the columns in ``free`` (logistf's algorithm): returns beta, pl."""
+    beta = np.array(beta0, float)
+
+    def evaluate(b):
+        a = X @ b
+        p = 1 / (1 + np.exp(-a))
+        w = p * (1 - p)
+        A = (X * w[:, None]).T @ X
+        sign, logdet = np.linalg.slogdet(A)
+        return float((y * a - np.logaddexp(0, a)).sum() + 0.5 * logdet), p, w, A
+
+    pl, p, w, A = evaluate(beta)
+    for _ in range(max_iter):
+        Ainv = np.linalg.inv(A)
+        h = w * np.einsum("ij,jk,ik->i", X, Ainv, X)
+        u = X.T @ (y - p + h * (0.5 - p))
+        delta = np.zeros_like(beta)
+        delta[free] = np.linalg.solve(A[np.ix_(free, free)], u[free])
+        if np.abs(delta).max() > 5:
+            delta *= 5 / np.abs(delta).max()
+        if np.abs(delta).max() < 1e-12 * max(1.0, np.abs(beta).max()):
+            break
+        for _ in range(40):
+            nb = beta + delta
+            npl, np_, nw, nA = evaluate(nb)
+            if npl >= pl - 1e-12 * abs(pl):
+                break
+            delta *= 0.5
+        beta, pl, p, w, A = nb, npl, np_, nw, nA
+    return beta, pl
+
+
+def firth_exact(Zt, x, y, null_coef):
+    """Firth fit of y on [Zt | x] and the penalized likelihood-ratio statistic for the x effect."""
+    X = np.column_stack([Zt, x])
+    r = X.shape[1]
+    b0 = np.r_[null_coef, 0.0]
+    _, pl0 = firth_logistf(X, y, np.arange(r - 1), b0)
+    b1, pl1 = firth_logistf(X, y, np.arange(r), b0)
+    return b1[-1], 2 * (pl1 - pl0)

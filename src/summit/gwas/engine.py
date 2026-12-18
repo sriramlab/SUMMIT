@@ -35,6 +35,7 @@ class Options:
     spa: bool = True
     spa_fast_maf: float = 0.01
     firth_threshold: float = 1e-4
+    firth: str = "exact"               # "exact": all covariates refitted; "approx": covariate effects fixed at the null
     tile: int = 1024
     dense_chunk: int = 65536           # people per float32 product; partial products are summed in double
 
@@ -85,6 +86,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         Wt = np.ascontiguousarray(setup.weight.astype(dtype))
         mu_c = np.ascontiguousarray(setup.mu)
         y_c = np.ascontiguousarray(setup.ybin)
+        kept_mask = np.ascontiguousarray(setup.colmask[setup.log_index])
         whole = np.array([0, n], np.int32)
     stats_out = {"variants": 0, "dense": 0, "sparse": 0, "downdates": 0, "spa": 0, "spa_fast": 0, "spa_failed": 0,
                  "firth": 0, "firth_failed": 0}
@@ -256,14 +258,25 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
             if opts.firth_threshold > 0:
                 vv, jj = np.nonzero(valid & (np.nan_to_num(p, nan=1.0) < opts.firth_threshold))
                 if vv.size:
-                    bx = _beta_x(setup, cx, vv, jj, K)
-                    fb = np.empty(vv.size)
-                    lrt = np.empty(vv.size)
-                    conv = np.empty(vv.size, np.uint8)
-                    gwascore.firth_batch(vv.astype(np.int32), jj.astype(np.int32), dense, slot, car_ptr, car_idx,
-                                         car_val, mis_ptr, mis_idx, mean_x, setup.Z, mu_c, setup.eta, y_c, bx, fb,
-                                         lrt, conv,
-                                         50, 5.0, opts.threads)
+                    if opts.firth == "exact":
+                        # all covariates refitted; started from the one-step estimate U / I
+                        start = U[vv, jj] / safe_I[vv, jj]
+                        fb = np.empty(vv.size)
+                        lrt = np.empty(vv.size)
+                        var = np.empty(vv.size)
+                        conv = np.empty(vv.size, np.uint8)
+                        gwascore.firth_exact_batch(vv.astype(np.int32), jj.astype(np.int32), dense, slot, car_ptr,
+                                                   car_idx, car_val, mis_ptr, mis_idx, mean_x, setup.Z, mu_c, y_c,
+                                                   kept_mask, setup.null_coef, np.ascontiguousarray(start), fb, lrt,
+                                                   var, conv, 100, 5.0, opts.threads)
+                    else:
+                        bx = _beta_x(setup, cx, vv, jj, K)
+                        fb = np.empty(vv.size)
+                        lrt = np.empty(vv.size)
+                        conv = np.empty(vv.size, np.uint8)
+                        gwascore.firth_batch(vv.astype(np.int32), jj.astype(np.int32), dense, slot, car_ptr,
+                                             car_idx, car_val, mis_ptr, mis_idx, mean_x, setup.Z, mu_c, setup.eta,
+                                             y_c, bx, fb, lrt, conv, 50, 5.0, opts.threads)
                     sgn = np.where(f[vv], -1.0, 1.0)
                     for q in range(vv.size):
                         outputs.firth.append((j0 + int(vv[q]), int(jj[q]), float(sgn[q] * fb[q]), float(lrt[q]),

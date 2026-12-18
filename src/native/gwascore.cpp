@@ -12,7 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <string>
+#include <limits>
 #include <vector>
 
 #ifdef GWLDCORE_USE_OPENMP
@@ -573,6 +573,87 @@ CgfSums choose_cgf_sums() {
 }
 const CgfSums cgf_sums = choose_cgf_sums();
 
+// For a tile of people with linear predictors a and 0/1 outcomes y: p = logistic(a), w = p (1 - p), sw = sqrt(w), and
+// the return value sum_i [y_i a_i - softplus(a_i)]. One exponential and one log1p per person.
+using LogisticTile = double (*)(const double* a, const double* y, int64_t n, double* p, double* w, double* sw);
+
+double logistic_tile_scalar(const double* a, const double* y, int64_t n, double* p, double* w, double* sw) {
+    double ll = 0.0;
+    for (int64_t i = 0; i < n; ++i) {
+        const double ai = a[i];
+        const double e = std::exp(-std::fabs(ai));
+        const double inv = 1.0 / (1.0 + e);
+        p[i] = ai >= 0 ? inv : e * inv;
+        w[i] = e * inv * inv;
+        sw[i] = std::sqrt(w[i]);
+        ll += y[i] * ai - (std::fmax(ai, 0.0) + std::log1p(e));
+    }
+    return ll;
+}
+
+#ifdef GWASCORE_HAVE_AVX2_PATH
+__attribute__((target("avx2,fma"))) double logistic_tile_avx2(const double* a, const double* y, int64_t n, double* p,
+                                                              double* w, double* sw) {
+    const v4d zero = {0, 0, 0, 0}, one = {1.0, 1.0, 1.0, 1.0};
+    v4d acc = zero;
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        v4d av, yv;
+        __builtin_memcpy(&av, a + i, sizeof av);
+        __builtin_memcpy(&yv, y + i, sizeof yv);
+        const v4d e = exp_nonpos4(av < zero ? av : -av);
+        const v4d inv = one / (one + e);
+        const v4d pv = av >= zero ? inv : e * inv;
+        const v4d wv = e * inv * inv;
+        v4d sv;
+        for (int k = 0; k < 4; ++k) sv[k] = __builtin_sqrt(wv[k]);
+        __builtin_memcpy(p + i, &pv, sizeof pv);
+        __builtin_memcpy(w + i, &wv, sizeof wv);
+        __builtin_memcpy(sw + i, &sv, sizeof sv);
+        acc += yv * av - ((av > zero ? av : zero) + log1p_unit4(e));
+    }
+    return acc[0] + acc[1] + acc[2] + acc[3] + logistic_tile_scalar(a + i, y + i, n - i, p + i, w + i, sw + i);
+}
+#endif
+
+LogisticTile choose_logistic_tile() {
+#ifdef GWASCORE_HAVE_AVX2_PATH
+    __builtin_cpu_init();
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return logistic_tile_avx2;
+#endif
+    return logistic_tile_scalar;
+}
+const LogisticTile logistic_tile = choose_logistic_tile();
+
+// y += a x, out = a * b, over n contiguous entries (restrict pointers so that the loops vectorize).
+inline void axpy(double* __restrict y, const double* __restrict x, double a, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) y[i] += a * x[i];
+}
+inline void multiply(double* __restrict out, const double* __restrict a, const double* __restrict b, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) out[i] = a[i] * b[i];
+}
+inline void scale_add_square(double* __restrict b, double* __restrict h, double s, int64_t n) {
+    for (int64_t i = 0; i < n; ++i) {
+        b[i] *= s;
+        h[i] += b[i] * b[i];
+    }
+}
+
+// Dot products of the column `a` with four columns at once (independent accumulators keep the FMA units busy).
+inline void dot4(const double* a, const double* b0, const double* b1, const double* b2, const double* b3, int64_t n,
+                 double* out) {
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+#pragma omp simd reduction(+ : s0, s1, s2, s3)
+    for (int64_t i = 0; i < n; ++i) {
+        const double ai = a[i];
+        s0 += ai * b0[i];
+        s1 += ai * b1[i];
+        s2 += ai * b2[i];
+        s3 += ai * b3[i];
+    }
+    out[0] += s0; out[1] += s1; out[2] += s2; out[3] += s3;
+}
+
 struct CGF {
     // K(t) = sum_i [softplus(eta_i + t g_i) - softplus(eta_i)] over the exact set, plus t*m + t^2 v / 2 for the part
     // treated as normal (zero unless the carriers-only form is used). sp0 = sum_i softplus(eta_i) over the exact set.
@@ -787,7 +868,7 @@ void firth_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pair_trai
     nb::gil_scoped_release release;
 #pragma omp parallel num_threads(thread_count(threads))
     {
-        std::vector<double> x(n), eta(n), g(n), yy(n);
+        std::vector<double> x(n), eta(n), g(n), yy(n), av(n), pv(n), wv(n), sv(n);
 #pragma omp for schedule(dynamic, 1)
         for (int64_t p = 0; p < np; ++p) {
             const int64_t v = PV[p], t = PTr[p];
@@ -806,22 +887,21 @@ void firth_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pair_trai
                 ++m;
             }
             auto penalized = [&](double b, double* score, double* info) {
-                double ll = 0.0, I = 0.0, s = 0.0;
-                for (int64_t i = 0; i < m; ++i) {
-                    const double a = eta[i] + b * g[i];
-                    const double pi = sigmoid(a);
-                    const double wi = pi * (1.0 - pi);
-                    ll += yy[i] * a - softplus(a);
-                    I += wi * g[i] * g[i];
+                double I = 0.0, s = 0.0;
+#pragma omp simd
+                for (int64_t i = 0; i < m; ++i) av[i] = eta[i] + b * g[i];
+                const double ll = logistic_tile(av.data(), yy.data(), m, pv.data(), wv.data(), sv.data());
+#pragma omp simd reduction(+ : I)
+                for (int64_t i = 0; i < m; ++i) I += wv[i] * g[i] * g[i];
+                if (score) {
+                    const double inv = I > 0 ? 1.0 / I : 0.0;
+#pragma omp simd reduction(+ : s)
+                    for (int64_t i = 0; i < m; ++i) {
+                        const double h = wv[i] * g[i] * g[i] * inv;
+                        s += g[i] * (yy[i] - pv[i] + h * (0.5 - pv[i]));
+                    }
+                    *score = s;
                 }
-                for (int64_t i = 0; i < m; ++i) {
-                    const double a = eta[i] + b * g[i];
-                    const double pi = sigmoid(a);
-                    const double wi = pi * (1.0 - pi);
-                    const double h = I > 0 ? wi * g[i] * g[i] / I : 0.0;
-                    s += g[i] * (yy[i] - pi + h * (0.5 - pi));
-                }
-                if (score) *score = s;
                 if (info) *info = I;
                 return ll + 0.5 * std::log(I);
             };
@@ -846,6 +926,240 @@ void firth_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pair_trai
             Bo[p] = b;
             Lo[p] = std::max(0.0, 2.0 * (lcur - l0));
             Co[p] = ok ? 1 : 0;
+        }
+    }
+}
+
+// Firth-penalized logistic regression with all of a trait's covariates (Heinze and Schemper 2002). With X = [Z_t | x]
+// (the trait's kept covariate columns, then the genotype last), each fit maximizes l(b) + 0.5 log det(X'WX): the full
+// fit, and the fit with the genotype effect fixed at 0 (the penalty still uses the full X, as in logistf). Newton steps
+// on the modified score U* = X'(y - p + h (1/2 - p)) with the Fisher information, halved while the penalized
+// likelihood falls. With the genotype last, the information of the free columns in the constrained fit is the leading
+// block of X'WX, whose Cholesky factor is the leading block of the full one.
+struct FirthFit {
+    // X is stored by column (X[j * m + i]) so that every loop over people is contiguous and vectorizes; people are
+    // processed in tiles that stay in the first-level cache.
+    static constexpr int64_t kTile = 256;
+    int r = 0;
+    int64_t m = 0;
+    std::vector<double> X, y, p, w, sw, L, step, beta_prev, u, tile;
+
+    void resize(int r_, int64_t m_) {
+        r = r_;
+        m = m_;
+        X.resize(static_cast<size_t>(r * m));
+        y.resize(m);
+        p.resize(m);
+        w.resize(m);
+        sw.resize(m);
+        L.assign(static_cast<size_t>(r * r), 0.0);
+        step.assign(r, 0.0);
+        beta_prev.assign(r, 0.0);
+        u.assign(r, 0.0);
+        tile.resize(static_cast<size_t>(r * kTile));
+    }
+
+    // Penalized log-likelihood at beta; leaves the Cholesky factor of X'WX in L (lower, row-major) and p, w, sqrt(w).
+    // False if X'WX is not positive definite.
+    bool evaluate(const double* beta, double* pl) {
+        double ll = 0.0;
+        std::fill(L.begin(), L.end(), 0.0);
+        for (int64_t i0 = 0; i0 < m; i0 += kTile) {
+            const int64_t nt = std::min(kTile, m - i0);
+            double* a = tile.data();  // linear predictor of the tile, then sqrt(w) x by column
+            std::fill(a, a + nt, 0.0);
+            for (int j = 0; j < r; ++j) axpy(a, X.data() + j * m + i0, beta[j], nt);
+            ll += logistic_tile(a, y.data() + i0, nt, p.data() + i0, w.data() + i0, sw.data() + i0);
+            for (int j = 0; j < r; ++j) multiply(tile.data() + j * kTile, sw.data() + i0, X.data() + j * m + i0, nt);
+            for (int j = 0; j < r; ++j) {
+                const double* tj = tile.data() + j * kTile;
+                int k = 0;
+                for (; k + 4 <= j + 1; k += 4) {
+                    const double* tk = tile.data() + k * kTile;
+                    dot4(tj, tk, tk + kTile, tk + 2 * kTile, tk + 3 * kTile, nt, &L[j * r + k]);
+                }
+                for (; k <= j; ++k) {
+                    const double* tk = tile.data() + k * kTile;
+                    double acc = 0.0;
+#pragma omp simd reduction(+ : acc)
+                    for (int64_t i = 0; i < nt; ++i) acc += tj[i] * tk[i];
+                    L[j * r + k] += acc;
+                }
+            }
+        }
+        double logdet = 0.0;
+        for (int j = 0; j < r; ++j) {
+            double d = L[j * r + j];
+            for (int k = 0; k < j; ++k) d -= L[j * r + k] * L[j * r + k];
+            if (!(d > 0.0) || !std::isfinite(d)) return false;
+            d = std::sqrt(d);
+            L[j * r + j] = d;
+            logdet += 2.0 * std::log(d);
+            for (int i = j + 1; i < r; ++i) {
+                double s2 = L[i * r + j];
+                for (int k = 0; k < j; ++k) s2 -= L[i * r + k] * L[j * r + k];
+                L[i * r + j] = s2 / d;
+            }
+        }
+        *pl = ll + 0.5 * logdet;
+        return true;
+    }
+
+    // The modified score U* = X'(y - p + h (1/2 - p)) with leverages h_i = |L^-1 sqrt(w_i) x_i|^2 of the full X.
+    void modified_score() {
+        std::fill(u.begin(), u.end(), 0.0);
+        std::vector<double> h(kTile);
+        for (int64_t i0 = 0; i0 < m; i0 += kTile) {
+            const int64_t nt = std::min(kTile, m - i0);
+            // tile <- L^-1 (sqrt(w) X)' by forward substitution, across the people of the tile at once
+            for (int64_t i = 0; i < nt; ++i) h[i] = 0.0;
+            for (int j = 0; j < r; ++j) {
+                double* bj = tile.data() + j * kTile;
+                multiply(bj, sw.data() + i0, X.data() + j * m + i0, nt);
+                for (int k = 0; k < j; ++k) axpy(bj, tile.data() + k * kTile, -L[j * r + k], nt);
+                scale_add_square(bj, h.data(), 1.0 / L[j * r + j], nt);
+            }
+            for (int64_t i = 0; i < nt; ++i) {
+                const double pi = p[i0 + i];
+                h[i] = y[i0 + i] - pi + h[i] * (0.5 - pi);  // reused as the modified residual
+            }
+            int j = 0;
+            for (; j + 4 <= r; j += 4) {
+                const double* xj = X.data() + j * m + i0;
+                dot4(h.data(), xj, xj + m, xj + 2 * m, xj + 3 * m, nt, &u[j]);
+            }
+            for (; j < r; ++j) {
+                const double* xj = X.data() + j * m + i0;
+                double acc = 0.0;
+#pragma omp simd reduction(+ : acc)
+                for (int64_t i = 0; i < nt; ++i) acc += xj[i] * h[i];
+                u[j] += acc;
+            }
+        }
+    }
+
+    // Maximize over the first `nfree` coefficients (the rest held at their values). Returns convergence; pl is the
+    // penalized log-likelihood at the returned beta and var_last the last diagonal entry of (X'WX)^-1 there.
+    bool fit(double* beta, int nfree, int max_iter, double max_step, double* pl_out, double* var_last) {
+        std::vector<double> v(r);
+        double pl = 0.0, pl_prev = -std::numeric_limits<double>::infinity();
+        int halvings = 0, iterations = 0;
+        bool have_prev = false;
+        while (true) {
+            const bool ok = evaluate(beta, &pl);
+            if (!ok || (have_prev && pl < pl_prev - 1e-10 * std::max(1.0, std::fabs(pl_prev)))) {
+                if (!have_prev || ++halvings > 30) return false;
+                for (int j = 0; j < nfree; ++j) { step[j] *= 0.5; beta[j] = beta_prev[j] + step[j]; }
+                continue;
+            }
+            halvings = 0;
+            modified_score();
+            // solve (leading nfree block of X'WX) delta = U*[:nfree] with the leading block of L
+            for (int j = 0; j < nfree; ++j) {
+                double s2 = u[j];
+                for (int k = 0; k < j; ++k) s2 -= L[j * r + k] * v[k];
+                v[j] = s2 / L[j * r + j];
+            }
+            for (int j = nfree - 1; j >= 0; --j) {
+                double s2 = v[j];
+                for (int k = j + 1; k < nfree; ++k) s2 -= L[k * r + j] * v[k];
+                v[j] = s2 / L[j * r + j];
+            }
+            double biggest = 0.0, scale = 1.0, bmax = 1.0;
+            for (int j = 0; j < nfree; ++j) {
+                biggest = std::max(biggest, std::fabs(v[j]));
+                bmax = std::max(bmax, std::fabs(beta[j]));
+            }
+            if (biggest > max_step) scale = max_step / biggest;
+            if (biggest * scale <= 1e-7 * bmax) {
+                *pl_out = pl;
+                // last diagonal entry of (L L')^-1: |L^-T e_last|^2 = 1 / L_last,last^2
+                *var_last = 1.0 / (L[(r - 1) * r + (r - 1)] * L[(r - 1) * r + (r - 1)]);
+                return true;
+            }
+            if (++iterations > max_iter) return false;
+            for (int j = 0; j < nfree; ++j) {
+                beta_prev[j] = beta[j];
+                step[j] = scale * v[j];
+                beta[j] += step[j];
+            }
+            pl_prev = pl;
+            have_prev = true;
+        }
+    }
+};
+
+// For each pair: the Firth fit with all of the trait's covariates. kept[t, k] marks the covariate columns of trait t,
+// null_coef[t, :] holds the null logistic coefficients on Z (any value on columns not kept), start[p] the starting
+// genotype effect. Outputs the genotype effect (minor-allele coding), the penalized likelihood-ratio statistic, the
+// variance of the effect from the penalized information, and whether both fits converged.
+void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pair_trait, nb_mat2c_ro<float> dense,
+                       nb_vec1_ro<int32_t> slot, nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx,
+                       nb_vec1_ro<uint8_t> car_val, nb_vec1_ro<int64_t> mis_ptr, nb_vec1_ro<int32_t> mis_idx,
+                       nb_vec1_ro<double> mean, nb_mat2c_ro<double> Z, nb_mat2c_ro<double> mu, nb_mat2c_ro<double> y,
+                       nb_mat2c_ro<uint8_t> kept, nb_mat2c_ro<double> null_coef, nb_vec1_ro<double> start,
+                       nb_vec1_rw<double> beta, nb_vec1_rw<double> lrt, nb_vec1_rw<double> variance,
+                       nb_vec1_rw<uint8_t> converged, int max_iter, double max_step, int threads) {
+    const int64_t np = static_cast<int64_t>(pair_variant.shape(0));
+    const int64_t n = static_cast<int64_t>(Z.shape(0));
+    const int64_t K = static_cast<int64_t>(Z.shape(1));
+    const int64_t T = static_cast<int64_t>(mu.shape(1));
+    if (y.shape(0) != static_cast<size_t>(n) || y.shape(1) != static_cast<size_t>(T)
+        || kept.shape(0) != static_cast<size_t>(T) || kept.shape(1) != static_cast<size_t>(K)
+        || null_coef.shape(0) != static_cast<size_t>(T) || null_coef.shape(1) != static_cast<size_t>(K)
+        || start.shape(0) != static_cast<size_t>(np) || beta.shape(0) != static_cast<size_t>(np)
+        || lrt.shape(0) != static_cast<size_t>(np) || variance.shape(0) != static_cast<size_t>(np)
+        || converged.shape(0) != static_cast<size_t>(np))
+        throw std::invalid_argument("firth_exact_batch: shapes");
+    XSource src{dense.shape(0) ? dense.data() : nullptr, slot.data(), car_ptr.data(), car_idx.data(), car_val.data(),
+                mis_ptr.data(), mis_idx.data(), mean.data(), n};
+    const int32_t* PV = pair_variant.data();
+    const int32_t* PTr = pair_trait.data();
+    const double* Zd = Z.data();
+    const double* MU = mu.data();
+    const double* Yd = y.data();
+    const uint8_t* KP = kept.data();
+    const double* NC = null_coef.data();
+    const double* ST = start.data();
+    double* Bo = beta.data();
+    double* Lo = lrt.data();
+    double* Vo = variance.data();
+    uint8_t* Co = converged.data();
+    nb::gil_scoped_release release;
+#pragma omp parallel num_threads(thread_count(threads))
+    {
+        std::vector<double> x(n);
+        std::vector<int> cols;
+        FirthFit f;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t q = 0; q < np; ++q) {
+            const int64_t v = PV[q], t = PTr[q];
+            materialize(src, v, x.data());
+            cols.clear();
+            for (int64_t k = 0; k < K; ++k) if (KP[t * K + k]) cols.push_back(static_cast<int>(k));
+            const int r = static_cast<int>(cols.size()) + 1;
+            int64_t m = 0;
+            for (int64_t i = 0; i < n; ++i) m += MU[i * T + t] > 0.0;
+            f.resize(r, m);
+            int64_t row = 0;
+            for (int64_t i = 0; i < n; ++i) {
+                if (!(MU[i * T + t] > 0.0)) continue;
+                for (int j = 0; j + 1 < r; ++j) f.X[j * m + row] = Zd[i * K + cols[j]];
+                f.X[(r - 1) * m + row] = x[i];
+                f.y[row] = Yd[i * T + t];
+                ++row;
+            }
+            std::vector<double> b0(r), b1(r);
+            for (int j = 0; j + 1 < r; ++j) b0[j] = b1[j] = NC[t * K + cols[j]];
+            b0[r - 1] = 0.0;
+            b1[r - 1] = std::isfinite(ST[q]) ? std::max(-max_step, std::min(max_step, ST[q])) : 0.0;
+            double pl0 = 0.0, pl1 = 0.0, var0 = 0.0, var1 = 0.0;
+            const bool ok0 = f.fit(b0.data(), r - 1, max_iter, max_step, &pl0, &var0);
+            const bool ok1 = f.fit(b1.data(), r, max_iter, max_step, &pl1, &var1);
+            Bo[q] = b1[r - 1];
+            Lo[q] = (ok0 && ok1) ? std::max(0.0, 2.0 * (pl1 - pl0)) : std::numeric_limits<double>::quiet_NaN();
+            Vo[q] = ok1 ? var1 : std::numeric_limits<double>::quiet_NaN();
+            Co[q] = (ok0 && ok1) ? 1 : 0;
         }
     }
 }
@@ -884,4 +1198,9 @@ NB_MODULE(gwascore, m) {
           nb::arg("mis_idx"), nb::arg("mean"), nb::arg("Z"), nb::arg("mu"), nb::arg("eta"), nb::arg("y"),
           nb::arg("beta_x"), nb::arg("beta"), nb::arg("lrt"), nb::arg("converged"), nb::arg("max_iter") = 50,
           nb::arg("max_step") = 5.0, nb::arg("threads") = 1);
+    m.def("firth_exact_batch", &firth_exact_batch, nb::arg("pair_variant"), nb::arg("pair_trait"), nb::arg("dense"),
+          nb::arg("slot"), nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"), nb::arg("mis_ptr"),
+          nb::arg("mis_idx"), nb::arg("mean"), nb::arg("Z"), nb::arg("mu"), nb::arg("y"), nb::arg("kept"),
+          nb::arg("null_coef"), nb::arg("start"), nb::arg("beta"), nb::arg("lrt"), nb::arg("variance"),
+          nb::arg("converged"), nb::arg("max_iter") = 100, nb::arg("max_step") = 5.0, nb::arg("threads") = 1);
 }
