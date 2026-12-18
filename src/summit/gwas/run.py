@@ -62,6 +62,9 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 firth.to_csv(stage / "firth.tsv", sep="\t", index=False, float_format="%.8g")
             variants = setup.bim[["CHR", "POS", "SNP", "A1", "A2"]]
             variants.to_csv(stage / "variants.tsv", sep="\t", index=False)
+            overlap_c, overlap_n = overlap_covariance(setup)
+            np.save(stage / "overlap_c.npy", overlap_c)
+            np.save(stage / "overlap_n.npy", overlap_n)
             manifest = core_io.make_header(
                 bundle_mod.KIND, bundle_mod.SCHEMA, command="sumstats", content=core_io.SHAREABLE,
                 keywords=list(keywords), status=status,
@@ -80,6 +83,11 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                           "firth": ("all covariates refitted, penalized likelihood-ratio test" if opts.firth == "exact"
                                     else "covariate effects fixed at the null model (approximate)")} if T else None,
                 covariates=list(setup.cov_names),
+                overlap={"arrays": ["overlap_c", "overlap_n"],
+                         "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "
+                                       "phenotype residual after the trait's covariates within its own people (zero "
+                                       "elsewhere); the overlapping covariance in HE scale that genetic correlation "
+                                       "needs. overlap_n counts the people with both traits."},
                 traits=[{**asdict(d)} for d in setup.designs],
                 options={k: v for k, v in asdict(opts).items()},
                 summary={k: v for k, v in summary.items() if k != "timing"},
@@ -104,6 +112,20 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         log.close("failed", error=f"{type(error).__name__}: {error}")
         raise
     return final
+
+
+def overlap_covariance(setup) -> tuple[np.ndarray, np.ndarray]:
+    """The overlapping covariance in HE scale of every pair of traits (the value `summit --rg --pheno-rg` computes from
+    phenotype and covariate files), and the number of people with both traits. Aggregates only."""
+    R = np.asarray(setup.Ytilde, dtype=np.float64)
+    cross = R.T @ R
+    rss = np.asarray(setup.yPy, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        c = cross / np.sqrt(np.outer(rss, rss))
+    c[~np.isfinite(c)] = np.nan
+    obs = np.asarray(setup.obs, dtype=np.float64)
+    n = np.rint(obs.T @ obs).astype(np.int64)
+    return c, n
 
 
 def choose_block(n_people: int, memory_bytes: int, requested: int | None = None) -> int:

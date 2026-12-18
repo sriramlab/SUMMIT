@@ -213,3 +213,19 @@ def test_report_reads_run_records(data, capsys):
     assert main(["report", str(t / "new_ld.run.json")]) == 0
     text = capsys.readouterr().out
     assert "ldscore" in text and "validated" in text and "summit --geno" in text
+
+
+def test_fit_matrix_uses_the_stored_overlaps(data):
+    t = data["tmp"]
+    _ok(["fit", "--sumstats", str(t / "gw.sumstats"), "--trait", "q1,q2,b1", "--matrix", "--ldscores",
+         str(t / "new_ld"), "--out", str(t / "mx"), "--quiet"])
+    table = pd.read_csv(t / "mx" / "manifest.results.tsv", sep="\t")
+    assert [tuple(x) for x in table[["phen1", "phen2"]].to_numpy()] == [("q1", "q2"), ("q1", "b1"), ("q2", "b1")]
+    for a, b in (("q1", "q2"), ("q1", "b1"), ("q2", "b1")):
+        assert "(source=sumstats); summary-only estimation skipped" in (t / "mx" / f"{a}.{b}.log").read_text()
+    # one pair by itself gives the same estimate
+    _ok(["fit", "--sumstats", f"{t / 'gw.sumstats'}:q1", f"{t / 'gw.sumstats'}:b1", "--ldscores", str(t / "new_ld"),
+         "--out", str(t / "mx_one"), "--quiet"])
+    row = table[(table.phen1 == "q1") & (table.phen2 == "b1")].iloc[0]
+    line = [x for x in (t / "mx_one.log").read_text().splitlines() if "Total genetic correlation" in x][-1]
+    assert f"{row.rg_total:.6g}" in line

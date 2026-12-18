@@ -41,9 +41,10 @@ class Call:
     tokens: list[str]
     function: Callable | None = None
     label: str = ""
+    shown: str = ""
 
     def show(self) -> str:
-        return "summit " + " ".join(shlex.quote(t) for t in self.tokens)
+        return self.shown or "summit " + " ".join(shlex.quote(t) for t in self.tokens)
 
 
 @dataclass
@@ -74,6 +75,9 @@ OPTION_HELP = {
     "config": dict(help="JSON file listing the inputs of this step (its format is on the wiki page of the step)"),
     "weights": dict(help="polygenic-score weights made by summit pgs"),
     "method": dict(help="estimator for binary traits: pcgc (default), liability, pcgc-inverse, pcgc-basis or pcgc-ld"),
+    "matrix": dict(action="store_true",
+                   help="genetic correlation of every pair of traits: several --sumstats inputs, or one summit "
+                        "sumstats output with several traits (--trait picks some); OUT is then a directory"),
     "njack": dict(type=int, help="jackknife blocks (default 200)"),
     "seed": dict(type=int, help="random seed"),
     "block_size": dict(type=int, metavar="N", help="variants per genotype block"),
@@ -172,9 +176,11 @@ def _fit_sumstats(ctx: Context) -> list[Call]:
         return _fit_from_genotypes(ctx)
     if not a.sumstats or not a.ldscores:
         raise core_cli.CommandError("summit fit needs --sumstats and --ldscores (or --geno and --pheno to make them)")
-    stray = [f"--{n}" for n in ("trait", "covar", "keep") if getattr(a, n)]
+    stray = [f"--{n}" for n in ("covar", "keep") + (() if a.matrix else ("trait",)) if getattr(a, n)]
     if stray:
         raise core_cli.CommandError(f"{', '.join(stray)} are used only when summit fit starts from --geno and --pheno")
+    if a.matrix:
+        return _fit_matrix(ctx)
     ld = _ldscore_file(a.ldscores)
     if "relatives" in ctx.keywords and not any(c.startswith("LD_REL") for c in _ld_header(ld)):
         raise core_cli.CommandError(f"{ld} has no related-pair columns (LD_REL_*); make the LD scores with "
@@ -191,6 +197,60 @@ def _fit_sumstats(ctx: Context) -> list[Call]:
     tokens = head + ["--ldscores", ld] + _tokens_for(ctx, ["annot", "njack", "seed", "threads", "out", "quiet"],
                                                         dict(FLAG, annot="--annot", njack="--njack"))
     return [Call(tokens + ctx.extra)]
+
+
+def _matrix_inputs(ctx: Context) -> list[tuple[str, str]]:
+    """(name, input) of each trait for the genetic-correlation matrix."""
+    from ..gwas.bundle import Bundle, parse_trait_spec
+    from .. import utils
+
+    a = ctx.args
+    chosen = core_cli.split_list(a.trait)
+    items = []
+    for spec in a.sumstats:
+        parsed = parse_trait_spec(spec)
+        if parsed is not None and parsed[1] is None:
+            path = parsed[0]
+            traits = Bundle(path).traits
+            if chosen:
+                absent = [t for t in chosen if t not in traits]
+                if absent:
+                    raise core_cli.CommandError(f"{path} has no trait {', '.join(absent)}")
+                traits = [t for t in traits if t in chosen]
+            items += [(t, f"{path}:{t}") for t in traits]
+        else:
+            items.append((utils._phen_name_from_path(spec), spec))
+    names = [n for n, _ in items]
+    if len(items) < 2:
+        raise core_cli.CommandError("--matrix needs at least two traits")
+    if len(set(names)) != len(names):
+        raise core_cli.CommandError("--matrix: two inputs have the same trait name; rename the files")
+    return items
+
+
+def _fit_matrix(ctx: Context, items=None, ldscores=None) -> list[Call]:
+    a = ctx.args
+    if not a.out:
+        raise core_cli.CommandError("summit fit --matrix needs --out (a directory)")
+    items = items or _matrix_inputs(ctx)
+    pairs_file = a.out + ".pairs.tsv"
+
+    def write_pairs() -> int:
+        from ..core import io as core_io
+        rows = ["phen1\tphen2\tsumstats1\tsumstats2"]
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                rows.append("\t".join((items[i][0], items[j][0], items[i][1], items[j][1])))
+        core_io.atomic_write_text(pairs_file, "\n".join(rows) + "\n")
+        return 0
+
+    n = len(items)
+    write = Call([], function=write_pairs, label=f"{n * (n - 1) // 2} pair{'s' if n > 2 else ''} of {n} traits",
+                 shown=f"write {pairs_file}")
+    tokens = ["--rg", pairs_file, "--ldscores", ldscores or _ldscore_file(a.ldscores), "--out", a.out]
+    tokens += _tokens_for(ctx, ["annot", "njack", "seed", "threads", "quiet"],
+                          dict(FLAG, annot="--annot", njack="--njack"))
+    return [write, Call(tokens + ctx.extra, label="heritability of each trait and genetic correlation of each pair")]
 
 
 def _fit_from_genotypes(ctx: Context) -> list[Call]:
@@ -215,13 +275,21 @@ def _fit_from_genotypes(ctx: Context) -> list[Call]:
         gw += ["--trait", ",".join(core_cli.split_list(a.trait))]
     if a.overwrite:
         gw.append("--overwrite")
-    h2 = ["--h2", out + ".gwas.sumstats", "--ldscores", out + ".ld.gw.ldscore.gz", "--out", out]
-    h2 += _tokens_for(ctx, ["annot", "njack", "threads", "quiet"],
-                      dict(FLAG, annot="--annot", njack="--njack"))
     if a.keep:
         raise core_cli.CommandError("--keep is not available when summit fit makes the LD scores; the LD scores "
                                     "would use everyone in --geno")
-    return [Call(ld, label="LD scores"), Call(gw, label="summary statistics"), Call(h2, label="heritability")]
+    first = [Call(ld, label="LD scores"), Call(gw, label="summary statistics")]
+    if a.matrix:
+        columns = core_cli.table_columns(a.pheno)
+        traits = core_cli.split_list(a.trait) or columns[2 if columns[:1] == ["FID"] else 1:]
+        items = [(t, f"{out}.gwas.sumstats:{t}") for t in traits]
+        if len(items) < 2:
+            raise core_cli.CommandError("--matrix needs at least two traits")
+        return first + _fit_matrix(ctx, items, out + ".ld.gw.ldscore.gz")
+    h2 = ["--h2", out + ".gwas.sumstats", "--ldscores", out + ".ld.gw.ldscore.gz", "--out", out]
+    h2 += _tokens_for(ctx, ["annot", "njack", "threads", "quiet"],
+                      dict(FLAG, annot="--annot", njack="--njack"))
+    return first + [Call(h2, label="heritability")]
 
 
 def _fit_gxe(ctx: Context) -> list[Call]:
@@ -356,7 +424,7 @@ def _rel(*names, **extra):
 _FIT_PLAIN = Step((), "heritability (one input) or genetic correlation (two inputs, or an rg manifest); with --geno "
                       "and --pheno, the LD scores and summary statistics first (kept as OUT.ld.* and OUT.gwas.sumstats)",
                   {n: None for n in ("sumstats", "ldscores", "annot", "njack", "seed", "geno", "pheno", "trait",
-                                     "covar", "keep", "threads", "memory_gib", "quiet", "overwrite")},
+                                     "covar", "keep", "matrix", "threads", "memory_gib", "quiet", "overwrite")},
                   build=_fit_sumstats, older="--h2, --rg")
 
 ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {

@@ -38,6 +38,8 @@ def describe_sumstats(path: Path) -> dict:
     checks, problems = [], []
     expected = {name: (P, n_variants) for name in ("beta", "se", "af", "n")}
     expected.update({name: (T, n_variants) for name in ("logistic_z", "logistic_p", "logistic_u", "logistic_info")} if T else {})
+    if manifest.get("overlap"):
+        expected.update({name: (P, P) for name in manifest["overlap"]["arrays"]})
     for name, shape in expected.items():
         file = path / f"{name}.npy"
         if not file.exists():

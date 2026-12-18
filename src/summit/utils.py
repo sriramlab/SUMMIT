@@ -318,6 +318,10 @@ def _resolve_chr_split_dirs(path_spec, *, n_chr: int = 22, require: bool = True)
 
 
 def _path_spec_exists(path_spec) -> bool:
+    if not _is_chr_split_spec(path_spec) and not os.path.exists(str(path_spec)):
+        from .gwas.bundle import parse_trait_spec
+        if parse_trait_spec(path_spec) is not None:
+            return True
     try:
         return len(_resolve_chr_split_paths(path_spec, require=True)) > 0
     except Exception:

@@ -2663,12 +2663,19 @@ def _normalize_rg_manifest(path: str, log=None, *, require_intercept: bool = Tru
             else row[overlap_covariance_col]
         )
         intercept_missing = pd.isna(raw_intercept) or str(raw_intercept).strip() == ""
+        overlap_source = "manifest"
         if intercept_missing:
-            if require_intercept:
+            # two traits of one `summit sumstats` output: the overlapping covariance it stored
+            from .gwas.bundle import stored_overlap
+            stored = stored_overlap(sumstats1, sumstats2)
+            if stored is not None:
+                intercept_rg, overlap_source = float(stored[0]), "sumstats"
+            elif require_intercept:
                 raise ValueError(
                     f"Manifest row {row_id}: overlap_covariance must be finite."
                 )
-            intercept_rg = np.nan
+            else:
+                intercept_rg = np.nan
         else:
             try:
                 intercept_rg = float(raw_intercept)
@@ -2693,6 +2700,7 @@ def _normalize_rg_manifest(path: str, log=None, *, require_intercept: bool = Tru
             "sumstats1": sumstats1,
             "sumstats2": sumstats2,
             "intercept_rg": intercept_rg,
+            "overlap_source": overlap_source,
             "cov_rank1": cov_rank1,
             "cov_rank2": cov_rank2,
             "rel_m12": rel_m12,
@@ -3045,7 +3053,7 @@ def _dispatch_rg_manifest(args, log):
             intercept_chisq_thr=args.intercept_chisq_thr,
             intercept_weight_mode=args.intercept_weight_mode,
             intercept_rg=row_intercept,
-            intercept_rg_source="manifest",
+            intercept_rg_source=getattr(row, "overlap_source", "manifest"),
             rel_m12=(None if row.rel_m12 is None or (isinstance(row.rel_m12, float) and np.isnan(row.rel_m12))
                      else row.rel_m12),
             long_range=long_range,

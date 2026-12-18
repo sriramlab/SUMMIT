@@ -57,7 +57,7 @@ def test_run_matches_the_engine_and_report_describes_it(data, capsys):
     text = capsys.readouterr().out
     assert "summary statistics (schema 1), aggregate statistics only" in text
     assert "status: experimental" in text
-    assert re.search(r"b3\s+logistic", text) and "check: 8 arrays and variants.tsv present" in text
+    assert re.search(r"b3\s+logistic", text) and "check: 10 arrays and variants.tsv present" in text
     assert "text tables: 6" in text
     assert main(["report", str(t / "cli"), "--json"]) == 0
     d = json.loads(capsys.readouterr().out)

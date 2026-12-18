@@ -1514,6 +1514,17 @@ class Sumcore:
         if self.pheno_rg_paths is not None:
             return self._compute_fixed_intercept_from_pheno(matched1, matched2)
 
+        paths = getattr(self, "phen_paths", None)
+        if paths is not None and len(paths) == 2:
+            from ..gwas.bundle import stored_overlap
+            stored = stored_overlap(paths[0], paths[1])
+            if stored is not None:
+                c, n_overlap, where = stored
+                if self.log is not None:
+                    self.log._log(f"[rg:c] overlapping covariance in HE scale stored by summit sumstats in {where}: "
+                                  f"c={c:.6g} from {n_overlap} overlapping samples.")
+                return float(c), {"source": "sumstats", "n_overlap": int(n_overlap), "sumstats": where}
+
         return None, None
 
     def _choose_pheno_nblocks(self, n_overlap: int) -> int:

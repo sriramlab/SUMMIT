@@ -65,6 +65,16 @@ class Bundle:
                 return t
         raise KeyError(f"{self.path} has no trait {trait!r}; it has {', '.join(self.traits)}")
 
+    def overlap(self, trait1: str, trait2: str) -> tuple[float, int] | None:
+        """The overlapping covariance in HE scale of two traits and the number of people with both (None in an
+        output written before these were stored)."""
+        if not (self.path / "overlap_c.npy").is_file():
+            return None
+        i, j = self.traits.index(trait1), self.traits.index(trait2)
+        c = float(np.load(self.path / "overlap_c.npy", mmap_mode="r")[i, j])
+        n = int(np.load(self.path / "overlap_n.npy", mmap_mode="r")[i, j])
+        return c, n
+
     def linear_frame(self, trait: str) -> pd.DataFrame:
         """The linear-regression statistics of a trait, in SUMMIT's text summary-statistics columns."""
         t = self.traits.index(trait)
@@ -126,6 +136,20 @@ def parse_trait_spec(spec) -> tuple[Path, str | None] | None:
         if is_bundle(path):
             return path, (trait or None)
     return None
+
+
+def stored_overlap(spec1, spec2) -> tuple[float, int, str] | None:
+    """The overlapping covariance of two traits of the same summit sumstats output, given as PREFIX.sumstats:TRAIT;
+    None when the two inputs are not traits of one such output."""
+    a, b = parse_trait_spec(spec1), parse_trait_spec(spec2)
+    if a is None or b is None or a[1] is None or b[1] is None:
+        return None
+    if Path(a[0]).resolve() != Path(b[0]).resolve():
+        return None
+    value = Bundle(a[0]).overlap(a[1], b[1])
+    if value is None or not np.isfinite(value[0]):
+        return None
+    return value[0], value[1], str(a[0])
 
 
 def frame_for_fit(path: Path, trait: str | None) -> pd.DataFrame:
