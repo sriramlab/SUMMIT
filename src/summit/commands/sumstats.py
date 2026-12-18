@@ -39,7 +39,8 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="summit sumstats [binary]", description=DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="--help-all lists every option.")
+        epilog="--help-all lists every option. The keywords gxe, quantile, relatives and ancestry make other kinds of "
+               "summary statistics; see summit sumstats KEYWORD --help.")
     data = parser.add_argument_group("data")
     data.add_argument("--geno", help="PLINK 1 genotype files: PREFIX for PREFIX.bed, .bim and .fam")
     data.add_argument("--pheno", help="phenotype table: FID IID (or IID) then one column per trait")
