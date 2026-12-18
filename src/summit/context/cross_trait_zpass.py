@@ -29,7 +29,10 @@ def write_array_artifact(path, *, kind, arrays, provenance):
     metadata=dict(kind=kind,schema_version=1,provenance=provenance,
                   arrays={k:array_sha256(v) for k,v in values.items()})
     encoded=canonical_json(metadata)
-    with Path(path).open('xb') as f:
+    from ..core.io import atomic_path
+    if Path(path).exists():
+        raise FileExistsError(f'{path} exists')
+    with atomic_path(path, exclusive=True) as tmp, open(tmp,'wb') as f:
         np.savez(f,manifest=np.array(encoded),**values)
 
 

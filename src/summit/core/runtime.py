@@ -35,6 +35,24 @@ def configure_threads(threads: int | None) -> int:
     return count
 
 
+def add_threads_option(subparsers) -> None:
+    """Give every subcommand of an older command a --threads option (BLAS and OpenMP threads, at most the CPUs of the
+    inherited mask). Call apply_threads_option(args) after parsing."""
+    for parser in dict.fromkeys(subparsers.choices.values()):
+        if not any("--threads" in action.option_strings for action in parser._actions):
+            parser.add_argument("--threads", type=int, default=None,
+                                help="BLAS and OpenMP threads (default: every CPU this process may use)")
+
+
+def apply_threads_option(args) -> int | None:
+    threads = getattr(args, "threads", None)
+    if threads is None:
+        return None
+    if int(threads) <= 0:
+        raise SystemExit("--threads must be a positive integer")
+    return configure_threads(threads)
+
+
 def _cgroup_limit_bytes() -> int | None:
     for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
         try:

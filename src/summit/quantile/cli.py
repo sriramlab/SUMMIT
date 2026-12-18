@@ -280,6 +280,8 @@ def build_parser():
     r.add_argument("--spread-alpha", type=float, default=0.05, help="with --pool: one-sided level at which a trait counts "
                                                                     "as having heritable spread (default 0.05)")
     r.add_argument("--out", required=True, help="output prefix")
+    from ..core.runtime import add_threads_option
+    add_threads_option(sub)
     return ap
 
 
@@ -287,6 +289,8 @@ def main(argv=None):
     from ..logger import Logger
 
     args = build_parser().parse_args(argv)
+    from ..core.runtime import apply_threads_option
+    apply_threads_option(args)
     log = Logger()
     if args.cmd == "plan":
         os.makedirs(args.out, exist_ok=True)

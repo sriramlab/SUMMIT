@@ -70,14 +70,16 @@ def _predict(args, log):
     res = propagate(ld, src, delta=args.delta, measured=args.measured, component=args.component,
                     measured_names=_split(args.measured_names) if args.measured_names else None)
     _out_dir(args.out)
+    from ..core.io import atomic_path
     arrays = {k: v for k, v in res.items() if isinstance(v, np.ndarray)}
-    np.savez(args.out + ".propagate.npz", names=np.array(res["names"]), **arrays)
+    with atomic_path(args.out + ".propagate.npz") as tmp:
+        np.savez(tmp, names=np.array(res["names"]), **arrays)
     written = [args.out + ".propagate.npz"]
-    pd.DataFrame(res["entries"]).to_csv(args.out + ".entries.tsv", sep="\t", index=False)
-    written.append(args.out + ".entries.tsv")
-    if "statistics" in res:
-        pd.DataFrame(res["statistics"]).to_csv(args.out + ".statistics.tsv", sep="\t", index=False)
-        written.append(args.out + ".statistics.tsv")
+    tables = [("entries", res["entries"])] + ([("statistics", res["statistics"])] if "statistics" in res else [])
+    for name, rows in tables:
+        with atomic_path(f"{args.out}.{name}.tsv") as tmp:
+            pd.DataFrame(rows).to_csv(tmp, sep="\t", index=False)
+        written.append(f"{args.out}.{name}.tsv")
     reps = "no replicates" if src.replicates is None else f"{len(src.replicates)} replicates"
     log._log(f"[propagate] source {src.kind} ({reps}); {len(res['names'])} targets"
              + (f"; compared with {args.measured}" if args.measured else ""))
@@ -132,6 +134,8 @@ def build_parser():
                    "target names)")
     q.add_argument("--out", required=True, help="output prefix: PREFIX.propagate.npz, PREFIX.entries.tsv, "
                    "PREFIX.statistics.tsv (quantile targets), PREFIX.log")
+    from ..core.runtime import add_threads_option
+    add_threads_option(sub)
     return ap
 
 
@@ -139,6 +143,8 @@ def main(argv=None):
     from ..logger import Logger
 
     args = build_parser().parse_args(argv)
+    from ..core.runtime import apply_threads_option
+    apply_threads_option(args)
     log = Logger()
     _out_dir(args.out)
     log.attach_file(args.out + ".log", mode="w")

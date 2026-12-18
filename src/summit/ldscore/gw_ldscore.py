@@ -288,6 +288,53 @@ def _pick_cuda_index_auto(gcu):
     return int(best["id"]), int(best["free_bytes"]), int(best["total_bytes"])
 
 
+def _parse_cpu_list(text: str) -> set[int]:
+    cpus = set()
+    for part in str(text).strip().split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            left, right = part.split("-", 1)
+            cpus.update(range(int(left), int(right) + 1))
+        else:
+            cpus.add(int(part))
+    return cpus
+
+
+def numa_node_cpus(nodes: str, root: str = "/sys/devices/system/node") -> set[int] | None:
+    """CPUs of the NUMA nodes named by `nodes` ('all' or a list such as '1,3-4'), read from sysfs; None if unknown."""
+    try:
+        present = sorted(int(name[4:]) for name in os.listdir(root) if name.startswith("node") and name[4:].isdigit())
+    except OSError:
+        return None
+    text = str(nodes).strip().lower()
+    wanted = present if text == "all" else sorted(_parse_cpu_list(text))
+    cpus = set()
+    for node in wanted:
+        try:
+            with open(os.path.join(root, f"node{node}", "cpulist")) as handle:
+                cpus |= _parse_cpu_list(handle.read())
+        except OSError:
+            return None
+    return cpus
+
+
+def cpunodebind_would_widen(nodes: str, inherited: set[int] | None = None, node_cpus: set[int] | None = None) -> bool:
+    """Binding to the CPUs of `nodes` replaces the inherited affinity mask. It must not add CPUs the caller left out
+    (a taskset or scheduler mask that excludes some cores), so it is skipped whenever it would."""
+    if inherited is None:
+        try:
+            inherited = set(os.sched_getaffinity(0))
+        except (AttributeError, OSError):
+            return True
+    if node_cpus is None:
+        node_cpus = numa_node_cpus(nodes)
+    if node_cpus is None:
+        return True
+    return not node_cpus <= set(inherited)
+
+
 def apply_env(cfg: dict) -> int:
     import os, sys, shutil, ctypes
 
@@ -346,6 +393,12 @@ def apply_env(cfg: dict) -> int:
             "preferred":   "--preferred",
         }.get(str(mode).lower())
         if not flag:
+            return
+        if flag == "--cpunodebind" and cpunodebind_would_widen(nodes):
+            sys.stderr.write(
+                f"[numa] --numa-mode cpunodebind on nodes {nodes} would add CPUs outside this process's CPU mask; "
+                "the mask is kept and no CPU binding is applied.\n"
+            )
             return
         if sys.argv and sys.argv[0] in {"-c", "-"}:
             # The code supplied to `python -c` or standard input is not
@@ -465,6 +518,12 @@ def apply_env(cfg: dict) -> int:
                     library.numa_set_membind.argtypes = [ctypes.c_void_p]
                     library.numa_set_membind(mask)
                 elif normalized_mode == "cpunodebind":
+                    if cpunodebind_would_widen(",".join(str(node) for node in selected)):
+                        sys.stderr.write(
+                            f"[numa] --numa-mode cpunodebind on nodes {nodes} would add CPUs outside this process's "
+                            "CPU mask; the mask is kept and no CPU binding is applied.\n"
+                        )
+                        return
                     library.numa_run_on_node_mask.argtypes = [ctypes.c_void_p]
                     library.numa_run_on_node_mask.restype = ctypes.c_int
                     if library.numa_run_on_node_mask(mask) != 0:

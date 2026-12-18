@@ -3,6 +3,11 @@ from __future__ import annotations
 import sys, atexit, traceback, os, stat
 from typing import Optional, TextIO
 
+class SummitWarning(UserWarning):
+    """A numerical condition worth the user's attention that does not stop the run. The command line writes these
+    to the run's log (Logger.install_warning_hook); library callers see ordinary Python warnings."""
+
+
 class Logger:
     def __init__(self, suppress: bool = False):
         self.msgs: list[str] = []
@@ -22,8 +27,9 @@ class Logger:
         self.__dict__.update(state)
 
     # ---- one-line API you can call from summit.py once you know --out ----
-    def attach_file(self, path: str, mode: str = "a"):
-        """Start teeing all future logs to file, and dump the backlog immediately."""
+    @staticmethod
+    def _open_owned(path: str, mode: str):
+        """Open a regular file owned by this user for writing (mode 'a' or 'w'), refusing links."""
         if mode not in {"a", "w"}:
             raise ValueError("Logger file mode must be 'a' or 'w'.")
         flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
@@ -45,11 +51,17 @@ class Logger:
             os.fchmod(descriptor, 0o600)
             if mode == "w":
                 os.ftruncate(descriptor, 0)
-            new_tee = os.fdopen(descriptor, mode, buffering=1)
+            handle = os.fdopen(descriptor, mode, buffering=1)
             descriptor = -1
         finally:
             if descriptor >= 0:
                 os.close(descriptor)
+        return handle
+
+    # ---- one-line API you can call from summit.py once you know --out ----
+    def attach_file(self, path: str, mode: str = "a"):
+        """Start teeing all future logs to file, and dump the backlog immediately."""
+        new_tee = self._open_owned(path, mode)
         if self._tee_fd:
             try: self._tee_fd.close()
             except Exception: pass
@@ -79,6 +91,24 @@ class Logger:
                 pass
         sys.excepthook = _hook
 
+    def install_warning_hook(self):
+        """Write SummitWarning messages to the log (and the terminal unless suppressed); other warnings keep the
+        usual display."""
+        import warnings
+
+        prev = warnings.showwarning
+        if getattr(prev, "_summit_logger", None) is self:
+            return
+
+        def _show(message, category, filename, lineno, file=None, line=None):
+            if isinstance(category, type) and issubclass(category, SummitWarning):
+                self._log(f"[warning] {message}")
+                return
+            prev(message, category, filename, lineno, file, line)
+
+        _show._summit_logger = self
+        warnings.showwarning = _show
+
     # ---- existing API, unchanged in your other modules ----
     def _log(self, msg: str, end: str = "\n"):
         line = msg + end
@@ -92,9 +122,24 @@ class Logger:
                 pass
 
     def _save_log(self, path: str):
-        with open(path, "w") as fd:
-            for msg in self.msgs:
-                fd.write(msg)
+        """Write this run's messages to path. The file is replaced in one step, so a crash leaves the previous file
+        or the new one, never a part. When the run is teeing into the same file, the tee moves to the new file."""
+        import tempfile
+
+        target = os.path.abspath(path)
+        descriptor, tmp = tempfile.mkstemp(prefix=".summit-log.", dir=os.path.dirname(target) or ".")
+        try:
+            with os.fdopen(descriptor, "w") as handle:
+                handle.writelines(self.msgs)
+            os.replace(tmp, target)
+        except BaseException:
+            try: os.unlink(tmp)
+            except OSError: pass
+            raise
+        if self._tee_path is not None and os.path.abspath(self._tee_path) == target:
+            try: self._tee_fd.close() if self._tee_fd else None
+            except Exception: pass
+            self._tee_fd = self._open_owned(target, "a")
 
     def close(self):
         try:

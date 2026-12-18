@@ -52,7 +52,10 @@ def main(argv=None):
     t.add_argument("--no-closure", action="store_true")
     t.add_argument("--min-n", type=int, default=500, help="skip phenotypes with fewer individuals (default 500)")
     t.add_argument("--out", required=True)
+    from ..core.runtime import add_threads_option, apply_threads_option
+    add_threads_option(sub)
     args = ap.parse_args(argv)
+    apply_threads_option(args)
     log = Logger()
     log.attach_file(f"{args.out}.{args.cmd}.log", mode="w")
     if args.cmd == "markers":

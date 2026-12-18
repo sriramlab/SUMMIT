@@ -80,6 +80,31 @@ def atomic_write_bytes(path: str | os.PathLike, data: bytes) -> None:
     _sync_directory(path.parent)
 
 
+@contextmanager
+def atomic_path(path: str | os.PathLike, *, exclusive: bool = False) -> Iterator[str]:
+    """Yield a temporary path next to `path` (same suffix, so writers that add one do not) and move it into place
+    when the block ends without error; on error the temporary file is removed and `path` is untouched. With
+    exclusive=True an existing `path` is never replaced (FileExistsError)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=path.suffix or ".tmp", dir=path.parent)
+    os.close(fd)
+    try:
+        yield tmp
+        if exclusive:
+            os.link(tmp, path)
+            os.unlink(tmp)
+        else:
+            os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    _sync_directory(path.parent)
+
+
 def atomic_write_text(path: str | os.PathLike, text: str) -> None:
     atomic_write_bytes(path, text.encode("utf-8"))
 

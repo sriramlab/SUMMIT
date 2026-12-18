@@ -26,6 +26,7 @@ import scipy.sparse as sp
 from bed_reader import open_bed
 from scipy.stats import norm
 
+from .. import utils
 from ..relatives.moments import read_annotation_classes, read_relative_pairs
 from ..ldscore.genotype_source import read_fam_sample_ids
 
@@ -44,6 +45,8 @@ def class_grams(geno: str, annot: str, rows: np.ndarray, block: int = 4096):
     cls = Z.argmax(1)
     bed = open_bed(geno + ".bed", count_A1=True)
     n = rows.size
+    utils.require_memory(8 * len(classes) * n * n + 24 * n * block,
+                         f"The local-ancestry class matrices for {n:,} people and {len(classes)} classes")
     A = np.zeros((len(classes), n, n))
     for s in range(0, bim.size, block):
         X = bed.read(index=np.s_[rows, s:s + block], dtype="float64")

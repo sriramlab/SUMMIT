@@ -33,6 +33,7 @@ import time
 import numpy as np
 import pandas as pd
 
+from .. import utils
 from ..inference.jackknife import _equal_count_block_boundaries
 from .moments import (
     _center_impute,
@@ -111,9 +112,12 @@ def _load_units(geno, *, covar, pairs, kinship_col, kinship_min, closure, annot,
     ustart = np.r_[0, np.cumsum(np.bincount(unit, minlength=NU))]
     cell_chr = bim["CHR"].astype(str).to_numpy()[np.array([np.flatnonzero(cell == c)[0] for c in range(cell_blk.size)])]
 
+    step = _auto_step(step_size, n)
+    utils.require_memory(4 * n * M + 16 * n * min(step, M),
+                         f"The relatives trace step holds the standardized genotypes of {n:,} people at {M:,} SNPs",
+                         "Use fewer SNPs (for example a pruned set) or people, or a machine with more memory.")
     X = np.empty((n, M), dtype=np.float32)
     ssq = np.zeros(M)
-    step = _auto_step(step_size, n)
     for s in range(0, M, step):
         e = min(M, s + step)
         G = _center_impute(np.asarray(bed.read(index=np.s_[idx, s:e], dtype="float64")))

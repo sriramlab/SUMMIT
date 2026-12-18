@@ -134,3 +134,18 @@ def test_stored_overlap_is_the_phenotype_overlap(data, pair):
     plog = (t / f"ov_pheno_{tag}.log").read_text()
     assert f"c={stored[0]:.6g}" in plog and f"from {n} overlapping samples" in plog
     assert _total_rg(t / f"ov_auto_{tag}.log") == _total_rg(t / f"ov_pheno_{tag}.log")
+
+
+def test_overlap_reader_takes_plink2_headers_and_text_ids(data, tmp_path):
+    """--pheno-rg files whose header is '#FID IID ...' keep their first person, and IDs such as '007' stay text."""
+    from summit.inference.sumcore import Sumcore
+
+    path = tmp_path / "p.tsv"
+    path.write_text("#FID\tIID\tPHENO\n007\t007\t1.5\n8\t8\t2.5\n# a comment line\n9\t9\tNA\n")
+    frame, info = Sumcore._read_overlap_phenotype_file(str(path), Sumcore._parse_missing_tokens(None))
+    assert info["n_raw"] == 3 and info["n_used"] == 2
+    assert frame["IID"].tolist() == ["007", "8"]
+    cov = tmp_path / "c.tsv"
+    cov.write_text("#FID IID age\n007 007 40\n8 8 50\n")
+    frame, info = Sumcore._read_overlap_covariate_file(str(cov), Sumcore._parse_missing_tokens(None))
+    assert info["n_used"] == 2 and frame["FID"].tolist() == ["007", "8"]

@@ -47,3 +47,17 @@ print(json.dumps({{"decode": decode, "cpus": sorted(os.sched_getaffinity(0))}}))
     # --num-threads bounds decoding; without it the four launch CPUs do. An 8-thread request does not widen it.
     assert result["decode"] == {"2/32": 2, "None/3": 3, "None/32": 4, "8/32": 4}
     assert result["cpus"] == allowed[:4]                           # the launch mask is kept
+
+
+def test_gpu_device_without_the_gpu_module_stops(tmp_path):
+    """--device cuda used to fall back to the CPU without a word; the GPU module is not part of this release."""
+    pytest.importorskip("bed_reader")
+    try:
+        import gwldcore_cuda  # noqa: F401
+        pytest.skip("a GPU module is installed here")
+    except ImportError:
+        pass
+    run = subprocess.run([sys.executable, "-m", "summit", "--geno", str(tmp_path / "g"), "--device", "cuda",
+                          "--out", str(tmp_path / "o")], capture_output=True, text=True)
+    assert run.returncode == 2
+    assert "needs the GPU module gwldcore_cuda" in run.stderr and "--device cpu" in run.stderr

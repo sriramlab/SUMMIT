@@ -177,3 +177,13 @@ def test_h2_jk_traces_rescales_the_jackknife_se(tmp_path, njack):
         assert r.h2_se == pytest.approx(r.h2_se_jk * np.sqrt(r.jk_factor), rel=1e-10)
         assert s.jk_rescale[0]["noself"] == (tag == "noself")
         assert s.jk_rescale[0]["fit_snps_in_other_unit"] == 0.0 and s.jk_rescale[0]["fit_snps_without_trace"] == 0.0
+
+
+def test_trace_step_checks_memory_first(tmp_path, monkeypatch):
+    """A limit too small for the n x M genotype matrix stops the step before it reads genotypes, with the size."""
+    prefix, G, y, covs, iid, cov_path, annot, Acls = _setup(tmp_path, False, pairs=True)
+    monkeypatch.setenv("SUMMIT_MEMORY_LIMIT_GIB", "0.0001")
+    with pytest.raises(MemoryError, match=r"200 people at 240 SNPs needs .* GiB of memory"):
+        compute_jackknife_traces(prefix, str(tmp_path / "tr"), covar=cov_path, pairs=str(tmp_path / "pairs.txt"),
+                                 nblocks=10, probes=20)
+    assert not list(tmp_path.glob("tr*"))

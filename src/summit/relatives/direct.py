@@ -30,6 +30,7 @@ import pandas as pd
 from bed_reader import open_bed
 from scipy.linalg import blas
 
+from .. import utils
 from .moments import read_annotation_classes
 
 
@@ -110,6 +111,10 @@ def class_grms(geno: str, lay: Layout, cls: np.ndarray, classes: list[str], cach
     if (perm < 0).any():
         raise ValueError(f"{(perm < 0).sum()} siblings are missing from {geno}.fam.")
     bed = open_bed(geno + ".bed", count_A1=True)
+    if any(not (os.path.exists(os.path.join(cache, f"A_{c}.npy")) and name in meta["M"])
+           for c, name in enumerate(classes)):
+        utils.require_memory(3 * 8 * lay.n * lay.n + 16 * lay.n * chunk,
+                             f"The class relationship matrix of {lay.n:,} siblings")
     for c, name in enumerate(classes):
         path = os.path.join(cache, f"A_{c}.npy")
         if os.path.exists(path) and name in meta["M"]:

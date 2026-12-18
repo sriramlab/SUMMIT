@@ -12,7 +12,7 @@ from .jktraces import load_long_range, long_range_rg, long_range_se
 from .trace import Trace
 from ..sumstats.sumstats import Sumstats, MatchedSumstats, harmonize_allele_codes
 from .h2core import prepare_h2, fit_h2, relatives_diagonal_inputs
-from .rgcore import prepare_rg, fit_intercept, fit_rg, RGResultWriter
+from .rgcore import _replicate_totals, prepare_rg, fit_intercept, fit_rg, RGResultWriter
 from .ldsc_h2 import (
     prepare_h2_ldsc,
     read_ldsc_m,
@@ -86,7 +86,6 @@ class Sumcore:
         snp_var_weights: bool = True,
         long_range=None,
         ldscores_h2=None,
-        **_unused_kwargs,
     ):
 
         self.log = log
@@ -639,6 +638,15 @@ class Sumcore:
             )
         _stage_stop("fit_rg", t_stage)
 
+        if self.log is not None:
+            for label, reps in (("total h2 of trait 1", h2_fit1.h2_reps[:, -1]),
+                                ("total h2 of trait 2", h2_fit2.h2_reps[:, -1]),
+                                ("genetic covariance", _replicate_totals(rg_fit.gamma_reps))):
+                dropped = utils.nonfinite_replicates(reps)
+                if dropped:
+                    self.log._log(f"[rg] note: {dropped} of {len(reps) - 1} jackknife replicates of the {label} are "
+                                  "not finite and were left out of its SE.")
+
         if self.long_range is not None:
             h2_fit1, h2_fit2, rg_fit = self._apply_long_range(
                 h2_fit1, h2_fit2, rg_fit, intercept, noself=(diag1 is not None, diag2 is not None, rel_s12 is not None)
@@ -942,6 +950,32 @@ class Sumcore:
         return out
 
     @staticmethod
+    def _read_id_table(path: str, str_missing):
+        """A whitespace-delimited table with a header whose first two columns are FID and IID. A header written as
+        '#FID IID ...' (PLINK 2) is read as the header, IDs stay text ('007' is not '7'), and later lines starting
+        with '#' are comments."""
+        import gzip
+
+        opener = gzip.open if str(path).endswith(".gz") else open
+        with opener(path, "rt") as handle:
+            first = handle.readline()
+        names = first.lstrip("#").split()
+        if len(names) < 2:
+            raise ValueError(f"'{path}' needs a header line starting with FID IID.")
+        return pd.read_csv(
+            path,
+            sep=r"\s+",
+            engine="python",
+            header=None,
+            skiprows=1,
+            names=names,
+            dtype={names[0]: str, names[1]: str},
+            na_values=list(str_missing),
+            keep_default_na=True,
+            comment="#",
+        )
+
+    @staticmethod
     def _read_overlap_phenotype_file(path: str, missing_tokens):
         """
         Read a whitespace-delimited phenotype file with header.
@@ -954,15 +988,7 @@ class Sumcore:
         """
         str_missing, num_missing = Sumcore._split_missing_tokens(missing_tokens)
 
-        df = pd.read_csv(
-            path,
-            sep=r"\s+",
-            engine="python",
-            header=0,
-            na_values=list(str_missing),
-            keep_default_na=True,
-            comment="#",
-        )
+        df = Sumcore._read_id_table(path, str_missing)
         if df.shape[1] < 3:
             raise ValueError(
                 f"Phenotype file '{path}' must have at least 3 columns: FID IID PHENO."
@@ -1148,15 +1174,7 @@ class Sumcore:
         """
         str_missing, num_missing = Sumcore._split_missing_tokens(missing_tokens)
 
-        df = pd.read_csv(
-            path,
-            sep=r"\s+",
-            engine="python",
-            header=0,
-            na_values=list(str_missing),
-            keep_default_na=True,
-            comment="#",
-        )
+        df = Sumcore._read_id_table(path, str_missing)
         if df.shape[1] < 3:
             raise ValueError(
                 f"Covariate file '{path}' must have at least 3 columns: FID IID COV1 ..."

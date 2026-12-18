@@ -345,27 +345,7 @@ def build_manifest_summary_row(
 
 
 def _solve_linear_batch(lhs: np.ndarray, rhs: np.ndarray) -> np.ndarray:
-    lhs = np.asarray(lhs, dtype=np.float64)
-    rhs = np.asarray(rhs, dtype=np.float64)
-    if lhs.ndim != 3 or rhs.ndim != 2:
-        raise ValueError("lhs must be (R+1,p,p) and rhs must be (R+1,p)")
-    if lhs.shape[0] != rhs.shape[0] or lhs.shape[1] != lhs.shape[2] or lhs.shape[1] != rhs.shape[1]:
-        raise ValueError("lhs/rhs shape mismatch")
-
-    out = np.full(rhs.shape, np.nan, dtype=np.float64)
-    for i in range(lhs.shape[0]):
-        A = lhs[i]
-        b = rhs[i]
-        if not np.isfinite(A).all() or not np.isfinite(b).all():
-            continue
-        try:
-            out[i] = np.linalg.solve(A, b)
-        except np.linalg.LinAlgError:
-            try:
-                out[i] = np.linalg.lstsq(A, b, rcond=None)[0]
-            except np.linalg.LinAlgError:
-                continue
-    return out
+    return utils.solve_linear_batch(lhs, rhs)
 
 
 def _symmetrize_with_design(
@@ -375,40 +355,18 @@ def _symmetrize_with_design(
     *,
     exact_loco_fast: bool = False,
 ) -> np.ndarray:
-    """
-    Symmetrize replicate trace matrices using the current jackknife design.
-
-    Prefer the newer utils API that takes the explicit delete-incidence matrix and
-    per-unit active sizes. Fall back to the older shorthand API for backward
-    compatibility.
-    """
+    """Symmetrize replicate trace matrices using the current jackknife design (its delete-incidence matrix and
+    per-unit active sizes)."""
     unit_sizes = np.asarray(unit_sizes, dtype=np.float64)
-    try:
-        return utils.symmetrize_trace_with_jackknife(
-            trace_KK,
-            logger=None,
-            verbose=False,
-            jk_delete_matrix=np.asarray(jackknife.D, dtype=np.float64, order="C"),
-            jk_unit_sizes=unit_sizes,
-            jk_delete_d=int(jackknife.delete),
-            exact_loco_fast=exact_loco_fast,
-        )
-    except TypeError:
-        if jackknife.mode == "block":
-            return utils.symmetrize_trace_with_jackknife(
-                trace_KK,
-                logger=None,
-                verbose=False,
-                jk_block_sizes=unit_sizes,
-                jk_delete_d=1,
-            )
-        return utils.symmetrize_trace_with_jackknife(
-            trace_KK,
-            logger=None,
-            verbose=False,
-            jk_n_units=int(jackknife.nunit),
-            jk_delete_d=int(jackknife.delete),
-        )
+    return utils.symmetrize_trace_with_jackknife(
+        trace_KK,
+        logger=None,
+        verbose=False,
+        jk_delete_matrix=np.asarray(jackknife.D, dtype=np.float64, order="C"),
+        jk_unit_sizes=unit_sizes,
+        jk_delete_d=int(jackknife.delete),
+        exact_loco_fast=exact_loco_fast,
+    )
 
 
 def _stack_delete_replicates(full: np.ndarray, unit: np.ndarray, D: np.ndarray) -> np.ndarray:
@@ -2191,7 +2149,6 @@ def fit_intercept(
     log=None,
     jack_mode: str = "mean",
     nan_policy: str = "omit",
-    **_unused_kwargs,
 ) -> InterceptFit:
     """Overlapping covariance in HE scale: supplied (fixed_c), or estimated from the summary statistics.
 

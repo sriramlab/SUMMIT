@@ -339,5 +339,5 @@ def maf_classes(out, *, sumstats=None, freq_col=None, ref=None, mean_ancestry=No
 
 
 def write_record(path, rec):
-    with open(path, "w") as fh:
-        json.dump(rec, fh, indent=1)
+    from ..core.io import atomic_write_text
+    atomic_write_text(path, json.dumps(rec, indent=1))

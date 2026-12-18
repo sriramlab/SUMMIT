@@ -402,3 +402,17 @@ def test_cache_from_before_snp_null_correction_is_not_reused(tmp_path, monkeypat
     args.out = str(tmp_path / "read_new")
     with pytest.raises(RuntimeError, match="cache entry is missing or invalid"):
         dispatch_h2_batch_fast(args, Logger(suppress=True))
+
+
+def test_fast_batch_refuses_related_pair_column_on_the_fallback_reader(tmp_path):
+    """With diagnostics (--verbose 1) every file goes to the slower reader; a REL_M column must stop the run there
+    as it does on the streaming reader."""
+    ld_path, annot_path, sums = _write_fixture(tmp_path, n_traits=4)
+    path = sums / "trait_3.tsv"
+    frame = pd.read_csv(path, sep="\t")
+    frame["REL_M"] = 0.001
+    frame.to_csv(path, sep="\t", index=False)
+    args = _fast_args(ld_path, annot_path, sums, tmp_path / "fast")
+    args.verbose = "1"
+    with pytest.raises(RuntimeError, match="REL_M"):
+        dispatch_h2_batch_fast(args, Logger(suppress=True))

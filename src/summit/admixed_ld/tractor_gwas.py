@@ -101,8 +101,8 @@ def _numeric(t, cols, path, what, log):
         v = pd.to_numeric(s.where(~miss), errors="coerce")
         bad = v.isna().to_numpy() & ~miss.to_numpy()
         if bad.any():
-            raise ValueError(f"{what} {c} in {path} is not numeric (e.g. {s[bad].iloc[0]!r}); code categorical "
-                             "covariates as 0/1 columns and missing values as NA.")
+            raise ValueError(f"{what} {c} in {path} has {int(bad.sum())} entries that are not numbers; code "
+                             "categorical covariates as 0/1 columns and missing values as NA.")
         x = v.to_numpy(np.float64)
         if np.isinf(x).any():
             raise ValueError(f"{what} {c} in {path} has infinite values.")
@@ -121,7 +121,7 @@ def _aligned(path, what, keys, use_fid_psam, log):
     k = _keys(t, use_fid)
     dup = k[k.duplicated()]
     if len(dup):
-        raise ValueError(f"{path} lists {len(dup)} samples more than once (first: {dup.iloc[0].replace(chr(9), ' ')}).")
+        raise ValueError(f"{path} lists {len(dup)} samples more than once; each sample must appear once.")
     want = keys if use_fid else keys.str.split("\t").str[-1]
     if not use_fid and want.duplicated().any():
         raise ValueError(f"The {what} file {path} has no FID column and the PGEN's IIDs are not unique; add FID.")
@@ -131,10 +131,8 @@ def _aligned(path, what, keys, use_fid_psam, log):
     if absent.size == len(want):
         raise ValueError(f"None of the {len(want)} PGEN samples is in the {what} file {path} (matched by {by}).")
     if absent.size:
-        ex = ", ".join(want.iloc[absent[:3]].str.replace("\t", " "))
         raise ValueError(f"{absent.size} of the {len(want)} PGEN samples (after --keep) are not in the {what} file "
-                         f"{path} (matched by {by}; first: {ex}). List them with NA values or leave them out with "
-                         "--keep.")
+                         f"{path} (matched by {by}). List them with NA values or leave them out with --keep.")
     extra = len(t) - len(want)
     if extra:
         log(f"[admixed-ld] tractor-gwas: {extra} samples of {path} are not among the PGEN samples used (ignored)")

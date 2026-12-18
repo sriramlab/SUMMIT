@@ -1,5 +1,6 @@
 import gzip
 import numpy as np
+import warnings
 import pandas as pd
 import os
 import re
@@ -91,6 +92,21 @@ def available_memory_bytes(*, environ=None, process=None) -> tuple[int, dict]:
         "limiting_source": limiting_source,
         "candidates_bytes": nonnegative,
     }
+
+
+def require_memory(nbytes, what, advice="Use fewer people or variants, or a machine with more memory."):
+    """Stop before a dense allocation that cannot fit. `nbytes` is the peak this step needs; the limit is the tightest
+    of host available memory, the cgroup limit and SUMMIT_MEMORY_LIMIT_GIB (see available_memory_bytes)."""
+    nbytes = int(nbytes)
+    try:
+        available, _ = available_memory_bytes()
+    except RuntimeError:  # nothing left under the tightest limit
+        available = 0
+    if nbytes > available:
+        raise MemoryError(
+            f"{what} needs {nbytes / 2**30:.1f} GiB of memory and {available / 2**30:.1f} GiB is available. {advice}"
+        )
+    return available
 
 
 def resolve_memory_budget_gib(
@@ -1471,6 +1487,81 @@ def symmetrize_trace_with_jackknife(
 # -----------------------
 # Jackknife helpers
 # -----------------------
+
+from .logger import SummitWarning  # noqa: E402  (re-exported: summit.utils.SummitWarning)
+
+
+# Equilibrated condition number above which the full-data normal equations are reported as near singular. Collinear
+# annotations (for example a full set of MAF bins next to a base annotation) give values of 1e15 or more.
+ILL_CONDITIONED = 1e12
+
+
+def solve_linear_batch(lhs, rhs, *, what="normal equations"):
+    """Solve lhs[i] x = rhs[i] for a stack of systems, the last one being the full data and the others jackknife
+    replicates. A system with non-finite entries gives NaN. A singular system gets the minimum-norm least-squares
+    solution, as before; the number of such systems is reported, and so is a near-singular full-data system."""
+    lhs = np.asarray(lhs, dtype=np.float64)
+    rhs = np.asarray(rhs, dtype=np.float64)
+    if lhs.ndim != 3 or rhs.ndim != 2:
+        raise ValueError("lhs must be (R+1,p,p) and rhs must be (R+1,p)")
+    if lhs.shape[0] != rhs.shape[0] or lhs.shape[1] != lhs.shape[2] or lhs.shape[1] != rhs.shape[1]:
+        raise ValueError("lhs/rhs shape mismatch")
+
+    out = np.full(rhs.shape, np.nan, dtype=np.float64)
+    least_squares = 0
+    for i in range(lhs.shape[0]):
+        A = lhs[i]
+        b = rhs[i]
+        if not np.isfinite(A).all() or not np.isfinite(b).all():
+            continue
+        try:
+            out[i] = np.linalg.solve(A, b)
+        except np.linalg.LinAlgError:
+            try:
+                out[i] = np.linalg.lstsq(A, b, rcond=None)[0]
+                least_squares += 1
+            except np.linalg.LinAlgError:
+                continue
+    full = lhs[-1]
+    cond = equilibrated_condition(full) if lhs.shape[1] > 1 and np.isfinite(full).all() else 1.0
+    if least_squares or cond > ILL_CONDITIONED:
+        n = lhs.shape[0]
+        parts = []
+        if least_squares:
+            parts.append(f"{least_squares} of {n} systems (full data and jackknife replicates) were singular and "
+                         "got the minimum-norm solution")
+        if cond > ILL_CONDITIONED:
+            parts.append(f"the full-data system has condition number {cond:.1e} after scaling")
+        warnings.warn(
+            f"The {what} are singular or nearly so: {'; '.join(parts)}. Some annotations are probably collinear "
+            "(for example a complete set of bins next to an all-ones annotation); the estimates of the collinear "
+            "components are not identified, so remove one of them.",
+            SummitWarning,
+            stacklevel=2,
+        )
+    return out
+
+
+def equilibrated_condition(A):
+    """Condition number of A after scaling rows and columns by 1/sqrt|diag|, so that the scale of each annotation
+    does not count. Infinite for a singular matrix."""
+    A = np.asarray(A, dtype=np.float64)
+    d = np.sqrt(np.abs(np.diag(A)))
+    if not np.all(d > 0.0):
+        return np.inf
+    with np.errstate(all="ignore"):
+        value = float(np.linalg.cond(A / d[:, None] / d[None, :]))
+    return value if np.isfinite(value) else np.inf
+
+
+def nonfinite_replicates(reps):
+    """Number of jackknife replicates (every row but the last, which is the full data) that are not finite. The SE
+    leaves them out."""
+    reps = np.asarray(reps, dtype=np.float64)
+    if reps.ndim == 0 or reps.shape[0] < 2:
+        return 0
+    return int(np.sum(~np.isfinite(reps[:-1])))
+
 
 def _calc_jackknife_se_from_delete_sets(
     alist,

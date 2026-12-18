@@ -300,7 +300,7 @@ def test_samples_and_traits_that_do_not_match_fail_closed(cohort, tmp_path):
     _fails(cohort, tmp_path, "None of the 300 PGEN samples is in the covariate file", covar=tmp_path / "cv_fid.tsv")
     cv.assign(sex=np.where(np.arange(len(cv)) % 2, "male", "female")).to_csv(tmp_path / "cv_str.tsv", sep="\t",
                                                                                index=False)
-    _fails(cohort, tmp_path, "covariate sex .* is not numeric", covar=tmp_path / "cv_str.tsv")
+    _fails(cohort, tmp_path, "covariate sex .* has 300 entries that are not numbers", covar=tmp_path / "cv_str.tsv")
     _fails(cohort, tmp_path, "too few usable complete cases.*few \\(\\d+ complete cases \\(fewer than 50\\)\\)",
            pheno=f"{d}/pheno_few.tsv")
     # a lower --min-cases lets the trait through

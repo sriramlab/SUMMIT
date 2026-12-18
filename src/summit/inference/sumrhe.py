@@ -424,6 +424,11 @@ class Sumrhe:
                 f"iterations={info.get('irwls_iters', 'NA')}."
             )
 
+        dropped = utils.nonfinite_replicates(fit.h2_reps[:, -1])
+        if dropped and self.log is not None:
+            self.log._log(f"[{phen_name}] note: {dropped} of {fit.h2_reps.shape[0] - 1} jackknife replicates of total h2 "
+                          "are not finite and were left out of its SE.")
+
         self._last_jk = None
         if self.jk_traces is not None:
             p = fit.prepared

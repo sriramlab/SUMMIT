@@ -151,6 +151,11 @@ def _parse_trait_column(
         cov_rank_source=("cli" if spec.cov_rank is not None else None),
         compute_diagnostics=compute_diagnostics,
     )
+    if ss.rel_m is not None:
+        raise RuntimeError(
+            f"Phenotype [{spec.phen}] carries a REL_M (related-pair) column, which the batch "
+            "fast path does not apply. Use the regular --h2 path."
+        )
     aligned = ss.align_to_trace(trace)
     reported_keep = np.asarray(
         aligned.keep_mask(
@@ -242,6 +247,9 @@ def _stream_trait_column(
     happens for duplicate SNP IDs, whose max-N/first-row resolution is already
     implemented and tested in the legacy reader.
     """
+    from ..gwas.bundle import parse_trait_spec
+    if parse_trait_spec(spec.path) is not None:
+        return None          # a summit sumstats output: read through Sumstats
     started = time.monotonic()
     M = int(trace.nsnps)
     beta = np.full(M, np.nan, dtype=np.float64)

@@ -835,8 +835,9 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     runtime.add_argument("--device", type=device_name, default="cpu",
-                        help=("Device for BED genome-wide LD scores: cpu (default), cuda or cuda:N. CUDA needs the "
-                              "separately built gwldcore_cuda module; without it SUMMIT uses the CPU."))
+                        help=("Device for BED genome-wide LD scores: cpu (default). cuda and cuda:N need a "
+                              "separately built gwldcore_cuda module, which this release does not provide; without it "
+                              "the command stops."))
     runtime.add_argument("--use-tp32", action="store_true", default=False,
                         help="Allow TF32 arithmetic on the GPU in --dtype float32 runs.")
     runtime.add_argument("--numa-mode", default="interleave", choices=["interleave", "membind", "cpunodebind", "preferred"],
@@ -3200,6 +3201,12 @@ def main():
             parser.error(str(exc))
     if args.genome_build is not None:
         parser.error("--genome-build applies to binary preparation in this command")
+    if str(args.device).startswith("cuda"):
+        try:
+            import gwldcore_cuda  # noqa: F401  (built separately; not part of this release)
+        except ImportError:
+            parser.error(f"--device {args.device} needs the GPU module gwldcore_cuda, which this release does not "
+                         "build or ship. Use --device cpu (the default).")
     try:
         _validate_explicit_openmp_placement_request(args)
     except ValueError as exc:
@@ -3350,6 +3357,7 @@ def main():
             raise SystemExit(1)
 
     log.install_excepthook()
+    log.install_warning_hook()
     if rg_manifest_mode:
         log.attach_file(str(Path(args.out) / "batch.log"))
     else:

@@ -118,7 +118,10 @@ def main(argv=None):
                                               "(default PREFIX.grm)")
     d.add_argument("--nblocks", type=int, default=200, help="contiguous SNP blocks of the jackknife (default 200)")
     d.add_argument("--out", required=True)
+    from ..core.runtime import add_threads_option, apply_threads_option
+    add_threads_option(sub)
     args = ap.parse_args(argv)
+    apply_threads_option(args)
     if os.path.dirname(args.out):
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
 
