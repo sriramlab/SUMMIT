@@ -190,3 +190,77 @@ def test_numactl_reexecution_keeps_its_own_log(tmp_path, monkeypatch) -> None:
     other = SimpleNamespace(args=SimpleNamespace(out=str(tmp_path / "ref.gxe"), overwrite=False), step=ctx.step)
     (tmp_path / "ref.gxe.x").write_text("")
     assert "already start with" in translate.existing_outputs_error(other)   # another --out is still checked
+
+
+def test_numactl_reexecution_only_for_summits_own_command_on_numa_machines(monkeypatch) -> None:
+    """Re-executing under numactl replaces the whole process. It must happen only when SUMMIT's own command is the
+    program (never in a Python session, notebook, test runner or user script that calls SUMMIT), and only when the
+    machine has more than one NUMA node."""
+    import ctypes
+    import shutil as shutil_module
+
+    from summit.ldscore import gw_ldscore
+
+    class Reexecuted(Exception):
+        pass
+
+    calls = []
+
+    def fake_exec(path, args):
+        calls.append(list(args))
+        raise Reexecuted
+
+    def which(name):
+        return "/usr/bin/numactl" if name == "numactl" else shutil_module.which(name)
+
+    def no_libnuma(*_args, **_kwargs):
+        raise OSError("libnuma is not loaded in this test")
+
+    monkeypatch.setattr(gw_ldscore.shutil, "which", which)
+    monkeypatch.setattr(gw_ldscore.os, "execv", fake_exec)
+    monkeypatch.setattr(ctypes, "CDLL", no_libnuma)  # keep the test process's memory policy unchanged
+    monkeypatch.setenv("SUMMIT_NUMACTL_WRAPPED", "0")
+    config = {"numa_mode": "interleave", "numa_nodes": "all", "force_affinity_all": False,
+              "num_threads": 1, "decode_threads_cap": 1}
+
+    def run(*, nodes: int, summit_main: bool) -> None:
+        monkeypatch.delenv("SUMMIT_NUMACTL_WRAPPED", raising=False)
+        monkeypatch.setattr(gw_ldscore, "numa_node_count", lambda *_: nodes)
+        monkeypatch.setattr(gw_ldscore, "summit_command_is_main", lambda: summit_main)
+        try:
+            gw_ldscore.apply_env(dict(config))
+        except Reexecuted:
+            pass
+
+    run(nodes=2, summit_main=False)                  # a caller that is not SUMMIT's command keeps its process
+    run(nodes=1, summit_main=True)                   # one NUMA node: nothing to interleave
+    assert calls == []
+    run(nodes=2, summit_main=True)                   # SUMMIT's own command on a NUMA machine
+    assert len(calls) == 1 and calls[0][1] == "--interleave=all"
+
+
+def test_summit_command_is_recognized_and_numa_nodes_are_counted(monkeypatch, tmp_path) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    from summit.ldscore import gw_ldscore
+
+    cases = [
+        ("summit.cli", ["/usr/bin/python"], True),                  # internal worker: python -m summit.cli
+        ("summit", ["/usr/bin/python"], True),                      # python -m summit
+        (None, ["/opt/env/bin/summit", "--h2", "x"], True),         # the summit script
+        (None, ["summit.exe"], True),                               # the Windows launcher
+        ("pytest.__main__", ["/opt/env/bin/pytest"], False),        # a test runner that calls SUMMIT
+        ("ipykernel_launcher", ["/opt/env/bin/python"], False),     # a notebook
+        (None, ["analysis.py"], False),                            # a user script
+    ]
+    for name, argv, expected in cases:
+        spec = None if name is None else SimpleNamespace(name=name)
+        monkeypatch.setitem(sys.modules, "__main__", SimpleNamespace(__spec__=spec))
+        monkeypatch.setattr(sys, "argv", argv)
+        assert gw_ldscore.summit_command_is_main() is expected, (name, argv)
+
+    for entry in ("node0", "node1", "node3", "nodefoo", "possible"):
+        (tmp_path / entry).mkdir()
+    assert gw_ldscore.numa_node_count(str(tmp_path)) == 3
+    assert gw_ldscore.numa_node_count(str(tmp_path / "missing")) == 0

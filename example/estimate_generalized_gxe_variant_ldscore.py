@@ -218,8 +218,8 @@ def main() -> int:
             fixed_effect_basis=fixed,
             annotations=annotations,
             annotation_names=("all_variants",),
-            # Exact (fsum) masses: the executor requires exactly these values,
-            # and a long-double sum differs between x86, arm64 and aarch64.
+            # Exact (fsum) masses, the values the executor uses; a long-double
+            # sum differs between x86 and arm64 in the last bits.
             annotation_masses=annotation_masses(annotations),
             probe_spec=probe_spec,
             work_plan=work_plan,
@@ -241,7 +241,7 @@ def main() -> int:
             os.close(descriptor)
     _clean_ledger(result, m)
 
-    annotation_masses = np.asarray(result.annotation_masses)
+    masses = np.asarray(result.annotation_masses)
     condition = float(np.linalg.cond(result.genetic_gram))
     if not np.isfinite(condition):
         raise RuntimeError("example normal matrix is singular")
@@ -252,7 +252,7 @@ def main() -> int:
         basis_names=("intercept", "environment", "environment_squared"),
         fixed_effect_rank=fixed.shape[1],
         annotation_names=("all_variants",),
-        annotation_masses=annotation_masses,
+        annotation_masses=masses,
         variant_block_ids=inference_block_ids,
         block_labels=tuple(f"block_{index:03d}" for index in range(njack)),
         residual_component_names=("identity",),
@@ -269,7 +269,7 @@ def main() -> int:
         ),
         "same_person_method": "exact_component_kernel_diagonal_v1",
         "component_kernel_diagonal_orientation": "component_by_sample_c_n",
-        "minimum_annotation_mass": float(np.min(annotation_masses)),
+        "minimum_annotation_mass": float(np.min(masses)),
         "all_values_finite": all(
             np.all(np.isfinite(value))
             for value in (

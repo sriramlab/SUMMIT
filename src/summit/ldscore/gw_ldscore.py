@@ -320,6 +320,28 @@ def numa_node_cpus(nodes: str, root: str = "/sys/devices/system/node") -> set[in
     return cpus
 
 
+def numa_node_count(root: str = "/sys/devices/system/node") -> int:
+    """Number of NUMA nodes listed in sysfs; 0 when sysfs does not describe any (other systems, or no NUMA support)."""
+    try:
+        return sum(1 for name in os.listdir(root) if name.startswith("node") and name[4:].isdigit())
+    except OSError:
+        return 0
+
+
+def summit_command_is_main() -> bool:
+    """True when the program running is SUMMIT's own command (the summit script, ``python -m summit...`` or an
+    internal worker), so that re-executing it under numactl reruns only that command. A Python session, notebook,
+    test runner or user script that calls SUMMIT is not re-executed: replacing it would rerun the caller's own code
+    and discard its state."""
+    main = sys.modules.get("__main__")
+    name = getattr(getattr(main, "__spec__", None), "name", None) or ""
+    if name == "summit" or name.startswith("summit."):
+        return True
+    program = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    stem = program[:-4] if program.lower().endswith(".exe") else program
+    return stem == "summit"
+
+
 def cpunodebind_would_widen(nodes: str, inherited: set[int] | None = None, node_cpus: set[int] | None = None) -> bool:
     """Binding to the CPUs of `nodes` replaces the inherited affinity mask. It must not add CPUs the caller left out
     (a taskset or scheduler mask that excludes some cores), so it is skipped whenever it would."""
@@ -385,6 +407,10 @@ def apply_env(cfg: dict) -> int:
             return
         exe = shutil.which("numactl")
         if not exe:
+            return
+        # With one NUMA node every policy is a no-op, so the command is not re-executed. A caller that is not
+        # SUMMIT's own command keeps its process; the libnuma route below then applies the policy in place.
+        if numa_node_count() < 2 or not summit_command_is_main():
             return
         flag = {
             "interleave":  "--interleave",
