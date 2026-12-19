@@ -923,6 +923,9 @@ function(gwldcore_configure_module target_name)
       BUILD_RPATH "${_SUMMIT_ORIGIN};$ENV{CONDA_PREFIX}/lib"
       INSTALL_RPATH "${_SUMMIT_ORIGIN};$ENV{CONDA_PREFIX}/lib")
   endif()
+  # A BLAS or OpenMP outside the system directories (oneAPI MKL from an HPC
+  # module, Homebrew) stays findable after the module is unloaded.
+  set_target_properties(${target_name} PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
 endfunction()
 
 # =====================================================================================
