@@ -267,7 +267,10 @@ class GeneralizedGxENativeBEDExecutor:
         target_person_chunk = 0
         if target_precision == "fp32":
             if backend != "dense":
-                raise ValueError("the FP32 target product needs the dense backend")
+                raise ValueError(
+                    "the FP32 target product needs the dense backend; plan "
+                    "with target_precision='fp64' for the packed backend"
+                )
             target_person_chunk = _positive_int(
                 "target_person_chunk", int(tiling["target_person_chunk"])
             )
@@ -363,7 +366,8 @@ class GeneralizedGxENativeBEDExecutor:
             fault_delta = fault["delta"]
             if (
                 fault_phase not in {
-                    "pass1_nn", "pass2_tn", "pass2_tn_left", "pass2_correction_nn"
+                    "pass1_nn", "pass2_tn", "pass2_tn_left",
+                    "pass2_tn_fp32_vendor", "pass2_correction_nn",
                 }
                 or isinstance(fault_row, bool)
                 or not isinstance(fault_row, int)

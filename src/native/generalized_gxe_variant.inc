@@ -75,8 +75,11 @@ private:
 // deviation at most about u32 * sqrt(sum of squared partial sums), which is
 // below u32 * sqrt(L) * sqrt(sum_i a_i^2 b_i^2 + c^2) both when the partial
 // sums random-walk and when they drift towards the result. lambda is a
-// safety multiple measured on the qualification cases (the largest observed
-// ratio is reported in the telemetry). A column that exceeds it is
+// safety multiple of that model: the largest observed ratio |e - o| /
+// (u32 sqrt(L) S_j) was 0.48 over the ten differential cases (chunks of 512
+// to 20,000 people) and 0.2 at n = 60,000 with chunks of 2,048 to 60,000
+// (checks/gxe_fp32_20261219), so lambda = 8 leaves a margin of 16 or more;
+// the telemetry reports the largest ratio of every run. A column that exceeds it is
 // recomputed in FP64 from the same FP32 operands and the recomputed values
 // replace it. The column counts as a material repair (a failed reference
 // build) only when the vendor value differs from the recomputation by more
@@ -88,7 +91,9 @@ double generalized_elapsed_seconds(
 ) noexcept;
 
 constexpr double kFp32UnitRoundoff = 5.9604644775390625e-08;  // 2^-24
-constexpr double kFp32ChecksumLambda = 64.0;
+constexpr double kFp32ChecksumLambda = 8.0;
+// Variants per fixed partition of the probe-column diagnostic's partial sums.
+constexpr int kGeneralizedProbePartitionVariants = 256;
 
 #if defined(GWLDCORE_GEMM_INTEGRITY) && \
     defined(GWLDCORE_USE_FIXED_VENDOR_BLAS) && \
@@ -321,6 +326,16 @@ void generalized_sgemm_tn_fixed_vendor(
 }
 #endif
 
+// Qualification only: one entry of the first chunk's SGEMM output is changed
+// before accumulation, so the checksum below must flag, recompute and count
+// the column as a material repair.
+struct GeneralizedFp32VendorFault {
+    int row = -1;
+    int column = -1;
+    double delta = 0.0;
+    bool injected = false;
+};
+
 // C (FP64, m x n, ldc) = A^T B for FP32 A (k x m, lda) and B (k x n, ldb):
 // SGEMM over person chunks of at most `person_chunk` rows, FP64 accumulation
 // across chunks, then the FP32-scaled checksum described above. Returns the
@@ -337,7 +352,8 @@ int64_t generalized_fp32_target_product(
     GeneralizedUninitializedFloatBuffer& chunk_output,
     GeneralizedUninitializedFloatBuffer& b_snapshot,
     GeneralizedFp32ProductStatistics& statistics,
-    GemmIntegrityResolution* resolution
+    GemmIntegrityResolution* resolution,
+    GeneralizedFp32VendorFault* vendor_fault = nullptr
 ) {
 #if defined(GWLDCORE_GEMM_INTEGRITY) && \
     defined(GWLDCORE_USE_FIXED_VENDOR_BLAS) && \
@@ -427,6 +443,19 @@ int64_t generalized_fp32_target_product(
         );
         statistics.vendor_wall_seconds +=
             generalized_elapsed_seconds(vendor_wall);
+        if (vendor_fault != nullptr && !vendor_fault->injected) {
+            if (vendor_fault->row >= m || vendor_fault->column >= n) {
+                throw std::runtime_error(
+                    "Generalized pass-2 qualification fault coordinate is out of range"
+                );
+            }
+            partial[
+                static_cast<size_t>(vendor_fault->column)
+                    * static_cast<size_t>(m)
+                + static_cast<size_t>(vendor_fault->row)
+            ] += static_cast<float>(vendor_fault->delta);
+            vendor_fault->injected = true;
+        }
         const auto accumulate_wall = std::chrono::steady_clock::now();
         const bool assign = first == 0;
 #ifdef _OPENMP
@@ -592,7 +621,7 @@ int64_t generalized_fp32_target_product(
     (void)m; (void)n; (void)k; (void)a; (void)lda; (void)b; (void)ldb;
     (void)c; (void)ldc; (void)person_chunk; (void)requested_threads;
     (void)prepared; (void)b_is_read_only; (void)chunk_output;
-    (void)b_snapshot; (void)statistics; (void)resolution;
+    (void)b_snapshot; (void)statistics; (void)resolution; (void)vendor_fault;
     throw std::runtime_error(
         "The FP32 target product requires the OpenBLAS build with GEMM "
         "integrity checks"
@@ -758,6 +787,7 @@ public:
              qualification_fault_phase_ != "pass1_nn" &&
              qualification_fault_phase_ != "pass2_tn" &&
              qualification_fault_phase_ != "pass2_tn_left" &&
+             qualification_fault_phase_ != "pass2_tn_fp32_vendor" &&
              qualification_fault_phase_ != "pass2_correction_nn") ||
             (fault_enabled && (!dense_blas_hybrid_ ||
                 qualification_fault_row_ < 0 ||
@@ -798,6 +828,13 @@ public:
         } else if (target_person_chunk != 0) {
             throw std::invalid_argument(
                 "target_person_chunk applies to the FP32 target product only"
+            );
+        }
+        if (qualification_fault_phase_ == "pass2_tn_fp32_vendor" &&
+            !target_fp32_) {
+            throw std::invalid_argument(
+                "The pass2_tn_fp32_vendor qualification fault needs the FP32 "
+                "target product"
             );
         }
         basis_.assign(
@@ -1549,12 +1586,11 @@ private:
         int width, int annotation_width, int probe_width,
         const double* cross, const double* correction, double* lsum,
         double* magnitude_by_variant, double* result_by_variant,
-        double* probe_products
+        const double* block_annotations, double* probe_partials
     );
     void accumulate_probe_directed(
-        int start, int width, int annotation_start, int annotation_width,
-        int probe_start, int probe_width, const double* probe_products,
-        std::vector<double>& probe_output
+        int width, int annotation_start, int annotation_width,
+        int probe_start, int probe_width, const double* probe_partials
     );
     void accumulate_component_kernel_diagonal(
         int start,
@@ -4556,46 +4592,25 @@ void GeneralizedGxELDScoreDirectContext::form_symmetric_rhs_columns_fp32(
 }
 
 void GeneralizedGxELDScoreDirectContext::accumulate_probe_directed(
-    int start, int width, int annotation_start, int annotation_width,
-    int probe_start, int probe_width, const double* probe_products,
-    std::vector<double>& probe_output
+    int width, int annotation_start, int annotation_width,
+    int probe_start, int probe_width, const double* probe_partials
 ) {
-    // probe_products is width x (annotation_width * cells * probe_width),
-    // row-major: the per-probe Gram cell sums of each variant. One protected
-    // row-major TN product with the block's annotation weights gives
-    // sum_j A_jk' P_j for every k', which lands in probe b's C x C matrix at
-    // row (k', target pair) and column (k, source pair).
+    // probe_partials holds, for every fixed partition of
+    // kGeneralizedProbePartitionVariants variants of the block, the sums
+    // sum_{j in partition} A_jk' l_b(j, k, cell) laid out
+    // [partition][k'][local annotation k][cell][probe]. The reducer filled
+    // them without materializing the per-variant products; here they are
+    // summed over partitions in a fixed order (so the result does not depend
+    // on the thread count) and land in probe b's C x C matrix at row
+    // (k', target pair) and column (k, source pair).
     const auto wall = std::chrono::steady_clock::now();
     const double cpu = process_cpu_seconds_now();
     const int cells = pairs_ * pairs_;
-    const int columns = checked_blas_dim(
-        checked_mul(
-            checked_mul(
-                static_cast<size_t>(annotation_width),
-                static_cast<size_t>(cells),
-                "generalized probe diagnostic columns"
-            ),
-            static_cast<size_t>(probe_width),
-            "generalized probe diagnostic columns"
-        ),
-        "generalized probe diagnostic columns"
-    );
-    probe_output.resize(checked_mul(
-        static_cast<size_t>(annotations_count_), static_cast<size_t>(columns),
-        "generalized probe diagnostic output"
-    ));
-    const MatrixFingerprint fingerprint = fingerprint_row_major_matrix(
-        width, columns, probe_products, columns, threads_
-    );
-    const int64_t repairs = dgemm_row_tn_partitioned(
-        annotations_count_, columns, width,
-        annotation_values_.data()
-            + static_cast<size_t>(start)
-                * static_cast<size_t>(annotations_count_),
-        annotations_count_, probe_products, columns,
-        probe_output.data(), columns, threads_, fingerprint
-    );
-    repaired_columns_ += repairs;
+    const int partitions = (width + kGeneralizedProbePartitionVariants - 1)
+        / kGeneralizedProbePartitionVariants;
+    const size_t partition_stride = static_cast<size_t>(annotations_count_)
+        * static_cast<size_t>(annotation_width)
+        * static_cast<size_t>(cells) * static_cast<size_t>(probe_width);
     const size_t component_square = static_cast<size_t>(components_)
         * static_cast<size_t>(components_);
     const int64_t scatter = static_cast<int64_t>(annotations_count_)
@@ -4618,21 +4633,22 @@ void GeneralizedGxELDScoreDirectContext::accumulate_probe_directed(
         const size_t column = static_cast<size_t>(
                 annotation_start + local_annotation)
             * static_cast<size_t>(pairs_) + static_cast<size_t>(source_pair);
-        const double* values = probe_output.data()
-            + static_cast<size_t>(target_annotation)
-                * static_cast<size_t>(columns)
-            + (static_cast<size_t>(local_annotation)
-                   * static_cast<size_t>(cells)
-               + static_cast<size_t>(cell))
-                * static_cast<size_t>(probe_width);
+        const size_t offset = static_cast<size_t>(index)
+            * static_cast<size_t>(probe_width);
         for (int probe = 0; probe < probe_width; ++probe) {
+            double sum = 0.0;
+            for (int partition = 0; partition < partitions; ++partition) {
+                sum += probe_partials[
+                    static_cast<size_t>(partition) * partition_stride
+                    + offset + static_cast<size_t>(probe)
+                ];
+            }
             probe_directed_[
                 static_cast<size_t>(probe_start + probe) * component_square
                 + row * static_cast<size_t>(components_) + column
-            ] += values[probe];
+            ] += sum;
         }
     }
-    (void)width;
     probe_diagnostic_wall_seconds_ += generalized_elapsed_seconds(wall);
     probe_diagnostic_cpu_seconds_ += std::max(
         0.0, process_cpu_seconds_now() - cpu
@@ -4643,7 +4659,7 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
     int width, int annotation_width, int probe_width,
     const double* cross, const double* correction, double* lsum,
     double* magnitude_by_variant, double* result_by_variant,
-    double* probe_products
+    const double* block_annotations, double* probe_partials
 ) {
     // Y[a, c] = (X[family(a, c)] - (U^T D_a g)^T (U^T D_c V)) / r for every
     // ordered target/source pair, then every product cell accumulates its
@@ -4668,9 +4684,23 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
     const GramCellEntry* entries = gram_cells_.data();
     const size_t entry_count = gram_cells_.size();
     const size_t* cell_offsets = gram_cell_offsets_.data();
-    // Per-probe products (diagnostic): row j, column
-    // (local_annotation * cells + cell) * probe_width + probe.
-    const size_t probe_stride = static_cast<size_t>(annotation_width)
+    // Probe-column diagnostic: every fixed partition of
+    // kGeneralizedProbePartitionVariants variants accumulates
+    // sum_j A_jk' * (weighted per-probe product of cell, annotation k) into
+    // probe_partials[partition][k'][k][cell][probe] (zeroed by the caller);
+    // one thread owns a partition, so no output is shared and the sums do
+    // not depend on the thread count.
+    const bool diagnostic = probe_partials != nullptr;
+    const int annotations_count = annotations_count_;
+    constexpr int kPartitionChunks =
+        kGeneralizedProbePartitionVariants / kChunk;
+    static_assert(
+        kGeneralizedProbePartitionVariants % kChunk == 0,
+        "probe partitions hold whole variant chunks"
+    );
+    const int partitions = (chunks + kPartitionChunks - 1) / kPartitionChunks;
+    const size_t partition_stride = static_cast<size_t>(annotations_count)
+        * static_cast<size_t>(annotation_width)
         * static_cast<size_t>(cells) * static_cast<size_t>(probe_width);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(threads_)
@@ -4678,15 +4708,38 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
     {
         std::vector<double> values(tile_values);
         std::vector<double> per_probe(
-            probe_products == nullptr
-                ? 0U : static_cast<size_t>(probe_width) * kChunk
+            diagnostic ? static_cast<size_t>(probe_width) * kChunk : 0U
         );
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for (int chunk = 0; chunk < chunks; ++chunk) {
+        std::vector<double> weights(
+            diagnostic ? static_cast<size_t>(annotations_count) * kChunk : 0U
+        );
+        std::vector<unsigned char> weighted(
+            diagnostic ? static_cast<size_t>(annotations_count) : 0U
+        );
+        const auto process_chunk = [&](int chunk, double* partial) {
             const int first_variant = chunk * kChunk;
             const int active = std::min(kChunk, width - first_variant);
+            if (partial != nullptr) {
+                for (int annotation = 0; annotation < annotations_count;
+                     ++annotation) {
+                    bool any = false;
+                    for (int lane = 0; lane < kChunk; ++lane) {
+                        const double weight = lane < active
+                            ? block_annotations[
+                                  static_cast<size_t>(first_variant + lane)
+                                      * static_cast<size_t>(annotations_count)
+                                  + static_cast<size_t>(annotation)]
+                            : 0.0;
+                        weights[
+                            static_cast<size_t>(annotation) * kChunk
+                            + static_cast<size_t>(lane)
+                        ] = weight;
+                        any = any || weight != 0.0;
+                    }
+                    weighted[static_cast<size_t>(annotation)] =
+                        any ? 1U : 0U;
+                }
+            }
             for (int local_annotation = 0;
                  local_annotation < annotation_width; ++local_annotation) {
                 double magnitude[kChunk] = {};
@@ -4749,7 +4802,7 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
                         * static_cast<size_t>(cells)
                         * static_cast<size_t>(width)
                     + static_cast<size_t>(first_variant);
-                if (probe_products != nullptr) {
+                if (partial != nullptr) {
                     // Same accumulation as below (same expression, so the
                     // same bits), plus each probe's weighted product.
                     for (int cell = 0; cell < cells; ++cell) {
@@ -4792,22 +4845,32 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
                                     gram.weight * accumulator[lane];
                             }
                         }
-                        const size_t column_base =
-                            (static_cast<size_t>(local_annotation)
-                                 * static_cast<size_t>(cells)
-                             + static_cast<size_t>(cell))
-                            * static_cast<size_t>(probe_width);
-                        for (int lane = 0; lane < active; ++lane) {
-                            double* row = probe_products
-                                + static_cast<size_t>(first_variant + lane)
-                                    * probe_stride
-                                + column_base;
+                        // Weight by every target annotation k' at once
+                        // (zero-weight annotations of the chunk skipped).
+                        for (int annotation = 0;
+                             annotation < annotations_count; ++annotation) {
+                            if (weighted[static_cast<size_t>(annotation)]
+                                == 0U) {
+                                continue;
+                            }
+                            const double* weight = weights.data()
+                                + static_cast<size_t>(annotation) * kChunk;
+                            double* out = partial
+                                + ((static_cast<size_t>(annotation)
+                                        * static_cast<size_t>(annotation_width)
+                                    + static_cast<size_t>(local_annotation))
+                                       * static_cast<size_t>(cells)
+                                   + static_cast<size_t>(cell))
+                                    * static_cast<size_t>(probe_width);
                             for (int probe = 0; probe < probe_width;
                                  ++probe) {
-                                row[probe] = per_probe[
-                                    static_cast<size_t>(probe) * kChunk
-                                    + static_cast<size_t>(lane)
-                                ];
+                                const double* slot = per_probe.data()
+                                    + static_cast<size_t>(probe) * kChunk;
+                                double sum = 0.0;
+                                for (int lane = 0; lane < kChunk; ++lane) {
+                                    sum += weight[lane] * slot[lane];
+                                }
+                                out[probe] += sum;
                             }
                         }
                     }
@@ -4838,6 +4901,29 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
                         destination[lane] += gram.weight * accumulator[lane];
                     }
                 }
+            }
+        };
+        if (diagnostic) {
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+            for (int partition = 0; partition < partitions; ++partition) {
+                double* partial = probe_partials
+                    + static_cast<size_t>(partition) * partition_stride;
+                const int stop = std::min(
+                    chunks, (partition + 1) * kPartitionChunks
+                );
+                for (int chunk = partition * kPartitionChunks; chunk < stop;
+                     ++chunk) {
+                    process_chunk(chunk, partial);
+                }
+            }
+        } else {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int chunk = 0; chunk < chunks; ++chunk) {
+                process_chunk(chunk, nullptr);
             }
         }
     }
@@ -4875,8 +4961,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
     GeneralizedUninitializedFloatBuffer rhs_fp32;
     GeneralizedUninitializedFloatBuffer fp32_chunk_output;
     GeneralizedUninitializedFloatBuffer fp32_rhs_snapshot;
-    std::vector<double> probe_products;
-    std::vector<double> probe_output;
+    std::vector<double> probe_partials;
     const int maximum_width = std::min(variants_, variant_block_width_);
     const int maximum_rhs_columns = checked_blas_dim(
         checked_mul(
@@ -5212,6 +5297,16 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                     const auto product_wall = std::chrono::steady_clock::now();
                     const double product_cpu = process_cpu_seconds_now();
                     if (target_fp32_) {
+                        GeneralizedFp32VendorFault vendor_fault;
+                        const bool vendor_fault_pending =
+                            qualification_fault_phase_
+                                == "pass2_tn_fp32_vendor" &&
+                            !qualification_fault_injected_;
+                        if (vendor_fault_pending) {
+                            vendor_fault.row = qualification_fault_row_;
+                            vendor_fault.column = qualification_fault_column_;
+                            vendor_fault.delta = qualification_fault_delta_;
+                        }
                         (void)generalized_fp32_target_product(
                             width, rhs_columns, rows_,
                             genotype_fp32.data(), rows_,
@@ -5219,8 +5314,12 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                             target_person_chunk_, threads_,
                             *prepared_fp32, precompute_rhs_,
                             fp32_chunk_output, fp32_rhs_snapshot,
-                            fp32_statistics_, &resolution
+                            fp32_statistics_, &resolution,
+                            vendor_fault_pending ? &vendor_fault : nullptr
                         );
+                        if (vendor_fault.injected) {
+                            qualification_fault_injected_ = true;
+                        }
                     } else {
                         (void)dgemm_tn_partitioned_rows_prepared(
                             width, rhs_columns, rows_, genotype.data(), rows_,
@@ -5412,25 +5511,36 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                 const auto reduction_wall = std::chrono::steady_clock::now();
                 const double reduction_cpu = process_cpu_seconds_now();
                 if (probe_column_diagnostic_) {
-                    probe_products.resize(checked_mul(
+                    const size_t partitions = static_cast<size_t>(
+                        (width + kGeneralizedProbePartitionVariants - 1)
+                        / kGeneralizedProbePartitionVariants
+                    );
+                    probe_partials.assign(checked_mul(
                         checked_mul(
                             checked_mul(
-                                static_cast<size_t>(width),
-                                static_cast<size_t>(annotation_width),
-                                "generalized probe diagnostic tile"
+                                partitions,
+                                static_cast<size_t>(annotations_count_),
+                                "generalized probe diagnostic partials"
                             ),
-                            static_cast<size_t>(cells),
-                            "generalized probe diagnostic tile"
+                            checked_mul(
+                                static_cast<size_t>(annotation_width),
+                                static_cast<size_t>(cells),
+                                "generalized probe diagnostic partials"
+                            ),
+                            "generalized probe diagnostic partials"
                         ),
                         static_cast<size_t>(probe_width),
-                        "generalized probe diagnostic tile"
-                    ));
+                        "generalized probe diagnostic partials"
+                    ), 0.0);
                 }
                 reduce_symmetric_target_tile(
                     width, annotation_width, probe_width, cross_data,
                     correction_data, lsum.data(), block_magnitude.data(),
                     block_result.data(),
-                    probe_column_diagnostic_ ? probe_products.data() : nullptr
+                    annotation_values_.data()
+                        + static_cast<size_t>(start)
+                            * static_cast<size_t>(annotations_count_),
+                    probe_column_diagnostic_ ? probe_partials.data() : nullptr
                 );
                 reduction_wall_seconds_ +=
                     generalized_elapsed_seconds(reduction_wall);
@@ -5439,9 +5549,8 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                 );
                 if (probe_column_diagnostic_) {
                     accumulate_probe_directed(
-                        start, width, annotation_start, annotation_width,
-                        probe_start, probe_width, probe_products.data(),
-                        probe_output
+                        width, annotation_start, annotation_width,
+                        probe_start, probe_width, probe_partials.data()
                     );
                 }
                 completed_target_units += annotation_width;
