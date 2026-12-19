@@ -698,12 +698,79 @@ def raw_same_person_intercept(
     return same[::pair_count, ::pair_count] * np.outer(normalizing, normalizing)
 
 
+DELETED_GRAM_NORMALIZATIONS = ("full_source", "retained")
+"""How a delete-block replicate normalizes its genetic Gram.
+
+A replicate drops the deleted block's target rows: row ``c`` of its directed
+numerator sums over the retained SNPs of component ``c``'s annotation, but
+each of those SNPs keeps its LD score over every SNP of the source
+annotation, the deleted block's included (the LD scores are frozen).  The
+replicate's trait moment ``y' K_c^(b) y`` is normalized by the retained
+target mass, and its coefficients are those of the genome-wide kernels,
+which carry the full source mass.  So:
+
+``full_source`` (default): ``T_(b) = sym(N_(b) / (m_(b) M'))``, retained
+target mass on the rows, full source mass on the columns.  A replicate then
+estimates the same kernels as the full fit.
+``retained``: ``T_(b) = sym(N_(b)) / (m_(b) m_(b)')``, the retained mass on
+both sides, as fits before 19 December 2026 did.  It overstates the Gram by
+about ``M / m_(b)``, so each replicate moves genetic variance into the
+residual in proportion to the deleted block's mass.  Kept only to reproduce
+earlier fits.
+"""
+
+DELETED_GRAM_NORMALIZATION_LABEL = "retained_target_rows_full_source_columns_v2"
+"""Recorded label of the ``full_source`` normalization."""
+
+
+def resolve_deleted_gram_normalization(value: object) -> str:
+    """Validate a ``deletion_normalization`` choice (None means ``full_source``)."""
+    if value is None:
+        return "full_source"
+    if value not in DELETED_GRAM_NORMALIZATIONS:
+        raise ValueError(
+            f"deletion_normalization must be one of {DELETED_GRAM_NORMALIZATIONS}."
+        )
+    return str(value)
+
+
+def retained_target_gram(
+    numerator: object,
+    target_masses: object,
+    source_masses: object,
+    *,
+    scale: float = 1.0,
+) -> np.ndarray:
+    """Gram of a delete-block replicate from its retained target rows.
+
+    ``numerator`` (C x C) is the directed numerator summed over the retained
+    target rows (row ``c``: the retained SNPs of component ``c``'s
+    annotation; column ``c'``: their frozen LD over every SNP of the source
+    annotation).  ``target_masses`` are the retained component masses and
+    ``source_masses`` the full ones.  Returns
+    ``scale * (N / (m M') + (N / (m M'))') / 2``: each orientation keeps its
+    retained rows and full columns, and the average keeps the system
+    symmetric.  With nothing deleted it is ``scale * sym(N) / (M M')``, the
+    full Gram.  See :data:`DELETED_GRAM_NORMALIZATIONS`.
+    """
+    values = _finite_float64("numerator", numerator, ndim=2)
+    target = _finite_float64("target_masses", target_masses, ndim=1)
+    source = _finite_float64("source_masses", source_masses, ndim=1)
+    if values.shape != (target.size, target.size) or source.shape != target.shape:
+        raise ValueError("Numerator and component masses disagree.")
+    if np.any(target <= 0.0) or np.any(source <= 0.0):
+        raise ValueError("Component masses must be positive.")
+    directed = values / np.outer(target, source)
+    return float(scale) * (0.5 * (directed + directed.T))
+
+
 def different_person_correction(
     ld_scalars: object,
     exposure_difference: object,
     *,
     masses: object,
     retained: object | None = None,
+    source_masses: object | None = None,
 ) -> np.ndarray:
     """Return ``kron(L, F_S - s F_R)`` with ``L = sum_retained ell_raw_b / (m m')``.
 
@@ -712,6 +779,12 @@ def different_person_correction(
     deleted) reference Gram; ``retained`` is a boolean block mask (all blocks
     when None).  Components are annotation-major, so the Kronecker order is
     annotation then pair.
+
+    ``source_masses`` (the full annotation masses) normalize the source side
+    of a deleted system, as :func:`retained_target_gram` does for its Gram:
+    a block's LD scalar sums its own target rows against every source SNP, so
+    ``L = sym(sum_retained ell_raw_b / (m M'))``.  When None, or equal to
+    ``masses`` (nothing deleted), the result is the formula above bit for bit.
     """
     scalars = _finite_float64("ld_scalars", ld_scalars, ndim=3)
     difference = _finite_float64("exposure_difference", exposure_difference, ndim=2)
@@ -727,7 +800,18 @@ def different_person_correction(
         if keep.dtype != np.bool_ or keep.shape != (scalars.shape[0],):
             raise ValueError("retained must be a boolean block mask.")
         scalars = scalars[keep]
-    total = np.sum(scalars, axis=0, dtype=np.float64) / np.outer(normalizing, normalizing)
+    summed = np.sum(scalars, axis=0, dtype=np.float64)
+    source = None
+    if source_masses is not None:
+        source = _finite_float64("source_masses", source_masses, ndim=1)
+        if source.shape != normalizing.shape or np.any(source <= 0.0):
+            raise ValueError("source_masses must be positive and match masses.")
+        if np.array_equal(source, normalizing):
+            source = None
+    if source is None:
+        total = summed / np.outer(normalizing, normalizing)
+    else:
+        total = retained_target_gram(summed, normalizing, source)
     return np.kron(total, difference)
 
 

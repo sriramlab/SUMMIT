@@ -12,7 +12,9 @@ import numpy as np
 
 from summit.context.fixed import thin_rank_revealing_fixed_effect_basis
 from summit.core.jackknife import delete_one_covariance, unequal
-from summit.context.oracle import validate_annotations, residual_moments_low_rank
+from summit.context.oracle import (
+    DELETED_GRAM_NORMALIZATION_LABEL, resolve_deleted_gram_normalization, retained_target_gram,
+    validate_annotations, residual_moments_low_rank)
 from summit.context.spec import array_sha256, canonical_sha256, owned_readonly_array, freeze_context_mapping
 from summit.ldscore.generalized_gxe_pass1 import NumpyNNOperator, ProtectedNNOperator
 from summit.ldscore.generalized_gxe_pass2 import NumpyTNOperator, ProtectedTNOperator
@@ -359,14 +361,21 @@ class SelectedStudy:
         return summary, q_rows
 
 
-def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0):
+def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0, deletion_normalization=None):
     """Existing frozen-full-genome variant-row deletion, applied post reference.
 
-    No reference sketch is recomputed; both retained masses rescale each
-    symmetrized directional numerator. Invalid/empty deletions are reported.
+    No reference sketch is recomputed: the retained target rows keep their
+    frozen LD over every source variant, so each deleted Gram divides its
+    rows by the retained masses and its columns by the full ones
+    (``deletion_normalization="full_source"``, the default;
+    summit.context.oracle.retained_target_gram). ``"retained"`` divides both
+    sides by the retained masses, as before 19 December 2026, which shrinks
+    each replicate's genetic coefficients in proportion to the deleted block.
+    Invalid/empty deletions are reported.
     This comparison is not a calibrated small-region or single-pair test.
     Unequal blocks are weighted by their variants (summit.core.jackknife).
     """
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     from .summary import normal_equations
     from summit.context.fit import ContextNormalEquations, solve_context_normal_equations
     if reference.metadata["definition_hash"] != summary.metadata.get("definition_hash"):
@@ -384,6 +393,7 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0):
     if not np.allclose(rows.sum(axis=0)/reference.weights.sum(axis=0)[:, None], summary.rhs[:c]):
         raise ValueError("trait rows disagree with summary")
     full = normal_equations(summary, trait)
+    full_masses = reference.weights.sum(axis=0)
     values, failures = [], []
     for label in labels:
         keep = blocks != label
@@ -393,7 +403,10 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0):
                 raise ValueError("deletion empties a component")
             directed = reference.directional[keep].sum(axis=0)
             matrix = summary.matrix.copy()
-            matrix[:c, :c] = (directed + directed.T) / (2*np.outer(masses, masses))
+            if normalization == "full_source":
+                matrix[:c, :c] = retained_target_gram(directed, masses, full_masses)
+            else:
+                matrix[:c, :c] = (directed + directed.T) / (2*np.outer(masses, masses))
             trace = np.r_[reference.information[keep].sum(axis=0)/masses, summary.traces[c:]]
             cross = reference.residual_information[keep].sum(axis=0)/masses[:, None]
             matrix[:c, c:] = cross
@@ -414,7 +427,10 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0):
     else:
         centered = values - values.mean(axis=0)
         covariance = (len(values)-1)/len(values) * centered.T @ centered
-    return dict(method="frozen_full_genome_variant_ldscore_delete_block_v1",
+    return dict(method=("frozen_full_genome_variant_ldscore_delete_block_v2" if normalization == "full_source"
+                        else "frozen_full_genome_variant_ldscore_delete_block_v1"),
+                deleted_gram_normalization=(DELETED_GRAM_NORMALIZATION_LABEL if normalization == "full_source"
+                                            else "retained_masses_both_sides_v1"),
                 block_labels=labels, block_sizes=sizes, coefficients=values, failures=failures,
                 covariance=covariance,
                 standard_errors=np.sqrt(np.diag(covariance)),

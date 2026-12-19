@@ -22,6 +22,7 @@ import psutil
 from scipy.optimize import minimize
 
 from .oracle import (
+    DELETED_GRAM_NORMALIZATION_LABEL,
     DIFFERENT_PERSON_TRANSPORTS,
     SAME_PERSON_TRANSPORTS,
     SymmetricRankDiagnostics,
@@ -32,6 +33,7 @@ from .oracle import (
     different_person_correction,
     intercept_ld_scalars,
     raw_same_person_intercept,
+    resolve_deleted_gram_normalization,
     resolve_different_person_exposure,
     resolve_study_same_person,
     transfer_reference_gram,
@@ -309,13 +311,25 @@ def assemble_context_normal_equations(
     reference: ContextReference | GroupedContextReference,
     summary: ContextTraitSummary | GroupedContextTraitSummary,
     deleted_groups: Sequence[str] = (),
+    *,
+    deletion_normalization: str | None = None,
 ) -> ContextNormalEquations:
-    """Assemble the canonical genetic-then-residual normal system."""
+    """Assemble the canonical genetic-then-residual normal system.
+
+    A deleted Gram and its different-person correction keep the retained
+    masses on the target rows and the full masses on the source columns
+    (``deletion_normalization="full_source"``, the default); ``"retained"``
+    reproduces fits made before 19 December 2026
+    (summit.context.oracle.DELETED_GRAM_NORMALIZATIONS).
+    """
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     validate_fit_compatibility(reference, summary)
     groups = tuple(str(value) for value in deleted_groups)
     if len(set(groups)) != len(groups):
         raise ValueError("Deleted approximate-LOO groups must be unique.")
-    reference_moments = reference_moments_after_deleting_groups(reference, groups)
+    reference_moments = reference_moments_after_deleting_groups(
+        reference, groups, deletion_normalization=normalization
+    )
     trait_moments = trait_moments_after_deleting_groups(summary, groups)
     mass_scale = np.maximum(
         1.0,
@@ -363,6 +377,9 @@ def assemble_context_normal_equations(
             masses=reference_moments.annotation_masses,
             retained=np.fromiter(
                 (label not in deleted for label in labels), dtype=bool, count=len(labels)
+            ),
+            source_masses=(
+                reference.annotation_masses if normalization == "full_source" else None
             ),
         )
     transferred = transfer_reference_gram(
@@ -1004,8 +1021,16 @@ def fit_context_model(
     basis_metric: object | None = None,
     project_psd: bool = False,
     annotations_disjoint: bool | None = None,
+    deletion_normalization: str | None = None,
 ) -> ContextFitResult:
-    """Fit the unified model using summary objects only."""
+    """Fit the unified model using summary objects only.
+
+    ``deletion_normalization`` chooses how each approximate-jackknife system
+    normalizes its Gram (see :func:`assemble_context_normal_equations`); the
+    default keeps the full source mass, ``"retained"`` reproduces fits made
+    before 19 December 2026.
+    """
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     total_start = time.perf_counter()
     process = psutil.Process()
     peak_rss = process.memory_info().rss
@@ -1062,7 +1087,7 @@ def fit_context_model(
     phase_start = time.perf_counter()
     for index, group in enumerate(selected_groups):
         replicate_equations = assemble_context_normal_equations(
-            reference, summary, (group,)
+            reference, summary, (group,), deletion_normalization=normalization
         )
         try:
             replicate_solve = solve_context_normal_equations(
@@ -1231,6 +1256,11 @@ def fit_context_model(
             "full_reference_same_person_reused": True,
             **balance,
             "covariance": "equal_group_delete_one_joint_coefficients",
+            "deleted_gram_normalization": (
+                DELETED_GRAM_NORMALIZATION_LABEL
+                if normalization == "full_source"
+                else "retained_masses_both_sides_v1"
+            ),
         },
         "psd_projection": {
             "requested": bool(project_psd),

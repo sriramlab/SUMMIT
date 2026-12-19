@@ -108,6 +108,27 @@ def test_frozen_row_deletions_match_cached_grams_and_reuse_same_person() -> None
             atol=1.0e-12,
         )
         np.testing.assert_array_equal(deleted.same_person, artifact.same_person)
+        legacy = reference_moments_after_deleting_variant_blocks_v1(
+            artifact, (block,), deletion_normalization="retained"
+        )
+        retained_directed = (
+            artifact.directed_numerator - artifact.block_directed_numerator[index]
+        )
+        component_annotations = np.asarray(
+            [entry.annotation_index for entry in artifact.component_index.entries]
+        )
+        retained = (
+            artifact.annotation_masses - artifact.block_annotation_mass[index]
+        )[component_annotations]
+        np.testing.assert_allclose(
+            legacy.gram,
+            float(artifact.residual_rank**2)
+            * 0.5
+            * (retained_directed + retained_directed.T)
+            / np.outer(retained, retained),
+            rtol=1.0e-12,
+            atol=1.0e-12,
+        )
     assert artifact.manifest["jackknife"]["source_scores_recomputed"] is False
     assert artifact.manifest["jackknife"]["retained_ldscores_frozen"] is True
 

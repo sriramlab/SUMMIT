@@ -41,6 +41,7 @@ from .oracle import (
     coefficients_to_omegas,
     context_covariance_surface,
     different_person_correction,
+    resolve_deleted_gram_normalization,
     resolve_different_person_exposure,
     resolve_study_same_person,
     transfer_reference_gram,
@@ -664,8 +665,17 @@ def assemble_contextual_normal_equations_v1(
     *,
     trait_selector: str | int | None = None,
     deleted_groups: Sequence[str] = (),
+    deletion_normalization: str | None = None,
 ) -> ContextNormalEquations:
-    """Assemble one selected trait's canonical full small normal system."""
+    """Assemble one selected trait's canonical full small normal system.
+
+    A deleted Gram and its different-person correction keep the retained
+    masses on the target rows and the full masses on the source columns
+    (``deletion_normalization="full_source"``, the default); ``"retained"``
+    reproduces fits made before 19 December 2026
+    (summit.context.oracle.DELETED_GRAM_NORMALIZATIONS).
+    """
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     validate_contextual_fit_compatibility_v1(reference, trait)
     trait_index, _ = _select_trait(trait, trait_selector)
     if isinstance(deleted_groups, (str, bytes)):
@@ -681,7 +691,7 @@ def assemble_contextual_normal_equations_v1(
     if unknown:
         raise ValueError(f"Unknown approximate-LOO groups: {sorted(unknown)}.")
     reference_moments = reference_moments_after_deleting_groups_v1(
-        reference, requested
+        reference, requested, deletion_normalization=normalization
     )
     trait_moments = trait_moments_after_deleting_groups_v1(trait, requested)
     # Full (undeleted) moments only, so every deletion reuses the same term.
@@ -714,6 +724,9 @@ def assemble_contextual_normal_equations_v1(
                 (label not in set(requested) for label in labels),
                 dtype=bool,
                 count=len(labels),
+            ),
+            source_masses=(
+                reference.annotation_masses if normalization == "full_source" else None
             ),
         )
     return assemble_contextual_normal_equations_from_moments_v1(
