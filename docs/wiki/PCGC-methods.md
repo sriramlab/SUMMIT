@@ -1,16 +1,20 @@
 # PCGC methods
 
-PCGC estimates liability-scale genetic variance from case–control data.
-This page describes additive PCGC. For inputs and commands, see
-[Binary traits and PCGC](Binary-traits-and-PCGC.md); for context-dependent
-SNP effects, see [Generalized G×E PCGC](Generalized-GxE-PCGC.md).
-For distinct trait bases and quantitative projections, see
+PCGC estimates liability-scale genetic variance from case–control data. This
+page gives the estimating equations of additive PCGC. [Binary
+traits](Binary-traits-and-PCGC.md#liability-scale-heritability-by-pcgc)
+describes the inputs and commands, and [Generalized G×E
+PCGC](Generalized-GxE-PCGC.md) describes context-dependent SNP effects. For
+the covariance between two traits, including binary–quantitative pairs, see
 [Generalized cross-trait PCGC](Generalized-cross-trait-PCGC.md).
 
 ## Risk adjustment and estimating equations
 
-Let population prevalence be K and the analyzed sample case fraction be P.
-Sampling is assumed to depend on case status alone. For population risk k_i,
+Let K be the population prevalence and P the fraction of cases in the
+analyzed sample. Sampling is assumed to depend on case status alone. Person
+i has case status y_i (1 for a case, 0 for a control) and population risk
+k_i, the probability of being a case in the population given the covariates.
+SUMMIT computes
 
 ```
 a   = K (1-P) / [P (1-K)]
@@ -19,14 +23,27 @@ z_i = (y_i-p_i) / sqrt[p_i (1-p_i)]
 d_i = normal_pdf(normal_quantile(k_i)) sqrt[p_i (1-p_i)] / [k_i (1-k_i)]
 ```
 
-To first order in between-person liability correlation,
-`E[z_i z_j] = d_i d_j sum_a theta_a K_a(i,j)`, for different people. The
-population-scaled annotation kernel is `K_a = X diag(A_a) X.T / M_a`, with
-`M_a = sum_j A_ja`. Residual liability variance, including genetic variance,
-is one. The residual environmental variance is not fixed to one separately.
+Here p_i is the probability that person i is a case in the sample, z_i the
+standardized case–control residual and d_i the risk sensitivity. d_i is the
+derivative of p_i with respect to the liability, divided by √(p_i(1 − p_i)).
 
-The standard method uses `B_a = diag(d) K_a diag(d)` and raw score response
-`v = d*z`. Its equations are
+X is the N × M matrix of genotypes, each SNP scaled by its population mean
+and SD. A_ja ≥ 0 is the weight of SNP j in annotation a, and
+M_a = Σ_j A_ja. The genetic relationship matrix of annotation a is
+`G_a = X diag(A_a) X.T / M_a`, and θ_a is the liability-scale genetic
+variance of annotation a. To first order in the liability correlation of two
+different people i and j,
+
+```
+E[z_i z_j] = d_i d_j sum_a theta_a G_a(i,j).
+```
+
+The liability variance that remains after the covariates, genetic variance
+included, is fixed at one. The environmental variance is not fixed to one on
+its own.
+
+The default estimator, `pcgc`, uses `B_a = diag(d) G_a diag(d)` and the
+response `v = d*z`. Its equations are
 
 ```
 H_ab = trace(B_a B_b) - dot(diag(B_a), diag(B_b))
@@ -34,69 +51,106 @@ b_a  = sum_j A_ja [(X_j.T v)^2 - sum_i X_ij^2 v_i^2] / M_a
 H theta = b
 ```
 
-The equations estimate the genetic components directly, without an additional
-residual-variance parameter. Estimates are unconstrained. Singular normal
-matrices, or a nonpositive symmetric part, cause the fit to fail. Too few
-random vectors can produce such a matrix even when the exact matrix is positive.
+The subtractions remove the terms of each person with themselves. The
+equations estimate the genetic components directly, without a separate
+residual-variance parameter. Estimates are unconstrained. SUMMIT computes the
+traces in H from `--nvecs` random vectors instead of from the full matrices.
+The fit fails when H is singular or its symmetric part is not positive
+definite. Too few random vectors can produce such a matrix even when the
+exact matrix is positive definite.
 
-Population risks can be supplied or fitted by the ascertainment-aware probit
-likelihood with an intercept. Covariates must have full rank and must not
-perfectly separate cases from controls. The response requires raw genotype
-scores; ordinary logistic GWAS beta/SE or SAIGE statistics cannot be used in
-these equations.
+Population risks can be supplied, or fitted by a probit likelihood with an
+intercept that accounts for case–control sampling. Covariates must have full
+rank and must not separate cases from controls perfectly. The response needs
+the genotypes themselves. Logistic GWAS estimates and their SEs cannot be used
+in these equations.
 
-Marginal component estimates equal `theta/(1+V_cov)` under the stated
-independent-covariate liability model. Supplied-risk input can include known
-population `V_cov`; otherwise the variance of the risk predictor is estimated
-with inverse-ascertainment weights. Outputs retain the scale and risk metadata.
-The jackknife does not refit risks or capture uncertain external prevalence.
-It also omits covariance between SNP blocks through the same participants,
-which can make its SEs too small for rare diseases with large ĥ·N/M (or too
-large in other designs); see
-[Binary traits and PCGC](Binary-traits-and-PCGC.md#standard-errors-and-interpretation).
+The covariate predictor of person i is the probit linear predictor,
+η_i = Φ⁻¹(k_i). The liability model treats it as independent of the genetic
+value, with population variance V_cov. The conditional estimates θ take the
+liability variance given the covariate predictor as one. The marginal
+estimates `theta/(1+V_cov)` express the same components as shares of the
+total liability variance. With supplied risks, `--binary-covariate-variance`
+can give a known population V_cov. Otherwise SUMMIT estimates V_cov from the
+risks, with cases and controls weighted back to their population shares.
+The field `risk` of `OUT.binary.json` records the prevalence, the source of
+the risks and V_cov (`covariate_variance`) with the estimates.
 
-## Methods
+The jackknife holds the risk fit and the prevalence fixed. It also omits the
+covariance between SNP blocks that arises because every block uses the same
+people. Write ĥ for the estimated heritability, N for the sample size and M
+for the number of SNPs. The omitted covariance grows with ĥ·N/M, and its
+effect on the SEs is explained under
+[Binary traits](Binary-traits-and-PCGC.md#standard-errors-and-interpretation).
 
-| Method | Reference and score | Important limit |
+## Estimators (`--method`)
+
+[Binary traits](Binary-traits-and-PCGC.md#estimators) says when to use each
+estimator. They differ in the features that enter the reference and in the
+response.
+
+| Method | Reference features and response | Limit |
 |---|---|---|
-| `liability` | Constant-risk PCGC, equivalent to a scalar off-diagonal HE conversion | Requires individual risks equal to population prevalence |
-| `pcgc` | Trait-specific `d` features, raw `X.T (d*z)` scores | First-order liability approximation; unprojected, population-scaled genotypes |
-| `pcgc-inverse` | Ordinary genotype features, raw `X.T (z/d)` scores | Different pair weighting and potentially heavy-tailed noise |
-| `pcgc-basis` | Generalized features `diag(phi_q) X`, contracted using `d=Phi c` | Requires an exact sensitivity span |
-| `pcgc-ld` | Independent population LD with finite-reference diagonal subtraction | Explicit factorization approximation requiring suitable risk/genotype dependence and reference matching |
+| `liability` | features X, response z, with every k_i equal to K; one scalar conversion of the Haseman–Elston regression of z_i z_j | individual risks equal to the prevalence |
+| `pcgc` | features diag(d) X, response d*z | first-order liability approximation; unprojected genotypes on the population scale |
+| `pcgc-inverse` | features X, response z/d | different weighting of pairs of people, and possibly heavy-tailed noise |
+| `pcgc-basis` | features diag(φ_q) X for each basis column φ_q, combined with d = Φc | the basis must reproduce d exactly |
+| `pcgc-ld` | LD of an independent population sample, with a risk factor | risk weights independent of genotypes, and a matched reference |
 
-Study-specific preparation computes reference moments and raw score rows in
-two genotype passes. For `pcgc-basis`, forming `d = Phi c` before calculation
-gives the same result as contracting the basis kernels afterward. Both
-orientations of an off-diagonal basis pair are included in its kernel, so its
-contraction coefficient is `c_q*c_r`, not twice that value.
+For `pcgc-basis`, Φ is the N × Q matrix of the columns named by
+`--binary-basis-columns`, φ_q its column q, and c the coefficients of
+`--binary-basis-coefficients`. The basis reproduces d exactly when
+d = Φc holds for every person. Forming d = Φc before the calculation then
+gives the same result as combining the basis kernels afterward. The kernel of
+an off-diagonal basis pair includes both orientations, and its coefficient is
+therefore c_q c_r without a factor of two. Study-specific preparation
+computes the reference moments and the trait moments in two genotype passes.
 
 ## Population LD approximation
 
-For an independent population reference of size R, `pcgc-ld` uses
+For an independent population reference of n_ref people with scaled
+genotypes X, `pcgc-ld` computes
 
 ```text
-L_pop(j,b) = sum_k A_kb [(X_j.T X_k)^2 - sum_i X_ij^2 X_ik^2] / [R(R-1)].
+L_pop(j,b) = sum_k A_kb [(X_j.T X_k)^2 - sum_i X_ij^2 X_ik^2] / [n_ref (n_ref - 1)].
 ```
 
-Transfer to the study uses the risk factor
-`sum_(i!=j) d_i^2 d_j^2 = (sum_i d_i^2)^2 - sum_i d_i^4`.
-This approximates the risk-weighted study normal matrix. It assumes suitable
-risk–genotype factorization and a matched population reference; ascertainment
-can violate that factorization. Study and reference must have disjoint samples
-and the same SNPs, alleles, and population genotype scale.
+It then approximates the study's normal matrix by
 
-The additive methods above use unprojected genotype features. In general,
-`P diag(d) X` differs from `diag(d) P X`, and projecting heteroskedastic binary
-residuals creates off-diagonal noise. Risk covariates are assumed exogenous.
-The generalized G×E path supports genotype-PC adjustment before context and
-risk weighting; its [covariate-adjustment section](Generalized-GxE-PCGC.md#covariate-adjustment)
-describes the required inputs and order of operations.
+```text
+H_ab ≈ [(sum_i d_i^2)^2 - sum_i d_i^4] sum_j A_ja L_pop(j,b) / (M_a M_b).
+```
+
+The bracket equals the sum of d_i² d_j² over pairs of different people. The
+approximation assumes that the risk weights d are independent of the
+genotypes in the study and that the reference matches the study population.
+Case–control selection can make risk weights and genotypes dependent. Study
+and reference must have disjoint samples and the same SNPs, alleles and
+population genotype scale.
+
+The additive methods use genotypes that are not projected on covariates.
+Projecting the d-weighted genotypes differs in general from weighting the
+projected genotypes. Projecting binary residuals whose variance differs
+between people also creates noise between people. Risk covariates are
+assumed unaffected by genotype. The G×E fit can project the genotypes on
+ancestry PCs before context and risk weighting, as its
+[covariate-adjustment section](Generalized-GxE-PCGC.md#covariate-adjustment)
+describes.
 
 ## SNP-block standard errors
 
-Let `U_jb` be the directional kernel-product row after subtracting its exact
-same-person term. For retained target SNPs T, the equations are
+The jackknife deletes target SNPs, the SNPs whose trait moments enter the
+right-hand side. Source SNPs are the SNPs of the reference kernels, and they
+stay fixed. With F = diag(d) X, the features of `pcgc`, the reference moment
+of target SNP j with the annotation-b kernel is
+
+```text
+U_jb = sum_k A_kb [(F_j.T F_k)^2 - sum_i F_ij^2 F_ik^2],
+```
+
+which SUMMIT computes with the random vectors. Let `rhs_j` be the trait
+moment of SNP j, the bracket in `b_a` above. For retained target SNPs T, the
+equations are
 
 ```text
 H_ab(T) = sum_(j in T) A_ja U_jb / [M_a(T) M_b(full)]
@@ -104,72 +158,87 @@ b_a(T)  = sum_(j in T) A_ja rhs_j / M_a(T)
 H(T) theta(T) = b(T).
 ```
 
-Source kernels and source annotation masses stay fixed. Each replicate
-therefore estimates the full-genome component parameters. The directional
-matrix can be asymmetric and is solved without symmetrizing it.
+Source kernels and source annotation masses M_b stay fixed. Each replicate
+therefore estimates the full-genome component parameters. The matrix H(T) can
+be asymmetric and is solved without symmetrizing it.
 
-The default divides the saved SNP order into 200 contiguous blocks. For J
-blocks and replicate mean theta_bar, the coefficient covariance is
+By default SUMMIT divides the SNPs, in the order of the genotype file, into
+200 contiguous blocks. For J blocks and replicate mean theta_bar, the
+coefficient covariance is
 
 ```text
 Cov_JK(theta) = (J-1)/J * sum_b (theta_-b - theta_bar)(theta_-b - theta_bar).T.
 ```
 
-Use chromosome- and position-ordered SNPs and blocks large enough to contain
-local LD. `--njack` selects another integer count of at least two, no larger
-than the SNP count. Both conditional and marginal SEs are reported.
+Order the SNPs by chromosome and position, with blocks large enough to
+contain local LD. `--njack` selects another number of blocks, at least two
+and at most the number of SNPs. Both conditional and marginal SEs are
+reported.
 
-These deletions hold people, case fraction, prevalence, risks, population
-scales, and reference probes fixed. SEs exclude uncertainty from estimating
-those quantities or sampling an independent reference. With overlapping
+These deletions hold the people, the case fraction, the prevalence, the
+risks, the population scales and the random vectors fixed. The SEs therefore
+exclude the uncertainty from estimating those quantities. With overlapping
 annotations, coefficients describe conditional contributions. Negative moment
-estimates are retained.
+estimates are kept.
 
 ## Limits of inverse weighting
 
 At the null, `Var(z/d | C, sampled) = 1/d(C)^2`. Strong continuous risk
 factors can make inverse weighting unstable or give it infinite variance.
-For Gaussian population covariate C with risk predictor `eta = gamma*C-t`,
-the lower-tail second-moment integrand is proportional to
+Take a normal population covariate C with risk predictor `eta = gamma*C - t`,
+where t is the liability threshold. The integrand of the second moment in
+the lower tail is then proportional to
 
 ```text
 exp[((gamma^2-1)*C^2 - 2*gamma*t*C + t^2)/2] / |gamma*C-t|.
 ```
 
 Considering both tails gives divergence for `gamma^2 >= 1`. This result is
-specific to that Gaussian model. Inverse weights are not clipped, since
+specific to that normal model. Inverse weights are not clipped, because
 clipping changes the estimating equation.
 
 ## Cross-trait Python API
 
-`summit.pcgc.cross.prepare_pair` accepts master genotypes, each cohort's
-sample rows, and its risk model. A quantitative response must use a known
-population residual scale. `fit_pair` estimates covariance and genetic
-correlation; rg is undefined if either estimated genetic variance is
-nonpositive.
+`summit.pcgc.cross.prepare_pair` accepts one genotype file that covers all
+cohorts, each cohort's sample rows and its risk model. A quantitative
+response must use a known population residual scale. `fit_pair` estimates
+the genetic covariance and correlation. The correlation is undefined if
+either estimated genetic variance is not positive. The derivation follows
+the first-order approach of Weissbrod, Flint and Rosset (2018).
 
-The sampling assumption is `marginal_case_status_sampling_v1`: each cohort's
-marginal inclusion probability depends only on its own case status. Selecting
-shared controls by joint eligibility need not satisfy this assumption.
-Shared samples must be identified individually because their same-person
-correction depends on the product of the two responses, not just an overlap
-count or ordinary phenotype covariance.
+The method assumes that each cohort's inclusion probability depends only on
+its own case status. Selecting shared controls by joint eligibility need not
+satisfy this assumption. Shared people must be identified individually. Their
+same-person correction depends on the product of the two responses, which an
+overlap count or an ordinary phenotype covariance does not give.
 
-For unprojected features, `F_1.T F_2 = X.T diag(phi_1*phi_2) X` is symmetric.
-The ordered rectangular reference moment can therefore be obtained as
-`L_(01,01)/2 - L_(00,11)` from the generalized symmetric representation.
-Within-trait and cross-trait moments share two genotype passes. Uncertainty
-uses paired SNP-block deletions and joint delta propagation.
+For trait t with basis column φ_t, the features are F_t = diag(φ_t) X. Without
+projection, `F_1.T F_2 = X.T diag(phi_1*phi_2) X` is symmetric. Write
+L_(uv,rs) for the reference moment of the generalized symmetric
+representation between the products of basis columns u, v and r, s, where
+column 0 is φ_1 and column 1 is φ_2. The ordered rectangular reference moment
+is then `L_(01,01)/2 - L_(00,11)`. Within-trait and cross-trait moments share
+two genotype passes. Uncertainty uses paired SNP-block deletions and the
+joint delta method.
 
-This is an experimental Python interface; binary `--rg` is not available.
-Its selection assumptions require particular care for shared-control studies.
+This is an experimental Python interface, checked in simulations only. The
+command-line cross-trait analysis, `summit fit binary --step cross`, uses the
+separate joint preparation of
+[Generalized cross-trait PCGC](Generalized-cross-trait-PCGC.md).
 
 ## References
 
-The liability approximation follows
-[Golan et al. (2014)](https://pmc.ncbi.nlm.nih.gov/articles/PMC4267399/).
+The liability approximation follows Golan, Lander and Rosset (2014).
 SUMMIT's full-genome moments and target-SNP deletion equations differ from
-the normalization, LD windows, and resampling used by
+the normalization, LD windows and resampling used by
 [PCGC-s](https://github.com/omerwe/PCGCs) and
-[S-PCGC](https://github.com/omerwe/S-PCGC); their summary files are not
+[S-PCGC](https://github.com/omerwe/S-PCGC), and their summary files are not
 interchangeable.
+
+- Golan D, Lander ES, Rosset S. Measuring missing heritability: inferring the
+  contribution of common variants. *Proc Natl Acad Sci USA* 111, E5272–E5281
+  (2014). [doi:10.1073/pnas.1419064111](https://doi.org/10.1073/pnas.1419064111)
+- Weissbrod O, Flint J, Rosset S. Estimating SNP-based heritability and
+  genetic correlation in case-control studies directly and with summary
+  statistics. *Am J Hum Genet* 103, 89–99 (2018).
+  [doi:10.1016/j.ajhg.2018.06.002](https://doi.org/10.1016/j.ajhg.2018.06.002)

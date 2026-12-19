@@ -1,29 +1,47 @@
 # Input files
 
-Use the same genome build, SNP naming, and annotation definitions throughout
-an analysis. Input examples below use invented IDs.
+Use the same genome build, SNP naming and annotation definitions throughout an
+analysis. Input examples below use invented IDs.
 
 ## Genotypes
 
-`--geno` accepts a `.bed` or `.pgen` filename, or a prefix with one complete trio:
+`--geno` accepts a `.bed` or `.pgen` filename, or a prefix with one complete set
+of files.
 
 | Format | Files |
 |---|---|
 | PLINK 1 | `.bed`, `.bim`, `.fam` |
 | PLINK 2 | `.pgen`, `.pvar`, `.psam` |
 
-PGEN input must contain biallelic diploid variants and a plain-text PVAR.
-Stored fractional dosages are retained. Missing values are mean-imputed.
-Convert BGEN or compressed PVAR input before running SUMMIT. If both genotype
-formats share a prefix, specify the desired filename.
+PGEN input must contain biallelic diploid variants and a plain-text PVAR. Stored
+fractional dosages are retained, and missing values are mean-imputed. Convert BGEN
+or compressed PVAR input before running SUMMIT. If both genotype formats share a
+prefix, give the file name of the one to use. The table lists the formats that
+each command reads.
 
-PGEN is supported for genome-wide, windowed, and one-environment G×E LD scores,
-PCGC preparation, and PGS. The direct quantitative generalized reference
-executor currently reads BED.
+| Command | PLINK 1 | PGEN |
+|---|---|---|
+| `summit ldscore` with no keyword, `gxe`, or `relatives` (its default step) | yes | yes |
+| `summit ldscore relatives --step traces` or `--step longrange` | yes | no |
+| `summit ldscore ancestry --step merge`, `summit fit ancestry --step test`, `summit fit direct` | yes | no |
+| `summit ldscore admixed`, `summit ldmatrix admixed` | yes | yes |
+| `summit sumstats` with no keyword or any keyword other than `ancestry` | yes | no |
+| `summit sumstats ancestry` | no | phased PGEN with local-ancestry calls |
+| `summit fit --geno` (through `summit sumstats`) | yes | no |
+| `summit fit binary --geno` (PCGC) | yes | yes |
+| `summit pgs`, `summit epistasis` | yes | yes |
+
+A step that reads PLINK 1 files only stops on PGEN input and prints the command that converts the files
+([Troubleshooting](Troubleshooting.md#genotype-input-is-ambiguous-or-unsupported)). Symbolic links to genotype
+files work with every command. On macOS, G×E analyses read PLINK 1 files only
+([Installation](Installation.md#requirements)).
+
+G×E models with several contexts, fitted through the Python interface, have their
+own rules ([Multiple environments](Multiple-environments.md)).
 
 ## GWAS summary statistics
 
-Supply a whitespace-delimited table with a header:
+Text summary statistics are whitespace-delimited tables with a header.
 
 | Meaning | Accepted columns |
 |---|---|
@@ -39,104 +57,163 @@ SNP A1 A2 N BETA SE
 sim_variant_000001 A C 50000 0.01 0.005
 ```
 
-For h² and rg, provide BETA and SE; Z alone is insufficient. These methods
-reconstruct marginal linear-regression score statistics, so verify suitability
-before using statistics from a different association model.
+When a table has both `A1` and `ALT`, `A1` is the effect allele. In plink2 `--glm`
+tables, which have `REF`, `ALT` and `A1` but no `A2`, the other allele is whichever
+of `REF` and `ALT` differs from `A1`.
 
-Use each SNP's observed sample size in `N`; do not replace varying values with
-the file maximum. SUMMIT accounts for these differences in its null moments
-and regression weights. For rg, see the sample-overlap assumptions in
-[Methods](Methods.md).
+SUMMIT needs BETA and SE from a least-squares regression of the phenotype on
+allele count in unrelated people, such as PLINK 2 `--glm` for a quantitative trait
+or `summit sumstats`. A table with Z alone cannot be used. For a GWAS that includes
+relatives, see [Related individuals](Related-individuals.md). Statistics from mixed
+models, such as BOLT-LMM, REGENIE or fastGWA, are not valid inputs. Logistic
+regression and an inverse-variance-weighted meta-analysis of least-squares GWAS
+give the quantities that SUMMIT uses only approximately ([Methods](Methods.md)).
+For a 0/1 trait, use linear-probability estimates, those of a least-squares
+regression of the 0/1 phenotype. They give h² on the observed 0/1 scale
+([`summit fit`](Heritability-and-genetic-correlation.md#inputs)).
 
-Optional `REL_M` gives each SNP's related-pair HE moment for a GWAS that
-includes relatives; h² subtracts it. It is computed from individual-level data
-by `summit relatives`, and rg additionally needs `--rel-m12`. See
-[Related individuals](Related-individuals.md).
+Use each SNP's observed sample size in `N`, without replacing varying values by the
+file maximum. SUMMIT uses each SNP's N in the expected value of its statistic under
+no genetic effect and in the regression weights. For rg, see the sample-overlap assumptions in
+[`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation).
 
-Optional `COV_RANK` or `P_EFF` gives the number of GWAS covariates other than
-the intercept, counting each indicator column of a categorical covariate;
-`--cov-rank` overrides it (one value for every file, or one per file in the
-order of the files). For linearly independent covariates this count is
-their rank. h² and rg then reproduce HE regression on the GWAS sample
-exactly. Without it the value is 0, and h² reads about `(n - p - 1)/(n - 1)` of
-the exact value for p covariates, which matters only when p is not small
-relative to n. [Methods](Methods.md) explains the calculation.
+Optional `REL_M` gives, for each SNP, the part of its squared association
+statistic that comes from products of related pairs' phenotypes, for a GWAS that
+includes relatives. `summit fit` subtracts it when
+estimating h². `summit sumstats relatives` computes it from individual-level data.
+rg also needs `--rel-m12`, the related pairs' share of the cross-trait moment,
+which `summit sumstats relatives --step cross-m12` writes
+([Related individuals](Related-individuals.md)).
 
-PCGC uses moments prepared from individual binary outcomes and genotypes.
-The [PCGC guide](Binary-traits-and-PCGC.md) describes its sample table,
-population scales, risks, and annotation format.
+Optional `COV_RANK` or `P_EFF` gives the number of GWAS covariates other than the
+intercept, counting each indicator column of a categorical covariate. `--cov-rank`
+overrides it, with one value for every file or one per file in the order of the
+files. For linearly independent covariates this count is their rank, and h² and rg
+then reproduce HE regression on the GWAS sample exactly. Without it the value is 0,
+and h² is about (n − p − 1)/(n − 1) times the exact value for p covariates and n
+people. This matters only when p is not small relative to n.
+[Methods](Methods.md) explains the calculation.
+
+`summit fit` also reads traits of a `summit sumstats` output, named
+`PREFIX.sumstats:TRAIT`, which carry their own covariate rank
+([`summit sumstats`](Summary-statistics.md#output)). Every command also writes a
+run record ([Reports](Reports.md#run-records)).
+
+PCGC uses moments prepared from individual binary outcomes and genotypes. The
+[PCGC guide](Binary-traits-and-PCGC.md#inputs) describes its sample table, the disease
+risks and the population genotype scale, the mean and standard deviation of each
+SNP in the population. PCGC matches annotation rows by their `SNP` column, which
+must list every genotype SNP once, and reads `CHR`, `BP`, `POS` and `CM` as
+positions. An annotation file in the layout of
+[LD scores and annotations](#ld-scores-and-annotations), with its metadata block,
+therefore works for PCGC unchanged.
 
 ## Files used for inference
 
-Reference and trait summaries are stored differently across workflows:
+Every fit reads two kinds of file. One holds LD scores or similar terms computed
+from genotypes, and this page calls it the reference file. The other, the trait
+summary, holds each trait's summary statistics. G×E and PCGC fits use their own
+formats for both, listed below with the command that makes each.
 
-| Workflow | Reference input | Trait input |
+| Workflow | Reference file | Trait summary |
 |---|---|---|
-| Additive h²/rg | LD scores, usually `.ldscore.gz` | Summary statistics with BETA and SE |
-| One-environment quantitative G×E | `.gxe.ref.json` describing the reference files | `.gxe.gwas.tsv.gz`, `.gxe.gwis.tsv.gz`, and `.gxe.moments.json` per trait |
-| Generalized quantitative G×E | `.generalized-gxe-variant-ldscore-v1.npz` | `.generalized-gxe-trait-summary-v1.npz` |
-| Additive or generalized G×E PCGC | `.binary.ldscores.npz` | `.binary.sumstats.npz` |
+| Additive h² and rg | LD scores, usually `.ldscore.gz`, from `summit ldscore` | text summary statistics with BETA and SE, or `PREFIX.sumstats:TRAIT` |
+| One-context G×E | `.gxe.ref.json`, which lists the reference files, from `summit ldscore gxe` | per trait, the additive statistics `.gxe.gwas.tsv.gz`, the genome-wide interaction statistics (GWIS) `.gxe.gwis.tsv.gz` and `.gxe.moments.json`, from `summit sumstats gxe` |
+| G×E with several contexts | `.generalized-gxe-variant-ldscore-v1.npz` | `.generalized-gxe-trait-summary-v1.npz`, both from the Python interface ([Multiple environments](Multiple-environments.md)) |
+| PCGC, additive or G×E | `.binary.ldscores.npz` | `.binary.sumstats.npz`, both from `summit fit binary --geno` |
 
-PCGC preparation (`--make-binary-sumstats`) computes both sets of moments and
-writes them separately. Fit with `--h2 study.binary.sumstats.npz` and
-`--ldscores study.binary.ldscores.npz`. These trait summaries contain PCGC score
-products with same-person terms removed, plus any requested trait-dependent
-uncertainty summaries. NPZ stores the multidimensional arrays without flattening
-them into BETA/SE tables.
+`summit fit binary --geno G --pheno T --out O` computes both sets of PCGC moments,
+writes them as `O.moments.binary.sumstats.npz` and `O.moments.binary.ldscores.npz`,
+and fits them. `summit fit binary --sumstats O.moments` fits saved moments again.
+These trait summaries hold the PCGC score products without the terms of each
+person with themselves, and any requested summaries of their uncertainty. The NPZ
+files keep multidimensional arrays that a table of BETA and SE cannot hold.
 
-The summary records its expected reference identity. SUMMIT checks preparation
-metadata and array checksums before fitting; renaming or moving the files does
-not change compatibility. Use the reference saved with the summary, including
-the same realized random-vector estimate. Standard PCGC's reference weights
-depend on the disease-risk model and analyzed sample.
+A G×E or PCGC trait summary records the reference file it was computed with.
+Before fitting, SUMMIT compares the preparation records and the checksums of the
+arrays, and refuses a reference file that does not match. Renaming or moving the
+files does not matter. Use the reference file saved with the summary, because one
+computed again with other random vectors is a different estimate. PCGC moments depend on the
+disease-risk model and on the people analyzed. Changes to risks, prevalence,
+genotype scale or sample selection therefore need new moments
+([Binary traits](Binary-traits-and-PCGC.md)).
 
-Existing combined `.binary.npz` files are accepted through `--h2` alone.
-`--binary-output-format combined` selects that format during preparation.
-See [Generalized G×E PCGC](Generalized-GxE-PCGC.md#matching-reference-and-summary-files)
-for the compatibility checks and [Multiple environments](Multiple-environments.md)
-for the quantitative Python interface.
+`summit fit binary --sumstats FILE.binary.npz` without `--ldscores` reads PCGC
+moments stored as a single file, which
+`summit fit binary --geno ... --binary-output-format combined` writes. Given a
+prefix, `--sumstats PREFIX` finds the moments in either form. See
+[Generalized G×E PCGC](Generalized-GxE-PCGC.md#matching-reference-and-summary-files)
+for the matching rules.
 
 ## LD scores and annotations
 
-LD-score and annotation files begin with a block of metadata columns named
-`CHR`, `BP`, `SNP` and, optionally, `CM`, in any order (LDSC and PLINK layouts
-such as `CHR SNP CM BP` work as is); they are matched by name. LD-score files
-then have an optional `V` column, the LD-score columns, and optional
-`LD_REL_<column>` columns. A metadata name after the first data column, a
-missing `CHR`, `BP` or `SNP`, or a repeated metadata name is an error. V
-marks LD scores that weight each SNP by its share of variance left after
-covariate adjustment ([LD scores](LD-scores.md#covariates-and-snp-variance-weights)). LD_REL holds the
-related pairs' share of each LD score ([Related individuals](Related-individuals.md#ld-scores)).
-Files without these columns are fitted as before. `V` and names beginning with
-`LD_REL` are reserved and cannot be annotation names. An annotation file
-contains either:
+LD-score and annotation files begin with a block of metadata columns named `CHR`,
+`BP`, `SNP` and, optionally, `CM`, in any order. They are matched by name, and LDSC
+and PLINK layouts such as `CHR SNP CM BP` work as they are. LD-score files then have
+an optional `V` column, the LD-score columns, and optional `LD_REL_<column>`
+columns. A metadata name after the first data column, a missing `CHR`, `BP` or
+`SNP`, or a repeated metadata name is an error. V marks LD scores that weight each
+SNP by its share of variance left after covariate adjustment
+([`summit ldscore`](LD-scores.md#covariates-and-snp-variance-weights)). LD_REL holds
+the related pairs' share of each LD score
+([Related individuals](Related-individuals.md)). Files without these columns give
+ordinary LD-score fits. `V` and names beginning with `LD_REL` are reserved and
+cannot be annotation names. An annotation file has one of two layouts.
 
-- the metadata block (`CHR`, `BP`, `SNP`, optional `CM`, in any order) and
-  named annotation columns; or
-- a numeric matrix with one row per input SNP, optionally headed by column names.
+- The metadata block (`CHR`, `BP`, `SNP`, optional `CM`, in any order) and named
+  annotation columns.
+- A numeric matrix with one row per SNP, optionally headed by column names.
 
-Row order must match the genotype or LD-score SNP order. Annotation values must
-be finite and non-negative; the LD-score commands refuse negative values. Omit
-`--annot` for a single-component model. Disjoint bins and overlapping annotations have different
-interpretations; see [Heritability and genetic correlation](Heritability-and-genetic-correlation.md).
+`summit fit` matches an annotation with the metadata block to the LD scores by SNP
+ID and checks the positions. The rows of a numeric matrix follow the SNP order of
+the LD-score file, or of a `.bim` file given with `--bim`. For `summit ldscore`,
+the rows follow the SNP order of the genotype files. Annotation values must be
+finite and non-negative, and `summit ldscore` refuses negative values. Omit
+`--annot` for a single-component model. Disjoint classes and overlapping
+annotations are interpreted differently
+([`summit fit`](Heritability-and-genetic-correlation.md#interpretation)).
 
-For chromosome-split h²/rg files, `@` expands to chromosomes 1–22, for example
-`reference/chr@.gw.ldscore.gz`.
+For chromosome-split files of h² and rg fits, `@` expands to chromosomes 1–22, for
+example `reference/chr@.gw.ldscore.gz`.
 
-## Covariates, environments, and phenotypes
+## Covariates, contexts and phenotypes
 
-These tables use `FID IID` followed by named data columns:
+These tables have a header with `FID IID` followed by named data columns.
+`summit sumstats` with no keyword or with `binary` also accepts `IID` alone in its
+phenotype, covariate and keep files. The other commands need both `FID` and `IID`.
 
 ```text
 FID IID cov1 cov2
 SIM000001 SIM000001 0.2 -0.4
 ```
 
-Keep IDs as strings. Covariates must be numeric; encode categorical fixed
-effects before using the main `summit` command. The contextual Python and PGS
-APIs can apply saved categorical coding recipes.
+Keep IDs as strings. `summit sumstats` codes the covariate columns named with
+`--categorical` as indicator columns. The other commands need numeric covariates,
+and categorical fixed effects must be coded as indicator columns before use. The
+contextual Python and PGS interfaces can apply saved categorical coding.
 
-For one-environment G×E, an environment table has exactly one selected
-environment column. Trait scoring requires finite selected phenotypes on the
-reference sample set. For PGS, each trait can declare its own sample subset;
-keep files also have a `FID IID` header.
+Missing values differ by command. `summit sumstats` with no keyword or with
+`binary` reads `NA`, `N/A`, `na`, `nan`,
+`NaN`, `-9` and empty fields as missing, and `--missing-values` changes the list.
+The G×E commands use the list of `--gxe-missing-values`, and the overlapping
+covariance from phenotype files uses those of `--pheno-rg-missing-values` and
+`--pheno-rg-cov-missing-values`
+([Commands and options](Commands-and-options.md)).
+
+A context table (`--contexts`) has `FID IID` and one column per context, an
+exposure such as age, sex or a treatment. Each context column is fitted as its own
+one-context model. By default `summit ldscore gxe` and `summit sumstats gxe` use
+every column, and `--context` limits them to the listed columns. `summit fit gxe`
+fits one context per run ([G×E models](GxE-models.md)). `summit sumstats gxe` stops when a trait is missing
+for anyone in the sample of the G×E LD scores, and the message gives the count.
+Compute those LD scores on people with complete traits, or score a trait measured
+in some of them with `--gxe-population-reference`, with a row for every person and
+`NA` for those not measured
+([A different study cohort](GxE-models.md#a-different-study-cohort)).
+
+A keep file (`--keep`) lists the people to analyze. `summit sumstats` with no
+keyword or with `binary` reads `FID IID` or `IID` per line, with an optional header
+line. `summit pgs --step scale`
+reads a table with a `FID IID` header. The other steps read `FID IID` per line
+without a header, as PLINK does. For PGS, each trait can also declare its own
+sample subset ([Polygenic scores](Polygenic-scores.md)).

@@ -1,28 +1,28 @@
 # Generalized G×E PCGC
 
-PCGC estimates the covariance of additive and context-dependent SNP effects
-for a binary trait, accounting for case–control sampling. A context basis
-`[1, E1, E2]` gives six parameters per annotation: additive variance, two
-interaction variances, and their three covariances. Continuous exposures,
+`summit fit binary gxe` estimates by PCGC the covariance of additive and
+context-dependent SNP effects for a binary trait, accounting for case–control
+sampling. A context is a measured variable of each person, such as an
+exposure, that can change genetic effects. A context basis `[1, E1, E2]`
+gives six parameters per annotation, namely the additive variance, two
+interaction variances and their three covariances. Continuous exposures,
 categorical variables encoded numerically, and supplied nonlinear basis
-columns use the same interface.
+columns use the same interface. The analysis is experimental and has been
+checked in simulations only.
 
 For quantitative traits, the same covariance model with the basis
-`[1, E1, ..., EK]` is SUMMIT-GxE, the multi-exposure model of Jeong and
-Sankararaman ([SUMMIT-GxE: many exposures](GxE-models.md#summit-gxe-many-exposures)).
-This page describes its binary-trait form, which estimates Ω on the liability
-scale. With exposures standardized as in SUMMIT-GxE, amplification
-`omega_total[0, k] / omega_total[0, 0]` and effect heterogeneity
-`Omega_EE - omega_0E omega_0E' / omega_00` follow from `omega_total` in the
-same way.
-
-For covariance between two traits, see
-[Generalized cross-trait PCGC](Generalized-cross-trait-PCGC.md). That workflow
-requires joint preparation and has separate selection and uncertainty limits.
+`[1, E1, ..., EK]` is SUMMIT-GxE
+([G×E models](GxE-models.md#summit-gxe-many-exposures)). This page describes
+its binary-trait form on the liability scale. For the covariance between two
+traits, see [Generalized cross-trait PCGC](Generalized-cross-trait-PCGC.md),
+which needs a joint preparation of the pair.
 
 ## Model and scale
 
-For population-scaled genotypes X and context vector φ, the genetic model is
+X holds the genotypes of the analyzed people, each SNP scaled by its
+population mean and SD. φ_i is the context vector of person i, with Q
+entries, the first of which is 1. The genetic value of person i and the
+prior covariance of the effects of SNP j are
 
 ```math
 g_i=\sum_j X_{ij}\phi_i^T\beta_j,\qquad
@@ -30,9 +30,19 @@ g_i=\sum_j X_{ij}\phi_i^T\beta_j,\qquad
 \qquad M_a=\sum_j A_{ja}.
 ```
 
-Each Ω is a symmetric effect-covariance matrix. Annotation weights must be
-nonnegative; annotation sets may overlap. Overlapping annotation coefficients
-describe their joint model and require identifiable kernels.
+β_j holds the Q effects of SNP j, A_ja ≥ 0 is the weight of SNP j in
+annotation a, and Ω_a is the symmetric Q × Q effect-covariance matrix of
+annotation a. Annotation sets may overlap. Overlapping annotation
+coefficients then describe their joint model and need kernels that differ
+enough to separate them. The total Ω is the sum of Ω_a over annotations.
+
+Its first entry, ω_00, is the variance of the additive effects. The entries
+ω_0k are the covariances of the additive effects with the response to
+context k, and the block Ω_EE holds the variances and covariances of the
+responses. With exposures standardized as in SUMMIT-GxE, the amplification
+of exposure k is ω_0k/ω_00, and the effect heterogeneity is
+Ω_EE − ω_0E ω_0Eᵀ/ω_00. These are the response variances and covariances
+that the additive effects do not explain.
 
 The binary outcome follows a liability threshold. Specify either unit total
 liability variance conditional on covariates and contexts, or known positive
@@ -41,24 +51,27 @@ identify an arbitrary liability-variance function. Under the unit-variance
 model, changes in genetic variance are accompanied by changes in residual
 variance that keep their sum equal to one.
 
-PCGC uses the first-order relationship between distinct-person binary
-covariance and liability covariance. It requires correctly specified disease
-risks, case-status sampling, exogenous contexts, and compatible population
-genotype scaling. Higher-order correlations, fitted nuisance parameters,
-and a finite randomized reference can affect finite-sample estimates.
+PCGC uses the first-order relationship between the binary covariance and the
+liability covariance of two different people. It requires correctly specified
+disease risks, sampling on case status, contexts unaffected by genotype, and
+a population genotype scale. Higher-order correlations, fitted nuisance
+parameters, and the finite number of random vectors in the reference can
+affect estimates in finite samples.
 
 ## Inputs
 
 Use the genotype, population-scale, and sample-table formats described in
-[Binary traits and PCGC](Binary-traits-and-PCGC.md). The sample table
-must include `FID IID Y E1 E2`, with Y coded 0/1, plus any risk covariates.
-Context columns are used as supplied; SUMMIT adds an intercept. Choose the
-exposure centers, scales, and categorical reference levels before preparation.
+[Binary traits](Binary-traits-and-PCGC.md#inputs). The sample table
+(`--pheno`) must include `FID IID Y E1 E2`, with Y coded 0/1, plus any risk
+covariates. Context columns are used as supplied, and SUMMIT adds an
+intercept. Choose the exposure centers, scales and categorical reference
+levels before preparation.
 
-Provide population prevalence with `--binary-prevalence`. A fitted probit
-risk model includes the context columns and `--binary-covariates`.
-Alternatively, `--binary-risk-column RISK` supplies individual population
-risks. Ordinary logistic GWAS beta/SE files cannot replace these inputs.
+Provide the population prevalence with `--binary-prevalence`. A fitted probit
+risk model includes the context columns, `--binary-covariates` and
+`--binary-genotype-covariates`. Alternatively, `--binary-risk-column RISK`
+supplies individual population risks. Logistic GWAS estimates and their SEs
+cannot replace these inputs.
 
 Use `--binary-unit-liability` for the unit conditional variance model.
 For known heterogeneous SDs, use `--binary-risk-column RISK` together with
@@ -66,139 +79,145 @@ For known heterogeneous SDs, use `--binary-risk-column RISK` together with
 
 ## Prepare reference and trait moments
 
-`--make-binary-sumstats` computes both the PCGC directional LD scores and
-the trait score moments:
-
 ```bash
-summit --binary-method pcgc \
-  --make-binary-sumstats people.tsv --geno study.bed \
+summit fit binary gxe --geno study --pheno people.tsv \
   --binary-scale population_scale.tsv --binary-prevalence 0.05 \
   --binary-context-columns E1,E2 --binary-unit-liability \
   --binary-covariates AGE,PC1,PC2 \
   --binary-genotype-covariates PC1,PC2 \
-  --nvecs 256 --memory-gib 8 --num-threads 2 \
+  --nvecs 256 --threads 2 \
   --out results/disease_gxe
 ```
 
-For very large N/M, `--binary-crossblock-blocks 200` also records the
-participant rows for the optional standard-error correction described under
-[Standard errors](#standard-errors).
+One command runs two steps. The first computes the reference and trait
+moments, and the second fits them. The reference moments are the directional
+LD scores of PCGC. For each target SNP and each pair of context columns, they
+hold the LD of the SNP with every annotation's kernel, weighted by the risk
+sensitivities and the two contexts. SUMMIT computes them from `--nvecs`
+random vectors (default 256). `--binary-genotype-covariates PC1,PC2` projects
+the genotypes on these ancestry principal components
+([covariate adjustment](#covariate-adjustment)). The method is `pcgc` unless
+`--method` names another ([estimators](#estimators)).
 
-Preparation writes two NumPy archives:
+Preparation writes two NumPy archives with the prefix
+`results/disease_gxe.moments`, and the fit writes
+`results/disease_gxe.binary.json`.
 
 | File | Contents |
 |---|---|
-| `results/disease_gxe.binary.ldscores.npz` | PCGC directional reference rows, annotations, and any reference uncertainty arrays |
-| `results/disease_gxe.binary.sumstats.npz` | Per-SNP context-pair trait score products, population moments, and any sampling or SNP-effect covariance summaries |
+| `results/disease_gxe.moments.binary.ldscores.npz` | the directional reference moments, the annotations, and any arrays of reference uncertainty |
+| `results/disease_gxe.moments.binary.sumstats.npz` | per-SNP products of the trait scores for each context pair, population moments of the contexts, and any summaries for the optional standard errors |
 
-Both the reference rows (`ldscores`) and trait score products (`rhs_rows`) have
-same-person terms removed. The NPZ format retains their multiple context and
-annotation dimensions. The files record variant order, alleles, context names,
-and the sample, risk, genotype-scale, and liability-scale definitions.
+Both the reference moments and the trait score products (`rhs_rows`) have
+the terms of each person with themselves removed. The files keep the context
+and annotation dimensions. They record the variant order, alleles, context
+names, and the sample, risk, genotype-scale and liability-scale definitions.
+They hold no rows or identifiers of participants.
 
-Because the same-person terms are removed per SNP on the analyzed people, PCGC
-never scales a reference same-person matrix by sample size. The own-row
-correction used for transferred quantitative fits
-([Methods](Methods.md#reference-transfer-and-fitting)) is therefore not needed
-here. `pcgc-ld` likewise forms its context factor from the study's own contexts.
+The terms of each person with themselves are removed per SNP in the analyzed
+people. PCGC therefore never scales a reference matrix of such terms by
+sample size. The correction of those terms used for transferred quantitative
+fits ([Methods](Methods.md#reference-transfer-and-fitting)) is not needed
+here. `pcgc-ld` likewise forms its context factor from the study's own
+contexts.
 
-Add `--annot annotations.tsv` for partitioned estimates. Changes to risks,
-prevalence, genotype scaling, context coding, or sample selection require new
-preparation. Choose a new output prefix for each preparation.
+Add `--annot annotations.tsv` for partitioned estimates, in the layout of
+[Binary traits](Binary-traits-and-PCGC.md#inputs). Changes to risks,
+prevalence, genotype scaling, context coding or sample selection require new
+preparation. `summit fit binary gxe` never replaces existing files and
+refuses `--overwrite`
+([Binary traits](Binary-traits-and-PCGC.md#from-genotypes)). Choose a new
+output prefix for each preparation and each fit.
 
 ## Fit the saved moments
 
 ```bash
-summit --binary-method pcgc \
-  --h2 results/disease_gxe.binary.sumstats.npz \
-  --ldscores results/disease_gxe.binary.ldscores.npz \
-  --njack 100 --out results/disease_gxe_fit
+summit fit binary gxe --sumstats results/disease_gxe.moments \
+  --njack 100 --out results/disease_gxe_100_blocks
 ```
 
-Use the same PCGC method as in preparation. Fitting writes
-`results/disease_gxe_fit.binary.json` and requires no genotype input. You can
-reuse the two files with a different `--njack` value and a new output prefix.
+`--sumstats` takes the prefix of the two archives, or of the combined file
+written with `--binary-output-format combined`. Use the same `--method` as
+for the moments. Fitting writes `results/disease_gxe_100_blocks.binary.json`
+and needs no genotypes. The archives can be refitted with other `--njack`
+values, each with a new output prefix. The
+[input guide](Input-files.md#files-used-for-inference) compares the file
+formats across workflows.
 
 ### Matching reference and summary files
 
-The summary records the expected reference identity. Fitting checks the stored
-sample, risk, scaling, context, annotation, and variant definitions, including
-alleles and any genome-build label. It also checks the reference array contents
-and both files' checksums. A mismatch stops the fit.
+The summary file records a fingerprint of the reference it was made with.
+Fitting checks the stored sample, risk, scaling, context, annotation and
+variant definitions, including alleles and any genome-build label. It also
+checks the reference array contents and both files' checksums. A mismatch
+stops the fit.
 
-Use the reference written with the summary. The checks require that particular
-reference realization, including any uncertainty arrays, because the saved
-sampling calculations can depend on it. Matching SNP names or dimensions alone
-is insufficient. You can move or rename the files; matching uses their contents.
-Standard PCGC's risk-weighted reference is generally specific to the disease
-and analyzed sample.
-
-Existing combined `.binary.npz` files remain accepted through `--h2` alone.
-To prepare that format, add `--binary-output-format combined`. Separate files
-are the default for all binary methods. The [input guide](Input-files.md#files-used-for-inference)
-compares the formats across workflows.
+Use the reference written with the summary. The fit needs that exact
+reference file, because the random vectors differ between runs and the saved
+sampling calculations can depend on them. Matching SNP names or dimensions
+are not enough. You can move or rename the files, because matching uses their
+contents. The risk-weighted reference of `pcgc` is specific to the disease
+and the analyzed sample.
 
 ## Covariate adjustment
 
-Genotype-PC adjustment removes the supplied PC directions from X before
-context and risk weighting. These PCs also enter fitted risks. The binary
-response and weighted context features receive no additional least-squares
-covariate projection. Add PC-by-context columns to the risk covariates when
-the mean model requires them; SUMMIT does not create those columns.
+`--binary-genotype-covariates` names columns of the `--pheno` table, usually
+ancestry principal components (PCs). SUMMIT removes these PC directions from
+X before the context and risk weighting, and the PCs also enter fitted risks.
+The binary response and the weighted context features receive no further
+least-squares projection on covariates. Add PC-by-context columns to the risk
+covariates when the mean model requires them, because SUMMIT does not create
+those columns.
 
-## Four modes
+## Estimators
 
-Use `pcgc` for the primary analysis. Its study-specific directional LD scores
-use features `F_q = diag(d/s) diag(phi_q) X`, where d is the PCGC risk
-sensitivity and s is the supplied conditional liability SD. The sensitivity
-depends on population risk and case–control sampling, as defined in
-[PCGC methods](PCGC-methods.md#risk-adjustment-and-estimating-equations). Trait scores
-use the same features, and preparation removes same-person terms from both
-the trait and reference moments. Ordinary quantitative-trait directional LD
-scores generally cannot be reused for this fit.
+The estimators are those of additive PCGC except `liability`, chosen with
+`--method` ([Binary traits](Binary-traits-and-PCGC.md#estimators)). Use `pcgc`
+for the primary analysis. Its features are
+`F_q = diag(d/s) diag(phi_q) X`, where φ_q holds each person's value of
+context column q, d is the risk sensitivity
+([PCGC methods](PCGC-methods.md#risk-adjustment-and-estimating-equations))
+and s is the conditional liability SD. Trait scores use the same features.
+Ordinary directional LD scores of a quantitative trait cannot be reused for
+this fit.
 
-| Method | Reference and weighting | Additional inputs or assumptions |
-|---|---|---|
-| `pcgc` | Study-specific risk-weighted context reference | Population risks and genotype scale |
-| `pcgc-basis` | Exact contraction of a supplied risk-sensitivity basis | `--binary-basis-columns` and `--binary-basis-coefficients` must reproduce sensitivity exactly |
-| `pcgc-inverse` | Inverse risk weighting with an unweighted context reference | Inverse weights need finite variance; strong risk differences can cause instability |
-| `pcgc-ld` | Independent population LD reference | `--binary-reference-geno` and `--binary-ld-factorization`; requires risk/context/genotype factorization |
-
-The risk-sensitivity basis and the genetic context basis have separate roles.
-An exact sensitivity basis reproduces standard PCGC. External LD is an
-approximation whose validity depends on the stated factorization. With
-genotype-PC adjustment, external LD also needs a matching PC table through
-`--binary-reference-covariates`.
+The risk-sensitivity basis of `pcgc-basis` and the context basis have
+separate roles. `pcgc-ld` reads the independent reference sample from
+`--binary-reference-geno` and needs `--binary-ld-factorization`. This flag
+declares that risk weights, contexts and genotypes factorize in pairs of
+people, a stronger assumption than for additive `pcgc-ld`. With
+genotype-PC adjustment, `pcgc-ld` also needs a table of the same PCs for the
+reference people, given with `--binary-reference-covariates`.
 
 ## Estimates and uncertainty
 
-`omega` contains one matrix per annotation; `omega_total` is their sum.
-For contexts x and z, `x.T @ omega_total @ z` describes genetic covariance
-under the standardized kernel model. Estimates remain signed, and fitted
-matrices can have negative eigenvalues. Inspect the conditioning and
-eigenvalue diagnostics before interpreting individual components.
+`omega` in the output contains one matrix per annotation, and `omega_total`
+is their sum. For context vectors x and w, `x.T @ omega_total @ w` is the
+genetic covariance between the two contexts under the model above, when the
+genotypes have unit variance. Estimates keep their sign, and fitted matrices
+can have negative eigenvalues. Inspect the conditioning and eigenvalue
+diagnostics before interpreting single components.
 
-`population_heritability` is total SNP heritability, including G×E and its
-covariances with additive effects. Its numerator averages the genetic kernel
-diagonal over the population, using the actual adjusted genotype diagonals.
-Its denominator is the marginal liability variance. When conditional genotype
-variances are one, the numerator reduces to
+`population_heritability` is the total SNP heritability, including G×E and
+its covariances with additive effects. Its numerator averages the genetic
+kernel diagonal over the population, using the actual adjusted genotype
+diagonals. Its denominator is the marginal liability variance. When
+conditional genotype variances are one, the numerator reduces to
 
 ```math
 V_g=\sum_a\mathrm{tr}\{\Omega_a E_{\mathrm{pop}}[\phi\phi^T]\}.
 ```
 
-Population moments use inverse ascertainment weights by default. The Python
-API also accepts supplied population moments. Context-specific heritability
-requires the corresponding context-specific liability variance.
+Population moments of the contexts use inverse ascertainment weights by
+default. The Python API also accepts supplied population moments.
+Context-specific heritability needs the liability variance in that context.
 
 ### Standard errors
 
-Fits report SNP-block jackknife SEs. An optional correction adds covariance
-that the jackknife cannot see. The jackknife treats SNP blocks as
+Fits report SNP-block jackknife SEs. The jackknife treats SNP blocks as
 independent. That holds for SNP effects and LD, but every block's estimating
-equation is a sum over the same participants. Several participant-level
-terms make block equations covary:
+equation is a sum over the same participants. Several terms of each
+participant make block equations covary.
 
 - threshold noise whose variance depends on the genetic value (positive for
   rare diseases, negative near a prevalence of 0.5);
@@ -207,134 +226,144 @@ terms make block equations covary:
   cases and within controls;
 - risk and context weights shared by all blocks.
 
-Their share grows with N/M. With the jackknife alone, a simulated rare disease
-(K = 0.02, h² = 0.36) had 82% coverage for a null additive-by-context covariance
-at N/M = 32, and its variance ratio was 0.65 at N/M = 8 and 0.83 at N/M = 2.
-At array scale the jackknife was calibrated: at N/M = 0.75 with Gaussian
-genotypes (four designs) and on real UK Biobank genotypes (N = 337,845,
-M = 448,562). Near K = 0.5 the jackknife was slightly conservative.
+Their share grows with N/M, the number of people per SNP. The variance ratio
+below is the reported variance of an estimate divided by its variance across
+simulated replicates. In a simulated rare disease (K = 0.02, h² = 0.36), the
+jackknife alone gave 82% coverage for a null additive-by-context covariance
+at N/M = 32. Its variance ratio was 0.65 at N/M = 8 and 0.83 at N/M = 2. At
+array scale the jackknife was calibrated. This held at N/M = 0.75 with
+simulated genotypes and with phenotypes simulated on UK Biobank genotypes
+(N = 337,845, M = 448,562). Near K = 0.5 the jackknife was slightly
+conservative.
 
-With `--binary-crossblock-blocks`, preparation records each participant's
-contribution to each SNP block's estimating equation, in the first genotype
-pass. The fit adds the covariance between different blocks' contributions
-from the same participants. The within-block part is already in the
-jackknife and is not added again.
-[The development report](../../reports/pcgc_development/pcgc_gxe_binary_intervals.md)
-gives the derivation, assumptions and calibration results.
+An optional correction adds the covariance that the jackknife omits. For N/M
+of about 8 or more, add `--binary-crossblock-blocks 200` to the preparation.
+In its first genotype pass, preparation then computes each participant's
+contribution to each SNP block's estimating equation. It stores only sums of
+products of these contributions over all analyzed people, as the arrays
+`crossblock_*` of `OUT.moments.binary.sumstats.npz`. Their dimensions are
+SNP blocks and model components, and they hold no per-person values. From
+them the fit adds the covariance between different blocks' contributions from
+the same participants. The part within a block is already in the jackknife
+and is not added again.
 
-In simulations with 22 designs (prevalence 0.02–0.5, Q = 1–3, N/M = 8–128,
-fitted and supplied risks, case–control ascertainment, LD and overlapping
-annotations), the corrected variance was close to the true variance (ratio
-0.89–1.14, mean 1.00) and null components had 4–7% type-I error, against
-0.44–1.26 and up to 19% for the jackknife. Coverage of 95% intervals for
-variance components (diagonal Ω entries) was still 90.8–94% in some designs
-(small M relative to N, 32 blocks, the rare-disease intercept): the estimate
-and its SE are skewed together, which affects any normal interval, including
-the jackknife's where its variance is right. The corrected result is labelled
-`variance_calibrated_in_simulation_wald_coverage_can_be_below_nominal`.
-At array scale the correction did not help. At N/M = 0.75 it never improved
-coverage and sometimes made it worse by adding noise to the SE. On real
-genotypes at N = 337,845 it inflated the null covariance's variance by about 22%,
-where the jackknife was already right. It is therefore
-opt-in, for analyses with large N/M (about 8 or more). Like the jackknife, it
-requires blocks larger than local LD. This differs from quantitative
-SUMMIT-GxE fits, which add a between-block signal term by default
-([G×E models](GxE-models.md#outputs-and-standard-errors)); that term is
+The correction was evaluated in simulations of 22 designs, with prevalence
+0.02 to 0.5, one to three context columns, N/M from 8 to 128, fitted and
+supplied risks, case–control sampling, LD and overlapping annotations. The
+corrected variance ratio was 0.89 to 1.14 (mean 1.00), and null components
+were rejected in 4% to 7% of replicates at the 5% level. The jackknife alone
+gave ratios of 0.44 to 1.26 and up to 19% rejection. In a few designs with a
+rare disease, few SNPs and 32 blocks, coverage of 95% intervals for variance
+components stayed between 90.8% and 94%. There the estimate and its SE are
+skewed together, which affects any normal interval. At array scale the
+correction did not help. On UK Biobank genotypes it inflated the variance of
+a null covariance by about 22%, where the jackknife was already right. The
+correction is therefore an option for analyses with large N/M. Like the
+jackknife, it needs blocks larger than local LD. Quantitative SUMMIT-GxE fits
+add a between-block term by default
+([Multiple environments](Multiple-environments.md#outputs-and-standard-errors)). That term is
 derived for quantitative traits and is not applied to PCGC fits.
 
 The correction needs the same SNP blocks at preparation and fit. Set
 `--binary-crossblock-blocks` to the intended jackknife block count, usually
-the binary default of 200. Without `--njack`, the fit uses the prepared blocks. With a
-different `--njack`, the fit reports the jackknife alone and says so. In the Python API, pass `crossblock_blocks` (and `risk_covariates`
-for fitted risks) to `prepare_gxe_moments` and fit with the same `block_ids`.
+the binary default of 200. Without `--njack`, the fit uses the prepared
+blocks. With a different `--njack`, the fit reports the jackknife alone and
+records that in the output. With fitted risks (`--binary-covariates` or the
+context columns), the correction includes the uncertainty of the probit risk
+fit. Supplied risks, prevalence, genotype scaling, liability SDs, genotype
+adjustment, the random vectors and the population metric used for
+`population_heritability` are treated as fixed.
 
-With fitted risks (`--binary-covariates` or the context columns), the
-correction includes uncertainty from the probit risk fit. Supplied risks,
-prevalence, genotype scaling, liability SDs, genotype adjustment and
-reference probes are treated as fixed, as is the population metric used for
-`population_heritability`.
-
-Output fields:
+The fit writes these fields.
 
 | Field | Meaning |
 |---|---|
-| `standard_errors`, `covariance` | Primary result: calibrated when `crossblock_status` is `applied` |
-| `snp_block_standard_errors`, `snp_block_covariance` | SNP-block jackknife alone |
-| `person_crossblock_covariance`, `risk_fit_covariance` | The two added terms |
-| `uncertainty_method` | `snp_block_jackknife_plus_person_crossblock_v1` or the jackknife |
-| `uncertainty_calibration_status` | Calibration status of the primary result |
+| `standard_errors`, `covariance` | the primary result, with the correction when `crossblock_status` is `applied` |
+| `snp_block_standard_errors`, `snp_block_covariance` | the SNP-block jackknife alone |
+| `person_crossblock_covariance`, `risk_fit_covariance` | the two added terms |
+| `uncertainty_method` | the jackknife alone, or the jackknife plus the cross-block term |
+| `uncertainty_calibration_status` | the range of designs in which the primary result was calibrated in simulations |
 | `crossblock_status` | `applied`, or why the correction was not applied |
 
-A jackknife-only result is labelled `calibrated_in_simulation_for_N_over_M_up_to_1`,
-with a note on its validated scope.
 In very small samples the between-block estimate can be noisy enough to give
-a nonpositive variance; the fit then keeps the jackknife and reports
+a variance that is not positive. The fit then keeps the jackknife and reports
 `not_applied_nonpositive_calibrated_variance`.
 
-### Experimental sampling SEs
+### Sampling standard errors
 
-`--binary-sampling-partners` enables participant-sampling covariance, including
-a same-study fitted risk model, estimated population moments, and randomized
-reference error. `--binary-architecture-probes` additionally models variation
-in Gaussian SNP effects. Outputs include component SEs, their full covariance,
-normal intervals, and score confidence sets. A score set can be unbounded.
-Counts such as 128 partners and 32 probes are starting values; assess
-simulation precision for the study size and model being analyzed.
+`--binary-sampling-partners N` adds a second kind of SE, from the sampling of
+participants. It covers a fitted risk model of the same study, estimated
+population moments and the random vectors of the reference. It uses N
+partners drawn at random for each person, at least two. `--binary-architecture-probes` also
+models the variation of Gaussian SNP effects. Outputs include component SEs,
+their full covariance, normal intervals and score confidence sets. A score set
+can be unbounded. Counts such as 128 partners and 32 probes are starting
+values. Assess the simulation precision for the study size and model.
 
-These SEs remain experimental. Without architecture probes they target a
-fixed genome and omit SNP-effect variation, so they are much too small when
-the estimand is the effect covariance Ω (variance ratios 0.10–0.72 for the
-additive component in the 2026-10-13 simulations). With architecture probes
-their variance ratios were 0.94–1.03 at N = 8,192, with coverage similar to
-the cross-block correction, but preparation is far slower (about five
-minutes single-threaded with 64 partners at N = 32,768 in our runs, against
-seconds for the jackknife and correction). Supplied prevalence, genotype
-scaling, liability SDs, genotype adjustment, and supplied risks are treated
-as fixed.
+These SEs are experimental. Without architecture probes they treat the
+genome as fixed and omit the variation of SNP effects. They are then much too
+small for the effect covariance Ω, with variance ratios of 0.10 to 0.72 for
+the additive component in simulations. With architecture probes their
+variance ratios were 0.94 to 1.03 at N = 8,192, with coverage similar to the
+cross-block correction. Preparation is then far slower, about five minutes on
+one thread with 64 partners at N = 32,768, compared with seconds for the
+jackknife and the correction. Supplied prevalence, genotype scaling,
+liability SDs, genotype adjustment and supplied risks are treated as fixed.
 
 When the cross-block correction is applied, the sampling result is reported
-separately under `individual_sampling`. Otherwise, as before,
-`snp_block_standard_errors` keeps the jackknife and `standard_errors` reports
-the sampling result.
+separately under `individual_sampling`. Otherwise `snp_block_standard_errors`
+keeps the jackknife and `standard_errors` reports the sampling result.
 
 ## Computation and Python API
 
-Study-specific preparation reads genotypes twice. External-LD preparation uses
-one study pass and two reference passes, with a second study pass when sampling
-covariance is requested. Computation uses streamed variant probes and avoids
-participant-by-participant matrices. More contexts and annotations increase
-memory and work; `--memory-gib` budgets workspace, so allow additional process
-memory when sizing jobs.
+Study-specific preparation reads the genotypes twice. With `pcgc-ld`,
+preparation uses one study pass and two reference passes, with a second study
+pass when sampling SEs are requested. Memory and work grow with the number of
+contexts and annotations. `--memory-gib` budgets the workspace only, and the
+process needs additional memory. `--threads` sets the threads of preparation
+and fitting. The cross-block correction adds O(N) memory and no genotype
+pass. In a benchmark with N = 20,000, M = 4,000, three context columns, two
+annotations and 64 random vectors, it raised preparation time from 24.7 to
+31.0 s and the workspace from 677 to 759 MB.
 
-All four modes use SUMMIT's native genotype readers and protected matrix
-products. Sampled-pair relatedness, covariance preparation, and SNP-effect
-trace calculations also run in the compiled extension. Python handles risk
-fitting, preparation order, and the small estimating equations.
-`--num-threads` controls native work during preparation and fitting.
+`summit.context.binary` exposes `prepare_gxe_moments`,
+`prepare_gxe_external`, `fit_gxe`, `evaluate_contexts` and
+`plan_gxe_reference`. File-backed preparation is available through
+`summit.pcgc.gxe_io.prepare_gxe_from_source`.
+`summit.pcgc.split_io.write_split_artifact` and `load_split_artifact` save
+and reload the separate files.
 
-Cross-block participant rows add three small products per genotype block to
-the first pass and O(N) memory; they need no participant pairs or extra pass.
-In a benchmark (N = 20,000, M = 4,000, Q = 3, two annotations, 64 probes),
-preparation time rose from 24.7 to 31.0 s and workspace from 677 to 759 MB.
-Reference LD scores use randomized variant probes. Sampling covariance reuses
-the genotype passes and accumulates sampled-pair moments. Products shared by
-annotation and context combinations are evaluated once, then expanded into
-the full coefficient covariance. This is an algebraic simplification and adds
-no Monte Carlo approximation. Gaussian SNP-effect covariance uses separate
-probe families and four participant groups.
-When no projection follows context weighting, the reference calculation also
-reuses the equal cross-products for context pairs `(u, v)` and `(v, u)`.
-Its diagonal terms share genotype-square sums across context pairs.
-For disjoint annotation bins, source sketches use only the variants in each
-bin, preserving their global probe identities.
-Annotation and context products are batched within the workspace budget.
-Batching and block size do not change the probe identities or estimating equations.
+A context basis of the intercept alone gives the additive model of
+[Binary traits](Binary-traits-and-PCGC.md#liability-scale-heritability-by-pcgc)
+with the unit liability scale. The command line needs at least one context
+column besides the intercept, and this model therefore runs in Python. The example below fits it with
+the cross-block correction, from the same files as the command-line example.
 
-`summit.context.binary` exposes `prepare_gxe_moments`, `prepare_gxe_external`,
-`fit_gxe`, `evaluate_contexts`, and `plan_gxe_reference`. File-backed
-preparation is available through
-`summit.pcgc.gxe_io.prepare_gxe_from_source`. Use
-`summit.pcgc.split_io.write_split_artifact` and `load_split_artifact` to save
-and reload the separate files. Quantitative G×E summaries and binary contextual
-summaries have separate formats. Cross-trait contextual
-PCGC is not currently exposed.
+```python
+import numpy as np
+from summit.prediction.genotype import FileGenotypeSource
+from summit.pcgc.cli import population_scale, sample_table, selected_columns, annotation_table
+from summit.sumstats.binary import fit_binary_risk
+from summit.pcgc.crossblock import contiguous_blocks
+from summit.pcgc.gxe_io import prepare_gxe_from_source
+from summit.pcgc.gxe import fit_gxe
+
+with FileGenotypeSource("study") as source:
+    scale = population_scale("population_scale.tsv", source)
+    rows, table = sample_table("people.tsv", source)
+    covariates = selected_columns(table, "AGE")
+    risk = fit_binary_risk(table.Y.to_numpy(float), 0.1, covariates)
+    annotations, names = annotation_table(None, source)      # one component over all SNPs
+    artifact = prepare_gxe_from_source(
+        source, scale, rows, risk, annotations, np.ones((len(rows), 1)),
+        annotation_names=names, context_names=["intercept"], liability_sd=1.0,
+        probes=256, seed=1, crossblock_blocks=200, risk_covariates=covariates, threads=2)
+fit = fit_gxe(artifact.moments, block_ids=contiguous_blocks(len(annotations), 200), threads=2)
+print(fit["omega_total"], fit["standard_errors"], fit["crossblock_status"])
+```
+
+`fit_binary_risk` takes the 0/1 phenotypes, the prevalence and the risk
+covariates. `prepare_gxe_from_source` also accepts `genotype_covariates=` for
+genotype-PC adjustment. The blocks given to `fit_gxe` must be those of
+`crossblock_blocks`, which `contiguous_blocks` reproduces. Quantitative G×E
+summaries and binary contextual summaries have separate formats.

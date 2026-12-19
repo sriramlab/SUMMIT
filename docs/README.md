@@ -1,39 +1,50 @@
 # Documentation
 
-The [user guide](wiki/Home.md) is also available on the
-[SUMMIT Wiki](https://github.com/sriramlab/SUMMIT/wiki).
-Start with [Installation](wiki/Installation.md), [Input files](wiki/Input-files.md),
-and [Commands and options](wiki/Commands-and-options.md).
+The [user guide](wiki/Home.md) is also on the [SUMMIT wiki](https://github.com/sriramlab/SUMMIT/wiki).
+Start with [Installation](wiki/Installation.md) and [Quick start](wiki/Quick-start.md).
 
-## Analysis guides
+## Commands
 
-- [LD scores](wiki/LD-scores.md)
-- [Heritability and genetic correlation](wiki/Heritability-and-genetic-correlation.md)
+- [`summit ldscore`](wiki/LD-scores.md)
+- [`summit ldmatrix`](wiki/LD-matrices.md)
+- [`summit sumstats`](wiki/Summary-statistics.md)
+- [`summit fit`](wiki/Heritability-and-genetic-correlation.md)
+- [`summit propagate`](wiki/Propagate.md)
+- [`summit report`](wiki/Reports.md)
+- [`summit pgs`](wiki/Polygenic-scores.md)
+- [`summit epistasis`](wiki/Epistasis.md)
+
+## Models
+
+- [G×E](wiki/GxE-models.md)
+- [Quantile genetics](wiki/Quantile-genetics.md)
+- [Binary traits](wiki/Binary-traits-and-PCGC.md)
 - [Related individuals](wiki/Related-individuals.md)
 - [Local ancestry](wiki/Local-ancestry.md)
-- [Admixed cohorts without in-sample LD (SUMMIT-MIX)](wiki/Admixed-cohorts-without-in-sample-LD.md) and
-  [SUMMIT-MIX details](wiki/SUMMIT-MIX-details.md)
-- [Batch analyses](wiki/Batch-analyses.md)
-- [One-environment G×E](wiki/GxE-models.md)
-- [Multiple environments](wiki/Multiple-environments.md)
-- [Cross-trait genetic response covariance](wiki/Cross-trait-analysis.md)
-- [Binary traits and PCGC](wiki/Binary-traits-and-PCGC.md)
-- [Generalized G×E PCGC](wiki/Generalized-GxE-PCGC.md)
-- [Quantitative epistasis](wiki/Epistasis.md)
-- [Quantile genetics](wiki/Quantile-genetics.md)
-- [Propagating genetic models](wiki/Propagate.md)
-- [Polygenic scores](wiki/Polygenic-scores.md)
+- [Admixed samples](wiki/Admixed-cohorts-without-in-sample-LD.md)
 
-## Methods and Python APIs
+## Reference
+
+- [Commands and options](wiki/Commands-and-options.md)
+- [Input files](wiki/Input-files.md)
+- [Previous commands](wiki/Previous-commands.md)
+- [Batch analyses](wiki/Batch-analyses.md)
+- [Troubleshooting](wiki/Troubleshooting.md)
+- [Benchmarks](wiki/Benchmarks.md)
+- [Real-data results](wiki/Real-data-results.md)
+
+## Methods and further models
 
 - [Methods](wiki/Methods.md)
-- [PCGC methods](wiki/PCGC-methods.md)
-- [Cross-trait response covariance](wiki/Cross-trait-response-covariance.md)
+- [Multiple environments](wiki/Multiple-environments.md)
 - [Contextual Python API](wiki/Contextual-Python-API.md)
-- [PGS Python API](wiki/PGS-API.md)
-- [Chromosome LD and annotation-dependent prediction](wiki/Chromosome-LD-and-annotation-prediction.md)
-- [Mixture priors for polygenic scores](wiki/Mixture-priors.md)
-
-[Real-data results](wiki/Real-data-results.md), [Benchmarks](wiki/Benchmarks.md),
-and [Troubleshooting](wiki/Troubleshooting.md) provide results, reproduction
-commands, and help with common errors.
+- [Admixed samples, details](wiki/SUMMIT-MIX-details.md)
+- [PCGC methods](wiki/PCGC-methods.md)
+- [Generalized G×E PCGC](wiki/Generalized-GxE-PCGC.md)
+- [Generalized cross-trait PCGC](wiki/Generalized-cross-trait-PCGC.md)
+- [Cross-trait response models](wiki/Cross-trait-analysis.md)
+- [Cross-trait response covariance](wiki/Cross-trait-response-covariance.md)
+- [Scale-free epistasis](wiki/Epistasis-scale-free.md)
+- [Mixture priors](wiki/Mixture-priors.md)
+- [PGS API](wiki/PGS-API.md)
+- [Chromosome LD and annotation prediction](wiki/Chromosome-LD-and-annotation-prediction.md)

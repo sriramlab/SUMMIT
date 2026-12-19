@@ -1,6 +1,6 @@
 # Real-data results
 
-Published UK Biobank analyses illustrate heritability estimation and
+Published and preprint UK Biobank analyses illustrate heritability estimation and
 gene–environment interaction. These figures contain aggregate estimates only.
 
 ## SNP heritability
@@ -19,20 +19,31 @@ These are results from the published SUM-RHE implementation.
 
 ### Across ancestries
 
-The SUMMIT preprint estimated total SNP heritability for 40 UK Biobank traits
-in participants of European, South Asian and African ancestry, and compared
-SUMMIT with cov-LDSC and SumHer-LDAK.
+The SUMMIT preprint estimated total SNP heritability for 40 UK Biobank traits and
+compared SUMMIT with cov-LDSC and SumHer-LDAK. Its four cohorts were about
+300,000 unrelated white British participants (EUR 300k), a subset of 10,000 of them
+(EUR), and participants of South Asian (SAS) and admixed African-European (AFR)
+ancestry.
 
 ![SNP heritability estimates for UK Biobank traits in four cohorts from SUMMIT, cov-LDSC and SumHer-LDAK, comparison with whole-genome sequencing estimates, and differences between cohorts.](assets/summit-preprint-ukb-h2.png)
 
-Panel A shows estimates for 20 traits by method and cohort. Panel B compares
-each method's estimates with common-variant heritability from whole-genome
-sequencing, and panel C shows standardized differences between cohorts in
-SUMMIT's estimates.
+Panel A shows estimates by method and cohort for 20 of the 40 traits, two from
+each of ten broad trait categories. Panel B compares each method's estimates with
+common-variant heritability from whole-genome sequencing, and panel C shows
+standardized differences between cohorts in SUMMIT's estimates.
 
-Reproduced from Figure 4 of [Jeong et al., bioRxiv (2026)](https://doi.org/10.64898/2026.10.20.760508) under [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/), resized but otherwise unmodified. These results come from the SUMMIT version used for the preprint, before LD scores computed with covariates carried the `V` column ([LD scores](LD-scores.md#covariates-and-snp-variance-weights)). With the current defaults, estimates in admixed cohorts are slightly higher.
+Reproduced from Figure 4 of
+[Jeong et al., bioRxiv (2026)](https://doi.org/10.64898/2026.10.20.760508) under
+[CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/), resized but
+otherwise unmodified. These estimates used LD scores computed with covariates but
+without the `V` column of SNP-variance weights
+([`summit ldscore`](LD-scores.md#covariates-and-snp-variance-weights)). The weights
+matter most in the admixed AFR cohort. In simulations on its genotypes with 10
+principal components as covariates, LD scores without the weights estimated an h²
+of 0.5 at about 0.48. Current estimates in that cohort are therefore expected to
+be slightly higher than those shown.
 
-For commands, see [Heritability and genetic correlation](Heritability-and-genetic-correlation.md).
+For commands, see [`summit fit`](Heritability-and-genetic-correlation.md).
 
 ## Gene–environment interaction
 
@@ -53,8 +64,8 @@ effects of the exposures.
 The results come from the individual-level GENIE implementation described in
 [Pazokitoroudi et al., AJHG (2024)](https://doi.org/10.1016/j.ajhg.2024.05.015).
 SUMMIT's summary-based implementation of the one-environment model is described
-in [G×E models](GxE-models.md); this figure illustrates the published model,
-not a comparison of the two implementations.
+in [G×E models](GxE-models.md). The figure shows estimates from the published
+GENIE model and none from SUMMIT.
 
 ### Plot data and reproduction
 
@@ -64,9 +75,9 @@ and the `all.{smok,sex,statin}.norm.def.txt` tables.
 
 - [Plotted estimates and standard errors (CSV)](assets/genie-published-gxe.csv)
 - [Vector figure (SVG)](assets/genie-published-gxe.svg)
-- [Plotting script](../../example/plot_published_results.py)
+- [Plotting script](https://github.com/sriramlab/SUMMIT/blob/main/example/plot_published_results.py)
 
-From the repository root, with Matplotlib installed:
+From the repository root, with Matplotlib installed, run
 
 ```bash
 python example/plot_published_results.py

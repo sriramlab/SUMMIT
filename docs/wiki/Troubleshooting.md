@@ -1,25 +1,32 @@
 # Troubleshooting
 
+## A command stops with a one-line error
+
+When a step stops with an error, SUMMIT prints one line that says what went wrong. Set the environment variable
+`SUMMIT_TRACEBACK=1` and run the command again to see where in the code the error arose.
+
+```bash
+SUMMIT_TRACEBACK=1 summit fit --sumstats gwas/traits.sumstats:trait_a --ldscores ld/small --out fits/a
+```
+
 ## The package does not build
 
-Activate the Conda environment before installing. Check that a C++17 compiler,
-OpenMP, CMake, and BLAS/LAPACK are available. On a cluster, load the compiler
-module recommended by the site. If CMake selects the wrong BLAS library, use:
+Activate the Conda environment before installing. Check that a C++17 compiler, OpenMP, CMake and BLAS/LAPACK are
+available. On a cluster, load the compiler module recommended by the site. If CMake selects the wrong BLAS library,
+name OpenBLAS explicitly.
 
 ```bash
 CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install .
 ```
 
-Avoid mixing the base Conda environment's shared libraries with those in the
-SUMMIT environment. Rebuild after changing the compiler or numerical libraries.
+Avoid mixing the base Conda environment's shared libraries with those in the SUMMIT environment. Rebuild after
+changing the compiler or numerical libraries.
 
 ## macOS: OpenBLAS headers not found
 
-`OpenBLAS headers not found; install conda-forge openblas` means CMake could not
-find the development headers. An environment can contain `libopenblas`,
-`libblas`, and `liblapack` while still lacking those headers. Install the
-`openblas` development package in the activated environment and rebuild from
-the SUMMIT checkout:
+`OpenBLAS headers not found; install conda-forge openblas` means CMake could not find the development headers. An
+environment can contain `libopenblas`, `libblas` and `liblapack` while still lacking those headers. Install the
+`openblas` development package in the activated environment and rebuild from the SUMMIT checkout.
 
 ```bash
 conda activate summit
@@ -28,58 +35,109 @@ ls "$CONDA_PREFIX/include/openblas_config.h" "$CONDA_PREFIX/include/cblas.h"
 CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install --no-cache-dir .
 ```
 
-Both header paths should exist before rebuilding. OpenBLAS 0.3.31 or newer is
-required by native G×E; updating only the runtime or reinstalling with pip does
-not supply the missing development package. The environment file used in the
-[source installation](Installation.md#install-from-source) supplies the
-headers and selects OpenBLAS for NumPy.
+Both header paths should exist before rebuilding. The compiled G×E code needs OpenBLAS 0.3.31 or newer. Updating only
+the runtime library, or reinstalling with pip, does not supply the missing development package. The environment file
+of the [source installation](Installation.md#install-from-source) supplies the headers and selects OpenBLAS for NumPy.
 
 ## macOS: OpenMP is missing
 
-Install `llvm-openmp` with `conda install -c conda-forge llvm-openmp` in the
-activated SUMMIT environment, then repeat the build. Apple's compiler also
-requires the Xcode Command Line Tools; see [Installation](Installation.md).
+Install `llvm-openmp` with `conda install -c conda-forge llvm-openmp` in the activated SUMMIT environment, then repeat
+the build. Apple's compiler also requires the Xcode Command Line Tools ([Installation](Installation.md)).
 
 ## The installed command uses old code
 
-An editable installation can point at another checkout. Reinstall from the
-intended repository with `python -m pip install --no-build-isolation -e .`.
+An editable installation can point at another checkout. Reinstall from the intended repository, with OpenBLAS named
+as in the main build.
+
+```bash
+CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install --no-build-isolation -e .
+```
 
 ## Genotype input is ambiguous or unsupported
 
-Use an explicit `.bed` or `.pgen` filename. Check that its two companion files
-exist. PGEN needs a plain-text PVAR and biallelic diploid variants. The direct
-generalized G×E reference executor currently accepts BED only.
+`--geno` takes the prefix of the PLINK files. When a PLINK 1 and a PLINK 2 file set share the prefix, give the file
+name with its extension (`study.bed` or `study.pgen`). Check that the two companion files exist. PGEN needs a
+plain-text PVAR and biallelic diploid variants.
+
+Some steps read PLINK 1 files only ([Input files](Input-files.md#genotypes)). Given a PLINK 2 file set, such a step
+stops with one line that names the step and the command that converts the files once.
+
+```bash
+plink2 --pfile PREFIX --make-bed --out PREFIX_bed
+```
+
+Then give `--geno PREFIX_bed`. The conversion turns fractional dosages into hard calls.
 
 ## Samples or variants do not match
 
-Check `FID IID` strings, SNP order, genome build, and allele definitions. Do not
-repair a mismatch by sorting only one file. For one-environment G×E trait batches,
-make a shared complete sample set. PGS supports separate trait masks but still
-requires each trait's saved scaling and feature definitions.
+Check `FID IID` strings, SNP order, genome build and allele definitions. Do not repair a mismatch by sorting only one
+file. G×E analyses of several traits with one context, run through the Python interface of
+[G×E models](GxE-models.md), need the same people for every trait. Keep only the people who have every trait and
+covariate. Polygenic-score fits can use different people for each trait, and each trait then needs its own saved
+genotype scale ([Polygenic scores](Polygenic-scores.md#genotype-scale)).
 
 ## An output already exists
 
-Most G×E and PGS operations require a new prefix or directory. Choose a new
-location after a failed run. A PGS directory without its completion marker is
-incomplete and cannot be loaded as a model.
+The commands never replace earlier outputs silently. When files already start with the `--out` prefix, a command stops
+with a message such as
+
+```text
+summit fit: error: 3 file(s) already start with fit/height (such as fit/height.log); choose another --out or add --overwrite
+```
+
+Add `--overwrite` to replace them, or choose a new prefix. A run that stops still leaves its log. A rerun therefore
+also needs `--overwrite` or a new prefix. `--dry-run` notes existing outputs without running anything. Only files named
+`PREFIX.*`, or a file or folder named `PREFIX`, count. `fit/height` and `fit/height_test` can therefore sit side by
+side.
+
+Five steps refuse `--overwrite`. They are `summit ldscore binary`, `summit sumstats gxe`, `summit fit binary`,
+`summit fit binary --step cross` and `summit fit binary gxe`. Each writes all the files of a run together or none of
+them. A run that stops part way therefore leaves no mix of old and new files. Choose a new `--out`, or remove the old
+files first.
+
+Some outputs are folders. The release of [Admixed samples](Admixed-cohorts-without-in-sample-LD.md)
+(`summit ldscore admixed --step release`) writes one, and each new release needs a new folder. A polygenic-score model
+folder is complete only when it holds `COMPLETE.json`, and SUMMIT does not load a folder without it.
+
+## A command says experimental, refused or not available
+
+Each combination of a command and its keywords has a status
+([Keywords, options and status](Home.md#keywords-options-and-status)). `--help` and `--dry-run` print it, and the run
+record `OUT.run.json` stores it. An experimental analysis runs normally and writes one line to the log, such as
+`summit ldscore ancestry is experimental: local-ancestry markers; ...`. No option is needed to run it.
+
+A refused combination is not defined. The command stops with the reason, often with the nearest analysis that is
+defined, as in this message.
+
+```text
+summit sumstats binary quantile: ranks of a 0/1 trait are not defined; use binary alone
+```
+
+A keyword that a command does not take gives `is not available`, followed by the keywords that command takes.
+`summit COMMAND KEYWORD --dry-run` lists the steps, the inputs with their sizes and the status without running
+anything.
 
 ## A model is rank-deficient
 
-Look for redundant fixed effects, duplicate annotations, empty bins, or context
-columns with no variation. More random vectors cannot resolve structural
-redundancy. Simplify the model or define an appropriate retained context basis.
+Look for redundant fixed effects, duplicate annotations, annotation classes without SNPs, or context columns with no
+variation. More random vectors do not help with such a model. Drop the redundant columns, or replace correlated
+context columns by fewer columns that span them.
 
 ## PGS does not converge
 
-Read the candidate's reported true residual and termination reason. Check that
-residual variances are positive and that priors use the original genotype and
-phenotype scales. More iterations can help a valid slowly converging system;
-loosening the tolerance changes numerical accuracy and should be recorded.
+A fit stops with `ConvergenceError`, and saves no model, when the solver residual of any candidate prior stays above
+the tolerance ([PGS API](PGS-API.md#model-files)). `summit report WEIGHTS` prints the convergence of every saved
+model. Check that residual variances are positive and that priors use the original genotype and phenotype scales.
+More iterations, set by `max_iterations` in the `solver` entry of the JSON file given with `--config`, can help a valid
+model that converges slowly. A looser tolerance (`rtol`) changes the numerical accuracy, and the value used should be
+reported with the results.
 
 ## Memory use is too high
 
-Reduce `--block-size`, model/RHS tiles, or batch size. PGS `stream` mode avoids
-retaining the genotype panel. Cached PGEN uses more bytes than cached BED.
-A planner cannot guarantee an operating-system RSS ceiling; allow room for
-libraries, parsers, and output arrays.
+Lower `--block-size`, the number of SNPs read per block. In `summit ldscore` the block size is part of the random
+estimate. A different block size changes the LD scores by about as much as a different seed, and runs that will be
+compared should use the same one. For `summit pgs`, also lower `--rhs-columns`, and keep the
+default `--genotype-storage stream`, which holds no copy of the genotypes in memory
+([Memory and speed](Polygenic-scores.md#memory-and-speed)). Cached PGEN uses more memory than cached BED.
+`summit pgs --step plan` estimates the memory of a fit before it runs. The peak memory of the process also includes
+libraries, file parsers and output arrays. Allow room for them.

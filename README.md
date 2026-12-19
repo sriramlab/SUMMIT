@@ -6,50 +6,50 @@
 **S**ummary-statistics-based **U**nified **M**ethod for **M**ultivariate **I**nference of **T**raits
 
 SUMMIT estimates heritability and genetic correlation from GWAS summary
-statistics, computes LD scores from reference genotypes, and fits
-gene–environment interaction models and polygenic scores.
+statistics, computes the LD scores those estimates need, and runs the GWAS
+itself when given genotypes. The same framework fits gene-by-environment (G×E)
+interaction, liability-scale models of 0/1 traits, genetic covariance across the
+quantiles of a trait, and polygenic scores.
 
-## Main features
+## Commands
 
-- Genome-wide and windowed LD-score estimation.
-- SNP heritability and genetic correlation, including annotation partitions.
-- h² and rg in cohorts with related individuals, keeping everyone and excluding related pairs.
-- Joint SNP and local-ancestry heritability in admixed samples.
-- LD scores and regional LD matrices of admixed GWAS samples without their genotypes (SUMMIT-MIX).
-- Heritability due to direct genetic effects from sibships.
-- Batch analysis of many traits and annotation models.
-- Gene–environment interaction (G×E) and environment-dependent residual variance.
-- Joint models of multiple continuous or categorical environments (SUMMIT-GxE).
-- Cross-trait genetic response covariance through the research Python API.
-- Additive and generalized G×E estimation for binary traits with PCGC.
-- Quantitative epistasis with supplied targets and genetic backgrounds.
-- G×E polygenic score fitting, scoring, and calibration.
+A command line reads `summit COMMAND [KEYWORD ...] --option value ...`.
 
-SUMMIT-GxE jointly estimates the covariance Ω of additive and context-specific
-SNP effects across many exposures. It uses per-trait interaction statistics
-and a reference of stochastic directional LD scores, which is computed once
-for a set of individuals and exposures and reused across traits. Ω gives the
-amplification of genetic effects by each exposure,
-`a_k = omega_0k / omega_00`, the effect heterogeneity
-`S = Omega_EE - omega_0E omega_0E' / omega_00`, and the G×E heritability.
-Standard errors combine a SNP-block jackknife with a between-block term.
-See [SUMMIT-GxE](https://github.com/sriramlab/SUMMIT/wiki/GxE-models#summit-gxe-many-exposures).
+| Command | What it does |
+|---|---|
+| `summit ldscore` | LD scores from reference genotypes, genome-wide or by SNP class |
+| `summit ldmatrix` | regional LD matrices of an admixed GWAS sample for fine-mapping, built from reference panels when its genotypes are not available |
+| `summit sumstats` | GWAS summary statistics of many traits in one pass over the genotypes |
+| `summit fit` | heritability, genetic correlation and the variance components of the models below |
+| `summit propagate` | the genetic covariance of phenotypes derived from fitted ones |
+| `summit report` | a description and checks of any SUMMIT output |
+| `summit pgs` | polygenic-score weights and scores |
+| `summit epistasis` | tests of interaction between genotypes |
 
-SUMMIT-MIX (`summit admixed-ld`) composes the LD scores of an admixed GWAS
-sample, such as African American or Latino participants, from reference
-panels of the source populations, the GWAS summary statistics and a release of
-aggregates that the cohort computes once from its genotypes (or a published
-admixture date). `summit --h2` and `summit --rg` read the composed LD scores
-as usual. See
-[Admixed cohorts without in-sample LD](https://github.com/sriramlab/SUMMIT/wiki/Admixed-cohorts-without-in-sample-LD)
-for a quick start for the cohort and one for the analyst.
+Keywords add parts of the model to a command, as in `summit fit gxe` or
+`summit sumstats binary`.
 
-Genotype input can be PLINK BED hard calls or biallelic diploid PGEN dosages.
-See the [user guide](https://github.com/sriramlab/SUMMIT/wiki) for the inputs and availability of each method.
+| Keyword | Model |
+|---|---|
+| `gxe` | genetic effects and residual variance that change with a context such as age, sex or a treatment |
+| `quantile` | genetic covariance across the quantiles of a trait |
+| `binary` | logistic GWAS and liability-scale heritability of 0/1 traits |
+| `relatives` | GWAS samples that include related people |
+| `direct` | direct genetic effects estimated from siblings |
+| `ancestry` | local ancestry in admixed samples |
+| `admixed` | LD scores of an admixed GWAS sample built from reference panels when its genotypes are not available |
+
+Each combination of command and keywords is either validated, experimental or
+refused, and `summit COMMAND KEYWORD --help` says which. `--dry-run` prints the
+steps and inputs of a command without running it. Genotypes can be PLINK 1
+(`.bed`) or PLINK 2 (`.pgen`) files, and
+[Input files](docs/wiki/Input-files.md#genotypes)
+lists the steps that read PLINK 1 only. On macOS, G×E analyses also read PLINK 1
+files only.
 
 ## Install
 
-SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and Apple Silicon):
+SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and Apple Silicon).
 
 ```bash
 conda create -n summit -c conda-forge -c bioconda summit
@@ -60,9 +60,8 @@ summit --version
 To build from source instead, you need Conda, Python 3.11 or newer, and a C++17
 compiler with OpenMP support.
 The environment file supplies the Python and numerical-library dependencies,
-including OpenBLAS headers. Linux and macOS (Apple Silicon and Intel) support
-the optimized native G×E backend with BED input. On macOS, first install the
-Xcode Command Line Tools if needed with `xcode-select --install`.
+including OpenBLAS headers. On macOS, first install the Xcode Command Line Tools
+if needed with `xcode-select --install`.
 
 ```bash
 git clone https://github.com/sriramlab/SUMMIT.git
@@ -71,68 +70,62 @@ conda env create -f environment.yml
 conda activate summit
 ```
 
-On macOS, add OpenMP before building:
+On macOS, add OpenMP before building.
 
 ```bash
 conda install -c conda-forge llvm-openmp
 ```
 
-Then install SUMMIT on either platform:
+Then install SUMMIT on either platform.
 
 ```bash
 CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install .
 summit --help
-summit pgs --help
-summit reference --help
 ```
 
 See [Installation](docs/wiki/Installation.md) for
 the complete setup instructions, development installs, and platform limits.
 If a build reports missing OpenBLAS headers, install the `openblas` development
-package as described in [Troubleshooting](https://github.com/sriramlab/SUMMIT/wiki/Troubleshooting).
+package as described in [Troubleshooting](docs/wiki/Troubleshooting.md).
 
-## Try it
+## First run
 
-Generate a small synthetic dataset and estimate partitioned LD scores:
+These commands make a small synthetic data set, compute LD scores, run a GWAS of
+two traits and estimate their heritability and genetic correlation. The script
+that makes the data is in this repository. Run the commands from the root of the
+repository. If you installed SUMMIT from Bioconda, clone the repository first.
 
 ```bash
-python example/prepare_example_inputs.py
-bash example/estimate_partitioned_gwldscore.sh
-bash example/h2_ldscore.sh
-bash example/rg_supplied_overlap_covariance.sh
+git clone https://github.com/sriramlab/SUMMIT.git
+cd SUMMIT
 ```
 
-Examples write to `example/out/`. They illustrate the commands; their small
-sample sizes are unsuitable for evaluating statistical performance.
-See the [example guide](example/README.md) for expected results, measured
-runtime, and G×E examples, including an explicit native-backend command
-that also runs on macOS.
+```bash
+python example/prepare_example_inputs.py --out work/data
+cd work
+summit ldscore --geno data/small --covar data/small.cov --seed 1 --threads 2 --out ld/small
+summit sumstats --geno data/small --pheno data/traits.tsv --covar data/small.cov --threads 2 --out gwas/traits
+summit fit --sumstats gwas/traits.sumstats --ldscores ld/small --matrix --threads 2 --out fits/traits
+```
+
+[Quick start](docs/wiki/Quick-start.md) explains each step and its output. With
+512 people the standard errors are large. The example shows how the commands work
+and says little about the accuracy of the estimates.
 
 ## Documentation
 
-[Commands and options](docs/wiki/Commands-and-options.md) lists the commands and shared analysis options.
-
-- [Input files](https://github.com/sriramlab/SUMMIT/wiki/Input-files)
-- [LD scores](https://github.com/sriramlab/SUMMIT/wiki/LD-scores)
-- [Heritability and genetic correlation](https://github.com/sriramlab/SUMMIT/wiki/Heritability-and-genetic-correlation)
-- [Related individuals](https://github.com/sriramlab/SUMMIT/wiki/Related-individuals)
-- [Local ancestry](https://github.com/sriramlab/SUMMIT/wiki/Local-ancestry)
-- [Batch analyses](https://github.com/sriramlab/SUMMIT/wiki/Batch-analyses)
-- [G×E models and SUMMIT-GxE](https://github.com/sriramlab/SUMMIT/wiki/GxE-models)
-- [Multiple environments](https://github.com/sriramlab/SUMMIT/wiki/Multiple-environments)
-- [Cross-trait response models](https://github.com/sriramlab/SUMMIT/wiki/Cross-trait-analysis)
-- [Binary traits and PCGC](https://github.com/sriramlab/SUMMIT/wiki/Binary-traits-and-PCGC)
-- [Generalized G×E PCGC](https://github.com/sriramlab/SUMMIT/wiki/Generalized-GxE-PCGC)
-- [Quantitative epistasis](https://github.com/sriramlab/SUMMIT/wiki/Epistasis)
-- [G×E polygenic scores](https://github.com/sriramlab/SUMMIT/wiki/Polygenic-scores)
-- [Real-data results](https://github.com/sriramlab/SUMMIT/wiki/Real-data-results)
-- [Benchmarks](https://github.com/sriramlab/SUMMIT/wiki/Benchmarks)
+The [user guide](docs/wiki/Home.md) has one page per
+command, one per model and reference pages for options and input files.
+[docs/README.md](docs/README.md) lists every page. Command lines of the previous
+form, such as `summit --h2 ...`, still run, and
+[Previous commands](docs/wiki/Previous-commands.md)
+gives the new form of each.
 
 ## Manuscript reproduction
 
-The [manuscript package](manuscript/README.md) contains the aggregate source
-data and scripts for Figures 1–8 and S1–S44, supplementary metadata, and
-phenotype simulation utilities. Its plotting workflow uses relative paths
+The folder [manuscript](manuscript/README.md) holds the aggregate source data
+and scripts for Figures 1–8 and S1–S44 of Jeong et al. (2026, bioRxiv), cited
+below, with supplementary metadata and phenotype simulation utilities. Its plotting workflow uses relative paths
 and requires no individual-level data. See the
 [installation notes](docs/wiki/Installation.md#tested-environments-and-hardware)
 for tested environments, hardware requirements, and installation time.

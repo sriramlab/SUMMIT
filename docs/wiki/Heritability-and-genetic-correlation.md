@@ -1,154 +1,227 @@
-# Heritability and genetic correlation
+# `summit fit`
 
-These analyses require GWAS summary statistics, reference LD scores, and
-optional SNP annotations. See [Input files](Input-files.md) for column names.
+`summit fit` estimates SNP heritability (h², the share of phenotypic variance
+explained by additive effects of the SNPs) and genetic correlation (rg) from GWAS
+summary statistics and LD scores. The estimator is Haseman-Elston (HE) regression
+written in terms of summary statistics and LD scores, with block-jackknife standard
+errors ([Methods](Methods.md)). `summit fit` reads no participant data unless it is
+given genotypes and phenotypes (`--geno`, `--pheno`), or phenotype tables with
+`--pheno-rg` to compute the overlapping covariance. `summit fit quantile` also reads
+the rank-based phenotype files of `summit sumstats quantile`. With keywords it fits
+the other models in the table.
 
-For binary traits, [PCGC](Binary-traits-and-PCGC.md) prepares ascertainment-aware
-moments from individual data. Ordinary logistic beta/SE files cannot substitute
-for those moments. To estimate covariance between two traits' environmental
-genetic responses, use the [cross-trait research API](Cross-trait-analysis.md).
+| Keyword | Fits | Status | Guide |
+|---|---|---|---|
+| (none) | h² and rg | validated | this page |
+| `relatives` | h² and rg keeping related people | validated | [Related individuals](Related-individuals.md) |
+| `gxe` | G×E variance and residual variance that depends on the context, for one context column such as age or a treatment | validated | [G×E models](GxE-models.md) |
+| `binary` | liability-scale h² by PCGC, from genotypes and 0/1 phenotypes; `--step cross` for a pair of traits, binary or quantitative | validated; `--step cross` experimental | [Binary traits](Binary-traits-and-PCGC.md) |
+| `binary gxe` | liability-scale G×E by PCGC | experimental | [Generalized G×E PCGC](Generalized-GxE-PCGC.md) |
+| `quantile` | genetic correlations among 11 phenotypes derived from the ranks of a trait | validated | [Quantile genetics](Quantile-genetics.md) |
+| `direct` | h² of direct genetic effects, from sibships | experimental | [Related individuals](Related-individuals.md) |
+| `ancestry` | rg between the effects of alleles inherited from different source populations; `--step test` tests for variance tagged by local ancestry beyond the SNPs | experimental | [Local ancestry](Local-ancestry.md), [Admixed samples, details](SUMMIT-MIX-details.md) |
+
+PCGC is phenotype-correlation genotype-correlation regression. The experimental
+entries have been checked in simulations only. SUMMIT refuses
+`gxe` with `relatives` or `ancestry`, whose models it does not define, and
+`quantile` with `binary`, because ranks of a 0/1 trait are not defined.
+
+## Inputs
+
+`--ldscores` takes LD scores from [`summit ldscore`](LD-scores.md), as a file name
+or, for genome-wide LD scores, as the `--out` prefix. `--sumstats` takes text tables
+with the columns `SNP A1 A2 N BETA SE` from a least-squares GWAS
+([Input files](Input-files.md#gwas-summary-statistics) gives the rule), or traits of
+a [`summit sumstats`](Summary-statistics.md) output named `PREFIX.sumstats:TRAIT`.
+One input gives h², and two give rg.
+
+For a 0/1 trait, give `summit fit` linear-probability estimates, which
+`summit sumstats` stores for every trait. The estimated h² is then on the observed
+0/1 scale. This value depends on the fraction of
+cases in the sample. SUMMIT does not convert it to the liability scale. The usual
+conversion assumes a normally distributed liability with a threshold set by the
+population prevalence, and rescales the observed h² by the prevalence and the
+fraction of cases. `summit fit binary` estimates liability-scale h² by PCGC. It
+starts from genotypes and 0/1 phenotypes, or from moments saved by an earlier run,
+and cannot use summary statistics ([Binary traits](Binary-traits-and-PCGC.md)).
 
 ## Heritability
 
 ```bash
-summit --h2 trait.sumstats.gz --ldscores reference.gw.ldscore.gz \
-  --out results/trait --num-threads 4
+summit fit --sumstats trait.sumstats.gz --ldscores ld/reference --out results/trait --threads 4
 ```
 
-For partitioned heritability, add `--annot annotations.tsv` and use the
-corresponding multi-column LD scores. `--h2` also accepts a directory of traits
-or chromosome-split paths.
+For partitioned heritability, add the annotation of the LD scores with
+`--annot annotations.tsv`. In `--sumstats`, `--ldscores` and `--annot`, `@` stands
+for the chromosome number of chromosome-split files, for example
+`--ldscores ld/chr@.gw.ldscore.gz`
+([Input files](Input-files.md#ld-scores-and-annotations)). A directory of
+summary-statistic files, or a `summit sumstats` output without a trait name, gives
+h² of every trait. Results go to `OUT.results.tsv`, with h², per-class h²,
+enrichment and their standard errors, and to the log `OUT.log`.
 
-Results are written to `<out>.results.tsv` and `<out>.log`. The table includes
-component estimates, standard errors, and enrichment where applicable.
+A GWAS that includes related individuals can be fitted without pruning to an
+unrelated set. Its summary statistics then need a `REL_M` column, and
+[Related individuals](Related-individuals.md) says which fit and LD scores to use.
 
-For a GWAS that includes related individuals, add the related-pair moments
-described in [Related individuals](Related-individuals.md) instead of pruning
-to an unrelated set.
+LD scores from `summit ldscore --covar` have a `V` column, and `summit fit` then
+fits the model that
+[`summit ldscore`](LD-scores.md#covariates-and-snp-variance-weights) describes. The
+log reports `SNP-variance weights: on`. With `--snp-var-weights-off`, `summit fit`
+stops with an error on a file with V, because its LD scores are valid only with
+the weights. LD scores with V cannot be combined with `--weight-mode ldsc`,
+`--rg-se-method robust`, `--rg-se-method kmoments` or `--rg-manifest-fast`
+([Commands and options](Commands-and-options.md#heritability-and-rg-estimation-and-output)).
 
-When the LD-score file has a `V` column, written by an LD-score run with
-covariates ([LD scores](LD-scores.md#covariates-and-snp-variance-weights)),
-`--h2` and `--rg` fit the GRM of the standardized genotypes with the covariates
-as fixed effects, as GCTA and RHE-mc do. h², per-bin h², enrichment and rg then
-refer to that model, and the log reports `SNP-variance weights: on`. Files
-without V are fitted as before. With `--snp-var-weights-off`, `--h2` and `--rg`
-stop with an error on a file with V, because its LD scores are valid only with
-the weights. Recompute the LD scores with `--snp-var-weights-off` for an
-ordinary file. Files with V do not yet support `--weight-mode ldsc`,
-`--rg-se-method robust` or `kmoments`, or `--rg-manifest-fast`.
-
-## Local ancestry
-
-In admixed samples, local-ancestry dosages (the number of haplotypes from one
-ancestry at loci on a grid) can be added to the genotype file as markers with
-their own annotation column. The fit then estimates the SNP heritability and
-the variance tagged only by local ancestry jointly; the moments of the dosages
-are those of an admixture-mapping scan. Global ancestry estimated from the same
-local-ancestry calls must be among the covariates of the GWAS, of the scan and
-of the LD scores. PCs are not enough. Every dosage contains the individual's
-global ancestry, so the local-ancestry kernel amplifies whatever global
-ancestry the covariates leave behind, by a factor of order `n (1 - R2)` where
-`R2` is the share of its variance that the covariates explain. In a sample of
-9,600 people the PCs left 0.5% of it and the factor was 160, which gave
-spurious local-ancestry components. Unadmixed individuals have zero dosages
-after this adjustment, so a sample can mix admixed and unadmixed people. Local
-ancestry is correlated over tens of centimorgans; use `--njack chr`.
+In admixed samples, local-ancestry dosages can be added to the genotypes as markers
+with their own annotation class. The fit then separates SNP heritability from the
+variance tagged only by local ancestry. Include global ancestry, computed from the
+same local-ancestry calls, among the covariates of the GWAS and of `summit ldscore`
+([Local ancestry](Local-ancestry.md)).
 
 ## Genetic correlation
 
-For studies with no overlapping participants:
-
 ```bash
-summit --rg trait1.sumstats.gz,trait2.sumstats.gz \
-  --ldscores reference.gw.ldscore.gz --overlap-covariance-rg 0 \
-  --out results/trait1.trait2
+summit fit --sumstats gwas/traits.sumstats:ldl gwas/traits.sumstats:crp \
+  --ldscores ld/reference --out results/ldl.crp
 ```
 
-For overlapping studies, either supply `--overlap-covariance-rg` or let SUMMIT
-estimate the overlap covariance from summary statistics by omitting that option.
-The supplied value is the standardized phenotype cross-product on the shared
-samples divided by `sqrt(N1*N2)`. It is not the number or proportion of overlapping participants.
+The estimates of rg, the genetic covariance and both h² go to the log `OUT.log`.
+For a table, fit the pair with `--matrix` ([below](#many-traits)).
 
-When N varies across SNPs, the overlap correction assumes a constant overlap
-covariance on the local score scale. This is appropriate for shared genotype
-missingness with similar missing fractions in both traits and their overlap.
-Different cohort contributions or trait-specific missingness require additional
-overlap information; per-SNP N alone is insufficient.
+rg needs the overlapping covariance of the two GWAS. For each trait, let r be the
+residual of the phenotype on its covariates in the people with that trait. The
+overlapping covariance is the sum of r1·r2 over the people in both GWAS, divided by
+the square root of the product of each trait's residual sum of squares. For two
+GWAS with no people in common it is 0. A count or proportion of overlapping
+participants cannot be used in its place. SUMMIT obtains the value in one of four
+ways.
 
-Without a supplied value, SUMMIT estimates the overlapping covariance in HE scale
-from the summary statistics: it is the value of the fitted line of z1*z2 on
-the regression LD score at each SNP's own LD term (1, or the SNP's V for
-SNP-variance-weighted scores), the LD score of a SNP that tags no other GWAS
-SNP. Causal variants are much denser than GWAS SNPs, so a SNP's own term
-carries little of the genetic signal and the line passes through the
-overlapping covariance there. The slope is tied to the HE sum, and the line is
-fitted with LDSC-style heteroskedasticity weights estimated once on the full
-sample and reused in every jackknife replicate
-(`--overlap-covariance-weight-mode ldsc`, the default; `score` uses 1/l
-weights, which are also used if the LDSC-style iteration fails). This reading
-assumes the GWAS SNPs are a tag-like set (genotyping arrays, HapMap3 or pruned
-sets), as SUMMIT's in-sample LD scores are. A supplied overlapping covariance
-is always more precise.
+1. For two traits of the same `summit sumstats` output, `summit fit` uses the value
+   stored with them, which `summit report` prints
+   ([Reports](Reports.md#summary-statistics)). This is the default, and it needs no
+   further input.
+2. `--pheno-rg a.tsv,b.tsv`, with optional covariates `--pheno-rg-cov a.cov,b.cov`,
+   computes the same value from participant-level phenotype tables with `FID IID`
+   and the phenotype as the last column.
+3. `--overlap-covariance-rg VALUE` supplies the value, for example 0 for studies
+   with no participants in common.
+4. Without any of these, SUMMIT estimates the value from the summary statistics.
 
-If you have participant-level inputs locally, `--pheno-rg a.tsv,b.tsv` and
-optional `--pheno-rg-cov a.cov,b.cov` compute this value. Phenotype tables have
-`FID IID` and the phenotype as their last column.
+A supplied or stored value is always more precise than the estimate from summary
+statistics. For that estimate, SUMMIT fits a line of z1·z2 on the regression LD
+score l, where z1 and z2 are the two traits' z-scores. l is the LD score of a
+one-column file, or the file given with `--ldscores-reg`. The estimate is the value
+of the line at a SNP's own LD term, which is 1, or the SNP's V with SNP-variance
+weights. Causal variants are much denser than GWAS SNPs. At an LD score equal to a
+SNP's own term, the genetic part of z1·z2 is therefore close to zero, and the
+fitted line at that point estimates the overlapping covariance.
 
-Partitioned analyses with summary-only overlap estimation need a scalar
-regression LD score:
+The line is fitted with LDSC-style weights estimated once on the full sample and
+reused in every jackknife replicate (`--overlap-covariance-weight-mode ldsc`, the
+default). `--overlap-covariance-weight-mode score` uses 1/l weights. SUMMIT also
+falls back to these weights when the LDSC-style iteration fails. The estimate
+assumes the GWAS SNPs are a sparse set of tag SNPs, such as array SNPs, HapMap3
+SNPs or an LD-pruned set. For dense imputed SNPs, supply the value with
+`--pheno-rg` or `--overlap-covariance-rg`.
+
+Partitioned rg with the overlapping covariance estimated from summary statistics
+needs a one-column regression LD score. For disjoint annotations, sum the
+partitioned LD scores into one column and pass that file with `--ldscores-reg`. For
+overlapping annotations, compute total LD scores with `summit ldscore` without
+`--annot`.
 
 ```bash
-summit --rg trait1.sumstats.gz,trait2.sumstats.gz \
-  --ldscores partitioned.gw.ldscore.gz --annot annotations.tsv \
-  --ldscores-reg total.gw.ldscore.gz --out results/pair
+summit fit --sumstats trait1.sumstats.gz trait2.sumstats.gz --ldscores ld/partitioned \
+  --annot annotations.tsv --ldscores-reg ld/total.gw.ldscore.gz --out results/pair
 ```
 
-For disjoint annotations, partition LD scores can be summed to obtain total LD.
-For overlapping annotations, supply a separately computed total LD score.
+When N varies across SNPs, the correction for overlap assumes that the overlapping
+covariance, scaled to each SNP's sample sizes, is the same for every SNP. Missing
+genotype calls shared by both traits, with similar missing fractions, satisfy this
+assumption. GWAS that combine different cohorts at different SNPs, or traits with
+their own missing values, can violate it. The two N columns do not determine the
+overlap at each SNP ([Methods](Methods.md)).
+
+## Many traits
+
+```bash
+summit fit --sumstats gwas/traits.sumstats --ldscores ld/reference --matrix --out results/traits
+```
+
+`--matrix` estimates h² of each trait and rg of every pair. It takes one
+`summit sumstats` output, of which `--trait` picks some traits, or several
+`--sumstats` files. With `--matrix`, `--out` names a directory. It holds the table
+`manifest.results.tsv`, with one row per pair, both h², the overlapping covariance,
+the genetic covariance, rg and their standard errors. It also holds one log per
+pair and `batch.log`. Next to the directory, `OUT.pairs.tsv` lists the pairs and
+`OUT.run.json` records the run ([Reports](Reports.md#run-records)).
+[Batch analyses](Batch-analyses.md) covers large batches and annotation models.
+
+## From genotypes
+
+```bash
+summit fit --geno cohort --pheno pheno.tsv --covar covar.tsv --out results/cohort
+```
+
+Given PLINK 1 genotypes and phenotypes, `summit fit` runs `summit ldscore` with the
+same covariates (`OUT.ld.*`), then `summit sumstats` (`OUT.gwas.sumstats`), then h²
+of each trait (`OUT.results.tsv`). This form accepts `--covar`, `--trait`, `--annot`,
+`--matrix` for genetic correlations, `--njack`, `--seed`, `--threads`,
+`--memory-gib`, `--overwrite`, `--quiet` and the other
+[running options](Commands-and-options.md#running-options). It refuses `--keep`,
+because the LD scores use everyone in `--geno`. It also refuses the options that
+other forms pass to their steps, such as `--overlap-covariance-rg`
+([Options of the previous form](Commands-and-options.md#options-of-the-previous-form)).
+For those, run `summit ldscore`, `summit sumstats` and `summit fit` one by one. `summit fit relatives` does not start from genotypes. The
+command stops when outputs with the same prefix exist, unless `--overwrite` is
+given.
 
 ## Allele alignment
 
-SUMMIT aligns alleles by default. It handles allele swaps and strand
-complements, changing the second trait's effect sign when required. Invalid or
-incompatible alleles are excluded. A/T and C/G variants are excluded by default
-because their strand is ambiguous.
+SUMMIT aligns alleles by default. It handles allele swaps and strand complements
+and changes the second trait's effect sign when required. Invalid or incompatible
+alleles are excluded. A/T and C/G SNPs are excluded by default because their strand
+is ambiguous. `--keep-ambiguous` uses the supplied allele orientation as listed. Use
+`--no-align-alleles` only after harmonizing the inputs independently.
 
-`--keep-ambiguous` uses the supplied literal allele orientation. Use
-`--no-align-alleles` only after independently harmonizing the inputs.
+## Standard errors
 
-## Standard errors and filtering
+The default jackknife deletes one of 200 contiguous SNP blocks at a time. An
+integer `--njack` sets another block count, and `--njack chr` deletes chromosomes.
+With 200 blocks the standard error is far less variable than with 22 chromosomes.
+In recently admixed cohorts, long-range admixture LD links neighboring blocks, and
+block-jackknife standard errors can be too small. Chromosome deletion is less
+affected, and `--long-range-se` corrects either design for the covariance between
+blocks ([Related individuals](Related-individuals.md#long-range-ld-correction-of-standard-errors)).
 
-The default jackknife deletes one of 200 contiguous SNP blocks at a time; an
-integer sets another block count and `--njack chr` deletes chromosomes. With 200
-blocks the SE is far less variable than with 22 chromosomes. In recently
-admixed cohorts, long-range admixture LD links neighboring blocks on a
-chromosome and block-jackknife SEs can be too small; chromosome deletion is
-less affected. `--long-range-se` corrects either design for the covariance
-between blocks ([Related individuals](Related-individuals.md#long-range-ld-correction-of-standard-errors)).
-For confidence intervals and tests, use t quantiles with B - 1
-degrees of freedom for B jackknife blocks: 1.97 instead of 1.96 for 200 blocks,
-and 2.08 for 22 chromosomes, including `--njack chr:d`.
-The default jackknife supports varying per-SNP N. The optional
-`--rg-se-method kmoments` and full SCORE normal-equation export require
-constant per-SNP sample sizes because they assume one shared sample matrix.
+`summit fit` writes estimates and standard errors, without P values or confidence
+intervals. For intervals and tests, use t quantiles with B − 1 degrees of freedom
+for B jackknife blocks. These are 1.97 for 200 blocks and 2.08 for 22 chromosomes,
+in place of 1.96. The default jackknife supports varying per-SNP N. The other
+standard errors of rg that `--rg-se-method` offers, and the export of the normal
+equations with `--write-normeq`, need constant per-SNP sample sizes
+([Commands and options](Commands-and-options.md#heritability-and-rg-estimation-and-output)).
 
-`--max-chisq auto` uses `max(80, 0.001*Nmax)`. SNPs above the threshold are
-dropped; `--chisq-action none` keeps them. Review the retained SNP counts in the log.
+## Estimators and filtering
 
-The default estimation mode is `--weight-mode he`. `--weight-mode ldsc` uses
-an iterative weighted LD-score regression with a fixed univariate intercept
-and a separately resolved overlap covariance. It is a different estimator;
-its formulas and limits are in [Methods](Methods.md).
+The default estimating equation is HE regression (`--weight-mode he`).
+`--weight-mode ldsc` is a different estimator, an iterative weighted LD-score
+regression with the intercept fixed at its value under no genetic effect and the
+overlapping covariance obtained as above ([Methods](Methods.md)).
+
+By default no SNP is dropped for a large χ². `--max-chisq X` drops SNPs with χ²
+above X, and `--max-chisq auto` sets X to max(80, 0.001 N), with N the sample size
+of the trait. `--chisq-action none` keeps those SNPs and only reports them in the
+log. The log reports the retained SNP counts.
 
 ## Interpretation
 
-With disjoint annotation bins, components describe each bin's contribution.
-With overlapping annotations, a coefficient is conditional on the other
-columns. Component rg values are ratios of those coefficient contributions;
-they are not rg restricted to all SNPs carrying that annotation.
-
-Raw estimates can be negative, and rg may be undefined when its h² denominator
-is nonpositive. Do not turn those cases into zero or a bounded correlation.
-Strongly collinear annotations may make components unidentifiable.
-
-See [Batch analyses](Batch-analyses.md) for shared loading across many traits.
+With disjoint annotation classes, the components describe each class's
+contribution. With overlapping annotations, a coefficient is conditional on the
+other columns. Component rg values are ratios of those coefficient contributions
+and differ from rg restricted to the SNPs carrying an annotation. Raw estimates can
+be negative, and rg is undefined when an h² in its denominator is not positive.
+Report such cases as they are, without setting them to zero or bounding the
+correlation. Strongly collinear annotations can make the components
+unidentifiable.

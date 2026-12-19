@@ -1,113 +1,138 @@
 # Local ancestry
 
-In admixed individuals, causal variants whose allele frequencies differ between the
-source populations are tagged by local ancestry as well as by nearby SNPs. A SNP-only
-estimate of h² absorbs variance that only local ancestry tags, including that of a
-single ancestry-differentiated locus of large effect such as the Duffy-null allele at
-*ACKR1*. Because the SNPs tag local ancestry, the SNP-only estimate absorbs a multiple
-of this variance.
+In an admixed person, each stretch of the genome descends from one of the source populations, such as African or
+European. Local ancestry is the number of copies (0, 1 or 2) inherited from a given source at one position. Causal
+variants whose allele frequencies differ between the sources are tagged by local ancestry as well as by nearby SNPs.
+Part of their variance can be tagged by local ancestry and by no SNP of the GWAS, as for a single
+ancestry-differentiated locus of large effect such as the Duffy-null allele at *ACKR1*. A SNP-only estimate of SNP
+heritability (h²) still picks this variance up, through the long-range LD between local ancestry and SNPs whose
+frequencies differ between the sources. The share it picks up can exceed the variance itself.
 
-SUMMIT treats local-ancestry calls as one more set of markers. Each marker is the
-number of haplotypes of one ancestry at one position, with positions spaced along the
-genome. A GWAS of these markers is an admixture-mapping scan. Their in-sample LD scores
-with the SNPs then separate SNP heritability from heritability tagged only by local
-ancestry, in the same `summit --h2` fit with the SNP annotation classes. Relatives can be
-kept as described in [Related individuals](Related-individuals.md).
+SUMMIT treats local-ancestry calls as one more set of markers. Each marker is the number of haplotypes of one
+ancestry at one position, with positions spaced along the genome. A GWAS of these markers is an admixture-mapping scan.
+Their in-sample LD scores with the SNPs then separate SNP heritability from heritability tagged only by local ancestry,
+in one fit with the SNP annotation classes. The keyword `ancestry` makes the markers and tests their component, and the
+GWAS, the LD scores and the fit use the ordinary commands.
 
-For a runnable synthetic example of the whole workflow, run
-`bash example/local_ancestry.sh` from the repository root.
+| Command | What it makes | Status |
+|---|---|---|
+| `summit ldscore ancestry --step markers` | local-ancestry markers as PLINK 1 files, and each person's global ancestry | experimental |
+| `summit ldscore ancestry --step merge` | SNPs and markers in one PLINK 1 file set, with the SNP annotation plus a class `LA` | experimental |
+| `summit sumstats`, `summit ldscore`, `summit fit` | the GWAS, in-sample LD scores and h² of the merged file set | validated commands; the `LA` component they estimate is experimental |
+| `summit fit ancestry --step test` | the test and interval of the local-ancestry component, with variances computed from the genotypes | experimental |
+| `summit sumstats ancestry`, `summit fit ancestry` | the correlation of causal effects between local-ancestry tracks, a separate analysis | experimental |
+
+The local-ancestry component and the experimental steps have been checked in simulations and not on real data.
+`summit fit ancestry` runs two unrelated analyses. With `--step test` it tests the local-ancestry component of this
+page. Without a step it estimates the correlation of causal effects between local-ancestry tracks. A track is the set of
+alleles that people carry on segments of one local ancestry. That analysis belongs with the methods for admixed samples
+without in-sample LD ([Admixed samples](Admixed-cohorts-without-in-sample-LD.md)) and is described in
+[Admixed samples, details](SUMMIT-MIX-details.md#correlation-of-effects-across-local-ancestries).
+`bash example/local_ancestry.sh` runs the whole workflow of this page on a synthetic admixed cohort.
 
 ## Inputs
 
-- Local-ancestry calls for each autosome. Two formats are read:
-  - admix-kit `.lanc`, with the matching `.pvar` (or `.bim`) of the calling sites and
-    the sample IDs, given with `--samples` or taken from the matching `.psam`;
-  - RFMix 2 `.msp.tsv`.
-- The PLINK 1 genotypes of the GWAS and their annotation, for example the MAF/LD bins
-  of [LD scores](LD-scores.md).
+- Local-ancestry calls for each autosome, in one of two formats. The first is admix-kit `.lanc`, with the matching
+  `.pvar` (or `.bim`) of the calling sites, and the sample IDs given with `--samples` or taken from the matching
+  `.psam`. The second is RFMix 2 `.msp.tsv` (`--format msp`).
+- The PLINK 1 genotypes of the GWAS and their annotation, for example the MAF and LD bins of [LD scores](LD-scores.md).
+  The steps of this page read PLINK 1 files only.
 - Phenotypes and covariates as for any SUMMIT analysis.
+- For the test step in a sample with relatives, the table of related pairs described in
+  [Related individuals](Related-individuals.md#inputs).
 
-Calls of individuals with no admixture are often missing. `--fill CODE` gives
-individuals without calls one ancestry on both haplotypes, so admixed and unadmixed
-participants can be analyzed together.
+The model assumes two source populations. In a path, `{chr}` stands for the chromosome number, and SUMMIT reads one
+file per autosome. `--ancestry` gives the code of the counted ancestry as the caller wrote it. In `.lanc` files this is
+the index (0, 1, ...) of the source in the caller's reference, and in `.msp.tsv` files the code that the file's first
+line assigns to the source.
+
+Calls of people with no admixture are often missing. `--fill CODE` gives people without calls one ancestry on both
+haplotypes, and admixed and unadmixed participants can then be analyzed together.
 
 ## Make the markers
 
 ```bash
-summit local-ancestry markers \
+summit ldscore ancestry --step markers \
   --calls lanc/chr{chr}.lanc --format lanc --sites lanc/chr{chr}.pvar \
   --fam study.fam --ancestry 1 --spacing 250000 --out la/markers
 
-summit local-ancestry merge \
+summit ldscore ancestry --step merge \
   --geno study --markers la/markers --annot study.annot.tsv.gz --out la/joint
 ```
 
-`markers` writes `la/markers.{bed,bim,fam}`, with the dosage of ancestry 1 at one
-calling site per 250 kb and individuals in the order of `study.fam`. It also writes
-`la/markers.theta.tsv`, each individual's global ancestry from the same calls. `merge`
-interleaves SNPs and markers by position, which keeps the jackknife blocks genomic, and
-writes `la/joint.annot.tsv.gz`, the SNP classes plus a class `LA`.
+`markers` writes `la/markers.{bed,bim,fam}`, with the dosage of ancestry 1 at one calling site per 250 kb and people in
+the order of `study.fam`. It also writes `la/markers.theta.tsv` (`FID IID THETA`), each person's global ancestry from
+the same calls. `merge` orders SNPs and markers together by position. Each jackknife block then covers one stretch of
+the genome. It writes `la/joint.{bed,bim,fam}` and `la/joint.annot.tsv.gz`, the SNP classes plus the class `LA`. The
+marker and merged files are individual-level data. Keep them wherever the genotypes are kept.
 
 ## Covariates
 
-Add `THETA` from `markers.theta.tsv` to the covariates of the GWAS, the LD scores and
-the fit, in addition to genotype PCs. Every dosage contains the individual's global
-ancestry, and the local-ancestry kernel amplifies the global ancestry that the PCs leave
-by a factor that grows with the sample size. Even PCs that explain 99.5% of the variance
-of global ancestry can leave enough to create a spurious component. Adjusting for global
-ancestry from the calls removes this. After the adjustment, individuals without admixture
-have dosages close to zero and inform the SNP component only.
+Join `THETA` from `la/markers.theta.tsv` to the covariate table on `FID IID`, next to the genotype PCs, and save the
+result as `covar_theta.tsv`. Use this table for the GWAS, the LD scores and the test step. Every dosage carries the
+person's global ancestry. The part of global ancestry that the PCs miss enters the local-ancestry component with a
+weight that grows with sample size. Even PCs that explain 99.5% of the variance of global ancestry can leave enough to
+create a spurious component. Adjusting for global ancestry from the calls removes this. After the adjustment, people
+without admixture have dosages close to zero and inform the SNP component only.
 
 ## Fit
 
 ```bash
-plink2 --bfile la/joint --pheno pheno.tsv --covar covar_theta.tsv \
-  --covar-variance-standardize --glm hide-covar no-firth --out gwas/joint
+summit sumstats --geno la/joint --pheno pheno.tsv --covar covar_theta.tsv --out gwas/joint
 
-summit --geno la/joint.bed --annot la/joint.annot.tsv.gz --covar covar_theta.tsv \
-  --out ld/joint
+summit ldscore --geno la/joint --annot la/joint.annot.tsv.gz --covar covar_theta.tsv --out ld/joint
 
-summit --h2 gwas/joint_sumstats.tsv --ldscores ld/joint.gw.ldscore.gz \
+summit fit --sumstats gwas/joint.sumstats:height --ldscores ld/joint \
   --annot la/joint.annot.tsv.gz --out fit/joint
 ```
 
-Convert the PLINK results to SUMMIT summary statistics as for any trait
-([Input files](Input-files.md)). With relatives, add `--relative-pairs` to the LD scores
-and the `REL_M` columns to the summary statistics as in
-[Related individuals](Related-individuals.md). The `LA` row of the output is the
-local-ancestry component. The SNP heritability is the sum of the other classes.
+`summit sumstats` computes the GWAS of the SNPs and markers in one pass, and `summit fit` reads one trait of its output
+as `gwas/joint.sumstats:height`. In `fit/joint.results.tsv` the columns `h2bin_0`, `h2bin_1`, ... hold the h² of each
+annotation class, in the order of the annotation's columns. The merge step puts the class `LA` last, and `fit/joint.log`
+names each class on its `Bin [...]` line. The `LA` class is the local-ancestry component, and the SNP heritability is
+the sum of the other classes. The `h2` column is the sum of all classes, `LA` included.
 
-The local-ancestry component is on the scale of the dosages before covariate
-adjustment. After the adjustment it explains about a third of this value in a typical
-African-European admixed sample, because global ancestry accounts for about two thirds
-of the variance of the dosages.
+With relatives, run the workflow of [Related individuals](Related-individuals.md#heritability) on the merged file set.
+Add the `REL_M` column to the summary statistics, make the LD scores with `summit ldscore relatives` and fit with
+`summit fit relatives`.
+
+**Scale of the component.** Like every SUMMIT h² with `V` weights
+([LD scores](LD-scores.md#covariates-and-snp-variance-weights)), the `LA` estimate is on the scale of the standardized
+dosages before the covariates are removed. Global ancestry is a covariate and explains part of each marker's variance.
+The share of the covariate-adjusted phenotypic variance that the component explains is the `LA` estimate times the mean
+`V` of the markers. This is the mean of the `V` column of `ld/joint.gw.ldscore.gz` over the markers, the SNPs in class
+`LA` of `la/joint.annot.tsv.gz`. This factor is below 1. It is smaller the more global ancestry varies among the people,
+for example when unadmixed people are analyzed with admixed ones.
 
 ## Test and interval
 
-A jackknife over SNP blocks or chromosomes cannot test the component when it comes from
-one locus, because deleting the block that carries the locus removes the whole component.
-`summit local-ancestry test` computes the test and the interval exactly from the
-genotypes. The z statistic divides the component by its standard deviation under no
-local-ancestry effect, computed at the SNP-only fit. The standard error for intervals
-comes from a sandwich over families, in which related individuals form one unit.
+A jackknife over SNP blocks or chromosomes cannot test the component when it comes from one locus, because deleting the
+block that carries the locus removes the whole component. `summit fit ancestry --step test` fits the same model from the
+genotypes themselves and computes the variances of the test and the interval from them, without the jackknife. The z
+statistic divides the component by its standard deviation under no local-ancestry effect, computed at the SNP-only fit.
+The standard error for intervals comes from a sandwich over families, in which related people form one unit and everyone
+else is a unit alone. Without `--pairs` every person is a unit alone.
 
 ```bash
-summit local-ancestry test --geno la/joint --annot la/joint.annot.tsv.gz \
+summit fit ancestry --step test --geno la/joint --annot la/joint.annot.tsv.gz \
   --pheno pheno.tsv --covar covar_theta.tsv --pairs pairs.tsv \
-  --kinship-col RELATEDNESS --kinship-min 0.0442 --out fit/joint
+  --kinship-col RELATEDNESS --kinship-min 0.0442 --out fit/joint_test
 ```
 
-The output `fit/joint.la_test.tsv` has, for each phenotype, the components `la` and
-`snp`, their sandwich standard errors, `la_null_sd`, `la_z` and the one-sided `la_p`. It
-holds one N × N matrix per annotation class in memory.
+The output `fit/joint_test.la_test.tsv` has, for each phenotype, the components `la` and `snp`, their sandwich standard
+errors (`la_se`, `snp_se`), `la_null_sd`, `la_z` and the one-sided `la_p`. It also gives the counts `n`, `families` and
+`related_pairs`. `la` and `snp` estimate the same quantities as the `LA` class and the summed SNP classes of
+`summit fit`, on the same scale. When both leave out the same related pairs, the two point estimates differ by little more than
+the Monte Carlo error of the LD scores. Report `la` with its 95% interval `la` ± 1.96 `la_se` and with `la_p`. For the
+variance explained after the covariates, multiply `la` and both ends of the interval by the mean `V` of the markers
+([Fit](#fit)). The step holds one N × N matrix per annotation class in memory, with N the number of people, and skips
+phenotypes measured in fewer than 500 people (`--min-n`).
 
 ## Interpretation
 
-The component measures variance that only local ancestry tags, after SNP tagging. A
-local-ancestry-only model, by contrast, also includes variance shared with the SNPs. An
-untagged variant loads on the component in proportion to its allele-frequency difference
-between the source populations, so a small component does not show that the SNPs capture
-all genetic variation. The model assumes two source populations and SNP effect sizes that
-do not depend on ancestral differentiation. When effects concentrate on weakly
-differentiated SNPs, or one large-effect SNP has nearly equal frequencies in both
-ancestries, the component can be negative.
+The component measures variance that only local ancestry tags, after SNP tagging. A model of local ancestry alone
+would also include variance shared with the SNPs. An untagged causal variant contributes to the component in
+proportion to the square of its allele-frequency difference between the source populations. A small component
+therefore does not show that the SNPs capture all genetic variation. The model also assumes SNP effect sizes that do
+not depend on ancestral differentiation. When effects concentrate on weakly differentiated SNPs, or one large-effect
+SNP has nearly equal frequencies in both ancestries, the component can be negative.

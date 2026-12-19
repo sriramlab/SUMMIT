@@ -1,0 +1,155 @@
+# `summit sumstats`
+
+`summit sumstats` computes GWAS summary statistics of many traits in one pass over
+PLINK 1 genotype files (`.bed`, `.bim`, `.fam`). For each trait it uses the people
+with a value for that trait and for every covariate, and leaves out a covariate
+that is constant among them. The linear-regression estimates equal those of plink2
+`--glm`, with missing genotype calls left out variant by variant. The output is a
+directory of aggregate statistics that
+[`summit fit`](Heritability-and-genetic-correlation.md) reads directly. It also
+holds the overlapping covariance of every pair of traits, the value that genetic
+correlation needs. On a synthetic benchmark it ran faster than plink2 and regenie
+([Benchmarks](Benchmarks.md#gwas-summary-statistics)).
+
+| Keyword | Makes | Status |
+|---|---|---|
+| (none) | linear-regression statistics of every trait | validated |
+| `binary` | also logistic score tests of 0/1 traits ([below](#binary-traits)) | experimental |
+| `gxe` | additive and interaction statistics for one context per model, a column of the context table such as age or a treatment, with the terms that `summit fit gxe` needs ([G×E models](GxE-models.md)) | validated |
+| `quantile` | GWAS of 11 phenotypes derived from the ranks of one trait ([Quantile genetics](Quantile-genetics.md)) | validated |
+| `relatives` | the related pairs' part of each trait's statistics ([Related individuals](Related-individuals.md)) | validated |
+| `ancestry` | effects estimated separately for the alleles inherited from each source population of an admixed sample ([Local ancestry](Local-ancestry.md)) | experimental |
+
+`summit sumstats ancestry` reads phased PGEN files with local-ancestry calls and
+has been checked in simulations only. The other keywords read PLINK 1 files only ([Input files](Input-files.md#genotypes)).
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--geno PREFIX` | PLINK 1 genotypes `PREFIX.bed`, `.bim` and `.fam` |
+| `--pheno FILE` | phenotype table, `FID IID` (or `IID`) then one column per trait |
+| `--trait NAME` | traits to analyze; repeat the option or separate names with commas (default every column) |
+| `--covar FILE` | covariate table, `FID IID` (or `IID`) then one column per covariate |
+| `--covariates NAME` | covariate columns to use (default every column) |
+| `--categorical NAME` | covariate columns holding categories, coded as indicator columns |
+| `--keep FILE` | people to analyze, `FID IID` or `IID` per line, with an optional header line |
+| `--text` | also write one compressed table per trait |
+| `--out PREFIX` | output prefix; the statistics go to `PREFIX.sumstats/` |
+| `--threads`, `--memory-gib` | threads and memory budget (default every CPU the process may use and 90% of the available memory) |
+
+In the phenotype and covariate tables, `NA`, `N/A`, `na`, `nan`, `NaN`, `-9` and
+empty fields are missing (`--missing-values` changes the list). `--help-all` lists
+further settings, such as `--vif`, the largest variance inflation of a variant by
+the covariates (default 50) before the variant is skipped.
+
+## Examples
+
+```bash
+summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out gwas/traits
+summit sumstats binary --geno data/chr1-22 --pheno diseases.tsv --covar covar.tsv \
+  --text --out gwas/diseases
+summit report gwas/diseases.sumstats
+```
+
+`--dry-run` reads only the headers and line counts of the inputs, and prints the
+traits, the block size, the threads and the memory the run would use.
+[`summit report`](Reports.md) describes a finished output.
+
+## Binary traits
+
+With the keyword `binary`, traits coded 0/1, or 1/2 as in PLINK (1 for controls,
+2 for cases), also get a logistic score test with the covariates. This test
+replaces missing genotype calls by the mean. When the normal P value is below
+0.05, SUMMIT computes it again by a saddlepoint approximation. When P is below
+1e-4 (`--firth-threshold`), it also computes a Firth-penalized odds ratio, refitting
+all covariates, with a penalized likelihood-ratio test as in the R package logistf.
+`--firth approx` holds the covariate effects at the null fit and runs faster.
+Variants with a minor-allele count below 5 among a trait's people get no logistic
+test. Traits with other values in the same table get the linear model only.
+
+The linear estimates of a 0/1 trait, a linear-probability model, are kept as well.
+`summit fit` estimates h² and rg from them, on the observed 0/1 scale. For h² on
+the liability scale with case-control ascertainment, use PCGC
+([Binary traits](Binary-traits-and-PCGC.md)).
+
+`summit sumstats binary` is experimental. It was compared with regenie step 2 on
+synthetic data of 50,000 people with six traits of 1% to 50% cases. Its score
+statistics agreed with regenie's to within 1.2e-5 in z, and its saddlepoint P
+values to within 4e-5 in log10 P. The calibration of its P values under the null at low case
+fractions has not been checked by simulation, and its Firth estimates have not
+been compared with those of regenie and plink2.
+
+## Output
+
+`PREFIX.sumstats/` holds aggregate statistics only.
+
+| File | Contents |
+|---|---|
+| `manifest.json` | the header (version, command, keywords, status, checksums of the `.bim` and `.fam` files, options) and, per trait, the model, N, cases and controls, covariate rank and covariates left out |
+| `variants.tsv` | `CHR POS SNP A1 A2`, one row per variant in `.bim` order; A1, the fifth `.bim` column, is the effect allele |
+| `beta.npy`, `se.npy`, `af.npy`, `n.npy` | linear-regression estimates, standard errors, A1 frequencies and sample sizes (traits × variants) |
+| `overlap_c.npy`, `overlap_n.npy` | the overlapping covariance of every pair of traits and the number of people with both (traits × traits) |
+| `logistic_z.npy`, `logistic_p.npy`, `logistic_u.npy`, `logistic_info.npy` | with `binary`, the score test (binary traits × variants) |
+| `firth.tsv` | with `binary`, the Firth estimates |
+| `text/TRAIT.tsv.zst` | with `--text`, one table per trait (`.tsv.gz` when the Python package zstandard is missing) |
+
+The log `PREFIX.log` and the run record `PREFIX.run.json`
+([Reports](Reports.md#run-records)) sit next to the directory. Other commands read
+one trait as `PREFIX.sumstats:TRAIT`, and `PREFIX:TRAIT` also works.
+`summit fit --sumstats PREFIX.sumstats` without a trait name estimates h² of every
+trait in it. The covariate rank of each trait, the number of covariate columns used
+other than the intercept, enters `summit fit` as `COV_RANK`
+([Input files](Input-files.md#gwas-summary-statistics)).
+
+The text tables of linear traits have the columns
+`CHR POS SNP A1 A2 AF1 N BETA SE Z P COV_RANK`, where AF1 is the A1 frequency. For a
+binary trait the table holds the logistic results, with BETA and SE on the log
+odds-ratio scale, Z the score statistic, P its calibrated P value, and FIRTH and
+P_FIRTH for the Firth fits. Where no Firth fit was made, BETA is the one-step
+estimate U/I with standard error 1/√I, where U is the score and I its variance.
+These logistic estimates are on the log odds scale. For h² and rg, fit the linear
+estimates stored in the directory.
+
+## The stored overlapping covariance
+
+[`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation) defines
+the overlapping covariance. `summit sumstats` computes it for every pair of traits
+from the residuals of each phenotype on its own covariates, over the people who
+have both traits, and stores it with the number of those people. When two traits
+come from the same output, `summit fit` uses the stored value and reads no
+phenotype files. This is the default. `summit report PREFIX.sumstats` prints the
+stored value and the number of people of each pair
+([Reports](Reports.md#summary-statistics)).
+
+## Other keywords
+
+`summit sumstats gxe` reads the G×E LD scores that `summit ldscore gxe` computed on
+the same people and contexts, given with `--ldscores`. The context table
+(`--contexts`) has `FID IID` and one column per context
+([Input files](Input-files.md#covariates-contexts-and-phenotypes)). By default the
+command scores each trait against every context of the LD scores, and `--context`
+limits it to the listed columns.
+
+```bash
+summit sumstats gxe --ldscores ref/cohort --geno cohort --contexts contexts.tsv \
+  --covar covar.tsv --pheno pheno.tsv --out gxe/cohort
+```
+
+For each context and trait it writes the additive statistics
+`gxe/cohort.CONTEXT.TRAIT.gxe.gwas.tsv.gz`, the interaction statistics
+`.gxe.gwis.tsv.gz` and the moments `.gxe.moments.json`. When one context is scored,
+the names leave out `CONTEXT`. `summit fit gxe --sumstats gxe/cohort.CONTEXT.TRAIT`
+fits one of them ([G×E models](GxE-models.md)). The command never replaces existing
+files and refuses `--overwrite`.
+
+`summit sumstats quantile` writes the 11 rank-based phenotypes of one trait and
+their summary statistics in one run.
+
+```bash
+summit sumstats quantile --geno cohort --pheno pheno.tsv --trait ldl \
+  --covar covar.tsv --out quantile/ldl
+```
+
+The rank-based phenotypes (`quantile/ldl.phenotypes.*`) are participant-level
+files and stay with the data, whereas `quantile/ldl.sumstats` is aggregate.

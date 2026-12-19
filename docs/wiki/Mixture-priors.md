@@ -1,78 +1,106 @@
 # Mixture priors for polygenic scores
 
-`fit_mixture_prediction` fits a joint mixture prior over each SNP's baseline
-and environment-response coefficients. It uses SUMMIT's genotype readers,
-matrix operations, annotation priors, model files and scoring API.
-The Gaussian solver is the default.
+[summit pgs](Polygenic-scores.md#the-model) gives each SNP j a vector b_j of
+Q context coefficients. The first is the baseline coefficient and the others
+are the responses to the contexts. The default prior is normal,
+b_j ~ N(0, Λ_j/M), where M is the number of SNPs. Without SNP classes Λ_j
+equals the candidate covariance Λ for every SNP. With classes,
+Λ_j = M Σ_k A_jk Λ_k / M_k, where A_jk is the weight of SNP j in class k, Λ_k
+the covariance of class k and M_k = Σ_j A_jk
+([Chromosome LD and annotation prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
+A mixture prior keeps the covariance Λ_j/M of each SNP and lets most SNPs have
+small effects and a few have large ones. It is fitted by
+`fit_mixture_prediction` in Python or by the mixture solver of `summit pgs`.
 
-For the existing per-SNP covariance `Lambda[j]`, the prior is
+## The mixture
 
-```text
-b[j] ~ p N(0, (1-f)/p Lambda[j]) + (1-p) N(0, f/(1-p) Lambda[j]).
+```math
+b_j \sim p\,N\!\left(0,\tfrac{1-f}{p}\,\Lambda_j/M\right)+(1-p)\,N\!\left(0,\tfrac{f}{1-p}\,\Lambda_j/M\right).
 ```
 
-Thus `p` is the large-component probability and `f` is the fraction of total
-variance assigned to the small component. The marginal covariance remains
-`Lambda[j]`. For homogeneous priors this is `Omega/M`; annotated priors retain
-their existing genome-wide mass normalization. Both components scale the
-entire response covariance together.
+Here p is the probability of the large component and f the share of the
+total variance in the small component. The covariance of b_j stays Λ_j/M, and
+both components scale the whole Q × Q covariance together. The probability p lies
+strictly between 0 and 1. The share f lies between 0 and 1, and f = 0 makes
+the small component a point mass at zero. The choice p = f = 0.5 gives the normal prior.
 
-`SeparateSparsitySpec(baseline=MixtureSpec(...), response=MixtureSpec(...))`
-instead gives separate mixture indicators to the baseline-associated
-component and the baseline-orthogonal response. For each SNP, it decomposes
-`Lambda = A + U`, where `A = Lambda[:,0] Lambda[0,:] / Lambda[0,0]`
-and `U` is the Schur complement embedded in the full coefficient space.
-The four component covariances are `s_baseline*A + s_response*U`, with
-product mixture probabilities by default. Their marginal covariance remains `Lambda`.
-The first coefficient defines the baseline anchor; center environments at
-the intended baseline before constructing this prior. Zero baseline variance
-and pure amplification are supported. Optional `coupling` in `(-1,1)` moves
-the joint indicator probabilities toward the positive or negative Fréchet
-bound, preserving both marginal probabilities and the covariance. Zero means
-independence; this parameter is a fraction of the feasible bound, not a Pearson
-correlation. Tune it on validation data; it is not estimated during a fit.
+## Separate sparsity for baseline and response
 
-`shrink_orthogonal_covariance(covariance, factors, environment_metric=S)`
-supports direction-specific covariance shrinkage before prior construction.
-It orders the eigen-directions of `S**(1/2) U S**(1/2)` by decreasing variance,
-applies factors in `[0,1]`, and transforms back. It preserves baseline variance
-and amplification. Obtain `S`, directions, and prior covariances from training
-data. Equal eigenvalues require equal factors; otherwise directions would
-depend on an arbitrary basis. The utility accepts a stack of annotation
-covariances and can be combined with separate sparsity and indicator coupling.
+`SeparateSparsitySpec(baseline=MixtureSpec(...), response=MixtureSpec(...), coupling=0)`
+gives the baseline and the response their own mixture indicators. Partition
+Λ_j as Ω is partitioned on [summit pgs](Polygenic-scores.md#candidate-priors),
+with baseline variance ω_00,j, amplification a_j and residual response S_j. The
+amplification part is A_j = ω_00,j (1, a_jᵀ)ᵀ(1, a_jᵀ), D_j places S_j in the
+context block, and Λ_j = A_j + D_j. The prior has four normal components with
+covariances (s_u A_j + s_v D_j)/M. Here s_u takes the two values (1 − f)/p
+and f/(1 − p) of the baseline `MixtureSpec`, and s_v those of the response
+`MixtureSpec`. The covariance of b_j stays Λ_j/M.
 
-## Python and CLI
+The first coefficient defines the baseline. With the context recipe of
+`fit_contexts`, the baseline is a person whose context columns are all zero,
+at the discovery means. A zero baseline variance (ω_00,j = 0) and a prior with
+S_j = 0, pure amplification
+([Methods](Methods.md#amplification-and-residual-response)), are allowed.
+
+By default the two indicators are independent, and the four components have
+the products of their probabilities. `coupling` in (−1, 1) moves the joint
+probabilities toward the largest positive or negative dependence that the two
+marginal probabilities allow. The marginal probabilities, and so the
+covariance, stay the same. Zero means independence. The coupling is a
+fraction of that largest dependence, which differs from a correlation. SUMMIT
+does not estimate it, and it is chosen on a calibration sample like p and f.
+
+## Shrinking residual-response directions
+
+`shrink_orthogonal_covariance(covariance, factors, environment_metric=H)`
+shrinks a prior covariance along chosen directions before the prior is built.
+H is the covariance of the context columns other than the baseline
+([summit pgs](Polygenic-scores.md#context-recipe-and-prior)). The function
+orders the eigen-directions of H^(1/2) S H^(1/2) by decreasing eigenvalue,
+multiplies them by the Q − 1 `factors`, each between 0 and 1, and transforms
+back. The baseline variance and the amplification stay the same. Directions
+with equal eigenvalues need equal factors, since their individual directions
+are not defined. `covariance` can be one Q × Q matrix or a stack of them, one
+per SNP class. Estimate H, the directions and the prior covariances in the
+discovery people.
+
+## Python
+
+The example continues the [PGS API example](PGS-API.md#example), which defines
+`traits`, `source`, `omega` and `H`, and runs inside its first `with` block.
 
 ```python
 from summit.prediction import (
-    MixtureSpec, MixtureSolverSpec, fit_mixture_prediction,
-    plan_mixture_prediction,
+    MixtureSpec, SeparateSparsitySpec, MixtureSolverSpec,
+    fit_mixture_prediction, plan_mixture_prediction, shrink_orthogonal_covariance,
 )
 
-options = dict(storage="stream", block_size=128, threads=8,
-               memory_bytes=16 * 2**30)
+options = dict(storage="stream", block_size=128, threads=8, memory_bytes=16 * 2**30)
 plan = plan_mixture_prediction(traits, source, **options)
+mixtures = {
+    ("trait1", "full"): MixtureSpec(probability=0.01, small_variance_fraction=0.1),
+    ("trait1", "half"): SeparateSparsitySpec(
+        baseline=MixtureSpec(0.01, 0.1), response=MixtureSpec(0.1, 0.2), coupling=0.3),
+}
 models = fit_mixture_prediction(
-    traits, source,
-    output="new_models",
-    mixtures={(t.id, c.id): MixtureSpec(.01, .1)
-              for t in traits for c in t.candidates},
+    traits, source, output="mixture_models", mixtures=mixtures,
     solver=MixtureSolverSpec(rtol=1e-7, max_sweeps=100),
-    checkpoint="mixture_checkpoint.npz",
-    **options,
-)
+    checkpoint="mixture_checkpoint.npz", **options)
+shrunk = shrink_orthogonal_covariance(omega, [1.0, 0.5, 0.0], environment_metric=H)
 ```
 
-Supply exactly one mixture specification per candidate. `p` must lie strictly
-between zero and one; `f` can include zero or one, giving a spike component.
-The setting `p=f=.5` reduces to a Gaussian prior. Inputs allow positive
-participant-specific residual variances, rank-deficient fixed covariates,
-singular genetic covariances and differing participant masks across traits.
-The context dimension is limited to 32.
+`mixtures` maps each (trait ID, candidate ID) to one mixture, and every
+candidate needs one. `MixtureSpec(probability, small_variance_fraction)` holds
+p and f. The fit writes ordinary model directories, which
+[summit pgs](Polygenic-scores.md#score-new-people) and `score_prediction`
+score. Residual variances may differ between people, fixed covariates may be
+collinear, Λ may be singular, and traits may have different people. Q is at
+most 32, and `storage` is `stream`, `compact` or `packed`.
 
-In the [CLI fit specification](Polygenic-scores.md#fit-and-inspect),
-replace the `solver` field with the following setting. These snippets show the
-fields to add to the full specification or candidate object.
+## Command line
+
+In the [fit specification](Polygenic-scores.md#fit) of `summit pgs`, set the
+solver to the mixture solver.
 
 ```json
 {
@@ -80,7 +108,8 @@ fields to add to the full specification or candidate object.
 }
 ```
 
-Add a `mixture` field to every candidate:
+Then add a `mixture` field to every candidate. `probability` is p and
+`small_variance_fraction` is f.
 
 ```json
 {
@@ -88,66 +117,71 @@ Add a `mixture` field to every candidate:
 }
 ```
 
-For separate sparsity, use this candidate field:
+For separate sparsity, the candidate field holds both mixtures and the
+optional coupling.
 
 ```json
 {
   "mixture": {
     "kind": "separate_sparsity",
     "baseline": {"probability": 0.01, "small_variance_fraction": 0.1},
-    "response": {"probability": 0.1, "small_variance_fraction": 0.2}
+    "response": {"probability": 0.1, "small_variance_fraction": 0.2},
+    "coupling": 0.3
   }
 }
 ```
 
-The usual `summit pgs plan`, `fit`, `--checkpoint`, `--resume`, and reloaded
-`score` operations apply. Mixture candidates are rejected by the Gaussian
-solver. Hyperparameter selection is a separate validation step; fitting a
-candidate menu does not itself perform cross-validation.
+The steps `--step plan`, `fit` and `score` and the options `--checkpoint` and
+`--resume` work as for normal priors. The normal solver refuses candidates
+with a `mixture` field. Fitting several mixtures does not choose among them.
+Compare them on a calibration sample with `select_and_calibrate`
+([PGS API](PGS-API.md#calibration-and-evaluation)).
 
 ## Computation and convergence
 
-The variational distribution factors across SNPs and retains a joint response
-distribution within each SNP. Fitting uses blockwise updates and cached local
-Gram matrices. Candidates sharing a residual surface reuse genotype products.
+The fit approximates the posterior by a distribution that is independent
+across SNPs and joint over the Q coefficients of each SNP, by variational
+Bayes. It updates the SNPs block by block and keeps the genotype
+cross-products within each block in memory. Candidates with the same residual
+variances share these cross-products.
 
-No full genome-wide LD matrix is formed. Gram storage is proportional to
-`M * block_size * Q**2` per distinct trait/residual group, with additional
-posterior and fixed-projection caches included in memory planning. Compact
-storage adds an `N*M` byte hard-call cache; streaming avoids that allocation.
-Use the planner on the actual traits and candidate menu before choosing these
-settings. An individual Gaussian or small-panel timing does not establish
-full-menu throughput.
+No genome-wide LD matrix is formed. The stored cross-products take memory
+proportional to M × `block_size` × Q² for each group of traits with the same
+residual variances. The planner adds the posterior and fixed-effect caches.
+Compact storage adds a cache of N × M bytes for hard calls, and streaming
+avoids it. Run the planner on the real traits and candidates before choosing
+these settings. Time a short run with the full candidate list before the full
+fit.
 
-The fit checks simultaneous site updates and fixed-effect orthogonality
-against independently reconstructed residuals. The saved model records
-`method="mixture_vb_fixed_point"`, the convergence error, and its threshold.
-The solution is a variational fixed point; an exact posterior or global
-optimum is not guaranteed. Update order, initialization, and stopping criteria
-can lead to different fitted weights across implementations.
+The fit compares its updates and the orthogonality of the fixed effects with
+residuals recomputed independently. The saved model records `method="mixture_vb_fixed_point"`, the convergence error
+and its threshold. The result is a fixed point of the variational updates.
+It need not be the exact posterior or a global optimum, and another program
+with a different update order, starting point or stopping rule can give
+different weights.
 
-Checkpoints save weights, residuals, site penalties, and objective history
-after each complete sweep. Residuals are independently reconstructed after
-the first sweep and every five sweeps by default (`residual_refresh`).
-Appreciable numerical drift raises an error.
+Checkpoints save the weights, the residuals and the history of the objective
+after each complete sweep over the SNPs. The residuals are recomputed from
+the genotypes after the first sweep and every `residual_refresh` sweeps
+(default 5), and an appreciable numerical drift stops the fit. Resuming needs
+the same inputs, solver settings and SUMMIT version. Rebuilding the caches
+after a restart takes another pass over the genotypes. Existing model
+directories are never overwritten. [Installation](Installation.md) gives the
+build requirements of the compiled extension.
 
-Resume requires matching inputs, solver settings, and implementation.
-Rebuilding caches after restart requires another genotype pass. Existing model
-directories are never overwritten. See [Installation](Installation.md)
-for the native build requirements.
+The Python function also accepts `initial_weights`, one finite array per
+candidate, to start a new fit. Use either `initial_weights` or a checkpoint.
 
-The Python API also accepts `initial_weights`, with exactly one finite array
-per candidate, to initialize a new fit. Use either `initial_weights` or
-checkpoint resume. Resuming uses the saved state and requires no original
-initial-weight array.
+## Comparing with other PGS software
 
-## Matching an additive comparator
-
-Match participants, variants, counted alleles, empirical versus HWE genotype
-variance, phenotype units, fixed-covariate span, residual variance, total
-genetic variance and mixture settings before comparing implementations.
-For standardized genotypes with empirical raw variance `v[j]`, an LDAK power
-parameter `alpha` corresponds to covariance weights proportional to
-`v[j]**(1+alpha)`. These weights can be represented by `AnnotationDesign`.
-The prior and residual variance must use the same residualized phenotype
-variance, not an assumed unit variance.
+Before comparing with another program, match the people, the SNPs, the
+counted alleles and the genotype variance used to standardize, either the
+sample or the Hardy–Weinberg variance. Also match the phenotype units, the
+fixed covariates, the residual variance, the total genetic variance and the
+mixture settings. Some programs let the prior variance of a SNP's effect per
+allele grow as v_j^α, where v_j is the variance of its allele count. On
+standardized genotypes this gives covariance weights proportional to
+v_j^(1+α), which an `AnnotationDesign` with one class can hold
+([Chromosome LD and annotation prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
+Express the prior and the residual variance in the variance units of the
+phenotype after the covariates, without assuming unit variance.

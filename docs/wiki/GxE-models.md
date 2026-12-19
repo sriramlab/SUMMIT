@@ -1,186 +1,307 @@
 # G×E models
 
-For quantitative traits, the one-environment model estimates additive genetic
-variance, interaction variance, residual variance, and environment-dependent
-residual variance. It can reuse one reference calculation across traits.
-SUMMIT-GxE estimates the joint model of many exposures; see
-[SUMMIT-GxE: many exposures](#summit-gxe-many-exposures).
-For binary outcomes, see [Generalized G×E PCGC](Generalized-GxE-PCGC.md).
+In a gene-by-environment (G×E) model, the effects of SNPs on a quantitative
+trait change with a context, such as age, body mass index or a treatment.
+With one context `e`, standardized to mean 0 and variance 1, the effect of
+SNP j in person i is `beta_j + gamma_j e_i`. Here `beta_j` is the additive
+effect at the average context and `gamma_j` is the change in that effect per
+standard deviation of `e`. Over the M SNPs, `beta_j` and `gamma_j` are
+independent random effects. The residual `epsilon_i` of person i is the part
+of the phenotype that the SNPs and covariates do not explain, and its variance
+may also depend on the context.
 
-## Inputs
+```math
+\mathrm{Var}(\beta_j)=\sigma^2_G/M,\qquad
+\mathrm{Var}(\gamma_j)=\sigma^2_{G\times E}/M,\qquad
+\mathrm{Var}(\varepsilon_i)=\sigma^2_{\varepsilon}+\sigma^2_{N\times E}\,e_i^2 .
+```
 
-Supply genotypes, a numeric environment table, covariates, and optional SNP
-annotations. Environment and covariate tables start with `FID IID`. The
-reference uses one fixed set of samples and variants.
+`sigma2_G` is the additive genetic variance, `sigma2_GxE` the G×E variance,
+`sigma2_NxE` the variance of context-dependent noise (N×E) and `sigma2_eps`
+the residual variance at the average context. The fit reports the share of
+each in the variance of the phenotype after adjustment for the covariates
+([The fit](#the-fit-summit-fit-gxe)). SUMMIT always fits N×E with G×E,
+because context-dependent noise left out of the model would be counted as
+G×E. It estimates the four variances by the method of moments, from LD scores
+of the genotypes and of their products with the context and from per-SNP
+additive and interaction statistics of the trait. With a SNP annotation, each
+class of SNPs has its own `sigma2_G` and `sigma2_GxE`.
 
-## 1. Build the reference
+The joint model of several contexts is called SUMMIT-GxE on these pages and
+generalized G×E in code and file names
+([SUMMIT-GxE](#summit-gxe-many-exposures)). It runs through Python, and the
+three commands below fit the one-context model only. For binary traits on the
+liability scale, see [Generalized G×E PCGC](Generalized-GxE-PCGC.md)
+(`summit fit binary gxe`, experimental).
+
+## One context in three commands
+
+| Command | What it makes | Status |
+|---|---|---|
+| `summit ldscore gxe` | the G×E reference, from genotypes, context and covariates, without phenotypes | validated |
+| `summit sumstats gxe` | per-SNP additive and interaction statistics of each trait, and the trait moments the fit needs | validated |
+| `summit fit gxe` | the G, G×E, N×E and residual variance components, with jackknife standard errors | validated |
+
+The reference holds LD scores of the genotypes and of their products with the
+context, computed once and reused for every trait measured in the same people.
+The keyword `nxe` is accepted after `gxe` and changes nothing, since every G×E
+fit includes N×E.
+
+| Option | Input |
+|---|---|
+| `--geno` | PLINK 1 genotypes, given as the prefix of the `.bed`, `.bim` and `.fam` files |
+| `--contexts` | a table with `FID IID` and one or more numeric context columns |
+| `--context` | optional, singular: the columns of the `--contexts` table to use, separated by commas. `summit fit gxe` takes exactly one, and needs it when the reference has several contexts |
+| `--covar` | a table with `FID IID` and one column per covariate; SUMMIT adds the intercept and the context's main effect itself |
+| `--pheno` | a table with `FID IID` and one column per trait; `--trait` picks some of them |
+| `--annot` | optional SNP classes, one column per class |
+
+The reference uses the people with a complete context and covariates. Each
+trait must be measured in all of them. [A different study
+cohort](#a-different-study-cohort) covers traits measured in fewer people or
+in another cohort.
+
+### Worked example
+
+The commands below run from the root of a SUMMIT checkout and use the
+synthetic data of [Quick start](Quick-start.md), 512 people and 2,048 SNPs.
+Besides the files listed there, the script writes the context table
+`data/small.env`, with the columns `FID IID environment`, and two SNP classes
+`bin1` and `bin2` in `data/small.annot`.
 
 ```bash
-summit --geno reference.bed --env environment.tsv --covar covariates.tsv \
-  --nvecs 1024 --seed 1 --rand-dist rademacher --memory-gib 16 \
-  --num-threads 8 --out results/reference
+python example/prepare_example_inputs.py --out work/data
+cd work
+summit ldscore gxe --geno data/small --contexts data/small.env --covar data/small.cov \
+  --annot data/small.annot --nvecs 100 --block-size 256 --seed 1 --threads 2 \
+  --out gxe/ref
+summit sumstats gxe --ldscores gxe/ref --geno data/small --contexts data/small.env \
+  --covar data/small.cov --pheno data/traits.tsv --threads 2 --out gxe/scores
+summit fit gxe --ldscores gxe/ref --sumstats gxe/scores.trait_a --njack 20 \
+  --out gxe/trait_a
 ```
 
-The default standardizes the environment and adjusts for the intercept,
-environment, and covariates. Genetic and interaction feature columns are
-normalized after that adjustment. `results/reference.gxe.ref.json` identifies
-the saved reference files. The reference can be reused only with compatible
-SNPs, annotations, and feature definitions.
+Each command takes a few seconds. The fit writes its table to
+`gxe/trait_a.gxe.results.tsv`. The example shows the files and their format.
+Its 512 people are far too few for useful estimates.
 
-### Native backend on Linux and macOS
+### The reference: `summit ldscore gxe`
 
-The default one-environment backend uses NumPy. To select the optimized native
-backend, add `--gxe-native-backend direct --rand-dist rademacher`. BED input is
-supported on both Linux and macOS with the OpenBLAS build described in
-[Installation](Installation.md).
+SUMMIT standardizes the context and adjusts the genotypes and their products
+with the context for the intercept, the context and the covariates. It then
+normalizes each adjusted column and computes randomized LD scores of these
+columns from random vectors. With `--out REF`, `REF.gxe.ref.json` identifies
+the saved reference files, and later steps take either it or `REF` as
+`--ldscores`. A
+reference can be reused for any trait with the same SNPs, annotation and
+context definition.
 
-For a small native example, run from the repository root:
+| Option | Meaning | Default |
+|---|---|---|
+| `--nvecs` | number of random vectors | 1,000 |
+| `--rand-dist` | distribution of the random vectors, `spherical`, `gaussian` or `rademacher` | `spherical` |
+| `--seed` | seed of the random vectors | none |
+| `--block-size` | number of SNPs read from the genotype file at a time | 1,000 |
+| `--memory-gib` | memory budget in GiB for the random-vector panels | chosen from free memory |
+| `--dtype` | storage precision of the random-vector panels, `float32` or `float64` | `float32` |
+
+For a full cohort, the reference step below uses 1,024 Rademacher vectors and
+a 16 GiB memory budget.
 
 ```bash
-python example/prepare_example_inputs.py
-summit --geno example/out/synthetic/small.bed \
-  --env example/out/synthetic/small.env \
-  --annot example/out/synthetic/small.annot \
-  --covar example/out/synthetic/small.cov \
-  --out example/out/small.2bins.env.native \
-  --nvecs 100 --block-size 256 --seed 1 --dtype float64 --num-threads 2 \
-  --gxe-native-backend direct --rand-dist rademacher
+summit ldscore gxe --geno geno/cohort --contexts contexts.tsv --covar covar.tsv \
+  --nvecs 1024 --seed 1 --rand-dist rademacher --memory-gib 16 --threads 8 \
+  --out results/reference
 ```
 
-Use a new output prefix if you have already run this command. The native path
-requires Rademacher probes; set the same distribution in a NumPy run when
-comparing results. The shell example `estimate_gxe_ldscore.sh` uses the default
-probe distribution, so its estimates need not match this native example exactly.
+A context table with several columns gives an independent one-context model
+for each column, all built in one pass over the genotypes. `--context age,bmi`
+limits the run to the listed columns of the `--contexts` table, and the
+selected columns must be complete in the same people. With `--out REF`, the
+run writes `REF.age.gxe.ref.json`, `REF.bmi.gxe.ref.json` and the index
+`REF.gxe.multi.json`. It keeps the random-vector panels in `float64` and
+refuses an explicit `--dtype float32`. With `--out SCORES`,
+`summit sumstats gxe --ldscores REF` then scores each trait against every
+context and writes `SCORES.age.TRAIT.*` and `SCORES.bmi.TRAIT.*`. With
+`--context age` it scores against that context alone. The same wide context
+table can be passed to every step, and
+`summit fit gxe --ldscores REF --context age --sumstats SCORES.age.TRAIT` fits
+one context.
 
-## 2. Compute trait summaries
+#### Native backend on Linux and macOS
+
+The default backend uses NumPy. `--gxe-native-backend direct` computes the
+reference in compiled code that reads the BED file directly. It needs Linux or
+macOS with the OpenBLAS build described in [Installation](Installation.md),
+and it requires `--rand-dist rademacher`. On synthetic data with 8,000 people,
+20,000 SNPs, 100 random vectors and two threads, it took 20 seconds and
+0.3 GiB of memory, against 50 seconds and 0.55 GiB for NumPy. With the same
+seed and Rademacher vectors, the two backends gave the same LD scores up to
+`float32` rounding and the same estimates.
 
 ```bash
-summit --gxe-score-reference results/reference.gxe.ref.json \
-  --geno reference.bed --env environment.tsv --covar covariates.tsv \
-  --gxe-pheno phenotypes.tsv --gxe-pheno-cols trait1,trait2 \
-  --num-threads 8 --out results/scores
+summit ldscore gxe --geno data/small --contexts data/small.env --covar data/small.cov \
+  --annot data/small.annot --nvecs 100 --block-size 256 --seed 1 --threads 2 \
+  --gxe-native-backend direct --rand-dist rademacher --out gxe/ref_native
 ```
 
-All selected traits must be finite on the reference sample set. SUMMIT adjusts
-and normalizes the phenotypes and computes marginal additive and interaction
-scores in one genotype pass. Each trait produces additive `.gxe.gwas.tsv.gz`
-and interaction `.gxe.gwis.tsv.gz` tables, plus a `.gxe.moments.json` file
-needed for fitting.
+### Trait statistics: `summit sumstats gxe`
 
-A conventional conditional interaction statistic, such as PLINK's `ADDxE`
-coefficient, is not the marginal interaction score required here. Use SUMMIT's
-trait summaries unless you have verified the generating formula independently.
+SUMMIT adjusts and normalizes the phenotypes and computes the marginal
+additive and interaction scores of every SNP for all traits in one genotype
+pass. Each trait must be finite for every person in the reference. With
+`--out SCORES`, the output of each trait holds the additive statistics
+`SCORES.TRAIT.gxe.gwas.tsv.gz`, the interaction statistics
+`SCORES.TRAIT.gxe.gwis.tsv.gz` and the phenotype and N×E moments
+`SCORES.TRAIT.gxe.moments.json`, all aggregate. Unlike the other commands,
+this step refuses `--overwrite` and never replaces earlier files. A rerun
+needs a new `--out`.
 
-## 3. Fit a trait
+The fit needs the marginal interaction score of each SNP. A conditional
+interaction statistic, such as the `ADDxE` coefficient of PLINK, measures a
+different quantity, and the fit rejects such files.
+
+### The fit: `summit fit gxe`
+
+`--sumstats` takes one trait's prefix `SCORES.TRAIT`, where SCORES is the
+`--out` of `summit sumstats gxe`. With `--out FIT`, the fit writes
+`FIT.gxe.results.tsv`, `FIT.gxe.fit.json` and the log `FIT.gxe.log`. Each row
+of the table is a component, `G` and `GxE` for each SNP class, then `NxE` and
+`residual`. Report `proportion` with `proportion_se` as the share of
+phenotypic variance after covariates.
+
+| Column | Meaning |
+|---|---|
+| `component` | the component, such as `G:bin1` and `GxE:bin1` for SNP class `bin1` |
+| `coefficient`, `coefficient_se` | the variance parameter of the model above and its standard error |
+| `kernel_trace` | the trace of the component's covariance matrix over people, after covariate adjustment |
+| `variance_contribution` | `coefficient` times `kernel_trace` |
+| `proportion`, `proportion_se` | `variance_contribution` divided by its sum over all components, and its standard error |
+| `original_scale_proportion`, `original_scale_se` | `proportion` times the share of phenotypic variance left after the covariates, which gives the share before covariates |
+| `coefficient_z`, `coefficient_p` | z and two-sided P value of `coefficient` |
+| `proportion_z` | z of `proportion` |
+
+The proportions sum to 1. `proportion` differs from `coefficient` by a fixed
+factor, and `coefficient_p` is therefore also the P value of `proportion`.
+With the default scaling the G, G×E and residual components have kernel trace
+N − F ([Alternative scaling](#alternative-scaling)), and their `coefficient`
+equals their `proportion`. The N×E kernel has a different trace, and its two
+columns differ.
+
+Standard errors come from a jackknife that deletes one chromosome at a time by
+default, with the reference LD scores held fixed. `--njack N` uses N contiguous
+SNP blocks instead. The one-context model has no G–G×E covariance, and its
+standard errors use the jackknife alone, without the between-block term that
+SUMMIT-GxE adds
+([Outputs and standard errors](Multiple-environments.md#outputs-and-standard-errors)).
+A fit whose normal equations are rank deficient, or have a condition number
+above `--gxe-max-condition` (default 1e12), stops with an error. Each run fits
+one trait and reads only the saved reference and trait files. Every command
+also writes the run record `PREFIX.run.json`, where PREFIX is its `--out`
+([Reports](Reports.md)). `--overwrite` replaces earlier outputs of
+`summit ldscore gxe` and `summit fit gxe`.
+
+### A different study cohort
+
+A reference can serve a trait measured in some of its people, or in another
+cohort with the same SNPs. `--gxe-population-reference` scores one trait in
+that study, named with `--trait`, from the study's genotypes, context,
+covariates and phenotype. For some of the reference's people, pass the
+reference's genotype, context and covariate files and a `--pheno` table that
+lists every person of the FAM file, with `NA` for the people not measured. A
+table that leaves those people out is refused. For another cohort, pass that
+cohort's files.
 
 ```bash
-summit --gxe-fit results/reference.gxe.ref.json \
-  --gxe-gwas results/scores.trait1.gxe.gwas.tsv.gz \
-  --gwis results/scores.trait1.gxe.gwis.tsv.gz \
-  --gxe-moments results/scores.trait1.gxe.moments.json \
-  --njack 200 --out results/trait1
+summit sumstats gxe --ldscores results/reference --geno study/cohort \
+  --contexts study/contexts.tsv --covar study/covar.tsv --pheno study/pheno.tsv \
+  --trait ldl --gxe-population-reference --out results/study_ldl
+summit fit gxe --ldscores results/reference --sumstats results/study_ldl \
+  --out results/study_ldl_fit
 ```
 
-Results include `.gxe.results.tsv`, `.gxe.fit.json`, and `.gxe.log`.
-Standard errors use SNP-block deletion of the completed reference and trait
-summaries. Reference LD scores are held fixed during those deletions.
+The trait files are then named `SCORES.gxe.*`, without the trait name. The
+study must use the reference's SNPs, covariates and context definition, and
+the relation between genotypes and context should be alike in the two
+cohorts. Residual moments are computed in the study.
 
-Use a new output prefix. `--gxe-overwrite` explicitly permits replacing an
-existing result.
+The fit adapts the reference's LD-score moments to the study's people
+([Transferring the reference](Multiple-environments.md#transferring-the-reference-to-the-traits-people)
+explains why). Terms that pair a person with themselves are recomputed from
+the study's context, and terms that pair two people are corrected for the
+study's context distribution. For this the reference records the sums of the
+first, second and fourth powers of its context, and the trait step records
+the study's. `normal_equation_diagnostics` in `.gxe.fit.json` records the two
+adjustments, `same_person_transport` (`fourth_moment_difference`) and
+`different_person_transport` (`composition_corrected`).
+[Methods](Methods.md#classic-one-environment-transfer) gives the formulas.
 
-## Many traits or environments
+If the reference or the trait file lacks these sums, the fit scales the
+reference terms by sample size and warns. That scaling misestimates the G×E
+variance when the study is not a random sample of the reference with respect
+to the context. Rebuilding the reference and rescoring the trait adds the
+sums.
 
-`--gxe-fit-batch fit_batch.json` fits multiple traits against one reference.
-The manifest identifies each trait's moments, GWAS, GWIS, and output prefix:
+Each cohort standardizes its own context. The G×E variance is therefore per
+standard deviation of the study's context, and the additive variance refers
+to the study's average context. When the study's context has a different mean
+or standard deviation from the reference's, the two cohorts' components
+describe different quantities. Compare G×E estimates across cohorts only when
+their contexts have similar means and standard deviations.
 
-```json
-{
-  "kind": "summit.gxe.fit_batch",
-  "schema_version": 1,
-  "reference": "reference.gxe.ref.json",
-  "traits": [{
-    "name": "trait1",
-    "moments": "scores.trait1.gxe.moments.json",
-    "gwas": "scores.trait1.gxe.gwas.tsv.gz",
-    "gwis": "scores.trait1.gxe.gwis.tsv.gz",
-    "out": "fits/trait1"
-  }]
-}
-```
+### Alternative scaling
 
-`--gxe-env-cols exposure1,exposure2` builds independent one-environment models
-while sharing genotype reads. The environments must have the same complete
-sample set. For a joint model that includes covariance between environmental
-responses, see [SUMMIT-GxE](#summit-gxe-many-exposures) and
-[Multiple environments](Multiple-environments.md).
-
-## A different study cohort
-
-`--gxe-population-reference` allows scoring one selected trait in a different
-cohort. Supply that cohort's genotypes, environment, covariates, and phenotype,
-with `--gxe-pheno-col`. The model requires matching variant and feature
-definitions and assumes compatible genotype–environment distributions between
-reference and study. Cohort-specific residual moments are computed in the study.
-
-Each cohort standardizes its own environment and normalizes its own features,
-so the reference's kernel moments are moved to the study's people
-([Methods](Methods.md#classic-one-environment-transfer)). The study's people
-can differ from the reference in their environment distribution, for example
-when missingness depends on age. The reference records its environment's power
-sums, and scoring records the study's. The fit then forms the study's
-same-person moments and corrects the different-person moments for the study's
-environment composition.
-
-A reference or score set made before these sums were recorded still fits. Its
-fit keeps the earlier sample-size scaling and warns: a study that is not a
-random sample of the reference with respect to the environment then
-misestimates the G×E variance. Rebuild the reference and rescore the trait to
-use the correction. The fit's `normal_equation_diagnostics` record
-`same_person_transport` and `different_person_transport`.
-
-The G×E variance refers to the study's own standardized environment. When the
-study's environment mean differs from the reference's, the two cohorts' G×E
-components are not the same quantity, because the model has no G–G×E
-covariance term.
-
-## Alternative scaling
-
-`--gxe-kernel-mode raw_projected --gxe-genotype-scale hwe` uses the natural
-projected column norms of HWE-scaled genotypes for comparison with GENIE's
-kernel definition. It changes the variance-component interpretation. Keep
-reference and trait scaling consistent and report the chosen mode.
-
-[Methods](Methods.md) describes the feature definitions and reference transfer.
+By default each adjusted genotype and genotype-by-context column is rescaled
+to squared norm N − F. N is the number of people, and F is the number of
+linearly independent adjustment columns among the intercept, the context and
+the covariates. `--gxe-kernel-mode raw_projected --gxe-genotype-scale hwe` in
+`summit ldscore gxe` instead keeps the norms of HWE-scaled genotypes after
+adjustment, the kernel of GENIE
+([Pazokitoroudi et al., AJHG 2024](https://doi.org/10.1016/j.ajhg.2024.05.015)).
+The components then measure variance on the scale of HWE-standardized
+genotypes, and their values differ from those of the default. The trait step
+and the fit take the scaling from the reference, and the chosen mode should
+be reported. [Methods](Methods.md#model-of-genetic-effects-across-contexts)
+describes both scalings.
 
 ## SUMMIT-GxE: many exposures
 
-SUMMIT-GxE is the multi-exposure gene-by-context model of Jeong and
-Sankararaman, "Joint estimation of gene-by-context covariance across many
-exposures in biobanks". For K exposures with standardized values
-`c = (c_1, ..., c_K)` and basis `phi(c) = (1, c_1, ..., c_K)`, the effect of
-SNP j in context c is `phi(c)' b_j`, with
+SUMMIT-GxE fits K contexts at once, called exposures in this section, and
+lets the additive and exposure-specific effects of a SNP covary. For
+exposures with standardized values `c = (c_1, ..., c_K)` and basis
+`phi(c) = (1, c_1, ..., c_K)`, the effect of SNP j at exposure values c is
+`phi(c)^T b_j`. Here `b_j` holds K + 1 coefficients, the additive effect and
+one coefficient per exposure, with
 
 ```math
 \mathrm{Cov}(b_j)=\Omega/M,\qquad
 \Omega=\begin{pmatrix}\omega_{00}&\omega_{0E}^T\\ \omega_{0E}&\Omega_{EE}\end{pmatrix}.
 ```
 
-`omega_00` is the additive genetic variance at the average context,
-`omega_0E` holds the covariances between the additive and context-specific
-coefficients, and `Omega_EE` is the covariance matrix of the context-specific
-coefficients. The residual variance `phi(c)' Psi phi(c)` also depends on the
-exposures. SUMMIT-GxE estimates Ω and Ψ jointly by the method of moments from
-two inputs: the per-SNP interaction statistics of each trait, and a reference
-of stochastic directional LD scores that depends only on the genotypes,
-exposures and covariates. The reference is computed once for a set of
-individuals and a basis, and reused for every trait measured in them. This is
-the joint model of
-[Multiple environments](Multiple-environments.md) with the basis above;
-[Methods](Methods.md#generalized-per-snp-reference-ld-scores) gives the
-equations.
+`omega_00` is the additive genetic variance at the average exposure,
+`omega_0E` holds the K covariances between the additive and exposure-specific
+coefficients, and `Omega_EE` is the K × K covariance matrix of the
+exposure-specific coefficients. The residual variance of a person with
+exposures c is `phi(c)^T Psi phi(c)` for a symmetric matrix Ψ. It therefore
+has a constant, a linear term in each exposure, and terms in the squares and
+pairwise products of the exposures. With one exposure, `omega_00` and
+`Omega_EE` correspond to `sigma2_G` and `sigma2_GxE` of the one-context
+model, which fixes `omega_0E` and the linear residual term at 0.
 
-The amplification, effect heterogeneity and G×E heritability of the paper are
-functions of Ω:
+SUMMIT-GxE estimates Ω and Ψ jointly by the method of moments from two
+inputs. The first is a reference of directional LD scores
+([Methods](Methods.md#generalized-per-snp-reference-ld-scores)). They extend
+LD scores to the products of genotypes with basis columns. Each SNP has one
+score for every combination of a pair of its own basis columns with a pair of
+basis columns of other SNPs, summed over the SNPs in LD with it. The scores
+are estimated with random vectors from genotypes, exposures and covariates,
+without phenotypes. A reference is computed once for a set of people and a
+basis and reused for every trait measured in them. The second input is the
+per-SNP interaction statistics of each trait.
+
+Write `Sigma_c` for the K × K covariance matrix of the standardized
+exposures in the people of the model. Three functions of Ω summarize it, the
+amplification `a`, the effect heterogeneity `S` and the G×E heritability.
 
 ```math
 a_k=\frac{\omega_{0k}}{\omega_{00}},\qquad
@@ -191,245 +312,14 @@ h^2_{G\times E}=\mathrm{tr}(\Sigma_c\Omega_{EE})
 
 The amplification `a_k` is the proportional change of all genetic effects per
 standard deviation of exposure k. The effect heterogeneity S is the covariance
-of the context-specific coefficients that is uncorrelated with the additive
-coefficients; [Methods](Methods.md#amplification-and-residual-response) writes
-the same decomposition with `gamma` for a. The G×E heritability uses
-`Sigma_c`, the covariance matrix of the standardized exposures in the
-individuals of the model, and is usually reported relative to `omega_00`. The
-genetic covariance between contexts c and c' is `phi(c)' Omega phi(c')`, which
-gives genetic correlations and variance ratios between contexts. The fit
-returns Ω; [Outputs and standard errors](#outputs-and-standard-errors) shows
-how to compute these quantities and their standard errors.
+of the exposure-specific coefficients that is uncorrelated with the additive
+coefficients ([Methods](Methods.md#amplification-and-residual-response)). The
+G×E heritability is usually reported relative to `omega_00`. The genetic
+covariance between exposure values c and d is `phi(c)^T Omega phi(d)`, and
+genetic correlations and variance ratios between contexts follow from it.
 
-### Running SUMMIT-GxE
-
-SUMMIT-GxE runs through the Python API. On the command line,
-`summit reference plan` sizes the reference step without reading genotypes,
-and `summit reference inspect` validates a written reference; there is no
-command-line fit. For nine exposures and four SNP classes:
-
-```bash
-summit reference plan --samples 300000 --variants 450000 --basis 10 \
-  --annotations 4 --nvecs 128 --memory-gib 150 --genotype-format bed \
-  --num-threads 8
-```
-
-The reference executor requires PLINK BED input and a native build described
-in [Multiple environments](Multiple-environments.md#workflow). The helpers
-below are in `scripts/generalized_gxe/workflow.py`, which the research runners
-import; it is not part of the installed package. Prepare the inputs on one
-ordered set of individuals:
-
-- **Exposures.** Center each exposure and scale it to unit variance in the
-  individuals of the model. Code binary exposures 0/1 and standardize them in
-  the same way. `standardized` uses the sample standard deviation.
-- **Covariates.** Supply the mean model as one design matrix with an intercept
-  column. It should contain the exposures, their squares and pairwise
-  products, the products of each exposure with the leading genotype PCs, and
-  the other covariates. SUMMIT does not create these columns. Exposure terms
-  omitted from the mean can be mistaken for G×E, and omitted exposure-by-PC
-  terms for effect heterogeneity. `fixed_basis(design)` returns the
-  orthonormal basis that both steps project out and drops collinear columns,
-  such as the square of a binary exposure.
-- **Residual variance.** `rank_reduced_symmetric_context_residual_basis`
-  returns the products of basis columns used by the residual-variance model.
-  It drops the square of a binary exposure, which the other terms span.
-- **SNP classes and blocks.** One column of ones gives a single class of SNPs;
-  see [SNP classes](#snp-classes). `balanced_inference_block_ids(M, 200)`
-  assigns 200 contiguous jackknife blocks in BIM order whose sizes differ by
-  at most one SNP; the fit requires such balanced blocks.
-
-```python
-import sys
-from pathlib import Path
-import numpy as np
-
-sys.path.insert(0, "scripts/generalized_gxe")  # from the repository root
-from workflow import (
-    balanced_inference_block_ids, fixed_basis, read_plink_axes,
-    rank_reduced_symmetric_context_residual_basis, run_reference,
-    run_trait_batch, standardized,
-)
-from summit import gxeldcore
-from summit.ldscore.generalized_gxe_fit_v1 import fit_generalized_gxe_variant_model_v1
-
-axes = read_plink_axes("geno/cohort")  # cohort.bed, .bim and .fam
-# exposures (N x K), design (N x F) and phenotypes (N x T) follow axes.sample_ids
-contexts = np.column_stack([standardized(column) for column in exposures.T])
-basis = np.column_stack([np.ones(axes.n), contexts])
-basis_names = ("intercept", *exposure_names)
-fixed = fixed_basis(design)
-residual, residual_names, _ = rank_reduced_symmetric_context_residual_basis(
-    basis, basis_names
-)
-annotations, annotation_names = np.ones((axes.m, 1)), ("all",)
-blocks, labels = balanced_inference_block_ids(axes.m, 200)
-shared = dict(
-    axes=axes, basis=basis, fixed=fixed, annotations=annotations,
-    annotation_names=annotation_names, inference_block_ids=blocks,
-    inference_block_labels=labels, residual_names=residual_names,
-)
-
-# Reference: 128 random-sign variant probes, two genotype passes.
-reference = run_reference(
-    **shared, basis_names=basis_names, probes=128, seed=1, threads=8,
-    memory_bytes=64 * 2**30, native_module=gxeldcore,
-    output=Path("results/reference"),
-)
-# Interaction statistics of all traits in one genotype pass.
-traits, _, _ = run_trait_batch(
-    **shared, reference_run=reference, phenotypes=phenotypes,
-    trait_names=trait_names, residual_basis=residual,
-    output=Path("results/traits"),
-)
-fit = fit_generalized_gxe_variant_model_v1(
-    reference.artifact, traits, trait_selector=trait_names[0]
-)
-omega = fit.raw_omegas.sum(axis=0)  # (K+1) x (K+1), summed over SNP classes
-```
-
-The two steps write `results/reference.generalized-gxe-variant-ldscore-v1.npz`
-and `results/traits.generalized-gxe-trait-summary-v1.npz`. The trait step
-projects the covariates out of each phenotype and scales it to squared norm
-N − F. Phenotypes must be finite in every selected individual. To add traits
-later, load the reference with `load_generalized_gxe_variant_reference_v1` and
-pass `ReferenceRun(artifact, None, path)` from `workflow.py` as
-`reference_run`. Saved files are fitted as shown in
-[Multiple environments](Multiple-environments.md#reference-and-trait-files).
-
-### Outputs and standard errors
-
-| Output | Field |
-|---|---|
-| Ω of each SNP class | `fit.raw_omegas`, classes × (K+1) × (K+1) |
-| Genome-wide Ω | `fit.raw_omegas.sum(axis=0)` |
-| Residual-variance coefficients Ψ | `fit.raw_residual_coefficients`, in the order of `residual_names` |
-| Coefficients and their covariance | `fit.raw_coefficients`, `fit.raw_covariance` |
-| Standard errors | `fit.raw_standard_errors`; jackknife alone in `fit.raw_jackknife_standard_errors` |
-| How the standard errors were formed | `fit.manifest["uncertainty"]` |
-
-Standard errors use a delete-one jackknife over the reference's SNP blocks,
-with the directional LD scores held fixed, plus the between-block signal
-covariance that the jackknife misses
-([Methods](Methods.md#between-block-signal-covariance)). Because the
-phenotype contains the genetic values of every block, block contributions are
-not independent, and the jackknife alone understates the variance of
-amplification, increasingly so at higher heritability. The added term is the
-default since commit 1f136ac and uses only aggregates saved with the reference
-and trait summary. `standard_errors="jackknife"` keeps the jackknife alone. A
-trait summary without context moments falls back to the jackknife with a
-`CrossBlockSignalUnavailableWarning`.
-
-Derived quantities are recomputed in each jackknife replicate, and the
-between-block term is propagated by the delta method:
-
-```python
-from summit.context.crossblock_signal import derived_variance
-from summit.context.oracle import coefficients_to_omegas
-
-c = len(fit.component_index)
-sigma_c = np.cov(contexts, rowvar=False)  # K x K, held fixed
-
-def omega_of(theta):
-    return coefficients_to_omegas(theta[:c], fit.component_index).sum(axis=0)
-
-def amplification(k):
-    return lambda theta: omega_of(theta)[0, k] / omega_of(theta)[0, 0]
-
-def heterogeneity(k):  # diagonal entry S_kk
-    return lambda theta: (
-        omega_of(theta)[k, k] - omega_of(theta)[0, k] ** 2 / omega_of(theta)[0, 0]
-    )
-
-def h2_gxe_ratio(theta):  # G×E heritability relative to omega_00
-    om = omega_of(theta)
-    return np.trace(sigma_c @ om[1:, 1:]) / om[0, 0]
-
-for name, f in [("a_1", amplification(1)), ("S_11", heterogeneity(1)),
-                ("h2gxe_over_h2", h2_gxe_ratio)]:
-    result = derived_variance(f, fit.raw_coefficients, fit.raw_loo_coefficients,
-                              fit.raw_crossblock_covariance)
-    print(name, result["estimate"], result["standard_error"])
-```
-
-`derived_variance` also returns the jackknife and between-block parts of the
-variance separately.
-
-### Single-exposure analyses
-
-A single-exposure analysis of exposure k reduces the genetic basis to
-`(1, c_k)` and keeps the same individuals, covariates and residual-variance
-terms. It is a restricted fit of the joint system. The
-[chromosome estimator](Chromosome-LD-and-annotation-prediction.md#fitting-with-standard-errors),
-which computes directional LD scores between SNPs of the same chromosome as in
-the paper, fits the joint and restricted models on one set of
-jackknife systems with one shared between-block term.
-`chromosome_paired_contrast` then gives the standard error of a
-joint-minus-single difference:
-
-```python
-from summit.context.spec import ContextComponentIndex, ContextPairIndex
-from summit.ldscore.generalized_gxe_chromosome import (
-    chromosome_paired_contrast, fit_transferred_chromosome_models)
-
-index = ContextComponentIndex(annotation_names, ContextPairIndex(len(basis_names)))
-c = len(index)
-total = c + len(residual_names)  # genetic coefficients, then residual
-
-def single(k):
-    genetic = [e.index for e in index.entries if {e.q, e.r} <= {0, k}]
-    return np.array(genetic + list(range(c, total)))
-
-# reference_chunks, trait_chunks, transport, rows and moments as on that page
-fits = fit_transferred_chromosome_models(
-    reference_chunks, trait_chunks, transport=transport, study_rows=rows,
-    models={"joint": np.arange(total), "single_1": single(1)}, **moments)
-a1 = lambda om: om.sum(axis=0)[0, 1] / om.sum(axis=0)[0, 0]
-fits["joint"].derived(a1)
-chromosome_paired_contrast(fits["joint"], a1, fits["single_1"], a1)
-```
-
-For a reference built with `run_reference`, which sums over all SNP pairs of
-the genome, `restricted_genetic_fit` in `workflow.py` fits a restricted model
-with one SNP class and jackknife standard errors only.
-
-### Traits measured in subsets
-
-The reference is computed in all individuals of the model. For a trait
-measured in some of them, pass their FAM row indices `rows`, in increasing
-order, as `row_selection` to `run_trait_batch`, with `basis[rows]`,
-`residual[rows]`, `phenotypes[rows]` and `fixed_basis(design[rows])`. Keep the exposures
-standardized in all individuals. The fit forms the trait's own same-person
-terms and corrects the different-person terms for the trait's exposure
-distribution
-([transfer](Multiple-environments.md#transferring-the-reference-to-the-traits-people)).
-With a reference written with `mode="composable"`, passing `study_rows=rows`
-to the fit gives the exact same-person term; keep such references in
-protected storage.
-
-### SNP classes
-
-Each annotation column gives a class of SNPs its own covariance, and the
-genome-wide Ω is their sum. Amplification, effect heterogeneity and G×E
-heritability are computed from the sum, as `omega_of` does above. The paper's
-main analysis used four classes: MAF below or at least 0.05, each split at the
-median LD score within the MAF class. With per-SNP `maf` and `ldscore` vectors
-in BIM order, for example SUMMIT [LD scores](LD-scores.md) of the same
-genotypes:
-
-```python
-common = maf >= 0.05
-high_ld = np.zeros(maf.size, dtype=bool)
-for group in (~common, common):
-    high_ld[group] = ldscore[group] > np.median(ldscore[group])
-annotations = np.column_stack(
-    [g & h for g in (~common, common) for h in (~high_ld, high_ld)]
-).astype(float)
-annotation_names = ("maf_low_ld_low", "maf_low_ld_high",
-                    "maf_common_ld_low", "maf_common_ld_high")
-```
-
-Pass these to `run_reference` and `run_trait_batch` in place of the single
-column. With the chromosome estimator,
-`combine_chromosome_annotations(chunk, np.ones((4, 1)), ("all",))` merges the
-four classes into one without reading genotypes again.
+[Multiple environments](Multiple-environments.md) shows how to run
+SUMMIT-GxE, with its input tables and saved files. The fit returns Ω, and the
+code under
+[Outputs and standard errors](Multiple-environments.md#outputs-and-standard-errors)
+computes `a`, `S` and the G×E heritability with their standard errors.

@@ -1,126 +1,154 @@
-# Cross-trait genetic response covariance
+# Cross-trait response covariance
 
-This model estimates how two traits' genetic responses covary across
-contexts. For example, it can estimate the covariance between one trait's
-age response and another trait's BMI response, or compare response correlation
-with baseline genetic correlation. The cross-trait covariance matrix is
-generally asymmetric; its transpose describes the reversed trait pair.
-The [usage guide](Cross-trait-analysis.md) describes the Python workflow.
+This page gives the equations of the
+[cross-trait response model](Cross-trait-analysis.md). The model estimates
+how two traits' genetic responses to contexts covary. For example, it can
+estimate the covariance between one trait's age response and another trait's
+BMI response, or compare a response correlation with the baseline genetic
+correlation. The cross-trait covariance matrix need not be symmetric, and its
+transpose describes the reversed trait pair.
 
 ## Model
 
-For trait X, write the context-specific SNP effect as
-`beta_j^X(e) = phi(e)' b_j^X`, with
-`Cov(b_j^X,b_j^Y) = Omega_XY / M`. The first context coordinate is one.
-Each SNP annotation has its own covariance matrix and annotation mass.
-For the two traits' context-weighted, fixed-effect-adjusted genotype features:
+For trait X, the effect of SNP j at context values c is
+`beta_j^X(c) = phi(c)^T b_j^X`, where `phi(c) = (1, c_1, ..., c_K)` is the
+context basis of Q = K + 1 columns. For a SNP of annotation k,
+`Cov(b_j^X, b_j^Y) = Omega_XY,k / M_k`, where `M_k`, the mass of annotation k,
+is the sum of its SNP weights. With traits X and Y measured in `N_X` and `N_Y`
+people,
 
 ```text
-F_a^X = P_X D_a G_X
-K_ab^XY = F_a^X (F_b^Y)' / M
-E[y_X y_Y'] = sum_ab Omega_XY[a,b] K_ab^XY
-              + P_X diag_overlap(phi' Psi_XY phi) P_Y
+F_a^X        = P_X D_a^X G_X
+K_k,ab^XY    = F_a^X A_k (F_b^Y)^T / M_k
+E[y_X y_Y^T] = sum_k sum_ab Omega_XY,k[a,b] K_k,ab^XY
+               + P_X diag_overlap(phi^T Psi_XY phi) P_Y
 ```
 
-The fit retains all Q² ordered genetic coefficients. Residual covariance
-acts only on shared participants and identifies symmetric context products.
-Redundant residual terms, such as a binary exposure and its square, are
-reduced to an identifiable basis. Genetic estimates remain signed, with
-no imposed symmetry or positive-semidefinite projection for Omega_XY.
+- `G_X` holds the scaled genotypes of trait X's people, one column per SNP.
+- `D_a^X` is the diagonal matrix of basis column a, for a = 0, ..., Q − 1, in
+  those people.
+- `P_X` projects out trait X's fixed effects within its people.
+- `A_k` is the diagonal matrix of the SNP weights of annotation k.
+- `y_X` is trait X's phenotype after projection and normalization.
+- `Psi_XY` is the Q × Q residual covariance across the basis, and
+  `phi^T Psi_XY phi` is its value for each person.
+- `diag_overlap(v)` is the `N_X × N_Y` matrix with `v_i` at the row and column
+  of person i when i is measured for both traits, and 0 elsewhere.
+
+The fit keeps all Q² ordered genetic coefficients of each annotation. The
+residual covariance acts only on people measured for both traits, and only
+the symmetric part of `Psi_XY` enters, through products of pairs of basis
+columns. Redundant residual terms, such as a binary exposure and its square,
+are reduced to an identifiable set. Genetic estimates keep their sign, and
+`Omega_XY` is neither made symmetric nor projected to be positive
+semidefinite.
 
 ## Reference assumptions
 
-The reference and study must use compatible variants, genotype scaling,
-context definitions, and fixed effects. Saved chromosome summaries supply
-within-chromosome reference moments; cross-chromosome LD is omitted.
-Cohort exposure moments use each trait's sample mask and the actual overlap.
+The kernels are computed from a reference, a cohort with genotypes and
+contexts, and adapted to the people measured for the two traits. The
+reference and the traits must use the same SNPs, genotype scaling, context
+definitions and fixed effects. The reference is a chromosome reference, and
+LD between chromosomes is omitted. The context moments of the traits' people
+are computed in each trait's people and in the people measured for both.
 
-| Mode | Treatment of different-person reference moments |
-|---|---|
-| `factorized` (default) | Combines reference LD with cohort exposure moments |
-| `factorized_plus_residual` | Adds the reference's remaining genotype–context dependence, scaled to cohort size |
-| `legacy_transport` | Transfers the reconstructed ordered reference moment, scaled to cohort size |
-| `legacy_transport_exact` | Uses additional Z summaries to correct the ordered reference reconstruction before transfer |
+The moments between different people are adapted by one of four modes, set by
+`mode` of `chromosome_gram`.
 
-Reconstructing ordered moments from the saved symmetric summaries is an
-approximation. The additional Z summaries described below correct part of
-that reconstruction.
+| Mode | Different-person moments | Assumption |
+|---|---|---|
+| `factorized` (default) | each SNP block's genome-wide LD term times the context moments of the traits' people | LD between SNPs does not depend on the contexts |
+| `factorized_plus_residual` | as `factorized`, plus the part of the reference's moments that the factorized form misses, scaled to the number of pairs of people | the traits' people have the reference's dependence between genotypes and contexts |
+| `legacy_transport` | the reference's ordered moments, scaled to the number of pairs of people | the traits' people are a random subset of the reference |
+| `legacy_transport_exact` | as `legacy_transport`, with the ordered moments corrected by Z summaries | as `legacy_transport` |
 
-These modes make different assumptions about the genotype–environment
-distribution in the study and reference. Retaining more reference dependence
-also retains its sampling and random-vector noise. Agreement among modes
-provides a sensitivity check for the supplied data.
+The reference saves its moments summed over the two orders of each pair of
+basis columns. The last two modes reconstruct the ordered moments from these
+sums, which is an approximation. The Z summaries described below correct part
+of that reconstruction. A mode that keeps more of the reference's moments also
+keeps more of its sampling and random-vector noise.
 
-Same-person moments use saved reference diagonals restricted to the actual
-overlap. These diagonals approximate the corresponding study diagonals when
-the projectors differ. Where a target block's diagonal is unavailable, its
-contribution is allocated by annotation mass. Within-trait fits use the
-factorized different-person approximation and their own sample rows.
+The same-person moments use each person's kernel diagonals stored with the
+reference, restricted to the people measured for both traits. The diagonals
+were computed with the reference's fixed-effect projection, and they
+approximate the study's when the two projections differ.
+[Cross-trait response models](Cross-trait-analysis.md#cohorts) says which
+mode the traits' own fits use.
 
 ### Additional Z summaries
 
-`summit reference zpass` computes Z summaries from genotypes and saved reference
-scaling. For one chromosome of a sealed reference (`--manifest`,
-`--reference-root`, `--chromosome`) it reads the panel genotypes (`--geno`),
-their annotation matrix (`--annot`) and the master input (`--master-input`),
-which holds the reference cohort's sample rows, context basis and fixed-effect
-basis, and writes the summaries to `--out`. The master input must be one of the
-manifest's trait sources: `--master-trait` names it, and otherwise SUMMIT finds
-it by its checksum. The study driver can collect the same summaries during
-scoring with `--z-output`, avoiding another genotype pass.
+Z summaries are per-SNP sums `Z[j,a,f] = sum_i G_ij phi_ia U_if` over the
+reference's people, where `U` is the orthonormal basis of the fixed effects.
+`summit reference zpass` computes them from genotypes for one chromosome of a
+chromosome reference, and `summit reference zpass --help` lists its inputs. It
+is a command of the previous form with no equivalent in the new command
+layout ([Previous commands](Previous-commands.md)).
 
-Z summaries correct the ordered reference reconstruction for a single
-annotation, including a weighted annotation. Exact correction for arbitrary
-pairs of different annotations is not supported. The correction also leaves
-cohort-transfer assumptions, reference sampling error, and random-vector
-error in place. The `legacy_transport_exact` name refers to this limited
-reference correction.
+Z summaries correct the reconstructed ordered moments exactly for a single
+annotation, including a weighted one, and not for pairs of different
+annotations. The correction does not remove the assumptions of the mode, the
+sampling error of the reference or the random-vector error.
 
 ## Fitting and uncertainty
 
-`solve_cross_trait_normal_equations` fits the ordered genetic coefficients
-and identifiable residual terms. Results include rank, condition number,
-minimum Gram eigenvalue, solve residual, and deletion diagnostics.
+`fit_cross_trait(plan)` fits a pair of traits from a `CrossTraitMomentPlan`.
+It solves the full system and every jackknife deletion with
+`solve_cross_trait_normal_equations`, which also solves a single assembled
+system ([small example](Cross-trait-analysis.md#a-small-example)). Results
+include the rank, the condition number, the smallest eigenvalue of the normal
+matrix, the relative residual of the solve and the same values for each
+deletion.
 
-The default uses 200 paired target-SNP blocks with
-`deletion_method="target_moments"` and `uncertainty_method="delta"`.
-The deletion removes target-block moments while holding the source reference
-fixed. Coefficients retain their full-genome units. This approximation includes
-annotation-mass allocation of unavailable block diagonals; it does not
-recompute both SNP axes from genotypes.
+The jackknife deletes one SNP block at a time
+(`CrossTraitMomentPlan(..., deletion_method="target_moments")`, the default). Each deletion removes the
+block's SNPs from the trait statistics, while the reference's LD of those
+SNPs with all others stays fixed. Coefficients keep their full-genome units.
+The deleted block's share of the same-person moments is apportioned by its
+share of each annotation's SNPs, and no moments are recomputed from genotypes.
 
-The delta method propagates the joint deletion covariance of Omega_XX,
-Omega_YY, and Omega_XY into derived correlations and their differences.
-It includes uncertainty from centering, baseline projection, and both variance
-denominators. `--uncertainty-method jackknife` propagates the nonlinear deleted
-estimates directly. Both methods require matching deletion IDs across the
-within-trait and cross-trait fits.
+`derived_uncertainty` and `write_cross_trait_fit` propagate the joint
+jackknife covariance of `Omega_XX`, `Omega_YY` and `Omega_XY` into the derived
+correlations and their differences by the delta method, the default
+(`method="delta"` and `uncertainty_method="delta"`). This includes the
+uncertainty of the centering, of the baseline projection and of both variances
+in the denominators. The value `"jackknife"` instead recomputes each derived
+quantity in every deletion. Both need the same SNP
+blocks in the within-trait and cross-trait fits. The fits do not add the
+between-block term of
+[SUMMIT-GxE](Multiple-environments.md#outputs-and-standard-errors).
 
-Intervals are conditional on the supplied reference and transfer mode.
-They exclude independent reference sampling, probe redraws, and uncertainty
-in the transfer assumptions. Weak variance denominators can make correlation
-intervals unreliable; nonpositive denominators produce undefined values.
-Raw correlations outside [-1,1] are retained and flagged.
+Standard errors are conditional on the reference and the mode. They leave out
+the sampling of the reference cohort, the error of the random vectors and the
+uncertainty of the mode's assumptions. Small genetic variances in a
+denominator make correlations and their intervals unreliable, and nonpositive
+ones make them undefined. Raw correlations outside [−1, 1] are kept and
+flagged.
 
 ## Derived quantities
 
-Baseline covariance and correlation use the original context origin.
-Centered baseline estimates move each trait's intercept to its own mean
-context. Orthogonal responses remove the genetic association with that
-centered baseline. If `a_X = Omega_XX[0,1:]/Omega_XX[0,0]` in the centered basis,
-the cross-trait orthogonal-response covariance is
+Baseline covariance and correlation use context value 0, the mean of the
+cohort that coded the contexts. Centered baseline estimates move each trait's
+baseline to its own mean context. Write `a_X = Omega_XX[0,1:] / Omega_XX[0,0]`
+for trait X's amplification in this centered basis, as in
+[G×E models](GxE-models.md#summit-gxe-many-exposures). The orthogonal
+responses remove each trait's genetic association with its centered baseline,
+and their cross-trait covariance is
 
 ```text
 H_XY = Omega_XY[1:,1:] - a_X Omega_XY[0,1:]
-       - Omega_XY[1:,0] a_Y' + a_X Omega_XY[0,0] a_Y'.
+       - Omega_XY[1:,0] a_Y^T + a_X Omega_XY[0,0] a_Y^T.
 ```
 
-Outputs include the full response and H matrices, per-context response
-correlations, and the aggregate covariance `tr(S H_XY)`. Its correlation uses
-the corresponding within-trait traces and one recorded exposure covariance S.
-Response-minus-baseline differences use paired uncertainty.
+For X = Y, `H_XX` is the effect heterogeneity S of trait X. With
+`Sigma_c`, the K × K covariance matrix of the contexts, the aggregate
+orthogonal-response covariance is `tr(Sigma_c H_XY)`, and its correlation
+divides it by the square root of `tr(Sigma_c H_XX) tr(Sigma_c H_YY)`. The
+outputs include the full response block and the H matrices, the response
+correlation of each context and the differences between response and baseline
+correlations, with paired uncertainty.
 
-Context-specific genetic correlation can also be evaluated at chosen exposure
-values. Retain the original context means, scales, and covariance metric with
-the estimates. The model describes cross-sectional genetic covariance;
-causal or longitudinal interpretations require additional assumptions.
+The genetic correlation of the two traits at context values c is
+`phi(c)^T Omega_XY phi(c)` divided by the square root of
+`(phi(c)^T Omega_XX phi(c)) (phi(c)^T Omega_YY phi(c))`. The model describes
+genetic covariance across people at one time, and causal or longitudinal
+interpretations need further assumptions.
