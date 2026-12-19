@@ -58,11 +58,22 @@ _SYMMETRIC_REDUCER_CHUNK = 8
 TARGET_LAYOUTS = ("ordered", "symmetric")
 PROBE_DESIGNS = ("dense",)
 TARGET_PRECISIONS = ("fp64", "fp32")
+# Arithmetic of the native (symmetric-layout) target product when none is
+# requested. FP32 moved fitted values by at most ~1e-7 of their SE in the
+# same-probe check (checks/gxe_fp32_20261219); "fp64" stays available. The
+# ordered layout of the Python reference executors is FP64 only.
+DEFAULT_TARGET_PRECISION = "fp32"
 # People per SGEMM call of the FP32 target product; the chunk products are
-# accumulated in FP64. Measured on the L1 benchmark (checks/gxe_fp32_20261219):
-# larger chunks are no faster, and the FP32 error of an entry is that of one
-# chunk-length dot product.
-DEFAULT_FP32_TARGET_PERSON_CHUNK = 8192
+# accumulated in FP64, so the FP32 error of an entry is that of one
+# chunk-length dot product whatever the number of people. On the L1 shape
+# (n 60,000, M 8,192, Q 10, K 4, B 64, R 200; checks/gxe_fp32_20261219) the
+# target product took 66.8, 64.6, 56.3, 53.5 and 51.3 s with chunks of 2,048,
+# 4,096, 8,192, 16,384 and 60,000 people (FP64: 111.5 s), with the same Gram
+# error (2e-9 of its diagonal scale up to 16,384, 4e-9 unchunked).
+DEFAULT_FP32_TARGET_PERSON_CHUNK = 16384
+# Variants per fixed partition of the probe-column diagnostic's partial sums
+# (kGeneralizedProbePartitionVariants of the native context).
+PROBE_DIAGNOSTIC_PARTITION_VARIANTS = 256
 _COLORED_PROBES_NOT_BUILT = (
     "probe_design='colored' is not built: on real LD it was little better "
     "than dense B=64 for the G x E terms and loses the per-probe-column "
@@ -328,11 +339,13 @@ class GeneralizedGxEPlanInputs:
     target_family_count: int | None = None
     preferred_target_probe_tile_width: int | None = None
     # Only the dense Rademacher design with 1/B averaging is built. The
-    # symmetric layout's target product runs in FP64 (default) or in FP32
-    # with FP64 accumulation across person chunks of target_person_chunk
-    # people (default DEFAULT_FP32_TARGET_PERSON_CHUNK).
+    # symmetric layout's target product runs in FP32 with FP64 accumulation
+    # across person chunks of target_person_chunk people (default
+    # DEFAULT_FP32_TARGET_PERSON_CHUNK) or in FP64. None resolves to
+    # DEFAULT_TARGET_PRECISION for the symmetric layout and to "fp64" for
+    # the ordered layout.
     probe_design: str = "dense"
-    target_precision: str = "fp64"
+    target_precision: str | None = None
     target_person_chunk: int | None = None
     # Keep each probe column's directed numerator (B x C x C) for the
     # probe-noise diagnostic of the fit.
@@ -407,6 +420,14 @@ class GeneralizedGxEPlanInputs:
         if self.probe_design not in PROBE_DESIGNS:
             raise NotImplementedError(
                 "only the dense Rademacher probe design is implemented"
+            )
+        if self.target_precision is None:
+            object.__setattr__(
+                self,
+                "target_precision",
+                DEFAULT_TARGET_PRECISION
+                if self.target_layout == "symmetric"
+                else "fp64",
             )
         if self.target_precision not in TARGET_PRECISIONS:
             raise NotImplementedError(
@@ -701,16 +722,18 @@ def _memory_candidate(
             "component diagonal annotation column bytes", 8, k, v
         )
     if inputs.probe_column_diagnostic:
-        # B per-probe C x C numerators, and per target tile the per-probe
-        # Gram cell sums of the block (v x K_batch x P^2 x probes) with their
-        # annotation-weighted product (K x K_batch x P^2 x probes).
+        # B per-probe C x C numerators, and per target tile the
+        # annotation-weighted per-probe Gram cell sums of every fixed
+        # partition of PROBE_DIAGNOSTIC_PARTITION_VARIANTS variants
+        # (K x K_batch x P^2 x probes each).
         memory["probe_directed_numerators"] = _checked_product(
             "per-probe directed numerator bytes", 8, b, c, c
         )
         memory["probe_diagnostic_tile"] = _checked_product(
             "probe diagnostic tile bytes",
             8,
-            v + k,
+            -(-v // PROBE_DIAGNOSTIC_PARTITION_VARIANTS),
+            k,
             target_annotation_batch_width,
             p,
             p,

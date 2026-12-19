@@ -73,6 +73,13 @@ def _plan(args: argparse.Namespace):
             component_diagonal_sample_tile_width=getattr(
                 args, "sample_tile_width", 1024
             ),
+            # FP32 by default; the packed backend runs FP64 only.
+            target_precision=(
+                args.target_precision
+                if args.target_precision is not None
+                else ("fp64" if getattr(args, "backend", "dense") == "packed" else None)
+            ),
+            target_person_chunk=args.target_person_chunk,
         )
     )
 
@@ -275,6 +282,8 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             ],
             "rhs_tile_columns": plan.tiling["rhs_tile_columns"],
             "rhs_precomputed": plan.tiling["rhs_precomputed"],
+            "target_precision": plan.tiling["target_precision"],
+            "target_person_chunk": plan.tiling["target_person_chunk"],
             "source_annotation_batch_width": plan.tiling[
                 "source_annotation_batch_width"
             ],
@@ -349,6 +358,11 @@ def _add_dimensions(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--source-annotation-batch-width", type=_positive)
     parser.add_argument("--target-annotation-batch-width", type=_positive)
     parser.add_argument("--memory-gib", type=_positive, default=128)
+    parser.add_argument(
+        "--target-precision", choices=("fp32", "fp64"),
+        help="target product arithmetic (default fp32; fp64 with --backend packed)",
+    )
+    parser.add_argument("--target-person-chunk", type=_positive)
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -25,6 +25,7 @@ from generalized_gxe_variant_ldscore_oracle import (
 from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor
 from summit.ldscore.generalized_gxe_variant import (
     DEFAULT_FP32_TARGET_PERSON_CHUNK,
+    DEFAULT_TARGET_PRECISION,
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
     context_product_families,
@@ -123,7 +124,10 @@ def _symmetric_plan(
     rank=0,
     threads=1,
     source_probe_width=None,
+    precision="fp64",
 ):
+    # FP64 unless asked: these tests hold the native product to the Python
+    # FP64 reference at 1e-10 or tighter.
     return plan_generalized_gxe_variant_work(
         GeneralizedGxEPlanInputs(
             num_samples=genotype.shape[0],
@@ -141,6 +145,7 @@ def _symmetric_plan(
             rhs_policy="tiled",
             target_layout="symmetric",
             target_family_count=context_product_families(basis)[1],
+            target_precision=precision,
         )
     )
 
@@ -497,21 +502,32 @@ def test_planner_decouples_tiles_and_aims_at_wide_target_products() -> None:
         GeneralizedGxEPlanInputs(**{**base, "probe_design": "colored"})
     with pytest.raises(NotImplementedError):
         GeneralizedGxEPlanInputs(**{**base, "target_precision": "fp16"})
-    # The FP32 target product is an option of the symmetric layout only.
-    fp32 = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
-        **base, target_precision="fp32",
+    # The symmetric layout's target product defaults to FP32; FP64 is an
+    # option, and the only precision of the ordered layout.
+    assert plan.tiling["target_precision"] == DEFAULT_TARGET_PRECISION == "fp32"
+    assert plan.tiling["target_person_chunk"] == DEFAULT_FP32_TARGET_PERSON_CHUNK
+    assert plan.memory["fp32_decoded_genotype_block"] > 0
+    assert plan.peak_resident_bytes <= plan.memory_limit_bytes
+    assert ordered.tiling["target_precision"] == "fp64"
+    assert ordered.tiling["target_person_chunk"] is None
+    fp64 = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        **base, target_precision="fp64",
     ))
-    assert fp32.tiling["target_precision"] == "fp32"
-    assert fp32.tiling["target_person_chunk"] == DEFAULT_FP32_TARGET_PERSON_CHUNK
-    assert fp32.memory["fp32_decoded_genotype_block"] > 0
-    assert fp32.peak_resident_bytes <= fp32.memory_limit_bytes
-    assert plan.tiling["target_person_chunk"] is None
+    assert fp64.tiling["target_precision"] == "fp64"
+    assert fp64.tiling["target_person_chunk"] is None
+    assert fp64.memory.get("fp32_decoded_genotype_block", 0) == 0
+    chunked = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        **base, target_person_chunk=4096,
+    ))
+    assert chunked.tiling["target_person_chunk"] == 4096
     with pytest.raises(ValueError, match="symmetric layout"):
         GeneralizedGxEPlanInputs(
             **{**base, "target_layout": "ordered", "target_precision": "fp32"}
         )
     with pytest.raises(ValueError, match="FP32 target product"):
-        GeneralizedGxEPlanInputs(**base, target_person_chunk=4096)
+        GeneralizedGxEPlanInputs(
+            **base, target_precision="fp64", target_person_chunk=4096
+        )
     diagnostic = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
         **base, probe_column_diagnostic=True,
     ))
@@ -553,6 +569,8 @@ def test_fused_trait_statistics_with_grouped_single_annotation_rows(
             component_diagonal_sample_tile_width=64,
             num_traits=2, num_residual_components=3,
             target_layout="symmetric",
+            # The packed backend runs the FP64 target product only.
+            target_precision="fp64" if backend == "packed" else None,
         )
     )
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)

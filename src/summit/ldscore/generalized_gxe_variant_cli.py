@@ -68,10 +68,10 @@ def build_parser() -> argparse.ArgumentParser:
               "layout); defaults to the upper bound Q(Q+1)/2."),
     )
     plan.add_argument(
-        "--target-precision", choices=("fp64", "fp32"), default="fp64",
-        help=("Arithmetic of the pass-2 target product (symmetric layout): "
-              "'fp64' (default) or 'fp32' with FP64 accumulation across "
-              "person chunks."),
+        "--target-precision", choices=("fp32", "fp64"), default=None,
+        help=("Arithmetic of the pass-2 target product: 'fp32' with FP64 "
+              "accumulation across person chunks (default for the symmetric "
+              "layout) or 'fp64' (the only choice for the ordered layout)."),
     )
     plan.add_argument(
         "--target-person-chunk", type=int,
