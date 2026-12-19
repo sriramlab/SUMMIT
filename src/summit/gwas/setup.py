@@ -33,7 +33,7 @@ class TraitDesign:
 
 @dataclass
 class Setup:
-    files: core_genotype.BedFiles
+    files: core_genotype.BedFiles | core_genotype.PgenFiles
     bim: object
     n_fam: int
     rows: np.ndarray               # .fam row of each analysis position
@@ -80,9 +80,9 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     """binary: False (linear model only), True (the logistic model too for every trait coded 0/1 or 1/2), or the
     names of the traits that get it. families: {family name: trait names} for other registered score-test families
     (every trait keeps its linear model too)."""
-    files = core_genotype.resolve_bed(geno, "summit sumstats")
-    bim = core_genotype.read_bim(files.bim)
-    fid, iid = core_genotype.read_fam(files.fam)
+    files = core_genotype.resolve_genotypes(geno, "summit sumstats")
+    bim = core_genotype.read_variants(files)
+    fid, iid = core_genotype.read_samples(files)
     n_fam = fid.size
     ph = core_tables.read_table(pheno, columns=traits, missing=missing, label="--pheno")
     trait_names = list(ph.columns)

@@ -7,6 +7,7 @@ from typing import Sequence
 
 import numpy as np
 
+from ..core import genotype as core_genotype
 from ..core import io as core_io
 from ..core import tables as core_tables
 from ..core import variants as core_variants
@@ -68,19 +69,18 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             variants = setup.bim[list(core_variants.COLUMNS)].iloc[first:stop]
             variants.to_csv(stage / "variants.tsv", sep="\t", index=False)
             fingerprint = core_variants.fingerprint(variants)
+            pgen = isinstance(setup.files, core_genotype.PgenFiles)
             overlap_c, overlap_n = overlap_covariance(setup)
             np.save(stage / "overlap_c.npy", overlap_c)
             np.save(stage / "overlap_n.npy", overlap_n)
             manifest = core_io.make_header(
                 bundle_mod.KIND, bundle_mod.SCHEMA, command="sumstats", content=core_io.SHAREABLE,
                 keywords=list(keywords), status=status,
-                genotypes={"bim_sha256": core_io.sha256_file(setup.files.bim),
-                           "fam_sha256": core_io.sha256_file(setup.files.fam), "variants": M_all,
-                           "samples_in_files": setup.n_fam},
+                genotypes=genotype_entry(setup, M_all),
                 variants_sha256=fingerprint,
                 **({"part": parts_mod.part_entry(setup, part[0], part[1], first, stop)} if part is not None else {}),
                 people_analysed=setup.n,
-                effect_allele="A1 (.bim column 5)",
+                effect_allele="A1 (.pvar ALT)" if pgen else "A1 (.bim column 5)",
                 linear={"missing_calls": "dropped per variant (as plink2 --glm)", "vif_max": opts.vif,
                         "precision": opts.precision},
                 **score_entries(setup, opts),
@@ -117,6 +117,17 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         log.close("failed", error=f"{type(error).__name__}: {error}")
         raise
     return final
+
+
+def genotype_entry(setup, n_variants: int) -> dict:
+    """Digests and sizes of the genotype files (PLINK 2 files are named as such)."""
+    files = setup.files
+    if isinstance(files, core_genotype.PgenFiles):
+        return {"format": "PLINK 2 hard calls", "pvar_sha256": core_io.sha256_file(files.pvar),
+                "psam_sha256": core_io.sha256_file(files.psam), "variants": n_variants,
+                "samples_in_files": setup.n_fam}
+    return {"bim_sha256": core_io.sha256_file(files.bim), "fam_sha256": core_io.sha256_file(files.fam),
+            "variants": n_variants, "samples_in_files": setup.n_fam}
 
 
 def score_entries(setup, opts) -> dict:

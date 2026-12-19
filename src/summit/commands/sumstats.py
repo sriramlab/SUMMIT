@@ -17,9 +17,9 @@ USER_ERRORS = (core_cli.CommandError, FileExistsError, FileNotFoundError, TableE
                PartError)
 
 DESCRIPTION = """\
-Association statistics of every trait in a phenotype table, from PLINK 1 genotype files, in one pass over the
-genotypes. Each trait keeps its own missing values and its own covariates (a covariate that is constant among the
-people who have the trait is left out for that trait).
+Association statistics of every trait in a phenotype table, from PLINK 1 genotype files (or the hard calls of PLINK 2
+files), in one pass over the genotypes. Each trait keeps its own missing values and its own covariates (a covariate
+that is constant among the people who have the trait is left out for that trait).
 
 Linear regression gives the same estimates as plink2 --glm: missing genotype calls are left out variant by variant.
 With the keyword binary, traits coded 0/1 (or PLINK's 1 = control, 2 = case) also get a logistic score test, with
@@ -50,7 +50,8 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
         epilog="--help-all lists every option. The keywords gxe, quantile, relatives and ancestry make other kinds of "
                "summary statistics; see summit sumstats KEYWORD --help.")
     data = parser.add_argument_group("data")
-    data.add_argument("--geno", help="PLINK 1 genotype files: PREFIX for PREFIX.bed, .bim and .fam")
+    data.add_argument("--geno", help="PLINK 1 genotype files: PREFIX for PREFIX.bed, .bim and .fam (or PREFIX.pgen "
+                                     "for PLINK 2 files, read as hard calls with ALT as A1)")
     data.add_argument("--pheno", help="phenotype table: FID IID (or IID) then one column per trait")
     data.add_argument("--trait", action="append", metavar="NAME",
                       help="trait column(s) to analyze; repeat or separate with commas (default: every column)")
@@ -133,9 +134,9 @@ def _merge(keywords, args, argv) -> int:
 def _plan(keywords, args, state, note) -> list[str]:
     from ..core import genotype as core_genotype
 
-    files = core_genotype.resolve_bed(args.geno, "summit sumstats")
-    n = core_cli.count_lines(files.fam)
-    m = core_cli.count_lines(files.bim)
+    files = core_genotype.resolve_genotypes(args.geno, "summit sumstats")
+    n, m = core_genotype.dimensions(files)
+    data_file = files.pgen if isinstance(files, core_genotype.PgenFiles) else files.bed
     pheno_cols = core_cli.table_columns(args.pheno)
     ids = 2 if pheno_cols[:2] and pheno_cols[0].lstrip("#") == "FID" else 1
     traits = core_cli.split_list(args.trait) or pheno_cols[ids:]
@@ -163,7 +164,7 @@ def _plan(keywords, args, state, note) -> list[str]:
     lines = [
         f"summit sumstats {words}: {state} ({note})",
         "inputs",
-        f"  genotypes   {files.bed}: {n} samples, {m} variants ({core_cli.human_bytes(os.path.getsize(files.bed))})",
+        f"  genotypes   {data_file}: {n} samples, {m} variants ({core_cli.human_bytes(os.path.getsize(data_file))})",
         f"  phenotypes  {args.pheno}: {P} trait(s): {', '.join(traits[:8])}{' ...' if P > 8 else ''}",
         f"  covariates  {args.covar}: {k} column(s)" if args.covar else "  covariates  none (intercept only)",
     ]
@@ -234,13 +235,13 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
 
 def _run(keywords, args, state, note, argv, record_keywords=None) -> int:
     from ..core import runtime
-    from ..core.genotype import resolve_bed
+    from ..core.genotype import dimensions, resolve_genotypes
     from ..core.tables import DEFAULT_MISSING
     from ..gwas.engine import Options
     from ..gwas.run import choose_block, run_sumstats
 
     threads = runtime.configure_threads(args.threads)
-    n = core_cli.count_lines(resolve_bed(args.geno, "summit sumstats").fam)
+    n = dimensions(resolve_genotypes(args.geno, "summit sumstats"))[0]
     block = choose_block(n, runtime.memory_budget(args.memory_gib), args.block)
     options = Options(block=block, threads=threads, precision=args.precision, sparse_maf=args.sparse_maf, vif=args.vif,
                       min_mac=args.min_mac, spa=not args.no_spa,

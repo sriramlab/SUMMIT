@@ -106,7 +106,8 @@ def _print_sumstats(d: dict, out) -> None:
     if h.get("status"):
         print(f"status: {h['status']}", file=out)
     g = d["genotypes"] or {}
-    print(f"genotypes: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
+    kind = f" ({g['format']})" if g.get("format") else ""
+    print(f"genotypes{kind}: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
           f"{d['people_analysed']} analyzed", file=out)
     if d.get("part"):
         p = d["part"]

@@ -81,9 +81,9 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     such a block for the same reason). Counts and Firth rows cover the range only; output column 0 and Firth variant
     index 0 are the first variant of the range.
     """
-    from ..core.genotype import BedFile
+    from ..core.genotype import open_genotypes
 
-    bed = BedFile(setup.files.bed, setup.n_fam, len(setup.bim))
+    bed = open_genotypes(setup.files, setup.n_fam, len(setup.bim))
     n, P = setup.n, setup.P
     K = setup.Z.shape[1]
     k = K - 1
