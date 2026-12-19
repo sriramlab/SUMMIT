@@ -172,19 +172,38 @@ find_package(nanobind CONFIG REQUIRED)
 # =====================================================================================
 # BLAS vendor selection (overridable with -DBLA_VENDOR=...)
 #   macOS              -> OpenBLAS (shared with the conda NumPy runtime)
-#   MKL available      -> Intel10_64_dyn (the single libmkl_rt library, as in
-#                         conda and oneAPI installations)
-#   otherwise (Linux)  -> OpenBLAS (explicit, prefer conda)
+#   conda environment  -> the BLAS behind the environment's libblas, which is
+#                         NumPy's there (OpenBLAS, MKL as Intel10_64_dyn, BLIS
+#                         as FLAME, reference BLAS as Generic): the direct GxE
+#                         backend needs SUMMIT and NumPy to share one BLAS
+#   MKLROOT set        -> Intel10_64_dyn (oneAPI outside conda)
+#   otherwise (Linux)  -> OpenBLAS
+# An HPC module's MKLROOT does not override the conda environment's BLAS.
 # =====================================================================================
 if (NOT DEFINED BLA_VENDOR)
+  set(_summit_default_vendor OpenBLAS)
+  set(_summit_conda_blas "")
+  if (NOT APPLE AND DEFINED ENV{CONDA_PREFIX} AND
+      EXISTS "$ENV{CONDA_PREFIX}/lib/libblas.so.3")
+    file(REAL_PATH "$ENV{CONDA_PREFIX}/lib/libblas.so.3" _summit_conda_blas)
+    get_filename_component(_summit_conda_blas "${_summit_conda_blas}" NAME)
+  endif()
   if (APPLE)
-    set(BLA_VENDOR OpenBLAS CACHE STRING "" FORCE)
-  else()
-    if (DEFINED ENV{MKLROOT} OR EXISTS "$ENV{CONDA_PREFIX}/lib/libmkl_rt.so")
-      set(BLA_VENDOR Intel10_64_dyn CACHE STRING "" FORCE)
-    else()
-      set(BLA_VENDOR OpenBLAS CACHE STRING "" FORCE)
-    endif()
+    set(_summit_default_vendor OpenBLAS)
+  elseif (_summit_conda_blas MATCHES "mkl")
+    set(_summit_default_vendor Intel10_64_dyn)
+  elseif (_summit_conda_blas MATCHES "blis")
+    set(_summit_default_vendor FLAME)
+  elseif (_summit_conda_blas MATCHES "openblas")
+    set(_summit_default_vendor OpenBLAS)
+  elseif (_summit_conda_blas MATCHES "^libblas")
+    set(_summit_default_vendor Generic)
+  elseif (DEFINED ENV{MKLROOT})
+    set(_summit_default_vendor Intel10_64_dyn)
+  endif()
+  set(BLA_VENDOR ${_summit_default_vendor} CACHE STRING "" FORCE)
+  if (_summit_conda_blas)
+    message(STATUS "Default BLA_VENDOR from the conda environment's libblas.so.3 -> ${_summit_conda_blas}")
   endif()
 endif()
 message(STATUS "Using BLA_VENDOR=${BLA_VENDOR}")

@@ -103,6 +103,9 @@ def test_build_links_cblas_from_the_runtime_environment_and_refuses_fast_math() 
     assert "check_cxx_source_compiles(\"${_summit_cblas_probe}\" SUMMIT_BLAS_HAS_CBLAS)" in cmake
     assert "find_library(SUMMIT_CBLAS_LIBRARY NAMES cblas" in cmake
     assert 'string(APPEND CMAKE_CXX_FLAGS " -fp-model=precise")' in cmake
+    # the default BLAS is NumPy's in a conda environment, whatever an HPC module's MKLROOT says
+    assert 'file(REAL_PATH "$ENV{CONDA_PREFIX}/lib/libblas.so.3" _summit_conda_blas)' in cmake
+    assert cmake.index('elseif (_summit_conda_blas MATCHES "^libblas")') < cmake.index("elseif (DEFINED ENV{MKLROOT})")
     assert "#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)" in utils
 
 
