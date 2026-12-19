@@ -48,7 +48,7 @@ def reference_run(args):
         native_module=gxeldcore,output=args.output/'reference',include_directional_panel=False,
         mode='summary',variant_block_width=args.width,
         probe_tile_width=getattr(args,'probe_tile_width',4),
-        source_probe_tile_width=args.probes)
+        source_probe_tile_width=args.probes,target_precision=getattr(args,'target_precision',None))
     artifact=result.artifact_path
     with (args.output/'COMPLETE.json').open('x') as f:
         json.dump(dict(reference=str(artifact),sha256=file_sha256(artifact),
@@ -304,6 +304,8 @@ def main():
     p.add_argument('--probes',type=int,default=1024);p.add_argument('--blocks',type=int,default=200)
     p.add_argument('--probe-tile-width',type=int,default=4,
         help='Pass-2 probe tile width; changes tiling, not the probes or estimator')
+    p.add_argument('--target-precision',choices=['fp32','fp64'],default=None,
+        help='Pass-2 target product precision (default: the planner default, FP32 where the native build has it)')
     p.add_argument('--memory-gib',type=int,default=24)
     p.add_argument('--gram-mode',choices=['factorized','factorized_plus_residual','legacy_transport'],default='factorized')
     p.add_argument('--deletion-method',choices=['target_moments','legacy'],default='target_moments')
