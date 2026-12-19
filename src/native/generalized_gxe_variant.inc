@@ -457,6 +457,8 @@ public:
         result["integrity_failures"] = integrity_failures_;
         result["qualification_fault_injected"] =
             qualification_fault_injected_;
+        result["prepared_left_operands"] = prepared_left_operands_;
+        result["left_operand_verifications"] = left_operand_verifications_;
         result["packed_backend_used"] = !dense_blas_hybrid_;
         result["rhs_precomputed"] = precompute_rhs_;
         result["component_kernel_diagonal_published"] =
