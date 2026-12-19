@@ -16179,7 +16179,8 @@ NB_MODULE(gxeldcore, module) {
                 uint64_t, int64_t, int, int, int, int, int, int, int,
                 uint64_t,
                 int, int, bool, bool, bool, bool, bool,
-                const std::string&, int, int, double, int, int
+                const std::string&, int, int, double, int, int,
+                const std::string&, int, bool
             >(),
             nb::arg("bed_descriptor"), nb::arg("bim_descriptor"),
             nb::arg("fam_descriptor"), nb::arg("row_sel"),
@@ -16207,7 +16208,10 @@ NB_MODULE(gxeldcore, module) {
             nb::arg("qualification_fault_column") = -1,
             nb::arg("qualification_fault_delta") = 0.0,
             nb::arg("variant_start") = 0,
-            nb::arg("variant_stop") = -1
+            nb::arg("variant_stop") = -1,
+            nb::arg("target_precision") = "fp64",
+            nb::arg("target_person_chunk") = 0,
+            nb::arg("probe_column_diagnostic") = false
         )
         .def("enable_trait_statistics",
              &GeneralizedGxELDScoreDirectContext::enable_trait_statistics,

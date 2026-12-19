@@ -57,7 +57,17 @@ _PLANNER_MINIMUM_PREFERRED_BLOCK = 1024
 _SYMMETRIC_REDUCER_CHUNK = 8
 TARGET_LAYOUTS = ("ordered", "symmetric")
 PROBE_DESIGNS = ("dense",)
-TARGET_PRECISIONS = ("fp64",)
+TARGET_PRECISIONS = ("fp64", "fp32")
+# People per SGEMM call of the FP32 target product; the chunk products are
+# accumulated in FP64. Measured on the L1 benchmark (checks/gxe_fp32_20261219):
+# larger chunks are no faster, and the FP32 error of an entry is that of one
+# chunk-length dot product.
+DEFAULT_FP32_TARGET_PERSON_CHUNK = 8192
+_COLORED_PROBES_NOT_BUILT = (
+    "probe_design='colored' is not built: on real LD it was little better "
+    "than dense B=64 for the G x E terms and loses the per-probe-column "
+    "variance estimate; use dense probes with a larger B instead"
+)
 
 
 def _require_positive_int(name: str, value: Any, *, allow_zero: bool = False) -> int:
@@ -317,10 +327,16 @@ class GeneralizedGxEPlanInputs:
     # Q(Q+1)/2. ``context_product_families(basis)[1]`` gives the exact count.
     target_family_count: int | None = None
     preferred_target_probe_tile_width: int | None = None
-    # Reserved settings. Only the dense Rademacher design with 1/B averaging
-    # and an FP64 target product are implemented; see the planner notes.
+    # Only the dense Rademacher design with 1/B averaging is built. The
+    # symmetric layout's target product runs in FP64 (default) or in FP32
+    # with FP64 accumulation across person chunks of target_person_chunk
+    # people (default DEFAULT_FP32_TARGET_PERSON_CHUNK).
     probe_design: str = "dense"
     target_precision: str = "fp64"
+    target_person_chunk: int | None = None
+    # Keep each probe column's directed numerator (B x C x C) for the
+    # probe-noise diagnostic of the fit.
+    probe_column_diagnostic: bool = False
 
     def __post_init__(self) -> None:
         for name in (
@@ -386,14 +402,26 @@ class GeneralizedGxEPlanInputs:
                 raise ValueError(
                     "preferred_target_probe_tile_width exceeds num_probes"
                 )
+        if self.probe_design == "colored":
+            raise NotImplementedError(_COLORED_PROBES_NOT_BUILT)
         if self.probe_design not in PROBE_DESIGNS:
             raise NotImplementedError(
                 "only the dense Rademacher probe design is implemented"
             )
         if self.target_precision not in TARGET_PRECISIONS:
             raise NotImplementedError(
-                "only the FP64 target product is implemented"
+                "target_precision must be 'fp64' or 'fp32'"
             )
+        if self.target_precision == "fp32" and self.target_layout != "symmetric":
+            raise ValueError("the FP32 target product needs the symmetric layout")
+        if self.target_person_chunk is not None:
+            if self.target_precision != "fp32":
+                raise ValueError("target_person_chunk applies to the FP32 target product")
+            _require_positive_int("target_person_chunk", self.target_person_chunk)
+        if not isinstance(self.probe_column_diagnostic, bool):
+            raise ValueError("probe_column_diagnostic must be boolean")
+        if self.probe_column_diagnostic and self.target_layout != "symmetric":
+            raise ValueError("the probe-column diagnostic needs the symmetric layout")
         if self.rhs_policy not in {"auto", "precompute", "tiled"}:
             raise ValueError("rhs_policy must be auto, precompute, or tiled")
         if self.output_storage_bytes not in {4, 8}:
@@ -628,6 +656,25 @@ def _memory_candidate(
                 target_annotation_batch_width,
             )
         )
+        if inputs.target_precision == "fp32":
+            # FP32 right-hand sides (precomputed panel or tile and its
+            # snapshot), an FP32 copy of the decoded block, one FP32 chunk
+            # output, and the extra left-operand checksum vectors.
+            memory["pass2_rhs"] //= 2
+            memory["protected_rhs_snapshot"] //= 2
+            memory["fp32_decoded_genotype_block"] = _checked_product(
+                "FP32 decoded genotype bytes", 4, n, v
+            )
+            memory["fp32_chunk_output"] = _checked_product(
+                "FP32 chunk output bytes",
+                4,
+                v,
+                target_tile_columns,
+                target_annotation_batch_width,
+            )
+            memory["fp32_left_checksum_vectors"] = _checked_product(
+                "FP32 checksum vector bytes", 8, 9, n
+            )
         memory["gemm_integrity_left_projection"] = _checked_product(
             "left projection bytes", 8, 8, n
         )
@@ -652,6 +699,22 @@ def _memory_candidate(
         )
         memory["component_diagonal_annotation_columns"] = _checked_product(
             "component diagonal annotation column bytes", 8, k, v
+        )
+    if inputs.probe_column_diagnostic:
+        # B per-probe C x C numerators, and per target tile the per-probe
+        # Gram cell sums of the block (v x K_batch x P^2 x probes) with their
+        # annotation-weighted product (K x K_batch x P^2 x probes).
+        memory["probe_directed_numerators"] = _checked_product(
+            "per-probe directed numerator bytes", 8, b, c, c
+        )
+        memory["probe_diagnostic_tile"] = _checked_product(
+            "probe diagnostic tile bytes",
+            8,
+            v + k,
+            target_annotation_batch_width,
+            p,
+            p,
+            target_probe_tile_width,
         )
     if inputs.num_traits:
         t, h = inputs.num_traits, inputs.num_residual_components
@@ -1066,6 +1129,17 @@ def plan_generalized_gxe_variant_work(
             "target_gemm_columns": rhs_width * target_annotation_batch_width,
             "probe_design": inputs.probe_design,
             "target_precision": inputs.target_precision,
+            "target_person_chunk": (
+                min(
+                    n,
+                    inputs.target_person_chunk
+                    if inputs.target_person_chunk is not None
+                    else DEFAULT_FP32_TARGET_PERSON_CHUNK,
+                )
+                if inputs.target_precision == "fp32"
+                else None
+            ),
+            "probe_column_diagnostic": inputs.probe_column_diagnostic,
         },
         descriptor={
             "format": inputs.genotype_format,
