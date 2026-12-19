@@ -110,6 +110,10 @@ def _assert_exact_attestation(
     evidence: dict[str, object], cpu_ids: list[int], *, proc_bind: str
 ) -> None:
     threads = len(cpu_ids)
+    if proc_bind == "true" and evidence.get("omp_proc_bind") == "spread":
+        # OMP_PROC_BIND=true leaves the policy to the runtime: GCC 12's libgomp
+        # reports "true", GCC 14's libgomp and LLVM's libomp report "spread".
+        proc_bind = "spread"
     assert evidence == {
         "schema": _SCHEMA,
         "schema_version": 1,
