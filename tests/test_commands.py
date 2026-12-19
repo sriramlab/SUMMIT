@@ -62,6 +62,12 @@ def test_run_matches_the_engine_and_report_describes_it(data, capsys):
     assert main(["report", str(t / "cli"), "--json"]) == 0
     d = json.loads(capsys.readouterr().out)
     assert [x["name"] for x in d["traits"]] == data["names"] and d["problems"] == []
+    # every pair's stored overlapping covariance, as the fit reads it
+    k = len(data["names"])
+    assert len(d["overlaps"]) == k * (k - 1) // 2
+    for r in d["overlaps"]:
+        assert (r["c"], r["n"]) == b.overlap(r["a"], r["b"])
+    assert "overlapping covariance of each trait pair" in text
 
 
 def test_report_finds_a_missing_array(data, capsys, tmp_path):

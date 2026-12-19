@@ -73,16 +73,21 @@ def sample_table(path, source):
     return rows[order], table.iloc[order].reset_index(drop=True)
 
 
+_POSITION_COLUMNS = ("CHR", "BP", "POS", "CM")
+
+
 def annotation_table(path, source):
     m = len(source.variants.ids)
     if path is None:
         return np.ones((m, 1)), ["all"]
-    table = read_table(path, ("SNP",))
+    table = read_table(path, ("SNP", *_POSITION_COLUMNS))
     if "SNP" not in table or table.SNP.duplicated().any() or set(table.SNP) != set(source.variants.ids):
         raise ValueError("binary annotation table must contain each genotype SNP exactly once")
+    # The columns that place a variant (as in the annotation files of summit ldscore) are not weights.
+    table = table.drop(columns=[c for c in table.columns if c in _POSITION_COLUMNS])
     table = table.set_index("SNP").loc[list(source.variants.ids)]
     if len(table.columns) < 1:
-        raise ValueError("binary annotations require at least one weight column")
+        raise ValueError("binary annotations require at least one weight column besides SNP, CHR, BP, POS and CM")
     return table.to_numpy(dtype=float), list(table.columns)
 
 

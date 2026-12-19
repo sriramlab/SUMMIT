@@ -33,6 +33,7 @@ class Step:
     content: str = "aggregate"              # "aggregate" or "participant-level"
     build: Callable | None = None           # custom translation: (ctx) -> list of Call
     older: str = ""                         # the older command this step replaces, when it is the flag form
+    replaces: bool = True                   # False: the step never replaces existing outputs, so --overwrite is refused
 
 
 @dataclass
@@ -499,8 +500,6 @@ def _sumstats_gxe(ctx: Context) -> list[Call]:
     population = "--gxe-population-reference" in ctx.extra
     if population and len(traits) > 1:
         raise core_cli.CommandError("--gxe-population-reference scores one trait per run; give one --trait")
-    if a.overwrite:
-        raise core_cli.CommandError(_NO_REPLACE.format(command="summit sumstats gxe"))
     names = ["geno", "contexts", "covar", "pheno", "trait", "threads", "memory_gib", "quiet"]
     mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno",
                    trait="--gxe-pheno-col" if population else "--gxe-pheno-cols")
@@ -626,7 +625,8 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
         "": Step(("pcgc-cross", "prepare"), "reference moments of a pair of binary traits, from the files listed in "
                                             "--config", dict(config=POSITIONAL, out="--out", threads="--num-threads",
                                                              memory_gib="--memory-gib", seed="--seed",
-                                                             block_size="--block-size"), ("config", "out"))},
+                                                             block_size="--block-size"), ("config", "out"),
+                 replaces=False)},
     ("ldscore", ("ancestry",)): {
         "markers": Step(("local-ancestry", "markers"), "genotype-like files of local-ancestry markers (each "
                                                        "person's ancestry dosages and global ancestry)",
@@ -663,8 +663,9 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
         "": Step((), "additive and interaction statistics of each trait and context, and the moments the fit needs "
                      "(OUT.TRAIT.gxe.gwas.tsv.gz, .gxe.gwis.tsv.gz, .gxe.moments.json)",
                  {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "threads",
-                                    "memory_gib", "quiet", "overwrite")},
-                 ("ldscores", "geno", "contexts", "pheno", "out"), build=_sumstats_gxe, older="--gxe-score-reference")},
+                                    "memory_gib", "quiet")},
+                 ("ldscores", "geno", "contexts", "pheno", "out"), build=_sumstats_gxe, older="--gxe-score-reference",
+                 replaces=False)},
     ("sumstats", ("quantile",)): {
         "": Step(("quantile", "phenotypes"), "the 11 rank functions of the trait (OUT.phenotypes.*, participant-level) "
                                              "and their summary statistics (OUT.sumstats)",
@@ -693,15 +694,17 @@ ROUTES: dict[tuple[str, tuple[str, ...]], dict[str, Step]] = {
     ("fit", ("binary",)): {
         "": Step((), "liability-scale heritability by PCGC, from saved moments, or from genotypes (both steps)",
                  {n: None for n in ("sumstats", "ldscores", "geno", "pheno", "annot", "method", "njack", "seed",
-                                    "block_size", "threads", "memory_gib", "quiet")}, ("out",), build=_fit_binary, older="--binary-method pcgc"),
+                                    "block_size", "threads", "memory_gib", "quiet")}, ("out",), build=_fit_binary, older="--binary-method pcgc",
+                 replaces=False),
         "cross": Step(("pcgc-cross", "fit"), "liability-scale genetic covariance of two binary traits",
                       dict(out="--out", ldscores="--ldscores", sumstats="--sumstats", njack="--njack",
                            threads="--num-threads", memory_gib="--memory-gib"), ("out",),
-                      build=_fit_binary_cross)},
+                      build=_fit_binary_cross, replaces=False)},
     ("fit", ("binary", "gxe")): {
         "": Step((), "liability-scale G×E by PCGC, from saved moments, or from genotypes (both steps)",
                  {n: None for n in ("sumstats", "ldscores", "geno", "pheno", "annot", "method", "njack", "seed",
-                                    "block_size", "threads", "memory_gib", "quiet")}, ("out",), build=_fit_binary, older="--binary-method pcgc")},
+                                    "block_size", "threads", "memory_gib", "quiet")}, ("out",), build=_fit_binary, older="--binary-method pcgc",
+                 replaces=False)},
     ("fit", ("quantile",)): {
         "": Step(("quantile", "plan"), "the common SNP set and one genetic-correlation command per pair of rank "
                                        "functions (OUT/commands.sh)",
@@ -856,6 +859,10 @@ def _check_options(ctx: Context) -> None:
         raise core_cli.CommandError(
             f"summit {ctx.command} {' '.join(ctx.keywords)}{label}: "
             f"{', '.join('--' + s.replace('_', '-') for s in stray)} not used by this step")
+    if getattr(ctx.args, "overwrite", False) and not ctx.step.replaces:
+        label = f" --step {ctx.step_name}" if ctx.step_name else ""
+        raise core_cli.CommandError(_NO_REPLACE.format(
+            command=f"summit {ctx.command} {' '.join(ctx.keywords)}".rstrip() + label))
     if ctx.args.memory_gib and ctx.step.build is None and "memory_gib" not in ctx.step.options:
         label = f" --step {ctx.step_name}" if ctx.step_name else ""
         raise core_cli.CommandError(f"summit {ctx.command} {' '.join(ctx.keywords)}".rstrip()
@@ -1013,8 +1020,11 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
             raise core_cli.CommandError(f"summit {command} {' '.join(keywords)}: {note}")
         existing = _existing_outputs(args.out)
         if existing and not args.overwrite:
+            replaces = ctx.step.replaces
             raise FileExistsError(f"{len(existing)} file(s) already start with {args.out} (such as {existing[0]}); "
-                                  "choose another --out or add --overwrite")
+                                  + ("choose another --out or add --overwrite" if replaces else
+                                     "this step never replaces existing files, so choose another --out or remove "
+                                     "the old files"))
         if args.threads:
             from ..core.runtime import configure_threads
             configure_threads(args.threads)

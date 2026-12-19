@@ -208,3 +208,20 @@ def test_root_cli_documents_binary_default_and_removes_research_flags():
     for flag in ("--binary-research", "--_binary-research"):
         with pytest.raises(SystemExit):
             root.parse_args([flag])
+
+
+def test_annotation_position_columns_are_not_weights(tmp_path):
+    """An annotation file in the layout of summit ldscore (CHR BP SNP CM, then weights) gives the weights alone."""
+    _, _, axis, _, _ = fixture(16, 12)
+    source = SimpleNamespace(variants=axis)
+    w = np.arange(len(axis.ids)) % 2
+    pd.DataFrame({"CHR": axis.chromosome, "BP": axis.position, "SNP": axis.ids, "CM": 0.0, "coding": w}).to_csv(
+        tmp_path / "ld.annot", sep="\t", index=False)
+    pd.DataFrame({"SNP": axis.ids, "coding": w}).to_csv(tmp_path / "plain.annot", sep="\t", index=False)
+    a, names = annotation_table(tmp_path / "ld.annot", source)
+    b, plain = annotation_table(tmp_path / "plain.annot", source)
+    assert names == plain == ["coding"]
+    np.testing.assert_array_equal(a, b)
+    pd.DataFrame({"CHR": axis.chromosome, "SNP": axis.ids}).to_csv(tmp_path / "none.annot", sep="\t", index=False)
+    with pytest.raises(ValueError, match="at least one weight column"):
+        annotation_table(tmp_path / "none.annot", source)

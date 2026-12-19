@@ -61,6 +61,13 @@ def describe_sumstats(path: Path) -> dict:
             entry["variants_with_statistics"] = int(np.isfinite(np.asarray(beta[t])).sum())
         traits.append(entry)
     firth = bundle.firth()
+    names = [t["name"] for t in manifest["traits"]]
+    overlaps = []
+    if not problems and len(names) > 1 and bundle.overlap(names[0], names[1]) is not None:
+        for i in range(len(names)):
+            for j in range(i + 1, len(names)):
+                c, n = bundle.overlap(names[i], names[j])
+                overlaps.append({"a": names[i], "b": names[j], "c": c, "n": n})
     text_dir = path / "text"
     return {
         "path": str(path),
@@ -74,10 +81,14 @@ def describe_sumstats(path: Path) -> dict:
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
         "firth_rows": int(len(firth)),
+        "overlaps": overlaps,
         "text_tables": sorted(p.name for p in text_dir.iterdir()) if text_dir.is_dir() else [],
         "checks": checks,
         "problems": problems,
     }
+
+
+_OVERLAPS_SHOWN = 20
 
 
 def _print_sumstats(d: dict, out) -> None:
@@ -107,6 +118,15 @@ def _print_sumstats(d: dict, out) -> None:
         lg = d["logistic"]
         print(f"binary traits: score test; {lg['spa']}; Firth below P {lg['firth_threshold']:g} ({lg['firth']}); "
               f"{d['firth_rows']} Firth fit(s)", file=out)
+    if d.get("overlaps"):
+        shown = d["overlaps"][:_OVERLAPS_SHOWN]
+        print(f"overlapping covariance of each trait pair, which summit fit uses for genetic correlation "
+              f"({len(d['overlaps'])} pair(s)):", file=out)
+        print(f"  {'trait 1':<20} {'trait 2':<20} {'c':>9} {'N both':>9}", file=out)
+        for r in shown:
+            print(f"  {r['a']:<20} {r['b']:<20} {r['c']:>9.4f} {r['n']:>9}", file=out)
+        if len(d["overlaps"]) > len(shown):
+            print(f"  ... {len(d['overlaps']) - len(shown)} more; --json lists every pair", file=out)
     if d["text_tables"]:
         print(f"text tables: {len(d['text_tables'])} in {d['path']}/text", file=out)
     for line in d["checks"]:

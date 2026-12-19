@@ -2,9 +2,12 @@
 
 G = L Omega L^T / (sd sd^T). Sources:
 
-  gxe:FIT       a SUMMIT generalized GxE fit (``fit.npz`` with omega, coefficients and loo_coefficients): Omega summed over the
+  gxe:FIT       a SUMMIT generalized GxE fit (``fit.npz`` with omega, coefficients and loo_coefficients, and
+                crossblock_covariance when the fit added a between-block term to its jackknife): Omega summed over the
                 annotation classes, delete-one-block replicates rebuilt from loo_coefficients with SUMMIT's coefficient layout;
-                features are the context basis (intercept first)
+                features are the context basis (intercept first). The between-block covariance of the coefficients is
+                added to the jackknife variance of every predicted quantity by the delta method (exact for covariances,
+                which are linear in the coefficients).
   rg:MATRIX     a genetic covariance matrix of the traits (an npz with names, G and optionally Gr, for example a
                 ``summit quantile collect`` matrix): one feature per trait
   h2:VALUE      the heritability of a single trait
@@ -56,6 +59,10 @@ class Source:
     omega: np.ndarray
     replicates: np.ndarray | None = None
     names: list | None = None
+    # gxe sources: the between-block covariance of the genetic coefficients (ng x ng) and, for each coefficient, the
+    # change of Omega (summed over classes) per unit change of that coefficient (ng x Q x Q)
+    crossblock: np.ndarray | None = None
+    directions: np.ndarray | None = None
 
 
 def gxe_source(path):
@@ -69,6 +76,7 @@ def gxe_source(path):
         omega = np.asarray(F["omega"], dtype=float)
         coef = np.asarray(F["coefficients"], dtype=float)
         loo = np.asarray(F["loo_coefficients"], dtype=float) if "loo_coefficients" in F.files else None
+        cross = np.asarray(F["crossblock_covariance"], dtype=float) if "crossblock_covariance" in F.files else None
     if omega.ndim != 3 or omega.shape[1] != omega.shape[2]:
         raise ValueError(f"{path}: omega must be (classes, Q, Q)")
     idx = ContextComponentIndex(annotation_names=tuple(f"class{k}" for k in range(omega.shape[0])),
@@ -77,7 +85,13 @@ def gxe_source(path):
     if not np.array_equal(coefficients_to_omegas(coef[:ng], idx), omega):
         raise ValueError(f"{path}: the stored omega does not follow SUMMIT's coefficient layout")
     reps = None if loo is None else np.stack([coefficients_to_omegas(c[:ng], idx) for c in loo]).sum(1)
-    return Source("gxe", str(path), omega.sum(0), reps)
+    directions = crossblock = None
+    if cross is not None:
+        if cross.ndim != 2 or cross.shape[0] != cross.shape[1] or cross.shape[0] < ng:
+            raise ValueError(f"{path}: crossblock_covariance must be square over the coefficients ({coef.size})")
+        crossblock = cross[:ng, :ng]
+        directions = np.stack([coefficients_to_omegas(e, idx).sum(0) for e in np.eye(ng)])
+    return Source("gxe", str(path), omega.sum(0), reps, crossblock=crossblock, directions=directions)
 
 
 def read_matrix(path, component="total"):
@@ -177,7 +191,33 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
     G = predict(L, Om, sd)
     Gs = None if source.replicates is None else predict(L, source.replicates, sd)
     Gg = predict_groups(Lg, Om, sd)
-    out = dict(names=names, G=G, G_se_source=np.zeros_like(G) if Gs is None else jack_se(Gs), G_se_groups=jack_se(Gg))
+    # Between-block term of a gxe source: the change of G per unit change of each genetic coefficient (G is linear in
+    # Omega), with steps of a small fraction of each coefficient's between-block SD for the nonlinear quantities.
+    dG = steps = None
+    if source.crossblock is not None and np.any(np.diag(source.crossblock) > 0):
+        dG = predict(L, source.directions, sd)
+        steps = 1e-4 * np.sqrt(np.maximum(np.diag(source.crossblock), 0.0))
+
+    def between_block_variance(fun):
+        """Delta-method variance of each quantity of ``fun`` under the between-block covariance (zeros without it)."""
+        base = fun(G)
+        if dG is None:
+            return {k: np.zeros_like(np.asarray(v, dtype=float)) for k, v in base.items()}
+        grads = {k: [] for k in base}
+        for k, h in enumerate(steps):
+            if h == 0:
+                for key in grads:
+                    grads[key].append(np.zeros_like(np.asarray(base[key], dtype=float)))
+                continue
+            up, down = fun(G + h * dG[k]), fun(G - h * dG[k])
+            for key in grads:
+                grads[key].append((np.asarray(up[key], dtype=float) - np.asarray(down[key], dtype=float)) / (2 * h))
+        return {key: np.einsum("k...,kl,l...->...", np.stack(g), source.crossblock, np.stack(g))
+                for key, g in grads.items()}
+
+    se_jk = np.zeros_like(G) if Gs is None else jack_se(Gs)
+    var_cb = between_block_variance(lambda M: {"gcov": M})["gcov"]
+    out = dict(names=names, G=G, G_se_source=np.sqrt(se_jk ** 2 + var_cb), G_se_groups=jack_se(Gg))
     extra = {}
     if source.kind == "gxe":
         A, H = split_omega(Om)
@@ -196,6 +236,9 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
         full = fun(G)
         with np.errstate(invalid="ignore"):         # statistics that are not defined (0/0) in some replicates give NaN SEs
             se_s = {k: jack_se(v) for k, v in fun(Gs).items()} if Gs is not None else None
+            if dG is not None:
+                cb = between_block_variance(fun)
+                se_s = {k: np.sqrt((se_s[k] if se_s is not None else 0.0) ** 2 + cb[k]) for k in cb}
             se_g = {k: jack_se(v) for k, v in fun(Gg).items()}
             mse = {k: jack_se(v) for k, v in fun(Gmr).items()} if Gmr is not None else None
         ex = {lab: fun(M) for lab, M in extra.items()}

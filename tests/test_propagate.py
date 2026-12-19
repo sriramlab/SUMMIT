@@ -329,3 +329,58 @@ def test_command_line_matches_the_api(tmp_path):
     with pytest.raises(ValueError):
         summit_main(["propagate", "predict", "--loadings", out + ".loadings.npz", "--source", "h2:0.3", "--out",
                      str(tmp_path / "p" / "bad")])
+
+
+def test_gxe_source_adds_the_between_block_term(tmp_path):
+    """With crossblock_covariance in the fit file, the source part of each SE adds the delta-method variance of the
+    between-block covariance to the jackknife: exactly for covariances (linear in the coefficients), and to numerical
+    precision for genetic correlations. A zero between-block covariance changes nothing."""
+    from types import SimpleNamespace
+    from summit.context.oracle import omegas_to_coefficients
+    from summit.context.spec import ContextComponentIndex, ContextPairIndex
+    from summit.quantile.matrix import jack_se
+
+    rng = np.random.default_rng(11)
+    Q, P, B = 3, 4, 12
+    idx = ContextComponentIndex(annotation_names=("all",), pair_index=ContextPairIndex(Q))
+    A = rng.normal(size=(Q, Q))
+    full = (A @ A.T + Q * np.eye(Q))[None]
+    ng = len(idx)
+    resid = rng.normal(size=2)
+    coef = np.r_[omegas_to_coefficients(full, idx), resid]
+    loo = np.array([coef + 0.05 * rng.normal(size=coef.size) for _ in range(B)])
+    W = rng.normal(size=(coef.size, coef.size))
+    cross = 0.01 * W @ W.T
+    L = rng.normal(size=(P, Q))
+    Lg = np.stack([L + 0.01 * rng.normal(size=(P, Q)) for _ in range(B)])
+    ld = SimpleNamespace(at=lambda delta: (L, Lg), sd=np.ones(P), targets=[f"t{i}" for i in range(P)],
+                         target_kind="other")
+    np.savez(tmp_path / "jk.npz", omega=full, coefficients=coef, loo_coefficients=loo)
+    np.savez(tmp_path / "cb.npz", omega=full, coefficients=coef, loo_coefficients=loo, crossblock_covariance=cross)
+    np.savez(tmp_path / "zero.npz", omega=full, coefficients=coef, loo_coefficients=loo,
+             crossblock_covariance=np.zeros_like(cross))
+    plain, aug, zero = (propagate(ld, gxe_source(tmp_path / f)) for f in ("jk.npz", "cb.npz", "zero.npz"))
+    for a, z in zip(plain["entries"], zero["entries"]):
+        assert a["se_source"] == z["se_source"]
+    # covariances: jackknife variance plus g' C g, with g the exact derivative of L Omega L' in each coefficient
+    from summit.context.oracle import coefficients_to_omegas
+    D = np.stack([coefficients_to_omegas(e, idx).sum(0) for e in np.eye(ng)])
+    dG = np.einsum("aq,kqr,br->kab", L, D, L)
+    Gs = np.einsum("aq,bqr,cr->bac", L, np.stack([coefficients_to_omegas(c[:ng], idx).sum(0) for c in loo]), L)
+    expect = np.sqrt(jack_se(Gs) ** 2 + np.einsum("kab,kl,lab->ab", dG, cross[:ng, :ng], dG))
+    np.testing.assert_allclose(aug["G_se_source"], expect, rtol=1e-10)
+    # genetic correlations: compare with a separate central difference in the coefficients
+    G = L @ full[0] @ L.T
+
+    def rg(M):
+        d = np.sqrt(np.diag(M))
+        return M / np.outer(d, d)
+    rows = {(r["a"], r["b"]): r for r in aug["entries"] if r["quantity"] == "rg"}
+    base = {(r["a"], r["b"]): r for r in plain["entries"] if r["quantity"] == "rg"}
+    h = 1e-6
+    grad = np.stack([(rg(G + h * dG[k]) - rg(G - h * dG[k])) / (2 * h) for k in range(ng)])
+    var = np.einsum("kab,kl,lab->ab", grad, cross[:ng, :ng], grad)
+    for (a, b), r in rows.items():
+        i, j = int(a[1:]), int(b[1:])
+        assert r["se_source"] == pytest.approx(np.hypot(base[(a, b)]["se_source"], np.sqrt(var[i, j])), rel=1e-5)
+        assert r["se_source"] > base[(a, b)]["se_source"]

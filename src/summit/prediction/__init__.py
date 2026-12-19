@@ -21,6 +21,7 @@ _EXPORTS = {
     "TraitTraining": "spec", "CandidatePrior": "spec", "GenotypeScale": "spec", "SolverSpec": "spec", "VariantAxis": "spec",
     "ResponseGeometry": "priors", "common_scale": "priors", "separate_scales": "priors",
     "select_and_calibrate": "selection", "CalibrationCandidate": "selection", "fit_calpred": "calibration",
+    "fit_contexts": "features", "write_prior": "adapters", "load_prior": "adapters", "context_identity": "adapters",
 }
 __all__ = list(_EXPORTS)
 

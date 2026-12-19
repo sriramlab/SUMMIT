@@ -148,3 +148,16 @@ def test_cross_trait_pcgc_prefix_and_participant_labels(tmp_path, capsys):
     text = _dry(["epistasis", "--step", "prepare", "--config", str(tmp_path / "c.json"), "--out",
                  str(tmp_path / "e")], capsys)
     assert "participant-level (keep it with the data)" in text
+
+
+def test_steps_that_never_replace_files_say_so(tmp_path, capsys):
+    out = tmp_path / "b"
+    (tmp_path / "b.binary.json").write_text("{}")
+    argv = ["fit", "binary", "--sumstats", str(tmp_path / "m"), "--out", str(out)]
+    assert main(argv) == 2
+    assert "never replaces existing files" in capsys.readouterr().err
+    assert main([*argv, "--overwrite"]) == 2
+    assert "never replaces existing files" in capsys.readouterr().err
+    (tmp_path / "l.gw.ldscore.gz").write_text("")
+    assert main(["ldscore", "--geno", "g", "--out", str(tmp_path / "l")]) == 2
+    assert "add --overwrite" in capsys.readouterr().err

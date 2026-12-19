@@ -81,6 +81,10 @@ def _predict(args, log):
             pd.DataFrame(rows).to_csv(tmp, sep="\t", index=False)
         written.append(f"{args.out}.{name}.tsv")
     reps = "no replicates" if src.replicates is None else f"{len(src.replicates)} replicates"
+    if src.kind == "gxe":
+        reps += (", with the fit's between-block term" if src.crossblock is not None else
+                 "; the fit file has no crossblock_covariance, so the SEs leave out the between-block term that the "
+                 "fit adds to its jackknife")
     log._log(f"[propagate] source {src.kind} ({reps}); {len(res['names'])} targets"
              + (f"; compared with {args.measured}" if args.measured else ""))
     log._log("[propagate] wrote " + ", ".join(written))
