@@ -8,7 +8,8 @@ import pytest
 
 from summit import cli as summit_cli
 from summit.quantile.cli import main as quantile_main
-from summit.quantile.matrix import (GeneticCovariance, assemble, collect, jack_se, load_matrix, parse_log, read_jack,
+from summit.quantile.matrix import (GeneticCovariance, assemble, block_sizes, collect, jack_se, load_matrix,
+                                    parse_log, read_jack,
                                     save_matrix)
 from summit.quantile.phenotypes import SUFFIXES, phenotype_names
 from summit.quantile.plan import common_snp_set, pairs, rg_command
@@ -81,7 +82,8 @@ def _write_fit(fits, a, b, gamma, gamma_reps, h2a, h2b, c_self, *, njack, n_snps
         for r in range(njack + 1):
             vals = [0.3, reps[r], reps[r], rg[r], rg[r]]
             fh.write(("full" if r == njack else str(r)) + "\t" + "\t".join(f"{x:.10g}" for x in vals) + "\n")
-    se = jack_se(np.array([float(f"{x:.10g}") for x in gamma_reps]))
+    # the SE SUMMIT's rg engine prints: size-weighted over the even blocks of the final SNP set
+    se = jack_se(np.array([float(f"{x:.10g}") for x in gamma_reps]), float(f"{gamma:.10g}"), block_sizes(n_snps, njack))
     lines = [f"[jackknife] block mode with {njack} contiguous blocks; balance=snp",
              f"Allele alignment: checked {n_snps} shared SNPs; dropping 0 (drop_ambiguous={drop_ambiguous}); flipping 0",
              f"Final SNP set for SUMCORE: keeping {n_snps} SNPs out of {n_snps} Trace SNPs.",

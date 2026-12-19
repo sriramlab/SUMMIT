@@ -91,6 +91,8 @@ def _predict(args, log):
         else:
             reps += ", with the model's between-block term"
         reps = f"model {src.label}; {reps}"
+    elif src.kind == "rg" and src.weights is not None and not np.all(src.weights == src.weights[0]):
+        reps += " weighted by the SNP counts of the rg fits' blocks"
     elif src.kind == "gxe":
         if src.crossblock is None:
             reps += ("; the fit file has no crossblock_covariance, so the SEs leave out the between-block term that "
