@@ -60,7 +60,16 @@ def _empty_vals():
     return np.empty(0, np.uint8)
 
 
-def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every: float = 30.0) -> dict:
+def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every: float = 30.0,
+        variants: tuple[int, int] | None = None) -> dict:
+    """Fill ``outputs`` for the .bim variants in the range ``variants`` = (first, stop), stop excluded (default: every
+    variant).
+
+    Blocks stay where a run over every variant puts them (multiples of opts.block from the first variant), and a block
+    that straddles the range is computed whole, so each variant gets the same arithmetic, bit for bit, as in that run
+    (BLAS results depend on which rows share a product). Counts, saddlepoint P values and Firth fits cover the range
+    only; output column 0 and Firth variant index 0 are the first variant of the range.
+    """
     from ..core.genotype import BedFile
 
     bed = BedFile(setup.files.bed, setup.n_fam, len(setup.bim))
@@ -92,10 +101,17 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
                  "firth": 0, "firth_failed": 0}
     timing = {"count": 0.0, "fill": 0.0, "products": 0.0, "assemble": 0.0, "downdate": 0.0, "spa": 0.0, "firth": 0.0}
     M = len(setup.bim)
+    first, stop = (0, M) if variants is None else (int(variants[0]), int(variants[1]))
+    if not 0 <= first < stop <= M:
+        raise ValueError(f"variant range {first}..{stop} is outside the {M} variants")
     last = time.perf_counter()
-    for j0 in range(0, M, opts.block):
+    for j0 in range(first - first % opts.block, stop, opts.block):
         j1 = min(M, j0 + opts.block)
         b = j1 - j0
+        lo, hi = max(first, j0) - j0, min(stop, j1) - j0     # rows of the block inside the range
+        c0, c1 = j0 + lo - first, j0 + hi - first             # their output columns
+        inside = np.zeros(b, dtype=bool)
+        inside[lo:hi] = True
         t0 = time.perf_counter()
         packed = np.ascontiguousarray(bed.variant_bytes(j0, j1))
         counts = np.empty((b, A, 4), np.int32)
@@ -178,7 +194,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
                                           setup.group_start, setup.OG, setup.corr_ptr, setup.corr_trait,
                                           setup.corr_sign, setup.colmask, setup.H, np.ascontiguousarray(w),
                                           np.ascontiguousarray(ss_t), setup.yPy, u, xPx, yy, opts.threads)
-            stats_out["downdates"] += int((mis_t > 0).sum())
+            stats_out["downdates"] += int((mis_t[lo:hi] > 0).sum())
         t5 = time.perf_counter()
         nn = nobs_t
         rank = np.array([d.design_rank for d in setup.designs], np.float64)
@@ -192,10 +208,10 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         rss = yy - beta * u
         se = np.where(ok, np.sqrt(np.maximum(rss, 0.0) / np.where(ok, df, 1.0) / safe_x), np.nan)
         sign = np.where(f, -1.0, 1.0)[:, None]
-        outputs.beta[:, j0:j1] = (beta * sign).T
-        outputs.se[:, j0:j1] = se.T
-        outputs.af[:, j0:j1] = np.where(nobs_t > 0, a1_t / np.maximum(2.0 * nobs_t, 1.0), np.nan).T
-        outputs.n[:, j0:j1] = nn.T.astype(np.int32)
+        outputs.beta[:, c0:c1] = (beta * sign)[lo:hi].T
+        outputs.se[:, c0:c1] = se[lo:hi].T
+        outputs.af[:, c0:c1] = np.where(nobs_t > 0, a1_t / np.maximum(2.0 * nobs_t, 1.0), np.nan)[lo:hi].T
+        outputs.n[:, c0:c1] = nn[lo:hi].T.astype(np.int32)
         t6 = time.perf_counter()
 
         # ---------------------------------------------------------------- logistic model
@@ -240,7 +256,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
             p = np.where(valid, 2.0 * stats.norm.sf(np.abs(z)), np.nan)
             t7 = time.perf_counter()
             if opts.spa:
-                vv, jj = np.nonzero(valid & (np.abs(np.nan_to_num(z)) > Z_TRIGGER))
+                vv, jj = np.nonzero(valid & (np.abs(np.nan_to_num(z)) > Z_TRIGGER) & inside[:, None])
                 if vv.size:
                     bx = _beta_x(setup, cx, vv, jj, K)
                     fast = (maf_l[vv, jj] < opts.spa_fast_maf).astype(np.uint8)
@@ -256,7 +272,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
                     stats_out["spa_failed"] += int(failed.sum())
             t8 = time.perf_counter()
             if opts.firth_threshold > 0:
-                vv, jj = np.nonzero(valid & (np.nan_to_num(p, nan=1.0) < opts.firth_threshold))
+                vv, jj = np.nonzero(valid & (np.nan_to_num(p, nan=1.0) < opts.firth_threshold) & inside[:, None])
                 if vv.size:
                     if opts.firth == "exact":
                         # all covariates refitted; started from the one-step estimate U / I
@@ -279,16 +295,16 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
                                              y_c, bx, fb, lrt, conv, 50, 5.0, opts.threads)
                     sgn = np.where(f[vv], -1.0, 1.0)
                     for q in range(vv.size):
-                        outputs.firth.append((j0 + int(vv[q]), int(jj[q]), float(sgn[q] * fb[q]), float(lrt[q]),
-                                              bool(conv[q])))
+                        outputs.firth.append((j0 - first + int(vv[q]), int(jj[q]), float(sgn[q] * fb[q]),
+                                              float(lrt[q]), bool(conv[q])))
                     stats_out["firth"] += int(vv.size)
                     stats_out["firth_failed"] += int((conv == 0).sum())
             t9 = time.perf_counter()
             sgn = np.where(f, -1.0, 1.0)[:, None]
-            outputs.z[:, j0:j1] = (z * sgn).T
-            outputs.p[:, j0:j1] = p.T
-            outputs.u[:, j0:j1] = np.where(valid, U * sgn, np.nan).T
-            outputs.info[:, j0:j1] = np.where(valid, I, np.nan).T
+            outputs.z[:, c0:c1] = (z * sgn)[lo:hi].T
+            outputs.p[:, c0:c1] = p[lo:hi].T
+            outputs.u[:, c0:c1] = np.where(valid, U * sgn, np.nan)[lo:hi].T
+            outputs.info[:, c0:c1] = np.where(valid, I, np.nan)[lo:hi].T
             timing["spa"] += t8 - t7
             timing["firth"] += t9 - t8
             timing["products"] += t7 - t6
@@ -297,12 +313,13 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         timing["products"] += t3 - t2
         timing["assemble"] += (t4 - t3) + (t6 - t5)
         timing["downdate"] += t5 - t4
-        stats_out["variants"] += b
-        stats_out["dense"] += int(nd)
-        stats_out["sparse"] += int(b - nd)
+        n_dense = int((~sparse[lo:hi]).sum())
+        stats_out["variants"] += hi - lo
+        stats_out["dense"] += n_dense
+        stats_out["sparse"] += hi - lo - n_dense
         now = time.perf_counter()
         if log and now - last > progress_every:
-            log.info(f"{j1} of {M} variants")
+            log.info(f"{c1} of {stop - first} variants")
             last = now
     stats_out["timing"] = timing
     return stats_out

@@ -10,9 +10,11 @@ from ..core import cli as core_cli
 from ..core.genotype import GenotypeError
 from ..core.tables import TableError
 from ..gwas.null import SeparationError
+from ..gwas.parts import PartError
 
 # errors whose messages are written for users (they name files, columns and counts, never values)
-USER_ERRORS = (core_cli.CommandError, FileExistsError, FileNotFoundError, TableError, GenotypeError, SeparationError)
+USER_ERRORS = (core_cli.CommandError, FileExistsError, FileNotFoundError, TableError, GenotypeError, SeparationError,
+               PartError)
 
 DESCRIPTION = """\
 Association statistics of every trait in a phenotype table, from PLINK 1 genotype files, in one pass over the
@@ -28,9 +30,15 @@ them.
 The output PREFIX.sumstats/ holds aggregate statistics only. `summit report PREFIX.sumstats` describes it, and
 --text writes one table per trait.
 
+Large genotype files can be split into parts, one cluster task each: --part K/N computes the K-th of N contiguous
+ranges of the variants and writes PREFIX.part-K-of-N.sumstats; --merge then checks that all N parts are present and
+were made from the same inputs and options, and joins them into PREFIX.sumstats, the same arrays as one run.
+
 examples:
   summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out out/gwas
   summit sumstats binary --geno data/chr1-22 --pheno diseases.tsv --covar covar.tsv --out out/diseases --text
+  summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out out/gwas --part 3/10
+  summit sumstats --merge --out out/gwas
 """
 
 
@@ -65,6 +73,12 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
                        help=hidden("smallest minor-allele count tested in a binary trait (default 5)"))
     output = parser.add_argument_group("output")
     output.add_argument("--text", action="store_true", help="also write one table per trait (zstd- or gzip-compressed)")
+    output.add_argument("--part", metavar="K/N",
+                        help="compute the K-th of N contiguous ranges of the variants (.bim order) and write "
+                             "OUT.part-K-of-N.sumstats; run every K, then --merge")
+    output.add_argument("--merge", action="store_true",
+                        help="join OUT.part-K-of-N.sumstats into OUT.sumstats once all N parts are present; give "
+                             "--out only")
     tuning = parser.add_argument_group("numerics")
     tuning.add_argument("--precision", choices=("single", "double"), default="single",
                         help=hidden("precision of the genotype products (default single; sums are always in double)"))
@@ -79,6 +93,41 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
     core_cli.add_run_options(parser)
     parser.add_argument("--help-all", action="store_true", help=argparse.SUPPRESS)
     return parser
+
+
+_DATA_OPTIONS = (("--geno", "geno"), ("--pheno", "pheno"), ("--trait", "trait"), ("--covar", "covar"),
+                 ("--covariates", "covariates"), ("--categorical", "categorical"), ("--keep", "keep"),
+                 ("--missing-values", "missing_values"), ("--part", "part"))
+
+
+def _merge(keywords, args, argv) -> int:
+    """summit sumstats --merge --out OUT: join the parts of OUT."""
+    from ..gwas import parts
+
+    given = [flag for flag, dest in _DATA_OPTIONS if getattr(args, dest) is not None]
+    if given:
+        raise core_cli.CommandError(f"--merge reads the parts of --out only; leave out {', '.join(given)}")
+    if not args.out:
+        raise core_cli.CommandError("summit sumstats --merge needs --out (the --out given to the parts)")
+    if args.dry_run:
+        found = parts.find_parts(args.out)
+        lines = [f"summit sumstats --merge: join the parts of {args.out}"]
+        if not found:
+            lines.append(f"  no parts {args.out}.part-K-of-N.sumstats found")
+        for n, by_k in sorted(found.items()):
+            absent = [k for k in range(1, n + 1) if k not in by_k]
+            lines.append(f"  split into {n}: {len(by_k)} part(s) present"
+                         + (f", missing K = {', '.join(map(str, absent[:20]))}{' ...' if len(absent) > 20 else ''}"
+                            if absent else ""))
+        lines.append(f"  write {parts.bundle_mod.bundle_path(args.out)}/")
+        core_cli.print_plan(lines)
+        return 0
+    if args.dump_spec:
+        core_cli.write_spec(args.dump_spec, "sumstats", keywords, core_cli.spec_options(args))
+    core_cli.output_parent_ok(args.out)
+    parts.merge_parts(args.out, overwrite=args.overwrite, keywords=keywords or None, text=args.text,
+                      argv=["sumstats", *argv], quiet=args.quiet)
+    return 0
 
 
 def _plan(keywords, args, state, note) -> list[str]:
@@ -120,13 +169,22 @@ def _plan(keywords, args, state, note) -> list[str]:
     ]
     if args.keep:
         lines.append(f"  keep        {args.keep}: {core_cli.count_lines(args.keep)} line(s)")
+    output = f"{args.out}.sumstats"
+    if args.part:
+        from ..gwas import parts
+
+        k, n_parts = parts.parse_part(args.part)
+        first, stop = parts.part_range(m, k, n_parts)
+        output = parts.part_prefix(args.out, k, n_parts) + ".sumstats"
+        out_bytes = out_bytes * (stop - first) / max(m, 1)
+        lines.append(f"  part        {k} of {n_parts}: variants {first + 1} to {stop} of {m}")
     lines += [
         "steps",
         "  1. read the tables; per trait, the people with the trait and every covariate, and the covariates kept"
         + ("; null logistic fits of the traits coded 0/1" if T else ""),
         f"  2. one pass over the genotypes in blocks of {block} variants on {threads} thread(s): least squares for "
         "every trait" + ("; score tests, saddlepoint P values and Firth fits for the binary traits" if T else ""),
-        f"  3. write {args.out}.sumstats/ (about {core_cli.human_bytes(out_bytes)})" + (" and text tables" if args.text else ""),
+        f"  3. write {output}/ (about {core_cli.human_bytes(out_bytes)})" + (" and text tables" if args.text else ""),
         "resources",
         f"  memory about {core_cli.human_bytes(setup_bytes + block_bytes)} of {core_cli.human_bytes(memory)} available; "
         f"{threads} thread(s)",
@@ -157,6 +215,8 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
             raise core_cli.CommandError(
                 f"summit sumstats {' '.join(keywords)}: not available yet from genotypes; this version computes "
                 "summary statistics with no keyword or with binary")
+        if args.merge:
+            return _merge(keywords, args, argv)
         missing = [name for name, value in (("--geno", args.geno), ("--pheno", args.pheno), ("--out", args.out))
                    if not value]
         if missing:
@@ -188,6 +248,10 @@ def _run(keywords, args, state, note, argv, record_keywords=None) -> int:
                       firth="approx" if args.firth == "approx" else "exact")
     missing = DEFAULT_MISSING if args.missing_values is None else tuple(args.missing_values.split(","))
     warnings = [f"summit sumstats {' '.join(keywords)} is experimental: {note}"] if state == core_cli.EXPERIMENTAL else []
+    part = None
+    if args.part:
+        from ..gwas.parts import parse_part
+        part = parse_part(args.part)
     core_cli.output_parent_ok(args.out)
     run_sumstats(geno=args.geno, pheno=args.pheno, out=args.out, traits=core_cli.split_list(args.trait),
                  covar=args.covar, covariates=core_cli.split_list(args.covariates),
@@ -195,5 +259,5 @@ def _run(keywords, args, state, note, argv, record_keywords=None) -> int:
                  binary="binary" in keywords, options=options, text=args.text, overwrite=args.overwrite,
                  missing=missing, anchor_min=args.anchor_min,
                  keywords=list(record_keywords) if record_keywords else keywords, status=state, warnings=warnings,
-                 argv=["sumstats", *argv], quiet=args.quiet)
+                 argv=["sumstats", *argv], quiet=args.quiet, part=part)
     return 0

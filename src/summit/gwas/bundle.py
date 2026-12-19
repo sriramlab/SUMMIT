@@ -10,6 +10,10 @@ Contents:
   z = U / sqrt(I), the two-sided P value (saddlepoint-calibrated below 0.05), the score U and its variance I;
 - firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
 - optionally text/<trait>.tsv.zst (or .gz): one table per trait.
+
+The manifest's variants_sha256 is the fingerprint of variants.tsv (summit.core.variants; absent in outputs written
+before it was added). A part written with --part K/N holds a contiguous range of the variants and a manifest entry
+`part`; `summit sumstats --merge` joins the parts (summit.gwas.parts).
 """
 from __future__ import annotations
 
@@ -55,6 +59,24 @@ class Bundle:
         self.traits = [t["name"] for t in self.manifest["traits"]]
         self.logistic = [t["name"] for t in self.manifest["traits"] if t["model"] == "logistic"]
         self._variants = None
+
+    @property
+    def fingerprint(self) -> str | None:
+        """The SHA-256 fingerprint of the variant table (summit.core.variants), or None in an output written before
+        it was recorded."""
+        return self.manifest.get("variants_sha256")
+
+    @property
+    def part(self) -> dict | None:
+        """The manifest entry of a part written with --part K/N (None for a whole output)."""
+        return self.manifest.get("part")
+
+    @property
+    def n_variants(self) -> int:
+        """Variants in this output (a part holds a range of the .bim's variants)."""
+        if self.part:
+            return int(self.part["last_variant"]) - int(self.part["first_variant"]) + 1
+        return int(self.manifest["genotypes"]["variants"])
 
     @property
     def variants(self) -> pd.DataFrame:

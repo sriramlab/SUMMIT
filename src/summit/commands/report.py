@@ -33,7 +33,7 @@ def describe_sumstats(path: Path) -> dict:
 
     bundle = Bundle(path)
     manifest = bundle.manifest
-    n_variants = int(manifest["genotypes"]["variants"])
+    n_variants = bundle.n_variants
     P, T = len(bundle.traits), len(bundle.logistic)
     checks, problems = [], []
     expected = {name: (P, n_variants) for name in ("beta", "se", "af", "n")}
@@ -75,6 +75,9 @@ def describe_sumstats(path: Path) -> dict:
         "header": {k: manifest.get(k) for k in ("summit_file", "schema", "content", "summit_version", "command",
                                                  "keywords", "status", "created")},
         "genotypes": manifest.get("genotypes"),
+        "part": {k: v for k, v in bundle.part.items() if k in ("k", "n", "first_variant", "last_variant",
+                                                               "variants_total")} if bundle.part else None,
+        "merged_from": (manifest.get("merged_from") or {}).get("n"),
         "people_analysed": manifest.get("people_analysed"),
         "covariates": manifest.get("covariates"),
         "traits": traits,
@@ -103,6 +106,12 @@ def _print_sumstats(d: dict, out) -> None:
     g = d["genotypes"] or {}
     print(f"genotypes: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
           f"{d['people_analysed']} analyzed", file=out)
+    if d.get("part"):
+        p = d["part"]
+        print(f"part {p['k']} of {p['n']}: variants {p['first_variant'] + 1} to {p['last_variant'] + 1} of "
+              f"{p['variants_total']}; join the parts with summit sumstats --merge", file=out)
+    if d.get("merged_from"):
+        print(f"merged from {d['merged_from']} parts", file=out)
     covs = d["covariates"] or []
     print(f"covariates: {', '.join(covs) if covs else 'none (intercept only)'}", file=out)
     print("traits:", file=out)
