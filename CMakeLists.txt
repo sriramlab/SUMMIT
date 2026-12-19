@@ -616,6 +616,13 @@ endif()
 # =====================================================================================
 option(GWLDCORE_USE_OPENMP "Enable OpenMP if available" ON)
 if (GWLDCORE_USE_OPENMP)
+  # icpx 2026.2 stops with an internal compiler error on genotype.cpp under its
+  # default -fiopenmp at -O2 and -O3; -fopenmp (LLVM's OpenMP code generation,
+  # the same Intel OpenMP runtime) builds every module and passes the tests.
+  # Pass -DOpenMP_CXX_FLAGS=-fiopenmp to choose Intel's code generation.
+  if (CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM" AND NOT DEFINED OpenMP_CXX_FLAGS)
+    set(OpenMP_CXX_FLAGS "-fopenmp" CACHE STRING "OpenMP compiler flags")
+  endif()
   find_package(OpenMP)
   # AppleClang needs a separately installed libomp and an explicit header path.
   # Conda's llvm-openmp supplies both without requiring a different compiler.
@@ -663,9 +670,10 @@ set(GWLDCORE_FP_CONTRACT_FLAG "")
 if (NOT MSVC)
   set(GWLDCORE_FP_CONTRACT_FLAG "-ffp-contract=off")
 endif()
-# Intel's icx/icpx default to -fp-model=fast, which assumes that no value is NaN
-# or infinite and so may delete the native finiteness checks. Ask for IEEE
-# semantics; nb_utils.hpp refuses any build with fast or finite-only math.
+# Intel's icx/icpx default to -fp-model=fast, which reorders floating-point
+# arithmetic and, in some releases, assumes that no value is NaN or infinite (so
+# it may delete the native finiteness checks). Ask for IEEE semantics;
+# nb_utils.hpp refuses any build with fast or finite-only math.
 if (CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM" AND
     NOT CMAKE_CXX_FLAGS MATCHES "fp-model")
   string(APPEND CMAKE_CXX_FLAGS " -fp-model=precise")
