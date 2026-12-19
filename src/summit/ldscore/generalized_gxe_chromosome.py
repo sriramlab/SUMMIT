@@ -643,7 +643,8 @@ def fit_transferred_chromosome_models(
     intercept same-person entries, both of which the composition-corrected
     transport already uses. ``"jackknife"`` keeps the jackknife alone. N×E
     standard errors are left NaN (no person-level term here; the variant
-    route, run_trait_batch, forms it). The
+    route, run_trait_batch, forms it), and the probe covariance is not
+    added (``uncertainty["probe"]``). The
     moment covariance C is evaluated once, at the estimate of a model that
     keeps every genetic component when there is one (otherwise at each
     model's own estimate), so that the models of one trait share it and
@@ -728,6 +729,10 @@ def fit_transferred_chromosome_models(
         standard_errors[np.intersect1d(nxe_rows, keep)] = np.nan
         uncertainty = uncertainty_record(requested, status, diagnostics)
         uncertainty['person_level'] = _person_level.record('off', 'not_available_in_chromosome_route')
+        # No probe covariance either: the per-probe numerators are not carried through the chromosome equations.
+        uncertainty['probe'] = {'requested': 'off', 'status': 'not_available_in_chromosome_route', 'method': None,
+                                'probe_count': None}
+        uncertainty['added_terms'] = ['crossblock'] if status == 'applied' else []
         out[name] = ChromosomeModelFit(
             name=str(name), keep=keep, component_index=components, coefficients=point,
             loo_coefficients=loo, jackknife_covariance=jackknife, crossblock_covariance=added,

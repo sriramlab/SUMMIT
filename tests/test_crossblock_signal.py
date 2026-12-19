@@ -264,6 +264,8 @@ def test_chromosome_models_reproduce_the_manual_jackknife_and_add_the_correction
     for name in models:
         assert fits[name].uncertainty["crossblock_status"] == "applied"
         assert plain[name].uncertainty["crossblock_status"] == "not_requested"
+        assert fits[name].uncertainty["probe"]["status"] == "not_available_in_chromosome_route"
+        assert fits[name].uncertainty["added_terms"] == ["crossblock"] and plain[name].uncertainty["added_terms"] == []
         np.testing.assert_array_equal(plain[name].crossblock_covariance, 0.0)
         np.testing.assert_array_equal(plain[name].jackknife_covariance, fits[name].jackknife_covariance)
         outside = np.setdiff1d(np.arange(total), fits[name].keep)
