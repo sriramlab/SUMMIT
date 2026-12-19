@@ -169,6 +169,11 @@ the scoring. It does not limit the
 resident memory of the process. Allow additional memory for inputs, libraries and
 output arrays.
 
+`summit reference plan` sizes the reference of SUMMIT-GxE with several contexts.
+The reference keeps the sums of its per-SNP LD scores within the `--njack` blocks,
+and the plan adds the per-SNP scores themselves only with `--per-variant-panel`
+([Multiple environments](Multiple-environments.md#running-summit-gxe)).
+
 G×E also provides `--gxe-native-workspace-gib`, the workspace of each call to the
 compiled G×E routines (default 16 GiB), and `--gxe-total-memory-gib` for the
 estimated peak of the process (default `auto`). `--win-cache-mb` sets the

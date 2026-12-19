@@ -9,7 +9,15 @@ Before changing generalized contextual/G×E reference code, read
 - Complete all global source sketches in pass 1, then score targets in pass 2.
 - Estimate fixed full-genome per-SNP directional LD scores in exactly two
   complete reference-genotype traversals.
-- Keep block IDs and jackknife counts out of reference estimation.
+- Keep block IDs and jackknife counts out of reference estimation. Pass 2
+  may add each finished per-SNP row to the sum of its block (native
+  `configure_variant_outputs`); the rows, sources and totals never depend on
+  the blocks.
+- By default a reference keeps only these block sums (J×C×C) and the run never
+  holds the M×P×C per-SNP panel. `include_directional_panel=True`,
+  `summit reference plan --per-variant-panel` and composable references keep it.
+  Each block sum adds its SNPs in order, so the summation adds no dependence
+  on tiles or threads.
 
 After the per-SNP reference and trait rows exist, `--njack` groups target rows
 and forms full/delete-block normal equations. Each replicate subtracts the

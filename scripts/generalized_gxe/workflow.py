@@ -435,7 +435,7 @@ def run_reference(
     native_module: Any,
     row_selection: Sequence[int] | np.ndarray | None = None,
     output: Path | None = None,
-    include_directional_panel: bool = True,
+    include_directional_panel: bool = False,
     mode: str = "summary",
     variant_block_width: int = 4096,
     probe_tile_width: int | None = None,
@@ -454,9 +454,20 @@ def run_reference(
     native build has the FP32 product (OpenBLAS), "fp64" otherwise.
     ``probe_column_diagnostic`` stores the per-probe-column numerators that
     the fit's probe-noise diagnostic needs.
+
+    The reference stores the sums of the per-SNP directional LD scores
+    within the inference blocks, which is all the fit needs, and the run
+    never holds the M x P x C per-SNP panel. ``include_directional_panel=True``
+    also keeps and writes the panel; ``mode="composable"`` always does.
     """
     if mode not in {"summary", "composable"}:
         raise ValueError("mode must be 'summary' or 'composable'")
+    if not isinstance(include_directional_panel, bool):
+        raise ValueError("include_directional_panel must be boolean")
+    keep_panel = include_directional_panel or mode == "composable"
+    inference_block_ids = np.asarray(inference_block_ids)
+    if inference_block_ids.shape != (annotations.shape[0],) or inference_block_ids.dtype.kind not in "iu":
+        raise ValueError("inference block IDs must be an integer vector with one block per SNP")
     n, q = basis.shape
     m, k = annotations.shape
     if m != axes.m:
@@ -487,7 +498,8 @@ def run_reference(
             preferred_target_probe_tile_width=probe_tile_width,
             preferred_source_probe_tile_width=source_probe_tile_width,
             rhs_policy="auto",
-            write_directional_panel=include_directional_panel,
+            write_directional_panel=keep_panel,
+            num_inference_blocks=len(inference_block_labels),
             component_diagonal_sample_tile_width=(
                 component_diagonal_sample_tile_width
             ),
@@ -524,6 +536,9 @@ def run_reference(
             retain_contextual_sources=False,
             backend="dense",
             native_module=native_module,
+            publish_directional_panel=keep_panel,
+            variant_group_ids=inference_block_ids,
+            variant_group_count=len(inference_block_labels),
         ).execute(show_progress=True)
     finally:
         for descriptor in descriptors.values():

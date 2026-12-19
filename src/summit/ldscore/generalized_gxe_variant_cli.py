@@ -89,7 +89,24 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "--rhs-policy", choices=("auto", "precompute", "tiled"), default="auto"
     )
-    plan.add_argument("--omit-per-variant-panel", action="store_true")
+    panel = plan.add_mutually_exclusive_group()
+    panel.add_argument(
+        "--per-variant-panel", action="store_true",
+        help=("Budget the per-SNP directional LD scores (M x P x C, about "
+              "44 GB for 450,000 SNPs, 10 basis columns and 4 SNP classes). "
+              "By default the reference keeps only their sums within the "
+              "--njack jackknife blocks, which is all the fit needs. "
+              "--mode composable always keeps them."),
+    )
+    # The panel is omitted by default; the old opt-out is accepted unchanged.
+    panel.add_argument(
+        "--omit-per-variant-panel", action="store_true", help=argparse.SUPPRESS
+    )
+    plan.add_argument(
+        "--njack", dest="num_inference_blocks", type=_block_count, default=200,
+        help=("Jackknife blocks whose sums of the per-SNP scores the "
+              "reference keeps (J x C x C); default 200."),
+    )
     plan.add_argument(
         "--mode", choices=("summary", "composable"), default="summary"
     )
@@ -101,7 +118,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _block_count(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 2:
+        raise argparse.ArgumentTypeError("--njack takes a number of blocks, 2 or more")
+    return number
+
+
 def _plan(args: argparse.Namespace) -> dict:
+    panel = args.per_variant_panel or args.mode == "composable"
     work = plan_generalized_gxe_variant_work(
         GeneralizedGxEPlanInputs(
             num_samples=args.num_samples,
@@ -118,9 +146,8 @@ def _plan(args: argparse.Namespace) -> dict:
             target_layout=args.target_layout,
             target_family_count=args.target_family_count,
             rhs_policy=args.rhs_policy,
-            write_directional_panel=(
-                not args.omit_per_variant_panel or args.mode == "composable"
-            ),
+            write_directional_panel=panel,
+            num_inference_blocks=args.num_inference_blocks,
             component_diagonal_sample_tile_width=(
                 args.component_diagonal_sample_tile_width
             ),
@@ -143,6 +170,7 @@ def _plan(args: argparse.Namespace) -> dict:
             else None
         ),
         "planned_reference_genotype_passes": 2,
+        "per_variant_panel": "stored" if panel else "omitted",
         "work_plan": work.to_dict(),
     }
 

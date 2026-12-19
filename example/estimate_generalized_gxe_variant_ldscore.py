@@ -111,7 +111,19 @@ def build_parser() -> argparse.ArgumentParser:
             "publicly shared"
         ),
     )
-    parser.add_argument("--omit-directional-panel", action="store_true")
+    panel = parser.add_mutually_exclusive_group()
+    panel.add_argument(
+        "--per-variant-panel",
+        action="store_true",
+        help=(
+            "also store the M x P x C per-SNP panel (the default stores only "
+            "the block sums the fit needs; --mode composable always stores it)"
+        ),
+    )
+    # Accepted for older command lines; omitting the panel is the default.
+    panel.add_argument(
+        "--omit-directional-panel", action="store_true", help=argparse.SUPPRESS
+    )
     parser.add_argument(
         "--target-precision", choices=("fp32", "fp64"),
         help=("arithmetic of the pass-2 target product (default fp32 when "
@@ -125,6 +137,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.mode == "composable" and args.omit_directional_panel:
         parser.error("--mode composable is incompatible with --omit-directional-panel")
+    keep_panel = args.per_variant_panel or args.mode == "composable"
     from summit import gxeldcore
 
     prefix = args.prefix.resolve()
@@ -200,8 +213,9 @@ def main() -> int:
             ),
             target_precision=args.target_precision,
             rhs_policy="tiled",
-            write_directional_panel=not args.omit_directional_panel,
+            write_directional_panel=keep_panel,
             write_composable_payload=args.mode == "composable",
+            num_inference_blocks=njack,
         )
     )
 
@@ -235,6 +249,10 @@ def main() -> int:
             retain_contextual_sources=False,
             backend="dense",
             native_module=gxeldcore,
+            publish_directional_panel=keep_panel,
+            # Pass 2 adds each SNP's scores to its block sum in BIM order.
+            variant_group_ids=inference_block_ids,
+            variant_group_count=njack,
         ).execute()
     finally:
         for descriptor in descriptors.values():
@@ -296,7 +314,7 @@ def main() -> int:
         performance_ledger=generalized_gxe_performance_ledger_from_native(result),
         provenance={"native_module": str(Path(gxeldcore.__file__))},
         diagnostics=diagnostics,
-        include_directional_panel=not args.omit_directional_panel,
+        include_directional_panel=keep_panel,
         mode=args.mode,
     )
     output = write_generalized_gxe_variant_reference_v1(artifact, args.output)
