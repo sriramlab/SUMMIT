@@ -1,7 +1,7 @@
 """Directed joint fits and conditional SNP-block/reference-draw uncertainty."""
 from time import perf_counter
 import numpy as np
-from summit.ldscore.generalized_gxe_pass1 import _peak_rss_bytes
+from .cross_gxe import _resident_bytes
 from summit.context.annotations import _jackknife_covariance
 from summit.ldscore.generalized_gxe_reference_v1 import reduce_generalized_gxe_reference_for_inference
 from .moments import solve
@@ -41,7 +41,7 @@ def plan_cross_fit(moments, blocks, memory_bytes=None):
     dimension=sum(sizes)
     probes=max(len(p.probe_grams) for p in moments.pairs)
     largest=max(sizes)
-    baseline=_peak_rss_bytes()
+    baseline=_resident_bytes()
     # The reducer can copy target rows. Python/JSON versions of covariance and
     # delete-block arrays coexist with NumPy storage at return/serialization.
     row_copy=max(p.ldscores.nbytes for p in moments.pairs)
