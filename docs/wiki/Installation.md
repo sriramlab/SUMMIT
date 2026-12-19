@@ -118,6 +118,14 @@ added. Polygenic-score fits with annotation priors need it on, because tests of 
 occasional differences in these products
 ([Annotation-dependent prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
 
+The reference step of SUMMIT-GxE runs its largest product in single precision
+only in the standard OpenBLAS build with the checksum
+([Multiple environments](Multiple-environments.md#running-summit-gxe)). BLIS,
+MKL and other builds run it in double precision, which takes about 1.6 to 1.8
+times as long at the scale of UK Biobank.
+`summit.gxeldcore.build_info()["generalized_target_precisions"]` lists the
+precisions that a build has.
+
 ## Development installation
 
 Install in editable mode from an activated environment.

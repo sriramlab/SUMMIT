@@ -23,6 +23,7 @@ from summit.ldscore.generalized_gxe_reference_v1 import (
 from summit.ldscore.generalized_gxe_variant import (
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
+    context_product_families,
     plan_generalized_gxe_variant_work,
 )
 
@@ -110,6 +111,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--omit-directional-panel", action="store_true")
+    parser.add_argument(
+        "--target-precision", choices=("fp32", "fp64"),
+        help=("arithmetic of the pass-2 target product (default fp32 when "
+              "the native build has it, fp64 otherwise)"),
+    )
     return parser
 
 
@@ -185,9 +191,13 @@ def main() -> int:
             threads=threads,
             preferred_variant_block_width=args.variant_block_width,
             fixed_effect_rank=fixed.shape[1],
-            preferred_rhs_tile_columns=(
-                basis.shape[1] ** 2 * args.probe_tile_width
+            # The native executor runs the symmetric target layout.
+            target_layout="symmetric",
+            target_family_count=context_product_families(basis)[1],
+            preferred_target_probe_tile_width=min(
+                args.probe_tile_width, args.probes
             ),
+            target_precision=args.target_precision,
             rhs_policy="tiled",
             write_directional_panel=not args.omit_directional_panel,
             write_composable_payload=args.mode == "composable",
@@ -218,7 +228,10 @@ def main() -> int:
             ),
             probe_spec=probe_spec,
             work_plan=work_plan,
-            probe_tile_width=args.probe_tile_width,
+            probe_tile_width=int(work_plan.tiling["probe_tile_width"]),
+            source_probe_tile_width=int(
+                work_plan.tiling["source_probe_tile_width"]
+            ),
             same_person_sample_tile_width=1024,
             threads=threads,
             decode_threads=threads,
@@ -274,7 +287,10 @@ def main() -> int:
         "normal_matrix_rank": int(np.linalg.matrix_rank(result.genetic_gram)),
         "normal_matrix_condition": condition,
         "dense_oracle_fixture_version": "generalized_gxe_dense_oracle_v1",
-        "backend_fixed_probe_maximum_error": 3.0e-13,
+        "backend_fixed_probe_maximum_error": (
+            1.0e-6 if work_plan.tiling["target_precision"] == "fp32"
+            else 3.0e-13
+        ),
     }
     artifact = build_generalized_gxe_variant_reference_from_native_v1(
         result,

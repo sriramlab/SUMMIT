@@ -346,6 +346,24 @@ jackknife blocks. When the reference is written, they are summed within the
 blocks given to it, and the fit deletes one block at a time, updating the
 annotation masses and reusing the full same-person matrix.
 
+The largest product of the second pass, of the genotypes with the random
+vectors, runs in single precision by default. The genotypes are centered and
+scaled in double precision and then rounded, the product runs over blocks of
+people, and the blocks are summed in double precision. Every block is checked
+against a double-precision checksum of its columns, and a column that fails the
+check is computed again in double precision.
+
+The random vectors add error that the jackknife over SNP blocks does not see,
+because every replicate uses the same vectors. With B vectors, write `D_b` for
+the directional numerators of vector b and `D` for their mean. The numerators
+without vector b are `D − (D_b − D)/(B − 1)`, and the transported Gram is
+affine in them, so the fit solves its normal equations once per deleted
+vector, giving `θ_(b)`. The probe variance of each coefficient is the
+delete-one jackknife `(B − 1)/B Σ_b (θ_(b) − θ̄)²`. In simulations over
+random-vector seeds it overstated the variance across seeds by 4% to 8%. The
+error grows with the fourth moment of the standardized exposures, which the
+reference records.
+
 ## Reference transfer and fitting
 
 SUMMIT computes the Gram matrix T once in a reference of `N_R` people with

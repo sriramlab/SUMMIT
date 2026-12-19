@@ -24,11 +24,14 @@ from generalized_gxe_variant_ldscore_oracle import (
 )
 from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor
 from summit.ldscore.generalized_gxe_variant import (
+    DEFAULT_FP32_TARGET_PERSON_CHUNK,
+    DEFAULT_TARGET_PRECISION,
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
     context_product_families,
     plan_generalized_gxe_variant_work,
 )
+import summit.ldscore.generalized_gxe_variant as variant_module
 from test_generalized_gxe_native import _native, _reference
 
 
@@ -122,7 +125,10 @@ def _symmetric_plan(
     rank=0,
     threads=1,
     source_probe_width=None,
+    precision="fp64",
 ):
+    # FP64 unless asked: these tests hold the native product to the Python
+    # FP64 reference at 1e-10 or tighter.
     return plan_generalized_gxe_variant_work(
         GeneralizedGxEPlanInputs(
             num_samples=genotype.shape[0],
@@ -140,6 +146,7 @@ def _symmetric_plan(
             rhs_policy="tiled",
             target_layout="symmetric",
             target_family_count=context_product_families(basis)[1],
+            target_precision=precision,
         )
     )
 
@@ -458,7 +465,11 @@ def test_context_product_families() -> None:
     assert sorted(np.diag(family)) == [0, 1, 2, 3]
 
 
-def test_planner_decouples_tiles_and_aims_at_wide_target_products() -> None:
+def test_planner_decouples_tiles_and_aims_at_wide_target_products(
+    monkeypatch,
+) -> None:
+    # Planner logic of a native build with the FP32 target product.
+    monkeypatch.setattr(variant_module, "native_fp32_target_available", lambda: True)
     base = dict(
         num_samples=338_000, num_variants=450_000, num_basis=10,
         num_annotations=4, num_probes=128,
@@ -491,9 +502,46 @@ def test_planner_decouples_tiles_and_aims_at_wide_target_products() -> None:
     ))
     assert ordered.tiling["target_family_count"] == 100
     assert ordered.work["pass2_flops"] > plan.work["pass2_flops"]
-    for name, value in (("probe_design", "colored"), ("target_precision", "fp32")):
-        with pytest.raises(NotImplementedError):
-            GeneralizedGxEPlanInputs(**{**base, name: value})
+    # Colored probes are not built; the message says why.
+    with pytest.raises(NotImplementedError, match="colored.*not built"):
+        GeneralizedGxEPlanInputs(**{**base, "probe_design": "colored"})
+    with pytest.raises(NotImplementedError):
+        GeneralizedGxEPlanInputs(**{**base, "target_precision": "fp16"})
+    # The symmetric layout's target product defaults to FP32; FP64 is an
+    # option, and the only precision of the ordered layout.
+    assert plan.tiling["target_precision"] == DEFAULT_TARGET_PRECISION == "fp32"
+    assert plan.tiling["target_person_chunk"] == DEFAULT_FP32_TARGET_PERSON_CHUNK
+    assert plan.memory["fp32_decoded_genotype_block"] > 0
+    assert plan.peak_resident_bytes <= plan.memory_limit_bytes
+    assert ordered.tiling["target_precision"] == "fp64"
+    assert ordered.tiling["target_person_chunk"] is None
+    fp64 = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        **base, target_precision="fp64",
+    ))
+    assert fp64.tiling["target_precision"] == "fp64"
+    assert fp64.tiling["target_person_chunk"] is None
+    assert fp64.memory.get("fp32_decoded_genotype_block", 0) == 0
+    chunked = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        **base, target_person_chunk=4096,
+    ))
+    assert chunked.tiling["target_person_chunk"] == 4096
+    with pytest.raises(ValueError, match="symmetric layout"):
+        GeneralizedGxEPlanInputs(
+            **{**base, "target_layout": "ordered", "target_precision": "fp32"}
+        )
+    with pytest.raises(ValueError, match="FP32 target product"):
+        GeneralizedGxEPlanInputs(
+            **base, target_precision="fp64", target_person_chunk=4096
+        )
+    diagnostic = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        **base, probe_column_diagnostic=True,
+    ))
+    assert diagnostic.memory["probe_directed_numerators"] == 8 * 128 * 220 * 220
+    # A native build without the FP32 product defaults to FP64.
+    monkeypatch.setattr(variant_module, "native_fp32_target_available", lambda: False)
+    without = GeneralizedGxEPlanInputs(**base)
+    assert without.target_precision == "fp64"
+    assert GeneralizedGxEPlanInputs(**base, target_precision="fp32").target_precision == "fp32"
 
 
 @pytest.mark.parametrize("backend", ("dense", "packed"))
@@ -531,6 +579,8 @@ def test_fused_trait_statistics_with_grouped_single_annotation_rows(
             component_diagonal_sample_tile_width=64,
             num_traits=2, num_residual_components=3,
             target_layout="symmetric",
+            # The packed backend runs the FP64 target product only.
+            target_precision="fp64" if backend == "packed" else None,
         )
     )
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)

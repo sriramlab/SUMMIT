@@ -41,6 +41,23 @@ Its `work_plan` gives the expected peak memory (`peak_resident_bytes`), which
 the plan keeps within the budget, and the size of the written reference
 (`output_size_bytes`, about 44 GB in this case).
 
+The largest product of the reference step, of the genotypes with the random
+vectors, runs in single precision by default, over blocks of people
+(`--target-person-chunk`, default 16,384) whose results are summed in double
+precision. A checksum checks every block, and a column that fails it is
+computed again in double precision. With the same random vectors, the fitted
+coefficients and their standard errors differ from a double-precision build by
+less than 1e-6 of a standard error, and the step takes about 40% less time.
+`--target-precision fp64` keeps the whole step in double precision. Single
+precision needs the OpenBLAS build of the native module, and other builds run
+in double precision ([Installation](Installation.md#optional-blis-build-linux)).
+`run_reference` takes the same choices as `target_precision` and
+`target_person_chunk`. It also saves the numerators of each random vector
+(`probe_column_diagnostic=True`, the default, or `--probe-column-diagnostic`
+in the plan), from which the fit estimates the error that the random vectors
+add ([Outputs and standard errors](#outputs-and-standard-errors)). They take
+about 50 MB with 128 random vectors.
+
 The reference step requires PLINK BED input and the native module described
 in [Installation](Installation.md). The helpers below are in
 `scripts/generalized_gxe/workflow.py`. The installed package does not include
@@ -192,7 +209,11 @@ fit = fit_generalized_gxe_variant_model_v1(reference, trait, trait_selector="ldl
 `trait_selector` takes a trait name saved in the summary. The fit checks that
 the two files agree in the number of SNPs, the components, the residual terms,
 the annotation masses and the jackknife blocks, and it uses the blocks saved
-with the reference. It does not check that both files use the same exposures,
+with the reference. Both files sum the annotation weights of each class
+exactly, so the masses agree to the last bit for fractional weights, such as
+continuous annotations, as well as for 0/1 memberships. A reference with
+fractional weights built before this rule does not fit with a newer trait
+summary, and the fit asks for the older file to be rebuilt. It does not check that both files use the same exposures,
 fixed effects and genotype scaling, which the steps that write them must
 share. A reference can be reused for every trait measured in its people with
 the same scaling, exposures and fixed effects. For binary traits,
@@ -216,6 +237,8 @@ solved, without the optional positive-semidefinite projection.
 | Standard errors | `fit.raw_standard_errors`; jackknife alone in `fit.raw_jackknife_standard_errors` |
 | Covariance of the between-block term | `fit.raw_crossblock_covariance` |
 | How the standard errors were formed | `fit.manifest["uncertainty"]` |
+| Standard errors from the random vectors | `fit.raw_probe_standard_errors`; details in `fit.manifest["probe_noise"]` |
+| How the reference was built | `fit.manifest["reference_build"]`: precision, random vectors, seed |
 
 Standard errors use a delete-one jackknife over the reference's SNP blocks,
 with the directional LD scores held fixed. Each block's moments also contain
@@ -230,6 +253,17 @@ keeps the jackknife alone. The term needs the second and fourth moments of
 the exposures in the trait's people. `run_trait_batch` records them, and a
 trait summary without them falls back to the jackknife with a
 `CrossBlockSignalUnavailableWarning`.
+
+The reference uses the same random vectors in every jackknife replicate, so
+the jackknife does not see the error that the random vectors add. When the
+reference saved the numerators of each random vector, the fit estimates that
+error by deleting one random vector at a time
+([Methods](Methods.md#generalized-per-snp-reference-ld-scores)) and reports it
+in `fit.raw_probe_standard_errors`. It is not added to the standard errors.
+When it exceeds 10% of the variance of a G×E coefficient, the fit says so with
+a `ProbeNoiseWarning`; a reference with more random vectors reduces it. The
+error is largest for exposures with heavy tails, and the reference step warns
+(`HeavyTailedContextWarning`) when a standardized exposure φ has E[φ⁴] above 5.
 
 Derived quantities are recomputed in each jackknife replicate, and the
 between-block term is propagated by the delta method. The code below uses

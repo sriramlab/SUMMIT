@@ -269,7 +269,11 @@ It comes from genetic effects that differ across contexts.
 
 The SE of a prediction combines two independent parts, the jackknife over the
 source's replicates and the delete-one-group jackknife over random groups of
-people in the loadings (`--jackknife-groups`, default 20).
+people in the loadings (`--jackknife-groups`, default 20). Each jackknife
+weights its blocks by size: the replicates of an `rg:` source or a measured
+matrix by the SNPs of each block of the genetic-correlation fits, and the
+groups of people by the number of people in each, which the loadings file
+records.
 
 For a SUMMIT-GxE source, the jackknife alone understates the uncertainty of
 the fit, most for the amplification at high heritability

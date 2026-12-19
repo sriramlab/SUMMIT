@@ -61,6 +61,10 @@ class GeneralizedGxENativeResult:
     presymmetry_relative_error: float
     trait_scores: Array | None = None
     trait_residual_information: Array | None = None
+    # Per-probe-column directed numerators (B x C x C) whose mean over the
+    # probes is directed_numerator; present when the plan asked for the
+    # probe-column diagnostic.
+    probe_directed_numerator: Array | None = None
 
 
 def generalized_gxe_performance_ledger_from_native(
@@ -250,8 +254,20 @@ class GeneralizedGxENativeBEDExecutor:
             )
         if tiling.get("probe_design", "dense") != "dense":
             raise NotImplementedError("only the dense probe design is implemented")
-        if tiling.get("target_precision", "fp64") != "fp64":
-            raise NotImplementedError("only the FP64 target product is implemented")
+        target_precision = str(tiling.get("target_precision", "fp64"))
+        if target_precision not in {"fp64", "fp32"}:
+            raise NotImplementedError("target_precision must be 'fp64' or 'fp32'")
+        target_person_chunk = 0
+        if target_precision == "fp32":
+            if backend != "dense":
+                raise ValueError(
+                    "the FP32 target product needs the dense backend; plan "
+                    "with target_precision='fp64' for the packed backend"
+                )
+            target_person_chunk = _positive_int(
+                "target_person_chunk", int(tiling["target_person_chunk"])
+            )
+        probe_column_diagnostic = bool(tiling.get("probe_column_diagnostic", False))
         _, family_count = context_product_families(basis_value)
         if family_count > int(tiling["target_family_count"]):
             raise ValueError(
@@ -343,7 +359,8 @@ class GeneralizedGxENativeBEDExecutor:
             fault_delta = fault["delta"]
             if (
                 fault_phase not in {
-                    "pass1_nn", "pass2_tn", "pass2_tn_left", "pass2_correction_nn"
+                    "pass1_nn", "pass2_tn", "pass2_tn_left",
+                    "pass2_tn_fp32_vendor", "pass2_correction_nn",
                 }
                 or isinstance(fault_row, bool)
                 or not isinstance(fault_row, int)
@@ -415,6 +432,9 @@ class GeneralizedGxENativeBEDExecutor:
             qualification_fault_delta=float(fault_delta),
             variant_start=variant_start,
             variant_stop=variant_start + m,
+            target_precision=target_precision,
+            target_person_chunk=target_person_chunk,
+            probe_column_diagnostic=probe_column_diagnostic,
         )
         if trait_count:
             self._context.enable_trait_statistics(phenotype_value, residual_value)
@@ -430,6 +450,7 @@ class GeneralizedGxENativeBEDExecutor:
         self._retain_contextual_sources = retain_contextual_sources
         self._backend = backend
         self._rhs_precomputed = bool(work_plan.tiling["rhs_precomputed"])
+        self._probe_column_diagnostic = probe_column_diagnostic
         self._variant_block_width = int(
             work_plan.tiling["variant_block_width"]
         )
@@ -728,6 +749,15 @@ class GeneralizedGxENativeBEDExecutor:
             telemetry.get("integrity_audit_count", 0)
         ) < 2:
             raise RuntimeError("native dense execution lacks phase checksum audits")
+        probe_directed: Array | None = None
+        if self._probe_column_diagnostic:
+            probe_directed = reshape("probe_directed_numerator")
+            if not np.all(np.isfinite(probe_directed)):
+                raise RuntimeError("native per-probe directed numerators are nonfinite")
+        elif raw.get("probe_directed_numerator") is not None:
+            raise RuntimeError(
+                "native context published unrequested per-probe numerators"
+            )
         scores = information = None
         if self._trait_count:
             m, q, p = (self._dimensions[key] for key in ("M", "Q", "P"))
@@ -763,4 +793,5 @@ class GeneralizedGxENativeBEDExecutor:
             ),
             trait_scores=scores,
             trait_residual_information=information,
+            probe_directed_numerator=probe_directed,
         )

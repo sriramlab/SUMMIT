@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -38,6 +39,11 @@ from summit.ldscore.generalized_gxe_reference_v1 import (
     GENERALIZED_GXE_VARIANT_JACKKNIFE_METHOD,
     GeneralizedGxEVariantReferenceArtifactV1,
     _reference_moments_after_deleting_variant_blocks_prevalidated_v1,
+)
+from summit.ldscore.generalized_gxe_probe_noise import (
+    PROBE_NOISE_NOTE_SHARE,
+    ProbeNoiseWarning,
+    probe_noise_diagnostic,
 )
 from summit.ldscore.generalized_gxe_variant import (
     GENERALIZED_GXE_VARIANT_REFERENCE_KIND,
@@ -697,6 +703,10 @@ class GeneralizedGxEVariantFitResultV1:
     # (summit.context.person_level), zeros when not applied; part of
     # ``raw_covariance``.
     raw_person_level_covariance: np.ndarray | None = None
+    # Probe SD of every coefficient from the reference's per-probe-column
+    # numerators (None when the reference does not carry them); details,
+    # including the note, are in manifest["probe_noise"].
+    raw_probe_standard_errors: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.component_index, ContextComponentIndex):
@@ -740,6 +750,12 @@ class GeneralizedGxEVariantFitResultV1:
         ):
             object.__setattr__(
                 self, name, owned_readonly_array(getattr(self, name))
+            )
+        if self.raw_probe_standard_errors is not None:
+            object.__setattr__(
+                self,
+                "raw_probe_standard_errors",
+                owned_readonly_array(self.raw_probe_standard_errors),
             )
         object.__setattr__(
             self, "manifest", freeze_context_mapping(dict(self.manifest))
@@ -787,6 +803,14 @@ def fit_generalized_gxe_variant_model_v1(
     error (NaN), with a
     :class:`~summit.context.person_level.PersonLevelUnavailableWarning` when
     it was not asked to be left out.
+
+    A reference that carries per-probe-column numerators adds the probe-noise
+    diagnostic (:mod:`summit.ldscore.generalized_gxe_probe_noise`): the probe
+    SD of each coefficient, its ratio to the jackknife SE and its share of the
+    sampling variance, in ``manifest["probe_noise"]``, with one note (and a
+    :class:`ProbeNoiseWarning`) when a G x E coefficient's share exceeds 10 %.
+    The reference's build record (probe design, B, seed, target precision)
+    is carried into ``manifest["reference_build"]``.
     """
     requested_standard_errors = _crossblock.resolve_standard_errors(standard_errors)
     requested_person_level = _person_level.resolve(person_level)
@@ -891,8 +915,6 @@ def fit_generalized_gxe_variant_model_v1(
             trait.residual_traces, trait.residual_gram, trait.residual_rank))
         standard_errors[nxe_rows] = np.nan
         if person_status == "not_available":
-            import warnings
-
             warnings.warn(
                 "Person-level term not applied (the trait summary has no person-level "
                 "aggregates); " + _person_level.NOTE + ". Rerun the trait pass with "
@@ -904,6 +926,58 @@ def fit_generalized_gxe_variant_model_v1(
         requested_person_level, person_status, person_diagnostics)
     if person_status == "applied":
         uncertainty["covariance"] += " + raw_person_level_covariance"
+    probe_noise: dict[str, Any] | None = None
+    probe_standard_errors = None
+    if reference.probe_directed_numerator is not None:
+        with warnings.catch_warnings():
+            # The assembly above already warned about these choices.
+            warnings.simplefilter("ignore")
+            study_same_person, _ = resolve_generalized_gxe_study_same_person_v1(
+                reference,
+                trait,
+                study_rows=study_rows,
+                same_person_transport=same_person_transport,
+            )
+            exposure, _ = resolve_generalized_gxe_different_person_v1(
+                reference,
+                trait,
+                different_person_transport=different_person_transport,
+            )
+        pair_labels = [
+            (entry.q, entry.r)
+            for entry in reference.component_index.pair_index.entries
+        ]
+        probe_noise = probe_noise_diagnostic(
+            probe_directed_numerator=reference.probe_directed_numerator,
+            directed_numerator=reference.directed_numerator,
+            normal_matrix=equations.matrix,
+            coefficients=raw,
+            residual_rank=reference.residual_rank,
+            annotation_masses=reference.annotation_masses,
+            pair_count=len(pair_labels),
+            pair_labels=pair_labels,
+            same_person=reference.same_person,
+            reference_n=reference.n_samples,
+            study_n=trait.n_samples,
+            study_same_person=study_same_person,
+            exposure_difference=exposure,
+            transferred_genetic_gram=equations.transferred_genetic_gram,
+            jackknife_standard_errors=jackknife_standard_errors,
+            standard_errors=standard_errors,
+            note_share=PROBE_NOISE_NOTE_SHARE,
+        )
+        probe_standard_errors = np.asarray(
+            probe_noise["probe_standard_errors"], dtype=np.float64
+        )
+        if probe_noise["note"] is not None:
+            warnings.warn(probe_noise["note"], ProbeNoiseWarning, stacklevel=2)
+    else:
+        probe_noise = {
+            "schema": "summit.generalized_gxe.probe_noise.v1",
+            "available": False,
+            "reason": "reference has no per-probe-column numerators",
+            "note": None,
+        }
     manifest = {
         "kind": GENERALIZED_GXE_VARIANT_FIT_KIND,
         "schema_version": 1,
@@ -920,6 +994,8 @@ def fit_generalized_gxe_variant_model_v1(
         "summary_only_fit": True,
         "per_variant_panel_accessed": False,
         "compatibility": dict(compatibility),
+        "reference_build": reference.reference_build,
+        "probe_noise": probe_noise,
         "solve": {
             "policy": "raw_rank_checked_symmetric_v1",
             "require_full_rank": True,
@@ -960,4 +1036,5 @@ def fit_generalized_gxe_variant_model_v1(
         raw_covariance=total_covariance,
         raw_jackknife_standard_errors=jackknife_standard_errors,
         raw_person_level_covariance=person,
+        raw_probe_standard_errors=probe_standard_errors,
     )

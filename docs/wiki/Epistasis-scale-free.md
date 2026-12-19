@@ -104,7 +104,8 @@ alternatives.
 
 - a group-level Hoeffding SE, which treats the G groups as independent and
   identically distributed units;
-- a delete-one SNP-block jackknife SE, with blocks that respect chromosomes.
+- a delete-one SNP-block jackknife SE, with blocks that respect chromosomes,
+  each weighted by its number of background SNPs.
 
 The degenerate statistics (`dosage`, `dosage[A]`, `delta2`) also have a
 null-restricted SE, and their z score uses it. Write T_ab for the inner sum

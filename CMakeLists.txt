@@ -590,6 +590,15 @@ endfunction()
 set(SUMMIT_PYTHON_PACKAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/summit")
 set(SUMMIT_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/native")
 set(SUMMIT_NATIVE_COMMON_DIR "${SUMMIT_NATIVE_DIR}/common")
+# The generalized GxE FP32 target product needs OpenBLAS (shared or private)
+# with the GEMM integrity checks, as kGeneralizedFp32TargetAvailable in
+# generalized_gxe_variant.inc; the planner defaults to FP64 otherwise.
+if (GXELDCORE_GEMM_INTEGRITY AND BLA_VENDOR STREQUAL "OpenBLAS"
+    AND NOT GXELDCORE_USE_PRIVATE_BLIS)
+  set(GXELDCORE_GENERALIZED_FP32_TARGET_PY "True")
+else()
+  set(GXELDCORE_GENERALIZED_FP32_TARGET_PY "False")
+endif()
 configure_file(
   "${SUMMIT_PYTHON_PACKAGE_DIR}/_native_build_config.py.in"
   "${CMAKE_CURRENT_BINARY_DIR}/_native_build_config.py"

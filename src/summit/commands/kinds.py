@@ -483,8 +483,11 @@ def _describe_gxe_reference(path: Path) -> dict:
     """The manifest of a G×E reference: its publication mode and number of people (never its arrays)."""
     with np.load(path, allow_pickle=False) as archive:
         manifest = json.loads(str(archive["manifest_json"].item()))
+    build = manifest.get("reference_build") or {}
     return {"path": str(path), "kind": "G×E reference", "publication_mode": manifest.get("publication_mode"),
             "samples": ((manifest.get("axes") or {}).get("samples") or {}).get("count"),
+            "probes": (manifest.get("randomization") or {}).get("probe_count"),
+            "target_precision": build.get("target_precision", "fp64"),
             "engine": ["reference", "inspect", str(path)]}
 
 
