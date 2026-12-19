@@ -460,6 +460,13 @@ def _independent_exposure_case(tmp_path: Path, *, n, m, probes, seed):
 def _workflow_fit(wf, data, *, probes, seed, threads=1, return_trait=False, **reference_options):
     from summit import gxeldcore
 
+    # The native runtime fixes its BLAS thread count at first use in a process;
+    # reuse it when an earlier test in the same session configured another one.
+    configured = int(gxeldcore.configured_blas_threads())
+    build = gxeldcore.build_info()
+    if build.get("blas_runtime_environment_immutable"):
+        configured = int(build["blas_runtime_threads"])
+    threads = configured if configured > 0 else threads
     prefix, genotype, basis, fixed, annotations, phenotypes = data
     m = genotype.shape[1]
     axes = wf.read_plink_axes(prefix)

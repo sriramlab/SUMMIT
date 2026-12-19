@@ -62,7 +62,9 @@ def _configured_native_threads() -> int:
         # The private runtime is immutable after its first configuration.  A
         # wider test session may therefore have fixed it before this test.
         assert "different thread count" in str(exc)
-        configured = int(gxeldcore.build_info()["blas_runtime_threads"])
+        configured = int(gxeldcore.configured_blas_threads()) or int(
+            gxeldcore.build_info()["blas_runtime_threads"]
+        )
         assert gxeldcore.configure_blas_threads(configured) == configured
     assert configured > 0
     return configured

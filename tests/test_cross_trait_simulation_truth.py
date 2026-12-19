@@ -41,9 +41,15 @@ def test_simulation_pipeline_small_bed(tmp_path):
     np.savez(axes,sample_ids=np.array(module.read_plink_axes(bed).sample_ids),basis=phi,fixed_basis=u,
         residual_basis=d,residual_names=np.array([str(i) for i in range(6)]),
         affine_mean=raw.mean(0),affine_inverse_scale=1/raw.std(0,ddof=1))
+    # Probe tiling must leave the estimator unchanged to rounding, which only an FP64 target product can show at
+    # 1e-12: the default FP32 product's rounding depends on the GEMM shape, so a different probe tile width changes
+    # it by about 1e-6 on some BLAS kernels (OpenBLAS Cooperlake) and by 1e-15 on others (Zen). The native runtime
+    # fixes its BLAS thread count at first use in a process, so reuse the count an earlier test configured.
+    threads=int(gxeldcore.configured_blas_threads()) or int(gxeldcore.build_info()['blas_runtime_threads'])
     args=SimpleNamespace(axes=axes,bed_prefix=bed,output=tmp_path/'ref',blocks=5,probes=32,
-        seed=2901,threads=int(gxeldcore.build_info()['blas_runtime_threads']),memory_gib=1,width=31,
-        replicates=2,gram_mode='factorized',deletion_method='target_moments',uncertainty_method='delta',unrestored_deletions=False)
+        seed=2901,threads=threads,memory_gib=1,width=31,
+        replicates=2,gram_mode='factorized',deletion_method='target_moments',uncertainty_method='delta',unrestored_deletions=False,
+        target_precision='fp64')
     args.output.mkdir();module.reference_run(args)
     import json
     args.reference=Path(json.loads((args.output/'COMPLETE.json').read_text())['reference'])

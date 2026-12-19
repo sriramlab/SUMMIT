@@ -460,7 +460,9 @@ def _configured_native_threads(native_module) -> int:
             "different thread count" in str(exc)
             or "BLIS_NUM_THREADS" in str(exc)
         )
-        configured = int(native_module.build_info()["blas_runtime_threads"])
+        configured = int(native_module.configured_blas_threads()) or int(
+            native_module.build_info()["blas_runtime_threads"]
+        )
         assert native_module.configure_blas_threads(configured) == configured
         return configured
 

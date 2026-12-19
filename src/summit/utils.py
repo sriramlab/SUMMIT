@@ -1544,14 +1544,18 @@ def solve_linear_batch(lhs, rhs, *, what="normal equations"):
 
 def equilibrated_condition(A):
     """Condition number of A after scaling rows and columns by 1/sqrt|diag|, so that the scale of each annotation
-    does not count. Infinite for a singular matrix."""
+    does not count. Infinite for a singular matrix, meaning one whose smallest singular value is within rounding of
+    zero (NumPy's matrix_rank tolerance): the SVD of an exactly singular matrix returns a rounding-sized value rather
+    than zero on some BLAS kernels (OpenBLAS SkylakeX gives 3e-17 for [[1, 1], [1, 1]], Zen gives 0)."""
     A = np.asarray(A, dtype=np.float64)
     d = np.sqrt(np.abs(np.diag(A)))
     if not np.all(d > 0.0):
         return np.inf
     with np.errstate(all="ignore"):
-        value = float(np.linalg.cond(A / d[:, None] / d[None, :]))
-    return value if np.isfinite(value) else np.inf
+        s = np.linalg.svd(A / d[:, None] / d[None, :], compute_uv=False)
+    if not np.all(np.isfinite(s)) or s[-1] <= s[0] * max(A.shape) * np.finfo(np.float64).eps:
+        return np.inf
+    return float(s[0] / s[-1])
 
 
 def nonfinite_replicates(reps):

@@ -5,12 +5,11 @@ import os
 import tempfile
 import zipfile
 import numpy as np
-from summit.ldscore.generalized_gxe_pass1 import _peak_rss_bytes
 
 from summit.context.spec import array_sha256, canonical_sha256, canonical_json
 from summit.prediction.spec import VariantAxis
 from summit.ldscore.generalized_gxe_reference_v1 import _strict_json_loads
-from .cross_gxe import CrossGxEMoments, CrossPairRows, pair_layout, prepare_cross_gxe
+from .cross_gxe import CrossGxEMoments, CrossPairRows, _resident_bytes, pair_layout, prepare_cross_gxe
 
 SCHEMA = "summit.pcgc.cross_context.v1"
 
@@ -99,7 +98,7 @@ def load_cross_artifacts(sumstats,ldscores,*,memory_bytes=None):
         for path in (sumstats,ldscores):
             with zipfile.ZipFile(path) as archive:
                 uncompressed+=sum(member.file_size for member in archive.infolist())
-        baseline=_peak_rss_bytes()
+        baseline=_resident_bytes()
         if baseline+3*uncompressed>memory_bytes:
             raise MemoryError("cross-trait archive loading and checksum workspace exceed memory budget")
     rh,reference=_read(ldscores,"reference")

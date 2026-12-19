@@ -6,6 +6,7 @@ No block assignment enters preparation. No N by N or M by M matrices.
 from dataclasses import dataclass
 from time import perf_counter
 import numpy as np
+import psutil
 from summit.ldscore.generalized_gxe_pass1 import _peak_rss_bytes
 
 from summit.context.spec import array_sha256, canonical_sha256
@@ -17,6 +18,13 @@ from summit.ldscore.generalized_gxe_variant import (
 from .cross_gxe_model import DiagonalRemoval, overlap_diagonal
 from .gxe import context_pairs
 from .moments import annotations_array
+
+
+def _resident_bytes():
+    """Memory the process holds now, the base that the cross-trait planners add their working sets to. Not the peak
+    (ru_maxrss): that only grows, so in a Python session that ran a larger job earlier it would count memory since
+    freed and refuse budgets that fit."""
+    return int(psutil.Process().memory_info().rss)
 
 
 def project(value, u, products):
@@ -123,7 +131,7 @@ def plan_cross_reference(n, m, traits, pairs, *, annotations, probes, block_size
     diagonals = sum(o*(k*p+1) for o, p in zip(overlap, ps))
     # Native GEMM accepts/copies F-order operands, including projection and
     # correction inputs. Include coexistence during artifact serialization.
-    baseline = _peak_rss_bytes()
+    baseline = _resident_bytes()
     fixed = baseline+8*(2*outputs+sketches+3*diagonals+4*max_overlap_rank+4*max_rank**2+
                m*k+sum(len(t.samples)*(3*t.q+3*t.fixed_basis.shape[1]+8) for t in traits))+extra_bytes
     b, tile = min(m, block_size), min(probes, probe_tile)
