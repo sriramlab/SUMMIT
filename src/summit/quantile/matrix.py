@@ -321,3 +321,87 @@ def collect(trait, fits, out_prefix, *, partners=(), which="all", njack=NJACK, k
             f"{checks['self_constant_fallbacks']}")
         log(f"{trait}: " + ("all checks passed; wrote " + gf if checks["ok"] else "CHECKS FAILED; no matrix written"))
     return m, checks
+
+
+def matrix_model(m, *, snp_axis=None, made_from="cross-quantile genetic covariance matrix"):
+    """The matrix as a model (``summit.core.model``) for summit report and summit propagate.
+
+    Parameters are the entries on and above the diagonal of every component's G (entries without a fit are left out).
+    Groups: ``G``, the total over the phenotypes (role genetic covariance), and ``G_<component>`` for the others. The
+    block weights are the sizes of contiguous blocks of equal SNP counts when they reproduce SUMMIT's SEs of the
+    covariances (as SUMMIT's jackknife weighs blocks by size), else equal weights when those do."""
+    from ..core import cli as core_cli
+    from ..core.jackknife import Blocks, delete_one
+    from ..core.model import (GENETIC_COVARIANCE, Model, ModelError, block_definition, identifier, matrix_group,
+                              unique_identifiers)
+
+    m.validate()
+    p, B = len(m.names), m.Gr.shape[1]
+    names, estimate, columns = [], [], []
+    groups = {}
+    for c, comp in enumerate(m.comps):
+        index = np.full((p, p), -1, dtype=np.int64)
+        for i in range(p):
+            for j in range(i, p):
+                if not np.isfinite(m.G[c, i, j]):
+                    continue
+                index[i, j] = index[j, i] = len(names)
+                names.append(identifier("G", *(() if comp == "total" else (comp,)), m.names[i], m.names[j]))
+                estimate.append(m.G[c, i, j])
+                columns.append(m.Gr[c, :, i, j])
+        groups["G" if comp == "total" else identifier("G", comp)] = matrix_group(
+            m.names, index, axis_name="phenotype", role=GENETIC_COVARIANCE, component=comp)
+    if not names:
+        raise ModelError("the matrix has no finite entry")
+    estimate = np.asarray(estimate, dtype=np.float64)
+    reps = np.column_stack(columns)
+    snp_sets = [int(x) for x in np.atleast_1d(m.n_snps) if int(x) > 0]
+    sizes = np.diff(Blocks.even(snp_sets[0], B).bounds) if len(snp_sets) == 1 and snp_sets[0] >= B else None
+    G = groups["G"].index[..., 0]
+    check = [(G[i, j], m.se_summit[i, j]) for i in range(p) for j in range(i + 1, p)
+             if G[i, j] >= 0 and np.isfinite(m.se_summit[i, j]) and m.se_summit[i, j] > 0]
+    n_snps = snp_sets[0] if len(snp_sets) == 1 else None
+    candidates = ([("sizes", sizes, "contiguous, equal SNP counts", "sizes of contiguous blocks of equal SNP counts")]
+                  if sizes is not None else []) + [("equal", None, "unknown", "equal weights")]
+    chosen, notes, tried = None, [], []
+    for kind, s, rule, where in candidates:
+        if not check:
+            notes.append("the standard errors were not checked against SUMMIT's (the matrix has no SE of a covariance)")
+            chosen = block_definition(B, weights=kind, sizes=s, rule=rule, n_snps=n_snps, snp_axis=snp_axis,
+                                      weights_source=where)
+            break
+        _, weights = block_definition(B, weights=kind, sizes=s)
+        k = np.array([c[0] for c in check])
+        se = delete_one(estimate[k], reps[:, k], weights).se
+        worst = float(np.max(np.abs(se / np.array([c[1] for c in check]) - 1.0)))
+        if worst <= 1e-4:
+            chosen = block_definition(B, weights=kind, sizes=s, rule=rule, n_snps=n_snps, snp_axis=snp_axis,
+                                      weights_source=f"{where}, which reproduce SUMMIT's SEs of the covariances")
+            break
+        tried.append(f"{where} differ by up to {worst:.2g}")
+    if chosen is None:
+        raise ModelError("the replicates do not reproduce SUMMIT's SEs of the covariances (" + "; ".join(tried) + ")")
+    model = Model(
+        parameters=unique_identifiers(names), estimate=estimate, replicates=reps, block_weights=chosen[1],
+        blocks=chosen[0], groups=groups, extra={"overlap_covariance": np.asarray(m.cov, dtype=np.float64)},
+        command="fit", keywords=["quantile"], status=core_cli.status("fit", ("quantile",))[0], traits=list(m.names),
+        sample={} if n_snps is None else {"n_snps": n_snps}, source={"made_from": made_from},
+        notes=notes + ["G is the genetic covariance of the standardized phenotypes; its diagonal is the covariance of "
+                       "each phenotype with itself (close to its h2)"])
+    return model.validate()
+
+
+def model_from_matrix_file(path, *, snp_axis=None):
+    """The model of a matrix file OUT.gmat.npz (``matrix_model``)."""
+    from ..core.model import ModelError
+
+    try:
+        m = load_matrix(path)
+    except (KeyError, ValueError) as error:
+        raise ModelError(f"{path}: not a cross-quantile matrix file ({error})") from None
+    try:
+        model = matrix_model(m, snp_axis=snp_axis, made_from=f"cross-quantile matrix {os.fspath(path)}")
+    except ModelError as error:
+        raise ModelError(f"{path}: {error}") from None
+    model.path = os.fspath(path)
+    return model
