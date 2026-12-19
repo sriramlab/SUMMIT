@@ -168,3 +168,22 @@ def test_fits_keep_blis_on_one_thread(monkeypatch) -> None:
     # only fits (no --geno) are limited: native LD-score kernels set their own BLAS threads
     source = Path(cli.__file__).read_text(encoding="utf-8")
     assert "        if args.geno is None:\n            _keep_blis_single_threaded(log=log)" in source
+
+
+def test_numactl_reexecution_keeps_its_own_log(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from summit.commands import translate
+
+    monkeypatch.delenv("SUMMIT_NUMACTL_WRAPPED", raising=False)
+    monkeypatch.delenv("SUMMIT_CHECKED_OUT", raising=False)
+    out = str(tmp_path / "ref")
+    ctx = SimpleNamespace(args=SimpleNamespace(out=out, overwrite=False), step=SimpleNamespace(replaces=True))
+    assert translate.existing_outputs_error(ctx) is None         # the first process passes the check
+    (tmp_path / "ref.gxe.log").write_text("[io] ...\n")         # and opens its log before the engine re-executes
+    assert "already start with" in translate.existing_outputs_error(ctx)
+    monkeypatch.setenv("SUMMIT_NUMACTL_WRAPPED", "1")            # the numactl re-execution of the same command
+    assert translate.existing_outputs_error(ctx) is None
+    other = SimpleNamespace(args=SimpleNamespace(out=str(tmp_path / "ref.gxe"), overwrite=False), step=ctx.step)
+    (tmp_path / "ref.gxe.x").write_text("")
+    assert "already start with" in translate.existing_outputs_error(other)   # another --out is still checked

@@ -102,8 +102,19 @@ def _select_step(command: str, keywords, args) -> tuple[str, Step]:
     return name, steps[name]
 
 
+# On a NUMA machine with numactl installed, the engine re-executes the whole command under numactl
+# (gw_ldscore.apply_env) after it has opened its log under --out. The first process records the --out that passed the
+# check here, so that the re-executed process does not refuse the run's own log.
+_CHECKED_OUT_ENV = "SUMMIT_CHECKED_OUT"
+
+
+def _reexecuted_after_check(out: str) -> bool:
+    return (os.environ.get("SUMMIT_NUMACTL_WRAPPED") == "1"
+            and os.environ.get(_CHECKED_OUT_ENV) == os.path.abspath(out))
+
+
 def _existing_outputs(out: str | None) -> list[str]:
-    if not out:
+    if not out or _reexecuted_after_check(out):
         return []
     found = glob.glob(glob.escape(out) + ".*")
     if os.path.exists(out):
@@ -271,6 +282,8 @@ def existing_outputs_error(ctx: Context) -> str | None:
     """Why the step cannot write under --out (files already there), or None."""
     existing = _existing_outputs(ctx.args.out)
     if not existing or ctx.args.overwrite:
+        if ctx.args.out:
+            os.environ[_CHECKED_OUT_ENV] = os.path.abspath(ctx.args.out)
         return None
     return (f"{len(existing)} file(s) already start with {ctx.args.out} (such as {existing[0]}); "
             + ("choose another --out or add --overwrite" if ctx.step.replaces else
