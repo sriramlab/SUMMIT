@@ -63,7 +63,11 @@ A model file `OUT.model.npz` holds the estimates of one fit, its delete-one-bloc
 jackknife replicates, the weight of each block and, by name, the covariance
 terms that the fit adds to its jackknife, such as the between-block,
 person-level and random-vector terms of a G×E fit. Files with added terms
-other than the between-block one use schema 2; SUMMIT reads both schemas. It names every
+other than the between-block one use schema 2; SUMMIT reads both schemas. The
+record of the fit says how its replicates were normalized
+(`deleted_gram_normalization`). Model files of SUMMIT-GxE fits made before 19
+December 2026 carry replicates normalized the earlier way, whose standard errors
+are about 0.5% smaller with 200 equal blocks. It names every
 parameter and arranges some of them in groups, such as the matrix Ω of a G×E
 fit. It holds counts of people and no value of any person. `summit fit gxe
 --write-model` writes one for a G×E fit

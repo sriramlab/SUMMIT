@@ -50,8 +50,10 @@ nonnegative overlapping combinations. An all-one column combines disjoint bins c
 unpartitioned model. The fit recomputes annotation masses from the combined moments, allowing overall and partitioned
 estimates from the same genotype passes.
 
-SNP-block deletion removes the deleted block's SNPs from the scored SNPs and updates the retained annotation masses.
-The random-vector summaries of all reference SNPs stay fixed. This is an approximate jackknife. It leaves out the
+SNP-block deletion removes the deleted block's SNPs from the scored SNPs. Their LD with the remaining SNPs stays, so
+the deleted Gram divides its rows by the retained annotation masses and its columns by the full masses
+([Methods](Methods.md#generalized-per-snp-reference-ld-scores)). The random-vector summaries of all reference SNPs stay
+fixed. This is an approximate jackknife. It leaves out the
 variation of the random vectors and cross-chromosome LD. When the moments record the SNPs of each block
 (`block_variant_counts` of `ChromosomeMoments`), the jackknife weights each block by them, as the h2 and rg fits do;
 moments written without them give every block the same weight.
@@ -61,7 +63,7 @@ moments written without them give every block the same weight.
 `transferred_chromosome_equations` keeps the trait's own score, trace and residual moments and transfers the reference
 genetic Gram to the trait's people ([Methods](Methods.md#reference-transfer-and-fitting)) as
 `T_S = D_S + s (T_R - D_R) + kron(L, F_S - s F_R)`. The symbols follow Methods, with L the retained blocks' LD values
-divided by the retained annotation masses.
+divided by the retained masses on the row side and the full masses on the column side.
 
 For a reference whose per-person component diagonals were saved, one call does both parts.
 
@@ -99,8 +101,10 @@ The pieces can also be passed separately.
 Without these inputs a part is scaled by sample size alone, and SUMMIT warns when the two sample sizes differ. That
 scaling is biased when missingness depends on the contexts. Pass `same_person_transport="scaled_legacy"` or
 `different_person_transport="scaled_legacy"` to request it on purpose. The returned equations record both choices.
-Deletions reuse the full study same-person term. The correction drops the deleted blocks' LD values and uses the
-retained annotation masses.
+Deletions reuse the full study same-person term. The correction drops the deleted blocks' LD values and divides by
+the retained masses on the row side and the full masses on the column side. `deletion_normalization="retained"`
+reproduces fits made before 19 December 2026, which used the retained masses on both sides, and the fit records the
+choice in `uncertainty["deletion_normalization"]`.
 
 ### Fitting with standard errors
 

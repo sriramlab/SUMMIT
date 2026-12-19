@@ -343,8 +343,17 @@ over the reference genotypes. The second pass also computes each person's
 kernel diagonal `γ_(k,t)(i)` for every component, and `D = Σ_i γ(i) γ(i)ᵀ` is
 the exact same-person part of T. The per-SNP scores do not depend on the
 jackknife blocks. When the reference is written, they are summed within the
-blocks given to it, and the fit deletes one block at a time, updating the
-annotation masses and reusing the full same-person matrix.
+blocks given to it, and the fit deletes one block at a time, reusing the full
+same-person matrix. A deletion removes the block's SNPs as targets, while the
+LD scores of the SNPs that remain still count every source SNP. The deleted
+Gram therefore divides its rows by the retained annotation masses and its
+columns by the full masses, averaged over the two orientations. Dividing both
+sides by the retained masses, as SUMMIT did before 19 December 2026, makes each
+replicate drift in proportion to the size of the deleted block. With blocks of
+equal size the drift is the same in every replicate and the standard errors
+change only by the factor (B − 1)/B; with blocks of unequal size it distorts
+them. `deletion_normalization="retained"` reproduces fits made before the
+change, and fits record the choice as `deleted_gram_normalization`.
 
 The largest product of the second pass, of the genotypes with the random
 vectors, runs in single precision by default. The genotypes are centered and
@@ -436,7 +445,8 @@ factorized model (cross-trait mode `factorized_plus_residual`).
   apportioned to blocks by each row annotation's share of the block. For
   chromosome references, the sum over blocks and the same-person matrix are
   per chromosome. `m_k` is the mass of annotation k among the SNPs used, `M_k`
-  in the full fit and the retained mass in a jackknife deletion.
+  in the full fit. In a jackknife deletion the row annotation k uses its
+  retained mass and the column annotation l its full mass.
 
 The correction is exactly zero when the study is the reference
 (`Ξ_S = Ξ_R`, s = 1), and it only corrects the difference in context
@@ -456,9 +466,10 @@ choices as `same_person_transport` (`own_rows_exact`,
 
 Jackknife deletions reuse the full study same-person term, as they reuse the
 full reference `D_R`. For the different-person correction each deletion drops
-the deleted blocks' `ℓ_b` and divides the retained numerators by that
-deletion's retained masses `m_k`. Equivalently, `ℓ_b` at full masses is
-multiplied by `(M_k M_l)/(m_k m_l)`.
+the deleted blocks' `ℓ_b`, divides the retained numerators by `m_k M_l`, with
+`m_k` the retained and `M_l` the full mass, and symmetrizes the result.
+Equivalently, `ℓ_b` at full masses is multiplied by `M_k/m_k` before
+symmetrizing.
 
 All inputs are sums over people (D, Φ2, Φ4 and the block numerators), and a
 reference written in summary mode carries them
@@ -628,8 +639,8 @@ of its context. A cohort's composition enters only through N, `r_P` and the
 normalized fourth moment `N Σe⁴ / (Σe²)²`. The fit uses
 `D_S = ν D_R + kron(Φ4_S - ν Φ4_R, η)`, with `η = D_R[G,G] / Φ4_R[0,0]`, and
 adds `kron(Ξ_S - s Ξ_R, ℓ̄)`. Here `ℓ̄` sums the reference's G–G LD scalars
-over the retained jackknife blocks, divided by the retained annotation
-masses. The one-context model orders its components by kernel, G for every
+over the retained jackknife blocks, divided by the retained masses on its
+row side and the full masses on its column side. The one-context model orders its components by kernel, G for every
 annotation and then G×E for every annotation. The context factor therefore
 comes first in its Kronecker products.
 

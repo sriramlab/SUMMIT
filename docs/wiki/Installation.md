@@ -11,7 +11,12 @@ memory on chosen CPUs and NUMA nodes, and the optional BLIS build work on Linux 
 [Input files](Input-files.md#genotypes) lists the genotype formats that each command reads.
 
 The environment file installs OpenBLAS 0.3.31 or newer, with the `openblas` development package that supplies its
-headers. NumPy and SUMMIT must use this same OpenBLAS. SUMMIT's compiled G×E code checks this when it starts.
+headers. NumPy and SUMMIT must use the same BLAS library, and SUMMIT's compiled G×E code checks this when it starts.
+In a Conda environment the build uses the BLAS behind the environment's `libblas`, which is also NumPy's, and a
+cluster module that sets `MKLROOT` at login does not change that choice. SUMMIT needs a BLAS with 32-bit integers
+(LP64) and refuses 64-bit-integer (ILP64) libraries. It also refuses builds with `-ffast-math` or other finite-only
+math, which would change its numerical checks. Windows is not supported; use WSL2. macOS builds need a 10.13 or newer
+SDK and deployment target.
 
 ## Install with conda
 
@@ -25,8 +30,10 @@ summit --version
 ```
 
 The package contains the compiled modules, built for Python 3.11 and 3.12 against OpenBLAS, and needs no compiler.
-Install from source (below) for development, for other Python versions, or to compile the modules for your own CPU
-(`-march=native`, the default of a source build).
+Install from source (below) for development or for other Python versions. Source builds run on any CPU of the
+architecture. `CMAKE_ARGS=-DGWLDCORE_ENABLE_NATIVE_OPT=ON` tunes them for the build machine. Use it only when every
+machine that will load the modules has the same CPU, because a module tuned on a newer node stops with an
+illegal-instruction error on an older one.
 
 ## Install from source
 
@@ -51,7 +58,9 @@ conda env create -f environment.yml
 conda activate summit
 ```
 
-On macOS, add OpenMP to that environment before building.
+On macOS, add OpenMP to that environment before building. The build stops if OpenMP is missing. On Linux with clang,
+install `llvm-openmp` from conda-forge or the system's `libomp-dev`. `CMAKE_ARGS=-DGWLDCORE_USE_OPENMP=OFF` builds
+modules without threads, which then need `--threads 1` on every command.
 
 ```bash
 conda install -c conda-forge llvm-openmp
@@ -72,6 +81,17 @@ summit sumstats --help
 summit fit --help
 ```
 
+A release tarball has no Git history, so pass the release commit and the digest of its source files in `CMAKE_ARGS`,
+as `-DGWLDCORE_SOURCE_COMMIT=COMMIT -DGWLDCORE_SOURCE_TREE_SHA256=DIGEST`. Without them the G×E reference of several
+contexts refuses the build, because it records which source made each reference.
+
+Pip alone, without Conda, also installs SUMMIT, but the NumPy and SciPy packages from PyPI each carry their own
+OpenBLAS. Heritability, genetic correlation, GWAS and the one-context G×E model with its default backend then run,
+while `--gxe-native-backend direct` and the reference step of the G×E model of several contexts refuse to start,
+because they need one BLAS library shared by the whole process. Use
+Conda for that model. A pip build needs a system OpenBLAS (`apt install libopenblas-dev`, `dnf install
+openblas-devel` or `brew install openblas`) or a `BLA_VENDOR` in `CMAKE_ARGS`.
+
 `summit COMMAND --help` lists the keywords, steps and options most analyses need. `summit COMMAND --help-all` adds the
 options of the steps that the command runs, and `summit --help-flags` lists every option of the previous form.
 [Quick start](Quick-start.md) runs a first analysis on synthetic data.
@@ -86,17 +106,43 @@ vectors of the LD-score estimator ([LD scores](LD-scores.md#genome-wide-ld-score
 | System | Verification |
 | --- | --- |
 | Debian GNU/Linux 12, x86-64 | build with OpenBLAS, and the synthetic LD-score, h² and rg examples |
+| Debian GNU/Linux 12, two-socket Xeon E5-2620 v4 | Conda build with GCC 13, and pip with Debian's reference BLAS; native tests |
+| Rocky Linux 9, Xeon 6 6736P and Xeon E5-2650 v4 | GCC 11.5 with Conda OpenBLAS, and Intel icpx 2026.2 with Conda MKL; native tests |
+| Linux x86-64 | clang 18, and GCC builds with MKL, BLIS and the reference BLAS; full test suite |
+| Linux ARM64 | cross-compiled with GCC 16; not run |
 | macOS 15, Apple Silicon and Intel | automated tests in GitHub Actions |
 | macOS 26.6.2 | installation and tests run by the developers |
 
 The Debian examples were checked with Python 3.12.12, NumPy 2.3.5, pandas 2.3.3, SciPy 1.16.3, bed-reader 1.0.0,
 pgenlib 0.94.1, psutil 7.1.3, threadpoolctl 3.6.0, tqdm 4.67.1 and OpenBLAS 0.3.34. The build used GCC 12.2.0, CMake
-4.1.2, Ninja 1.13.1, nanobind 2.12.0 and scikit-build-core 0.11.6. These are tested versions. The supported dependency
-ranges are in `environment.yml` and `pyproject.toml`.
+4.1.2, Ninja 1.13.1, nanobind 2.12.0 and scikit-build-core 0.11.6. These are tested versions. pandas 3.1.2, NumPy 2.5.5 and
+bed-reader 1.3.0 were also tested. The supported dependency ranges are in `environment.yml` and `pyproject.toml`.
+
+On these machines, compilers and BLAS libraries, the same inputs gave LD scores that agreed to about 1e-15 relative and
+fits that agreed to the printed digits. G×E references of several contexts built on different machines can be
+combined. Build references meant to be combined with `target_precision="fp64"`, because only OpenBLAS builds have the
+single-precision product.
 
 Allow a few minutes for the SUMMIT build after the compiler and dependencies are installed. A build took about 100
 seconds with two build workers on an AMD EPYC 7501 Linux system. Creating the Conda environment and downloading its
 packages take additional time, which depends on the network and the package cache.
+
+## Other BLAS libraries and compilers
+
+Name the BLAS library with `BLA_VENDOR` in `CMAKE_ARGS` when the environment's choice is not wanted.
+
+| `BLA_VENDOR` | Library |
+| --- | --- |
+| `OpenBLAS` | OpenBLAS, the default of the environment file and the fastest for SUMMIT |
+| `Intel10_64_dyn` | MKL through `libmkl_rt`, from Conda `mkl-devel` or oneAPI; its folder is kept in the modules' search path |
+| `FLAME` | BLIS |
+| `Generic` | the reference BLAS; `libcblas` is added when the library lacks the C interface |
+
+The reference step of the G×E model of several contexts needs a BLAS that NumPy shares and that `threadpoolctl` can
+identify, so it does not run with the reference BLAS. Fits run BLIS on one thread, because threaded BLIS made their
+small solves very slow. GCC 11 to 16 and clang 18 build SUMMIT. Intel icpx 2026.2 builds it with MKL; the build adds
+`-fp-model=precise`, compiles OpenMP with `-fopenmp` and keeps the compiler's runtime folder in the modules' search
+path, so they load after `module unload intel`.
 
 ## Optional BLIS build (Linux)
 

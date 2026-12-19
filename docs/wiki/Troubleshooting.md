@@ -22,6 +22,16 @@ CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install .
 Avoid mixing the base Conda environment's shared libraries with those in the SUMMIT environment. Rebuild after
 changing the compiler or numerical libraries.
 
+## A compiled module stops at import or start
+
+- `Illegal instruction` means the modules were tuned for a newer CPU than the one running them
+  (`GWLDCORE_ENABLE_NATIVE_OPT=ON` on another node). Rebuild without that option.
+- `undefined symbol: cblas_dgemm` means an older build linked a BLAS without its C interface. Rebuild.
+- `built for X, loaded Y` means SUMMIT and NumPy load different BLAS libraries. Rebuild with the `BLA_VENDOR` of
+  NumPy ([Installation](Installation.md#other-blas-libraries-and-compilers)).
+- `exactly one process-wide BLAS runtime` usually means NumPy and SciPy came from PyPI, each with its own OpenBLAS.
+  Install them from Conda ([Installation](Installation.md#install-from-source)).
+
 ## macOS: OpenBLAS headers not found
 
 `OpenBLAS headers not found; install conda-forge openblas` means CMake could not find the development headers. An
