@@ -2,7 +2,34 @@ cmake_minimum_required(VERSION 3.21)
 
 project(gwldcore LANGUAGES CXX)
 
+# The native modules use POSIX memory, descriptor, and mapping interfaces.
+if (WIN32)
+  message(FATAL_ERROR
+    "SUMMIT's native modules support Linux and macOS only. On Windows, install "
+    "SUMMIT inside WSL2 (Windows Subsystem for Linux) with conda or pip.")
+endif()
+
 find_package(Git QUIET)
+# Read provenance from Git only when this source directory is itself the
+# top of a work tree. A release tarball unpacked inside another repository
+# must not borrow that repository's commit.
+set(GWLDCORE_GIT_TOPLEVEL_MATCHES FALSE)
+if (Git_FOUND)
+  execute_process(
+    COMMAND "${GIT_EXECUTABLE}" rev-parse --show-toplevel
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    RESULT_VARIABLE GWLDCORE_GIT_TOPLEVEL_RESULT
+    OUTPUT_VARIABLE GWLDCORE_GIT_TOPLEVEL
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+  if (GWLDCORE_GIT_TOPLEVEL_RESULT EQUAL 0)
+    file(REAL_PATH "${GWLDCORE_GIT_TOPLEVEL}" GWLDCORE_GIT_TOPLEVEL_REAL)
+    file(REAL_PATH "${CMAKE_CURRENT_SOURCE_DIR}" GWLDCORE_SOURCE_DIR_REAL)
+    if (GWLDCORE_GIT_TOPLEVEL_REAL STREQUAL GWLDCORE_SOURCE_DIR_REAL)
+      set(GWLDCORE_GIT_TOPLEVEL_MATCHES TRUE)
+    endif()
+  endif()
+endif()
 set(GWLDCORE_SOURCE_COMMIT "auto" CACHE STRING
     "Exact 40-hex source commit embedded in native build provenance")
 set(GWLDCORE_SOURCE_TREE_SHA256 "auto" CACHE STRING
@@ -13,7 +40,7 @@ endif()
 if (GWLDCORE_SOURCE_TREE_SHA256 STREQUAL "auto")
   set(GWLDCORE_SOURCE_TREE_SHA256 "unknown")
 endif()
-if (Git_FOUND AND GWLDCORE_SOURCE_COMMIT STREQUAL "unknown")
+if (GWLDCORE_GIT_TOPLEVEL_MATCHES AND GWLDCORE_SOURCE_COMMIT STREQUAL "unknown")
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" rev-parse HEAD
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -27,7 +54,7 @@ if (Git_FOUND AND GWLDCORE_SOURCE_COMMIT STREQUAL "unknown")
     string(TOLOWER "${GWLDCORE_GIT_COMMIT}" GWLDCORE_SOURCE_COMMIT)
   endif()
 endif()
-if (Git_FOUND AND GWLDCORE_SOURCE_TREE_SHA256 STREQUAL "unknown")
+if (GWLDCORE_GIT_TOPLEVEL_MATCHES AND GWLDCORE_SOURCE_TREE_SHA256 STREQUAL "unknown")
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=normal
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -86,6 +113,33 @@ if (Git_FOUND AND GWLDCORE_SOURCE_TREE_SHA256 STREQUAL "unknown")
     endif()
   endif()
 endif()
+if (GWLDCORE_SOURCE_COMMIT STREQUAL "unknown" OR
+    GWLDCORE_SOURCE_TREE_SHA256 STREQUAL "unknown")
+  message(STATUS
+    "SUMMIT native provenance: commit=${GWLDCORE_SOURCE_COMMIT}, "
+    "tracked-source digest=${GWLDCORE_SOURCE_TREE_SHA256}. Outside a clean Git "
+    "checkout pass -DGWLDCORE_SOURCE_COMMIT=<40-hex commit> and "
+    "-DGWLDCORE_SOURCE_TREE_SHA256=<digest> (for pip: CMAKE_ARGS=...); the "
+    "contextual G×E reference API refuses builds of unknown provenance.")
+endif()
+
+# nanobind needs aligned and sized operator new/delete, which the macOS C++
+# runtime provides from 10.13. Older deployment targets fail at compile time
+# with undefined aligned-allocation symbols, so say so here.
+if (APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET AND
+    CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "10.13")
+  message(FATAL_ERROR
+    "CMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET} is older than "
+    "10.13, which SUMMIT's native modules need (aligned allocation). Set "
+    "MACOSX_DEPLOYMENT_TARGET=10.13 or later.")
+endif()
+if (APPLE AND CMAKE_OSX_SYSROOT MATCHES "MacOSX([0-9]+\\.[0-9]+)\\.sdk")
+  if (CMAKE_MATCH_1 VERSION_LESS "10.13")
+    message(FATAL_ERROR
+      "The macOS SDK ${CMAKE_OSX_SYSROOT} is older than 10.13; SUMMIT's native "
+      "modules need a 10.13 or newer SDK (aligned allocation, MAP_ANONYMOUS).")
+  endif()
+endif()
 
 if (NOT SKBUILD)
   message(WARNING
@@ -118,7 +172,8 @@ find_package(nanobind CONFIG REQUIRED)
 # =====================================================================================
 # BLAS vendor selection (overridable with -DBLA_VENDOR=...)
 #   macOS              -> OpenBLAS (shared with the conda NumPy runtime)
-#   MKL available      -> Intel10_64lp
+#   MKL available      -> Intel10_64_dyn (the single libmkl_rt library, as in
+#                         conda and oneAPI installations)
 #   otherwise (Linux)  -> OpenBLAS (explicit, prefer conda)
 # =====================================================================================
 if (NOT DEFINED BLA_VENDOR)
@@ -126,13 +181,21 @@ if (NOT DEFINED BLA_VENDOR)
     set(BLA_VENDOR OpenBLAS CACHE STRING "" FORCE)
   else()
     if (DEFINED ENV{MKLROOT} OR EXISTS "$ENV{CONDA_PREFIX}/lib/libmkl_rt.so")
-      set(BLA_VENDOR Intel10_64lp CACHE STRING "" FORCE)
+      set(BLA_VENDOR Intel10_64_dyn CACHE STRING "" FORCE)
     else()
       set(BLA_VENDOR OpenBLAS CACHE STRING "" FORCE)
     endif()
   endif()
 endif()
 message(STATUS "Using BLA_VENDOR=${BLA_VENDOR}")
+# Every native BLAS call passes 32-bit integers (LP64). An ILP64 library reads
+# them as 64-bit values and fails at random, so refuse it here.
+string(TOLOWER "${BLA_VENDOR}" _summit_bla_vendor_lower)
+if (_summit_bla_vendor_lower MATCHES "ilp")
+  message(FATAL_ERROR
+    "BLA_VENDOR=${BLA_VENDOR} selects a 64-bit-integer (ILP64) BLAS; SUMMIT "
+    "needs the 32-bit-integer (LP64) interface, e.g. Intel10_64_dyn or Intel10_64lp.")
+endif()
 
 if (APPLE AND BLA_VENDOR STREQUAL "OpenBLAS")
   # Searching for cblas.h alone can select vecLib's framework headers before
@@ -154,11 +217,17 @@ find_package(BLAS)
 # Manual OpenBLAS wiring if FindBLAS failed and vendor is OpenBLAS
 if (NOT BLAS_FOUND AND BLA_VENDOR STREQUAL "OpenBLAS")
   message(STATUS "FindBLAS did not locate OpenBLAS; trying manual wiring")
+  # openblas64_ is the ILP64 build with suffixed symbols; it cannot serve the
+  # LP64 CBLAS calls, so it is not searched.
   find_library(OPENBLAS_LIB
-    NAMES openblas openblas64_ libopenblas
-    HINTS "$ENV{CONDA_PREFIX}/lib" "/usr/local/lib" "/usr/lib" "/usr/lib/x86_64-linux-gnu")
+    NAMES openblas libopenblas
+    HINTS "$ENV{CONDA_PREFIX}/lib" "/opt/homebrew/opt/openblas/lib"
+          "/usr/local/opt/openblas/lib" "/usr/local/lib"
+          "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}" "/usr/lib")
   find_path(CBLAS_INCLUDE_DIR cblas.h
-    HINTS "$ENV{CONDA_PREFIX}/include" "/usr/local/include" "/usr/include")
+    HINTS "$ENV{CONDA_PREFIX}/include" "/opt/homebrew/opt/openblas/include"
+          "/usr/local/opt/openblas/include" "/usr/local/include" "/usr/include"
+    PATH_SUFFIXES openblas)
   if (OPENBLAS_LIB)
     add_library(BLAS::BLAS UNKNOWN IMPORTED)
     set_target_properties(BLAS::BLAS PROPERTIES IMPORTED_LOCATION "${OPENBLAS_LIB}")
@@ -176,6 +245,28 @@ endif()
 if (NOT BLAS_FOUND)
   message(FATAL_ERROR
     "BLAS not found (BLA_VENDOR=${BLA_VENDOR}). Try setting -DBLA_VENDOR=OpenBLAS or installing MKL/OpenBLAS.")
+endif()
+foreach(_summit_blas_library IN LISTS BLAS_LIBRARIES)
+  get_filename_component(_summit_blas_name "${_summit_blas_library}" NAME)
+  string(TOLOWER "${_summit_blas_name}" _summit_blas_name)
+  if (_summit_blas_name MATCHES "ilp64|openblas64_|blas64")
+    message(FATAL_ERROR
+      "The BLAS library ${_summit_blas_library} is a 64-bit-integer (ILP64) "
+      "build; SUMMIT needs the 32-bit-integer (LP64) interface.")
+  endif()
+endforeach()
+
+# MKL's CBLAS header lives in MKLROOT/include (oneAPI) or the conda prefix
+# (mkl-devel); compilers do not search either by default.
+if (BLA_VENDOR MATCHES "^Intel")
+  find_path(SUMMIT_MKL_INCLUDE_DIR mkl_cblas.h
+    HINTS "$ENV{MKLROOT}/include" "$ENV{CONDA_PREFIX}/include"
+    PATH_SUFFIXES mkl)
+  if (NOT SUMMIT_MKL_INCLUDE_DIR)
+    message(FATAL_ERROR
+      "mkl_cblas.h not found for BLA_VENDOR=${BLA_VENDOR}: install mkl-devel "
+      "(conda) or set MKLROOT, or pass -DSUMMIT_MKL_INCLUDE_DIR=<dir>.")
+  endif()
 endif()
 
 # The Linux GxE backend can embed one private vendor BLAS instance. Its symbols
@@ -452,8 +543,12 @@ if (GWLDCORE_USE_OPENMP)
   # AppleClang needs a separately installed libomp and an explicit header path.
   # Conda's llvm-openmp supplies both without requiring a different compiler.
   if (APPLE AND NOT OpenMP_CXX_FOUND)
-    find_path(SUMMIT_OMP_INCLUDE_DIR omp.h HINTS "$ENV{CONDA_PREFIX}/include")
-    find_library(SUMMIT_OMP_LIBRARY omp HINTS "$ENV{CONDA_PREFIX}/lib")
+    find_path(SUMMIT_OMP_INCLUDE_DIR omp.h
+      HINTS "$ENV{CONDA_PREFIX}/include" "/opt/homebrew/opt/libomp/include"
+            "/usr/local/opt/libomp/include")
+    find_library(SUMMIT_OMP_LIBRARY omp
+      HINTS "$ENV{CONDA_PREFIX}/lib" "/opt/homebrew/opt/libomp/lib"
+            "/usr/local/opt/libomp/lib")
     if (SUMMIT_OMP_INCLUDE_DIR AND SUMMIT_OMP_LIBRARY)
       add_library(OpenMP::OpenMP_CXX INTERFACE IMPORTED)
       set_target_properties(OpenMP::OpenMP_CXX PROPERTIES
@@ -464,6 +559,11 @@ if (GWLDCORE_USE_OPENMP)
     endif()
   endif()
 endif()
+if (GWLDCORE_USE_OPENMP AND NOT OpenMP_CXX_FOUND)
+  message(WARNING
+    "OpenMP was not found: the native modules will run single-threaded outside "
+    "the BLAS. On macOS install llvm-openmp (conda) or libomp (Homebrew).")
+endif()
 if (GXELDCORE_USE_PRIVATE_BLIS AND NOT OpenMP_CXX_FOUND)
   message(FATAL_ERROR
     "The private upstream BLIS path requires OpenMP for application-level loops")
@@ -472,7 +572,20 @@ endif()
 # =====================================================================================
 # CPU tuning options
 # =====================================================================================
-option(GWLDCORE_ENABLE_NATIVE_OPT "Enable -march=native / architecture-specific local tuning" ON)
+# Off by default: a module tuned with -march=native on one node stops with an
+# illegal instruction on an older node of the same cluster, and a shared
+# conda/pip installation must run on every CPU of its architecture. The heavy
+# products go through the BLAS, which selects its own kernels at run time.
+option(GWLDCORE_ENABLE_NATIVE_OPT "Enable -march=native / architecture-specific local tuning" OFF)
+
+# Floating-point contraction (a*b+c fused into one FMA) is off in every build:
+# compilers fuse by default on ARM64 and whenever the target has FMA, so the
+# native arithmetic would otherwise differ in the last bits between x86-64,
+# Apple silicon, Linux ARM64, and -march=native builds of the same source.
+set(GWLDCORE_FP_CONTRACT_FLAG "")
+if (NOT MSVC)
+  set(GWLDCORE_FP_CONTRACT_FLAG "-ffp-contract=off")
+endif()
 option(GWLDCORE_ENABLE_ASAN_UBSAN
   "Build all native targets with AddressSanitizer and UndefinedBehaviorSanitizer"
   OFF)
@@ -528,10 +641,10 @@ elseif (GWLDCORE_SANITIZER_ENABLED)
   set(GWLDCORE_EFFECTIVE_OPTIMIZATION "-O1")
   set(GWLDCORE_ARCHITECTURE_TUNING "portable")
   set(GWLDCORE_TARGET_COMPILER_FLAGS
-    "-O1 -g -fno-omit-frame-pointer -fno-sanitize-recover=all ${GWLDCORE_SANITIZER_FLAGS}")
+    "-O1 -g -fno-omit-frame-pointer -fno-sanitize-recover=all ${GWLDCORE_SANITIZER_FLAGS} ${GWLDCORE_FP_CONTRACT_FLAG}")
 else()
   set(GWLDCORE_EFFECTIVE_OPTIMIZATION "-O3")
-  set(GWLDCORE_TARGET_COMPILER_FLAGS "-O3")
+  set(GWLDCORE_TARGET_COMPILER_FLAGS "-O3 ${GWLDCORE_FP_CONTRACT_FLAG}")
   if (GWLDCORE_ENABLE_NATIVE_OPT)
     set(GWLDCORE_NATIVE_TUNING_ENABLED ON)
     set(GWLDCORE_ARCHITECTURE_TUNING "-march=native")
@@ -575,6 +688,7 @@ string(REPLACE "\"" "\\\"" GWLDCORE_CONFIGURED_COMPILER_FLAGS_ESCAPED
 function(gwldcore_apply_sanitizer target_name)
   if (GWLDCORE_SANITIZER_ENABLED)
     target_compile_options(${target_name} PRIVATE
+      ${GWLDCORE_FP_CONTRACT_FLAG}
       -O1
       -g
       -fno-omit-frame-pointer
@@ -618,7 +732,7 @@ if (MSVC)
 elseif (GWLDCORE_SANITIZER_ENABLED)
   gwldcore_apply_sanitizer(gwldcore_core)
 else()
-  target_compile_options(gwldcore_core PRIVATE -O3)
+  target_compile_options(gwldcore_core PRIVATE -O3 ${GWLDCORE_FP_CONTRACT_FLAG})
 endif()
 if (OpenMP_CXX_FOUND)
   target_link_libraries(gwldcore_core PUBLIC OpenMP::OpenMP_CXX)
@@ -634,7 +748,7 @@ function(gwldcore_configure_module target_name)
   elseif (GWLDCORE_SANITIZER_ENABLED)
     gwldcore_apply_sanitizer(${target_name})
   else()
-    target_compile_options(${target_name} PRIVATE -O3)
+    target_compile_options(${target_name} PRIVATE -O3 ${GWLDCORE_FP_CONTRACT_FLAG})
     if (GWLDCORE_ENABLE_NATIVE_OPT)
       target_compile_options(${target_name} PRIVATE -march=native)
     endif()
@@ -691,9 +805,7 @@ function(gwldcore_configure_module target_name)
     endif()
   elseif (BLA_VENDOR MATCHES "Intel")
     target_compile_definitions(${target_name} PRIVATE GWLDCORE_USE_MKL_CBLAS)
-    if (DEFINED ENV{MKLROOT})
-      target_include_directories(${target_name} PRIVATE "$ENV{MKLROOT}/include")
-    endif()
+    target_include_directories(${target_name} PRIVATE "${SUMMIT_MKL_INCLUDE_DIR}")
     target_link_libraries(${target_name} PRIVATE BLAS::BLAS)
   else()
     target_compile_definitions(${target_name} PRIVATE GWLDCORE_USE_GENERIC_CBLAS)

@@ -962,6 +962,7 @@ static nb_numpy_vec1<double> compute_maf_bed_impl(const std::string& bed_prefix,
 }
 
 NB_MODULE(winldcore, m) {
+    summit_require_lp64_blas_runtime();
     m.doc() = "C++ core for deterministic windowed LD scores";
     m.def("set_verbose", &set_verbose, nb::arg("enabled"));
     m.def("set_num_threads", &set_num_threads, nb::arg("n"));

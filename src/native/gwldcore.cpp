@@ -3654,6 +3654,7 @@ int get_max_threads() {
 }
 
 NB_MODULE(gwldcore, m) {
+    summit_require_lp64_blas_runtime();
     m.doc() = "C++ core for SUMMIT GW LD score (bed parser + BLAS-safe GEMMs + Mailman)";
 
     m.def("set_verbose", &set_verbose, nb::arg("enabled"));
