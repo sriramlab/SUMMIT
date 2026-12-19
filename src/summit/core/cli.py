@@ -110,6 +110,24 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--dump-spec", metavar="FILE", help="write the full specification of this run to FILE")
 
 
+def parse_part(text: str) -> tuple[int, int]:
+    """K and N of ``--part K/N`` (1 <= K <= N): one of N parts of a run, as in a cluster array."""
+    import re
+
+    match = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*", str(text))
+    if not match:
+        raise CommandError(f"--part {text}: give K/N, as in --part 3/10 for the third of ten parts")
+    k, n = int(match.group(1)), int(match.group(2))
+    if n < 1 or not 1 <= k <= n:
+        raise CommandError(f"--part {text}: K must be between 1 and N")
+    return k, n
+
+
+def part_label(k: int, n: int) -> str:
+    """part-K-of-N with K zero-padded to the width of N (part-03-of-10), so that the parts sort in order."""
+    return f"part-{k:0{len(str(n))}d}-of-{n}"
+
+
 def split_list(values: Sequence[str] | None) -> list[str] | None:
     """Names given as repeated options and/or comma-separated lists."""
     if values is None:

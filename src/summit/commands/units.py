@@ -104,17 +104,11 @@ def _convert(action, text: str, path: str, unit: str):
 
 
 def parse_part(text: str | None) -> tuple[int, int] | None:
-    if text is None:
-        return None
-    match = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*", str(text))
-    if not match or not 1 <= int(match.group(1)) <= int(match.group(2)):
-        raise core_cli.CommandError(f"--part {text}: give K/N with 1 <= K <= N, such as 3/10")
-    return int(match.group(1)), int(match.group(2))
+    return None if text is None else core_cli.parse_part(text)
 
 
 def part_label(part: tuple[int, int]) -> str:
-    k, n = part
-    return f"part-{k:0{len(str(n))}d}-of-{n}"
+    return core_cli.part_label(*part)
 
 
 def unit_key(command: str, keywords: Sequence[str], step: str, args, extra: Sequence[str]) -> str:

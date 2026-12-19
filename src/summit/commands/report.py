@@ -12,11 +12,13 @@ import numpy as np
 DESCRIPTION = """\
 Describe a SUMMIT output and check that it is complete: what made it, from which inputs, with which options, and
 per trait the number of people and of variants with statistics. This version reads the PREFIX.sumstats directories
-written by summit sumstats.
+written by summit sumstats. Given the PREFIX of a GWAS run in parts (summit sumstats --part K/N --out PREFIX), it lists
+which parts are done, failed and missing.
 
 examples:
   summit report out/gwas.sumstats
   summit report out/gwas.sumstats --json
+  summit report out/gwas
 """
 
 
@@ -33,11 +35,12 @@ def describe_sumstats(path: Path) -> dict:
 
     bundle = Bundle(path)
     manifest = bundle.manifest
-    n_variants = int(manifest["genotypes"]["variants"])
-    P, T = len(bundle.traits), len(bundle.logistic)
+    n_variants = bundle.n_variants
+    P = len(bundle.traits)
     checks, problems = [], []
     expected = {name: (P, n_variants) for name in ("beta", "se", "af", "n")}
-    expected.update({name: (T, n_variants) for name in ("logistic_z", "logistic_p", "logistic_u", "logistic_info")} if T else {})
+    for family, members in bundle.families.items():
+        expected.update({f"{family}_{role}": (len(members), n_variants) for role in ("z", "p", "u", "info")})
     if manifest.get("overlap"):
         expected.update({name: (P, P) for name in manifest["overlap"]["arrays"]})
     for name, shape in expected.items():
@@ -75,11 +78,15 @@ def describe_sumstats(path: Path) -> dict:
         "header": {k: manifest.get(k) for k in ("summit_file", "schema", "content", "summit_version", "command",
                                                  "keywords", "status", "created")},
         "genotypes": manifest.get("genotypes"),
+        "part": {k: v for k, v in bundle.part.items() if k in ("k", "n", "first_variant", "last_variant",
+                                                               "variants_total")} if bundle.part else None,
+        "merged_from": (manifest.get("merged_from") or {}).get("n"),
         "people_analysed": manifest.get("people_analysed"),
         "covariates": manifest.get("covariates"),
         "traits": traits,
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
+        "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
         "firth_rows": int(len(firth)),
         "overlaps": overlaps,
         "text_tables": sorted(p.name for p in text_dir.iterdir()) if text_dir.is_dir() else [],
@@ -101,8 +108,15 @@ def _print_sumstats(d: dict, out) -> None:
     if h.get("status"):
         print(f"status: {h['status']}", file=out)
     g = d["genotypes"] or {}
-    print(f"genotypes: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
+    kind = f" ({g['format']})" if g.get("format") else ""
+    print(f"genotypes{kind}: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
           f"{d['people_analysed']} analyzed", file=out)
+    if d.get("part"):
+        p = d["part"]
+        print(f"part {p['k']} of {p['n']}: variants {p['first_variant'] + 1} to {p['last_variant'] + 1} of "
+              f"{p['variants_total']}; join the parts with summit sumstats --merge", file=out)
+    if d.get("merged_from"):
+        print(f"merged from {d['merged_from']} parts", file=out)
     covs = d["covariates"] or []
     print(f"covariates: {', '.join(covs) if covs else 'none (intercept only)'}", file=out)
     print("traits:", file=out)
@@ -118,6 +132,8 @@ def _print_sumstats(d: dict, out) -> None:
         lg = d["logistic"]
         print(f"binary traits: score test; {lg['spa']}; Firth below P {lg['firth_threshold']:g} ({lg['firth']}); "
               f"{d['firth_rows']} Firth fit(s)", file=out)
+    for family, count in (d.get("families") or {}).items():
+        print(f"{family} model: score test for {count} trait(s)", file=out)
     if d.get("overlaps"):
         shown = d["overlaps"][:_OVERLAPS_SHOWN]
         print(f"overlapping covariance of each trait pair, which summit fit uses for genetic correlation "
@@ -149,6 +165,26 @@ def _other_engine(path: Path) -> list[str] | None:
     return None
 
 
+def _print_parts(prefix: str) -> int | None:
+    """Which parts of a split GWAS (summit sumstats --part K/N --out PREFIX) are done; None when PREFIX has none."""
+    from ..gwas import parts as parts_mod
+
+    states = parts_mod.completeness(prefix)
+    if not states:
+        return None
+    complete = True
+    for n, state in states.items():
+        print(f"{prefix}: parts of summit sumstats --part K/{n}")
+        for word in ["done"] + sorted(w for w in state if w not in ("done", "missing")) + ["missing"]:
+            ks = state.get(word, [])
+            shown = ", ".join(str(k) for k in ks[:20]) + (" ..." if len(ks) > 20 else "")
+            print(f"  {word:<14} {len(ks):>5}{'  K = ' + shown if ks else ''}")
+        complete = complete and len(state.get("done", [])) == n
+    if complete and len(states) == 1:
+        print(f"every part is done; join them with summit sumstats --merge --out {prefix}")
+    return 0 if complete and len(states) == 1 else 1
+
+
 def _print_run_record(path: Path) -> int:
     record = json.loads(path.read_text())
     keys = ("command", "keywords", "step", "status", "status_note", "summit_version", "created", "seconds",
@@ -177,6 +213,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not is_bundle(path):
         if path.name.endswith(".run.json") and path.is_file():
             return _print_run_record(path)
+        if not path.exists():
+            parts = _print_parts(args.path)
+            if parts is not None:
+                return parts
         engine = _other_engine(path)
         if engine is not None:
             from .translate import run_engine

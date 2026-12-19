@@ -173,3 +173,10 @@ def test_genotype_bed_reading(tmp_path):
     (tmp_path / "g.bed").write_bytes(genotype.BED_MAGIC + bytes([0]))
     with pytest.raises(genotype.GenotypeError, match="do not belong together"):
         genotype.BedFile(files.bed, fid.size, len(bim))
+
+
+def test_chromosome_labels_mixing_numbers_and_names(tmp_path):
+    assert genotype.canonical_chromosome(["chr01", "2", "chrX", "Y", "MT", "x", "1.5"]).tolist() == [
+        "1", "2", "X", "Y", "MT", "X", "1.5"]
+    (tmp_path / "g.bim").write_text("1 rs1 0 10 A G\nX rs2 0 20 C T\nchrY rs3 0 30 C T\n")
+    assert genotype.read_bim(tmp_path / "g.bim")["CHR"].tolist() == ["1", "X", "Y"]

@@ -1,6 +1,6 @@
 """Everything the genotype pass needs that does not depend on genotypes: the people analysed and their order, the
-trait-missingness atoms and anchor groups, per-trait covariate designs and residualized traits, and the null logistic
-models of binary traits.
+trait-missingness atoms and anchor groups, per-trait covariate designs and residualized traits, and the null models of
+the traits with a score test (the logistic model of binary traits, or another family of summit.gwas.families).
 
 People are analysed when they have every covariate and at least one trait. Traits keep their own missing values.
 People are ordered by anchor group, then atom (people with the same pattern of missing traits), then .fam order, so that
@@ -13,18 +13,17 @@ from dataclasses import dataclass, field
 from typing import Sequence
 
 import numpy as np
-from scipy import linalg
 
 from ..core import design as core_design
 from ..core import genotype as core_genotype
 from ..core import tables as core_tables
-from .null import fit_logistic_null
+from . import families as families_mod
 
 
 @dataclass
 class TraitDesign:
     name: str
-    model: str                     # "linear" or "logistic"
+    model: str                     # "linear", or the score-test family of the trait ("logistic")
     n: int
     design_rank: int               # covariate columns kept, including the intercept (SUMMIT's COV_RANK is this minus 1)
     dropped: tuple[str, ...]
@@ -34,7 +33,7 @@ class TraitDesign:
 
 @dataclass
 class Setup:
-    files: core_genotype.BedFiles
+    files: core_genotype.BedFiles | core_genotype.PgenFiles
     bim: object
     n_fam: int
     rows: np.ndarray               # .fam row of each analysis position
@@ -63,18 +62,7 @@ class Setup:
     n_trait: np.ndarray
     logistic: np.ndarray           # P bool
     log_index: np.ndarray          # indices of logistic traits
-    mu: np.ndarray = field(default=None)       # n x T null probabilities (0 outside the trait's people)
-    resid: np.ndarray = field(default=None)    # n x T  y - mu
-    weight: np.ndarray = field(default=None)   # n x T  mu (1 - mu)
-    ybin: np.ndarray = field(default=None)     # n x T
-    C_blocks: list = field(default=None)       # per logistic trait: n x r_t, W Z_t L^-T (0 outside)
-    L: list = field(default=None)              # per logistic trait: Cholesky factor of Z_t' W Z_t
-    kept: list = field(default=None)           # per logistic trait: kept columns of Z
-    muZ: np.ndarray = field(default=None)      # T x K  sum_i mu_i z_i over the trait's people
-    weight_sum: np.ndarray = field(default=None)  # T  sum_i mu_i (1 - mu_i)
-    eta: np.ndarray = field(default=None)      # n x T  logit(mu) (0 outside the trait's people)
-    null_coef: np.ndarray = field(default=None)  # T x K  null logistic coefficients on Z (0 on columns not kept)
-    sp0: np.ndarray = field(default=None)      # T  sum_i log(1 + exp(eta_i)) over the trait's people
+    score: list = field(default_factory=list)  # families_mod.ScoreModels of each family with traits, in registry order
 
     @property
     def n(self) -> int:
@@ -88,12 +76,13 @@ class Setup:
 def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | None,
             covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
             binary: bool | Sequence[str] = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
-            anchor_min: int = 512, log=None) -> Setup:
+            anchor_min: int = 512, log=None, families: dict | None = None) -> Setup:
     """binary: False (linear model only), True (the logistic model too for every trait coded 0/1 or 1/2), or the
-    names of the traits that get it."""
-    files = core_genotype.resolve_bed(geno, "summit sumstats")
-    bim = core_genotype.read_bim(files.bim)
-    fid, iid = core_genotype.read_fam(files.fam)
+    names of the traits that get it. families: {family name: trait names} for other registered score-test families
+    (every trait keeps its linear model too)."""
+    files = core_genotype.resolve_genotypes(geno, "summit sumstats")
+    bim = core_genotype.read_variants(files)
+    fid, iid = core_genotype.read_samples(files)
     n_fam = fid.size
     ph = core_tables.read_table(pheno, columns=traits, missing=missing, label="--pheno")
     trait_names = list(ph.columns)
@@ -120,14 +109,23 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     rows0 = np.flatnonzero(use)
     if rows0.size < 10:
         raise core_tables.TableError(f"only {rows0.size} people have every covariate and at least one trait")
-    logistic = np.zeros(len(trait_names), dtype=bool)
-    for name in select_binary(ph, binary, log):
-        if name not in trait_names:
-            raise core_tables.TableError(f"binary trait {name!r} is not among the traits analysed")
-        logistic[trait_names.index(name)] = True
+    model_of = {}
+    chosen = [("logistic", select_binary(ph, binary, log))] + [(f, list(v)) for f, v in (families or {}).items()]
+    for family_name, names_f in chosen:
+        family = families_mod.get(family_name)
+        for name in names_f:
+            if name not in trait_names:
+                kind = "binary trait" if family_name == "logistic" else f"{family_name} trait"
+                raise core_tables.TableError(f"{kind} {name!r} is not among the traits analysed")
+            if model_of.get(name, family_name) != family_name:
+                raise core_tables.TableError(f"trait {name!r} is given to the {model_of[name]} and {family_name} "
+                                             "models; give it one")
+            model_of[name] = family_name
+    logistic = np.array([model_of.get(name) == "logistic" for name in trait_names], dtype=bool)
     Yr = Y_all[rows0]
-    for t in np.flatnonzero(logistic):
-        Yr[:, t] = core_tables.binary_coding(Yr[:, t])
+    for t, name in enumerate(trait_names):
+        if name in model_of:
+            Yr[:, t] = families_mod.get(model_of[name]).code(Yr[:, t], name)
     obs_r = np.isfinite(Yr)
 
     # atoms (identical missingness patterns), numbered by decreasing size; anchors are the atoms of at least
@@ -213,10 +211,9 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
         Ytilde[s, t] = res
         yPy[t] = float(res @ res)
         dropped = tuple(names[j] for j in range(1, K) if not colmask[t, j])
-        d = TraitDesign(name, "logistic" if logistic[t] else "linear", int(n_trait[t]), int(kept.size), dropped)
-        if logistic[t]:
-            d.n_cases = int(y.sum())
-            d.n_controls = int(y.size - y.sum())
+        d = TraitDesign(name, model_of.get(name, "linear"), int(n_trait[t]), int(kept.size), dropped)
+        if name in model_of:
+            families_mod.get(model_of[name]).annotate(d, y)
         designs.append(d)
         if log and dropped:
             log.info(f"trait {name!r}: covariate(s) {', '.join(dropped)} constant or collinear among its people; left out")
@@ -225,8 +222,10 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
                   trait_names, designs, Y, obs, atom_start, O, group_start, OG, corr_ptr, corr_trait, corr_sign,
                   corr_rows, tuple(cov_names), Cc, np.ascontiguousarray(Z), colmask, H, Hinv, Ytilde, yPy, n_trait,
                   logistic, np.flatnonzero(logistic))
-    if logistic.any():
-        _prepare_logistic(setup, names, log)
+    for family in families_mod.registered():
+        index = np.array([t for t, name in enumerate(trait_names) if model_of.get(name) == family.name], dtype=np.int64)
+        if index.size:
+            setup.score.append(families_mod.prepare_models(setup, family, index, names, log))
     return setup
 
 
@@ -252,47 +251,3 @@ def select_binary(table: core_tables.ParticipantTable, binary: bool | Sequence[s
     if others and log:
         log.info(f"{others} trait(s) are not coded 0/1 or 1/2 and get the linear model only")
     return coded
-
-
-def _prepare_logistic(setup: Setup, names: Sequence[str], log=None) -> None:
-    n, K = setup.Z.shape
-    T = setup.log_index.size
-    mu = np.zeros((n, T))
-    resid = np.zeros((n, T))
-    weight = np.zeros((n, T))
-    ybin = np.zeros((n, T))
-    C_blocks, L_list, kept_list = [], [], []
-    muZ = np.zeros((T, K))
-    null_coef = np.zeros((T, K))
-    for j, t in enumerate(setup.log_index):
-        s = setup.obs[:, t]
-        kept = np.flatnonzero(setup.colmask[t])
-        Zt = setup.Z[np.ix_(s, kept)]
-        y = setup.Y[s, t]
-        null = fit_logistic_null(Zt, y, [names[c] for c in kept], trait=setup.traits[t])
-        m = null.mu
-        null_coef[j, kept] = null.coefficients
-        w = m * (1.0 - m)
-        mu[s, j] = m
-        resid[s, j] = y - m
-        weight[s, j] = w
-        ybin[s, j] = y
-        Hw = (Zt * w[:, None]).T @ Zt
-        L = linalg.cholesky(Hw, lower=True)
-        Cb = np.zeros((n, kept.size))
-        Cb[s] = linalg.solve_triangular(L, (Zt * w[:, None]).T, lower=True).T
-        C_blocks.append(Cb)
-        L_list.append(L)
-        kept_list.append(kept)
-        muZ[j] = m @ setup.Z[s]
-        if log:
-            log.info(f"trait {setup.traits[t]!r}: {setup.designs[t].n_cases} cases, {setup.designs[t].n_controls} "
-                     f"controls; null logistic model converged in {null.iterations} iterations")
-    setup.mu, setup.resid, setup.weight, setup.ybin = mu, resid, weight, ybin
-    setup.C_blocks, setup.L, setup.kept, setup.muZ = C_blocks, L_list, kept_list, muZ
-    setup.weight_sum = weight.sum(0)
-    setup.null_coef = null_coef
-    with np.errstate(divide="ignore"):
-        eta = np.where(mu > 0, np.log(mu) - np.log1p(-mu), 0.0)
-    setup.eta = np.ascontiguousarray(eta)
-    setup.sp0 = np.array([np.logaddexp(0.0, eta[setup.obs[:, t], j]).sum() for j, t in enumerate(setup.log_index)])

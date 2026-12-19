@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-import os
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
-import pandas as pd
-from scipy import stats
 
+from ..core import genotype as core_genotype
 from ..core import io as core_io
 from ..core import tables as core_tables
+from ..core import variants as core_variants
 from ..core.log import RunLog
 from . import bundle as bundle_mod
+from . import parts as parts_mod
 from .engine import Options, Outputs, run as run_pass
 from .setup import prepare
 
@@ -23,65 +23,67 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                  binary: bool | Sequence[str] = False, options: Options | None = None, text: bool = False,
                  overwrite: bool = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
                  anchor_min: int = 512, keywords: Sequence[str] = (), status: str = "validated",
-                 warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False) -> Path:
-    """Summary statistics of every trait from genotypes, written to OUT.sumstats/. Returns that path."""
+                 warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False,
+                 part: tuple[int, int] | None = None, families: dict | None = None) -> Path:
+    """Summary statistics of every trait from genotypes, written to OUT.sumstats/. Returns that path.
+
+    ``binary`` selects the traits with the logistic score test (see setup.prepare); ``families`` = {family name: trait
+    names} gives traits to other registered score-test families (summit.gwas.families).
+
+    ``part`` = (K, N): only the K-th of N contiguous ranges of the variants, written to OUT.part-K-of-N.sumstats/ with its
+    log and run record beside it (see summit.gwas.parts)."""
     opts = options or Options()
+    if part is not None:
+        part = (int(part[0]), int(part[1]))
+        if not 1 <= part[0] <= part[1]:
+            raise parts_mod.PartError(f"part {part[0]}/{part[1]}: K must be between 1 and N")
+        out = parts_mod.part_prefix(out, *part)
     final = bundle_mod.bundle_path(out)
     if final.exists() and not overwrite:
         raise FileExistsError(f"{final} already exists; pass --overwrite to replace it")
     log = RunLog(out, command="sumstats", argv=argv, quiet=quiet)
-    for text in warnings:
-        log.warn(text)
+    for warning in warnings:
+        log.warn(warning)
     try:
         setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, binary, missing,
-                        anchor_min=anchor_min, log=log)
-        P, T, M = setup.P, setup.log_index.size, len(setup.bim)
-        log.info(f"{M} variants, {P} trait(s) ({T} with the logistic model), {setup.n} people, "
+                        anchor_min=anchor_min, log=log, families=families)
+        P, T, M_all = setup.P, setup.log_index.size, len(setup.bim)
+        first, stop = (0, M_all) if part is None else parts_mod.part_range(M_all, *part)
+        M = stop - first
+        log.info(f"{M_all} variants, {P} trait(s) ({T} with the logistic model), {setup.n} people, "
                  f"{setup.Z.shape[1]} covariate columns including the intercept")
+        for models in setup.score:
+            if models.family.name != "logistic":
+                log.info(f"{models.T} trait(s) with the {models.family.name} model")
+        if part is not None:
+            log.info(f"part {part[0]} of {part[1]}: variants {first + 1} to {stop} of {M_all} in .bim order")
         with core_io.staged_directory(final, overwrite=overwrite) as stage:
             def alloc(name, shape, dtype):
                 return np.lib.format.open_memmap(stage / f"{name}.npy", mode="w+", dtype=dtype, shape=shape)
 
-            outputs = Outputs(P, T, M, alloc)
-            summary = run_pass(setup, opts, outputs, log=log)
-            for name in ("beta", "se", "af", "n"):
-                getattr(outputs, name).flush()
-            if T:
-                for name in ("z", "p", "u", "info"):
-                    getattr(outputs, name).flush()
-            if outputs.firth:
-                rows = np.array([r[0] for r in outputs.firth])
-                trait_names = [setup.traits[setup.log_index[r[1]]] for r in outputs.firth]
-                beta = np.array([r[2] for r in outputs.firth])
-                lrt = np.array([r[3] for r in outputs.firth])
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    se = np.where(lrt > 0, np.abs(beta) / np.sqrt(lrt), np.nan)
-                firth = pd.DataFrame({"VARIANT_INDEX": rows, "SNP": setup.bim["SNP"].to_numpy()[rows],
-                                      "TRAIT": trait_names, "BETA": beta, "SE": se, "P": stats.chi2.sf(lrt, 1),
-                                      "CONVERGED": np.array([r[4] for r in outputs.firth], dtype=int)})
-                firth.to_csv(stage / "firth.tsv", sep="\t", index=False, float_format="%.8g")
-            variants = setup.bim[["CHR", "POS", "SNP", "A1", "A2"]]
+            outputs = Outputs(P, M, alloc, [(m.family.name, m.T) for m in setup.score])
+            summary = run_pass(setup, opts, outputs, log=log, variants=(first, stop))
+            outputs.flush()
+            for models in setup.score:
+                models.family.write_refits(stage, outputs.refits[models.family.name], setup, models, first)
+            variants = setup.bim[list(core_variants.COLUMNS)].iloc[first:stop]
             variants.to_csv(stage / "variants.tsv", sep="\t", index=False)
+            fingerprint = core_variants.fingerprint(variants)
+            pgen = isinstance(setup.files, core_genotype.PgenFiles)
             overlap_c, overlap_n = overlap_covariance(setup)
             np.save(stage / "overlap_c.npy", overlap_c)
             np.save(stage / "overlap_n.npy", overlap_n)
             manifest = core_io.make_header(
                 bundle_mod.KIND, bundle_mod.SCHEMA, command="sumstats", content=core_io.SHAREABLE,
                 keywords=list(keywords), status=status,
-                genotypes={"bim_sha256": core_io.sha256_file(setup.files.bim),
-                           "fam_sha256": core_io.sha256_file(setup.files.fam), "variants": M,
-                           "samples_in_files": setup.n_fam},
+                genotypes=genotype_entry(setup, M_all),
+                variants_sha256=fingerprint,
+                **({"part": parts_mod.part_entry(setup, part[0], part[1], first, stop)} if part is not None else {}),
                 people_analysed=setup.n,
-                effect_allele="A1 (.bim column 5)",
+                effect_allele="A1 (.pvar ALT)" if pgen else "A1 (.bim column 5)",
                 linear={"missing_calls": "dropped per variant (as plink2 --glm)", "vif_max": opts.vif,
                         "precision": opts.precision},
-                logistic={"test": "score", "missing_calls": "minor-allele mean", "min_mac": opts.min_mac,
-                          "vif_max": opts.vif,
-                          "spa": "saddlepoint below normal P 0.05" if opts.spa else "off",
-                          "spa_carriers_only_below_maf": opts.spa_fast_maf,
-                          "firth_threshold": opts.firth_threshold,
-                          "firth": ("all covariates refitted, penalized likelihood-ratio test" if opts.firth == "exact"
-                                    else "covariate effects fixed at the null model (approximate)")} if T else None,
+                **score_entries(setup, opts),
                 covariates=list(setup.cov_names),
                 overlap={"arrays": ["overlap_c", "overlap_n"],
                          "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "
@@ -97,21 +99,43 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             log.time(name, seconds)
         log.info(f"variants on the dense path {summary['dense']}, carrier path {summary['sparse']}; "
                  f"missing-call corrections {summary['downdates']}")
-        if T:
-            log.info(f"saddlepoint P values {summary['spa']} ({summary['spa_fast']} carriers-only, "
-                     f"{summary['spa_failed']} fell back to normal); Firth fits {summary['firth']} "
-                     f"({summary['firth_failed']} did not converge)")
+        for models in setup.score:
+            message = models.family.summary_message(summary)
+            if message:
+                log.info(message)
         if text:
             b = bundle_mod.Bundle(final)
             for name in b.traits:
                 bundle_mod.write_text(b, name, final / "text")
             log.info(f"text tables written to {final / 'text'}")
-        log.record.update({"output": str(final), "traits": P, "variants": M, "people": setup.n})
+        log.record.update({"output": str(final), "traits": P, "variants": M, "people": setup.n,
+                           "variants_sha256": fingerprint})
+        if part is not None:
+            log.record["part"] = {"k": part[0], "n": part[1], "first_variant": first, "last_variant": stop - 1}
         log.close("done")
     except BaseException as error:
         log.close("failed", error=f"{type(error).__name__}: {error}")
         raise
     return final
+
+
+def genotype_entry(setup, n_variants: int) -> dict:
+    """Digests and sizes of the genotype files (PLINK 2 files are named as such)."""
+    files = setup.files
+    if isinstance(files, core_genotype.PgenFiles):
+        return {"format": "PLINK 2 hard calls", "pvar_sha256": core_io.sha256_file(files.pvar),
+                "psam_sha256": core_io.sha256_file(files.psam), "variants": n_variants,
+                "samples_in_files": setup.n_fam}
+    return {"bim_sha256": core_io.sha256_file(files.bim), "fam_sha256": core_io.sha256_file(files.fam),
+            "variants": n_variants, "samples_in_files": setup.n_fam}
+
+
+def score_entries(setup, opts) -> dict:
+    """The manifest entry of each score-test family with traits; the logistic entry is always present (None without
+    binary traits), as in outputs written before other families existed."""
+    entries = {"logistic": None}
+    entries.update({models.family.name: models.family.describe(opts) for models in setup.score})
+    return entries
 
 
 def overlap_covariance(setup) -> tuple[np.ndarray, np.ndarray]:

@@ -132,7 +132,7 @@ def test_part_and_merge_need_each(tmp_path, capsys):
     assert "--part goes with --each" in capsys.readouterr().err
     table = _table(tmp_path / "units.tsv", ["u1\tldl"])
     assert main(["toyunits", "--each", table, "--part", "3/2", "--out", str(tmp_path / "o")]) == 2
-    assert "1 <= K <= N" in capsys.readouterr().err
+    assert "K must be between 1 and N" in capsys.readouterr().err
 
 
 def test_a_step_that_splits_its_own_work_takes_part_without_each(tmp_path):

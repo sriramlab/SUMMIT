@@ -2,6 +2,10 @@
 
 A .bed stores each variant as ceil(N / 4) bytes after a 3-byte header (variant-major). Two bits per person: 00 is
 homozygous for the .bim column-5 allele (A1), 01 missing, 10 heterozygous, 11 homozygous for the column-6 allele (A2).
+
+PLINK 2 files (.pgen, .pvar, .psam) can be read as a source of the same bytes: `PgenFile` repacks the hard calls that
+pgenlib decodes, with ALT as A1 and REF as A2 (what plink2 --make-bed writes from the same files), so a reader of .bed
+blocks reads either. Dosages become hard calls, as in plink2 --make-bed.
 """
 from __future__ import annotations
 
@@ -25,6 +29,30 @@ class BedFiles:
     bed: str
     bim: str
     fam: str
+
+    @property
+    def variants(self) -> str:
+        return self.bim
+
+    @property
+    def samples(self) -> str:
+        return self.fam
+
+
+@dataclass(frozen=True)
+class PgenFiles:
+    prefix: str
+    pgen: str
+    pvar: str
+    psam: str
+
+    @property
+    def variants(self) -> str:
+        return self.pvar
+
+    @property
+    def samples(self) -> str:
+        return self.psam
 
 
 PGEN_SUFFIXES = (".pgen", ".pvar", ".psam")
@@ -66,12 +94,24 @@ def resolve_bed(path: str | os.PathLike, what: str = "This step") -> BedFiles:
     return files
 
 
+def resolve_genotypes(path: str | os.PathLike, what: str = "This step") -> BedFiles | PgenFiles:
+    """The PLINK 1 trio of a prefix, or the PLINK 2 trio when `path` names PLINK 2 files (see pgen_prefix)."""
+    prefix = pgen_prefix(path)
+    if prefix is None:
+        return resolve_bed(path, what)
+    files = PgenFiles(os.path.abspath(prefix), *(os.path.abspath(prefix + s) for s in PGEN_SUFFIXES))
+    missing = [p for p in (files.pgen, files.pvar, files.psam) if not Path(p).is_file()]
+    if missing:
+        raise GenotypeError(f"genotype prefix {prefix}: missing {', '.join(missing)}")
+    return files
+
+
 def canonical_chromosome(values) -> np.ndarray:
     """Chromosome labels without a 'chr' prefix, upper case, integers without leading zeros."""
     labels = pd.Series(values, dtype="string").str.strip().str.replace(r"^(?i:chr)", "", regex=True).str.upper()
     if labels.isna().any() or (labels == "").any():
         raise GenotypeError("chromosome labels must not be empty")
-    numeric = pd.to_numeric(labels, errors="coerce")
+    numeric = pd.to_numeric(labels.astype(object), errors="coerce")     # float64 with NaN for X, Y, MT, ...
     out = labels.astype(str).to_numpy(dtype=object)
     integer = numeric.notna().to_numpy() & (numeric.fillna(0.5) % 1 == 0).to_numpy()
     out[integer] = numeric[integer].astype(np.int64).astype(str).to_numpy()
@@ -111,6 +151,93 @@ def read_fam(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray]:
     return fid, iid
 
 
+def _header_line(path: str | os.PathLike, starts: tuple[str, ...]) -> int | None:
+    """Line number of the header of a PLINK 2 text file (after any ## lines), or None when it has no header."""
+    with open(path, "rt", encoding="utf-8") as handle:
+        for number, line in enumerate(handle):
+            if line.startswith("##"):
+                continue
+            return number if line.startswith(starts) else None
+    return None
+
+
+def read_pvar(path: str | os.PathLike) -> pd.DataFrame:
+    """The variants of a .pvar as read_bim gives those of a .bim: columns CHR, SNP, CM, POS, A1 (the ALT allele) and A2
+    (REF), in file order."""
+    header = _header_line(path, ("#CHROM",))
+    if header is None:
+        raise GenotypeError(f"{path}: a .pvar starts with a #CHROM header line (after any ## lines)")
+    table = pd.read_csv(path, sep=r"\s+", skiprows=header, header=0, dtype=str, keep_default_na=False,
+                        na_filter=False)
+    missing = [c for c in ("#CHROM", "POS", "ID", "REF", "ALT") if c not in table.columns]
+    if missing:
+        raise GenotypeError(f"{path}: the header has no column {', '.join(missing)}")
+    if table.empty:
+        raise GenotypeError(f"{path} lists no variants")
+    multi = table["ALT"].str.contains(",", regex=False)
+    if multi.any():
+        raise GenotypeError(f"{path}: {int(multi.sum())} variant(s) have more than one ALT allele; keep biallelic "
+                            "variants with plink2 --pfile PREFIX --max-alleles 2 --make-pgen --out NEW")
+    pos = pd.to_numeric(table["POS"], errors="coerce")
+    if pos.isna().any() or (pos < 0).any():
+        raise GenotypeError(f"{path}: {int((pos.isna() | (pos < 0)).sum())} position(s) are not non-negative integers")
+    cm = pd.to_numeric(table["CM"], errors="coerce").fillna(0.0) if "CM" in table.columns else np.zeros(len(table))
+    return pd.DataFrame({
+        "CHR": canonical_chromosome(table["#CHROM"]),
+        "SNP": table["ID"].astype(str).to_numpy(),
+        "CM": np.asarray(cm, dtype=np.float64),
+        "POS": pos.to_numpy(np.int64),
+        "A1": table["ALT"].astype(str).to_numpy(),
+        "A2": table["REF"].astype(str).to_numpy(),
+    })
+
+
+def read_psam(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray]:
+    """FID and IID of each sample of a .psam, as strings, in file order. FID is "0" when the file has no FID column
+    (as SUMMIT's other PLINK 2 readers); a .psam without a header line is read as a .fam."""
+    header = _header_line(path, ("#FID", "#IID"))
+    if header is None:
+        return read_fam(path)
+    table = pd.read_csv(path, sep=r"\s+", skiprows=header, header=0, dtype=str, keep_default_na=False,
+                        na_filter=False)
+    table.columns = [c.lstrip("#") for c in table.columns]
+    if table.empty:
+        raise GenotypeError(f"{path} lists no samples")
+    iid = table["IID"].to_numpy(dtype=object)
+    fid = table["FID"].to_numpy(dtype=object) if "FID" in table.columns else np.full(iid.size, "0", dtype=object)
+    keys = pd.Index([f"{f} {i}" for f, i in zip(fid, iid)], dtype=object)
+    if keys.has_duplicates:
+        raise GenotypeError(f"{path}: {int(keys.duplicated().sum())} sample(s) repeat an FID and IID")
+    return fid, iid
+
+
+def read_variants(files: BedFiles | PgenFiles) -> pd.DataFrame:
+    return read_pvar(files.pvar) if isinstance(files, PgenFiles) else read_bim(files.bim)
+
+
+def read_samples(files: BedFiles | PgenFiles) -> tuple[np.ndarray, np.ndarray]:
+    return read_psam(files.psam) if isinstance(files, PgenFiles) else read_fam(files.fam)
+
+
+def dimensions(files: BedFiles | PgenFiles) -> tuple[int, int]:
+    """Samples and variants, counted from the text files without parsing them (for plans and memory estimates)."""
+    def lines(path, skip_hash):
+        n = 0
+        with open(path, "rb") as handle:
+            for line in handle:
+                n += bool(line.strip()) and not (skip_hash and line.startswith(b"#"))
+        return n
+    pgen = isinstance(files, PgenFiles)
+    return lines(files.samples, pgen), lines(files.variants, pgen)
+
+
+def open_genotypes(files: BedFiles | PgenFiles, n_samples: int, n_variants: int):
+    """A reader of PLINK 1 bytes (``variant_bytes(start, stop)``) for either kind of files."""
+    if isinstance(files, PgenFiles):
+        return PgenFile(files.pgen, n_samples, n_variants)
+    return BedFile(files.bed, n_samples, n_variants)
+
+
 class BedFile:
     """A read-only memory map of a .bed with its dimensions checked against the .bim and .fam."""
 
@@ -134,3 +261,48 @@ class BedFile:
         """The packed bytes of variants start..stop-1 as a (stop - start) x bytes_per_variant view."""
         offset = 3 + start * self.bytes_per_variant
         return self.data[offset: 3 + stop * self.bytes_per_variant].reshape(stop - start, self.bytes_per_variant)
+
+
+# PLINK 1 code of each ALT count as pgenlib returns it (int8 viewed as uint8): 2 -> 00, 1 -> 10, 0 -> 11, -9 -> 01
+_PLINK1_CODE = np.full(256, 1, dtype=np.uint8)
+_PLINK1_CODE[[0, 1, 2]] = [3, 2, 0]
+
+
+class PgenFile:
+    """The hard calls of a .pgen, served as PLINK 1 .bed bytes with ALT as A1, its dimensions checked against the
+    .pvar and .psam."""
+
+    def __init__(self, path: str | os.PathLike, n_samples: int, n_variants: int, chunk: int = 256) -> None:
+        try:
+            import pgenlib
+        except ImportError:  # pragma: no cover - pgenlib is a dependency
+            raise GenotypeError("reading .pgen files needs pgenlib (python -m pip install pgenlib)") from None
+        self.path = os.fspath(path)
+        self.n_samples = int(n_samples)
+        self.n_variants = int(n_variants)
+        self.bytes_per_variant = (self.n_samples + 3) // 4
+        try:
+            self.reader = pgenlib.PgenReader(os.fsencode(self.path), raw_sample_ct=self.n_samples)
+        except Exception as error:
+            raise GenotypeError(f"{self.path} cannot be read as a .pgen of {self.n_samples} samples ({error})") from None
+        if int(self.reader.get_variant_ct()) != self.n_variants:
+            raise GenotypeError(
+                f"{self.path} holds {int(self.reader.get_variant_ct())} variants, but its .pvar lists "
+                f"{self.n_variants}; the three files do not belong together")
+        self._calls = np.empty((max(1, int(chunk)), self.n_samples), dtype=np.int8)
+        self._codes = np.zeros((max(1, int(chunk)), 4 * self.bytes_per_variant), dtype=np.uint8)
+
+    def variant_bytes(self, start: int, stop: int) -> np.ndarray:
+        """The PLINK 1 bytes of variants start..stop-1 as a (stop - start) x bytes_per_variant array."""
+        out = np.empty((stop - start, self.bytes_per_variant), dtype=np.uint8)
+        step = self._calls.shape[0]
+        n = self.n_samples
+        for a in range(start, stop, step):
+            e = min(stop, a + step)
+            calls = self._calls[: e - a]
+            self.reader.read_range(a, e, calls)          # ALT allele counts, -9 for a missing call
+            codes = self._codes[: e - a]
+            np.take(_PLINK1_CODE, calls.view(np.uint8), out=codes[:, :n])
+            out[a - start: e - start] = (codes[:, 0::4] | (codes[:, 1::4] << 2) | (codes[:, 2::4] << 4)
+                                         | (codes[:, 3::4] << 6))
+        return out
