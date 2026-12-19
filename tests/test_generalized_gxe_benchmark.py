@@ -115,5 +115,7 @@ def test_primary_shape_benchmark_plan_is_an_exact_two_pass_dry_run(
     assert plan["descriptor"]["planned_variant_record_visits"] == 2000000
     assert plan["ledger"]["planned_reference_genotype_passes"] == 2
     assert plan["ledger"]["planned_retained_variant_visits"] == 2000000
-    assert plan["tiling"]["rhs_tile_columns"] == basis**2 * 4
+    assert plan["tiling"]["target_layout"] == "symmetric"
+    assert plan["tiling"]["probe_tile_width"] == 4
+    assert plan["tiling"]["rhs_tile_columns"] == basis * (basis + 1) // 2 * 4
     assert plan["peak_resident_bytes"] < plan["memory_limit_bytes"]

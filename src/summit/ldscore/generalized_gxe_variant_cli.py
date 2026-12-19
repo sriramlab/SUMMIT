@@ -54,6 +54,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("--rhs-tile-columns", type=int)
     plan.add_argument(
+        "--target-layout", choices=("symmetric", "ordered"),
+        default="symmetric",
+        help=("Pass-2 target layout to budget: 'symmetric' is the native "
+              "executor's layout (one product per distinct context product "
+              "plus a rank-R correction); 'ordered' is the Python reference "
+              "layout with Q^2 products."),
+    )
+    plan.add_argument(
+        "--target-family-count", type=int,
+        help=("Distinct nonzero context products phi_a*phi_c (symmetric "
+              "layout); defaults to the upper bound Q(Q+1)/2."),
+    )
+    plan.add_argument(
         "--rhs-policy", choices=("auto", "precompute", "tiled"), default="auto"
     )
     plan.add_argument("--omit-per-variant-panel", action="store_true")
@@ -82,6 +95,8 @@ def _plan(args: argparse.Namespace) -> dict:
             threads=args.threads,
             preferred_variant_block_width=args.variant_block_width,
             preferred_rhs_tile_columns=args.rhs_tile_columns,
+            target_layout=args.target_layout,
+            target_family_count=args.target_family_count,
             rhs_policy=args.rhs_policy,
             write_directional_panel=(
                 not args.omit_per_variant_panel or args.mode == "composable"

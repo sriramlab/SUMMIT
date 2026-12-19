@@ -205,7 +205,8 @@ public:
         const bool fault_enabled = qualification_fault_phase_ != "none";
         if ((qualification_fault_phase_ != "none" &&
              qualification_fault_phase_ != "pass1_nn" &&
-             qualification_fault_phase_ != "pass2_tn") ||
+             qualification_fault_phase_ != "pass2_tn" &&
+             qualification_fault_phase_ != "pass2_tn_left") ||
             (fault_enabled && (!dense_blas_hybrid_ ||
                 qualification_fault_row_ < 0 ||
                 qualification_fault_column_ < 0 ||
@@ -270,6 +271,7 @@ public:
         validate_inputs(
             pair_table, component_table, product_offsets, product_terms
         );
+        initialize_symmetric_target_layout();
         singleton_annotation_rows_ = true;
         singleton_annotation_index_.resize(static_cast<size_t>(variants_));
         singleton_annotation_weight_.resize(static_cast<size_t>(variants_));
@@ -434,6 +436,10 @@ public:
         result["target_annotation_batch_width"] =
             target_annotation_batch_width_;
         result["probe_tile_width"] = probe_tile_width_;
+        result["target_layout"] = "symmetric";
+        result["target_family_count"] = families_;
+        result["probe_design"] = "dense";
+        result["target_precision"] = "fp64";
         result["planned_complete_passes"] = 2;
         result["observed_complete_passes"] = observed_passes_;
         result["observed_variant_visits"] = observed_variant_visits_;
@@ -893,7 +899,18 @@ private:
     }
 
     struct ComponentDiagonalWorkspace {
+        // U^T D_a g_j for the block, (width*Q) x R with row a*width + j in
+        // decoded variant order. The symmetric target correction reuses it.
         std::vector<double> coefficients;
+        // Single-annotation rows only: the block's variants grouped by
+        // annotation (order[position] = variant, position_of[variant] =
+        // position, offsets per annotation) and the matching row
+        // permutation of the projection coefficients and weights.
+        std::vector<double> permuted_coefficients;
+        std::vector<int> order;
+        std::vector<int> offsets;
+        std::vector<int> position_of;
+        std::vector<double> permuted_weights;
         std::vector<double> fixed_tile;
         GeneralizedUninitializedDoubleBuffer genotype_tile;
         GeneralizedUninitializedDoubleBuffer feature_tile;
@@ -927,6 +944,20 @@ private:
         std::vector<double>& output
     ) const;
     void build_precomputed_rhs();
+    void initialize_symmetric_target_layout();
+    void singleton_block_order(
+        int start, int stop, std::vector<int>& order,
+        std::vector<int>& offsets
+    ) const;
+    void form_symmetric_rhs_columns(
+        int annotation_start, int probe_start, int probe_width,
+        int columns, double* destination
+    ) const;
+    void reduce_symmetric_target_tile(
+        int width, int annotation_width, int probe_width,
+        const double* cross, const double* correction, double* lsum,
+        double* magnitude_by_variant, double* result_by_variant
+    );
     void accumulate_component_kernel_diagonal(
         int start,
         int stop,
@@ -1043,6 +1074,44 @@ private:
     std::vector<int64_t> component_table_;
     std::vector<int64_t> product_offsets_;
     std::vector<int64_t> product_terms_;
+    // Symmetric target layout. Y[a,c] = g^T (phi_a phi_c . V_k)
+    //   - (U^T D_a g)^T (U^T D_c V_k): one GEMM family per distinct nonzero
+    // product phi_a*phi_c plus a rank-R correction.
+    int families_ = 0;
+    std::vector<int> family_of_ordered_;
+    std::vector<double> context_products_;
+    // U^T D_c V_k from the barrier, R x (B*K*Q), column (b*K + k)*Q + c.
+    std::vector<double> fixed_coefficients_;
+    struct GramCellEntry {
+        int left_family;
+        int right_family;
+        int cell;
+        double weight;
+    };
+    // Every unordered pair of ordered-pair families, with the product cell
+    // it contributes to and its multiplicity in the term table, by cell.
+    std::vector<GramCellEntry> gram_cells_;
+    // Dense Rademacher probes average over B; a probe design that does not
+    // average (for example one sign per variant in one probe) uses 1.
+    double probe_divisor_ = 1.0;
+    // Cancellation of the symmetric target: for each variant,
+    // sqrt(sum(X^2 + C^2) / sum((X - C)^2)) over its annotations, probes and
+    // ordered context pairs, where X is the family product and C the rank-R
+    // correction. Values near 1 mean no cancellation. A row whose genotype
+    // lies in the span of the fixed effects legitimately has a large ratio
+    // (its target row is then zero up to roundoff in either layout), so the
+    // hard limit is applied to the aggregate over all rows.
+    static constexpr double kSymmetricRowCancellationReport = 1.0e3;
+    static constexpr double kSymmetricAggregateCancellationLimit = 1.0e6;
+    double symmetric_maximum_row_cancellation_ = 0.0;
+    int64_t symmetric_high_cancellation_rows_ = 0;
+    double symmetric_aggregate_cancellation_ = 0.0;
+    long double symmetric_magnitude_squared_ = 0.0L;
+    long double symmetric_result_squared_ = 0.0L;
+    int64_t left_operand_verifications_ = 0;
+    int64_t prepared_left_operands_ = 0;
+    double correction_wall_seconds_ = 0.0;
+    double correction_cpu_seconds_ = 0.0;
     GeneralizedUninitializedDoubleBuffer base_sources_;
     GeneralizedUninitializedDoubleBuffer contextual_sources_;
     std::vector<double> weighted_fixed_;
@@ -1618,8 +1687,12 @@ void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
     }
     // Every contextual source cell is assigned at the pass barrier. Avoid a
     // serial zero-fill so the parallel publication loop establishes NUMA
-    // placement on first touch.
-    contextual_sources_.resize(source_elements);
+    // placement on first touch. The symmetric target layout forms its
+    // right-hand sides from the base sources and the barrier coefficients,
+    // so the Q-fold contextual sources exist only when they are published.
+    if (retain_contextual_sources_) {
+        contextual_sources_.resize(source_elements);
+    }
     weighted_fixed_.assign(checked_mul(
         checked_mul(
             static_cast<size_t>(q_), static_cast<size_t>(fixed_rank_),
@@ -1987,6 +2060,32 @@ void GeneralizedGxELDScoreDirectContext::packed_target_product(
     }
 }
 
+void GeneralizedGxELDScoreDirectContext::singleton_block_order(
+    int start, int stop, std::vector<int>& order, std::vector<int>& offsets
+) const {
+    // Stable counting sort of the block's variants by their single nonzero
+    // annotation: order[offsets[k] .. offsets[k+1]) lists annotation k's
+    // variants in decoded order.
+    const int width = stop - start;
+    offsets.assign(static_cast<size_t>(annotations_count_) + 1U, 0);
+    for (int variant = 0; variant < width; ++variant) {
+        ++offsets[static_cast<size_t>(singleton_annotation_index_[
+            static_cast<size_t>(start + variant)]) + 1U];
+    }
+    for (int annotation = 0; annotation < annotations_count_; ++annotation) {
+        offsets[static_cast<size_t>(annotation) + 1U] +=
+            offsets[static_cast<size_t>(annotation)];
+    }
+    order.resize(static_cast<size_t>(width));
+    std::vector<int> next(offsets.begin(), offsets.end() - 1);
+    for (int variant = 0; variant < width; ++variant) {
+        const int annotation = singleton_annotation_index_[
+            static_cast<size_t>(start + variant)];
+        order[static_cast<size_t>(
+            next[static_cast<size_t>(annotation)]++)] = variant;
+    }
+}
+
 void GeneralizedGxELDScoreDirectContext::execute_pass1() {
     if (state_ != State::constructed) {
         throw std::runtime_error("Invalid generalized pass-1 transition");
@@ -1999,6 +2098,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
     std::vector<double> rhs;
     std::vector<double> contribution;
     std::vector<int> singleton_variants;
+    std::vector<int> singleton_offsets;
     GeneralizedUninitializedDoubleBuffer singleton_genotype;
     std::vector<double> singleton_rhs;
     std::unique_ptr<NativeGemmOutputAllocation> dense_contribution;
@@ -2044,6 +2144,55 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
         } else {
             read_packed_block(start, stop, packed);
         }
+        // Single-annotation rows: group the block's variants by annotation
+        // once per block (stable, so each group keeps decoded order). Every
+        // probe tile then multiplies contiguous column slices.
+        const double* sorted_genotype = nullptr;
+        bool sorted_is_decoded = false;
+        const auto permute_singleton_block = [&]() {
+            if (sorted_is_decoded) {
+                sorted_genotype = genotype.data();
+                return;
+            }
+            singleton_genotype.resize(checked_mul(
+                static_cast<size_t>(rows_), static_cast<size_t>(width),
+                "generalized singleton annotation genotype"
+            ));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+            for (int position = 0; position < width; ++position) {
+                std::memcpy(
+                    singleton_genotype.data()
+                        + static_cast<size_t>(position)
+                            * static_cast<size_t>(rows_),
+                    genotype.data()
+                        + static_cast<size_t>(singleton_variants[
+                              static_cast<size_t>(position)])
+                            * static_cast<size_t>(rows_),
+                    static_cast<size_t>(rows_) * sizeof(double)
+                );
+            }
+            sorted_genotype = singleton_genotype.data();
+        };
+        if (dense_blas_hybrid_ && singleton_annotation_rows_) {
+            const auto copy_wall = std::chrono::steady_clock::now();
+            const double copy_cpu = process_cpu_seconds_now();
+            singleton_block_order(
+                start, stop, singleton_variants, singleton_offsets
+            );
+            sorted_is_decoded = true;
+            for (int position = 0; position < width; ++position) {
+                sorted_is_decoded = sorted_is_decoded
+                    && singleton_variants[static_cast<size_t>(position)]
+                        == position;
+            }
+            permute_singleton_block();
+            rhs_wall_seconds_ += generalized_elapsed_seconds(copy_wall);
+            rhs_cpu_seconds_ += std::max(
+                0.0, process_cpu_seconds_now() - copy_cpu
+            );
+        }
         set_progress(
             ProgressPhase::pass1, ProgressSubphase::source_sketch,
             block, block, start, stop, 0, units_per_block
@@ -2087,18 +2236,12 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
             if (dense_blas_hybrid_ && singleton_annotation_rows_) {
                 for (int annotation = 0;
                      annotation < annotations_count_; ++annotation) {
-                    singleton_variants.clear();
-                    for (int variant = 0; variant < width; ++variant) {
-                        if (singleton_annotation_index_[
-                                static_cast<size_t>(start + variant)
-                            ] == annotation) {
-                            singleton_variants.push_back(variant);
-                        }
-                    }
-                    const int singleton_width = checked_blas_dim(
-                        singleton_variants.size(),
-                        "generalized singleton annotation width"
-                    );
+                    const int first_position = singleton_offsets[
+                        static_cast<size_t>(annotation)
+                    ];
+                    const int singleton_width = singleton_offsets[
+                        static_cast<size_t>(annotation + 1)
+                    ] - first_position;
                     if (singleton_width == 0) {
                         ++completed_units;
                         set_progress_units(
@@ -2107,19 +2250,9 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
                         check_cancelled();
                         continue;
                     }
-                    const bool reuse_decoded_genotype =
-                        singleton_width == width;
-                    if (!reuse_decoded_genotype) {
-                        singleton_genotype.resize(checked_mul(
-                            static_cast<size_t>(rows_),
-                            static_cast<size_t>(singleton_width),
-                            "generalized singleton annotation genotype"
-                        ));
-                    }
-                    const double* singleton_genotype_data =
-                        reuse_decoded_genotype
-                            ? genotype.data()
-                            : singleton_genotype.data();
+                    const double* singleton_genotype_data = sorted_genotype
+                        + static_cast<size_t>(first_position)
+                            * static_cast<size_t>(rows_);
                     singleton_rhs.resize(checked_mul(
                         static_cast<size_t>(singleton_width),
                         static_cast<size_t>(probe_width),
@@ -2133,19 +2266,8 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
                     for (int position = 0; position < singleton_width;
                          ++position) {
                         const int variant = singleton_variants[
-                            static_cast<size_t>(position)
+                            static_cast<size_t>(first_position + position)
                         ];
-                        if (!reuse_decoded_genotype) {
-                            std::memcpy(
-                                singleton_genotype.data()
-                                    + static_cast<size_t>(position)
-                                        * static_cast<size_t>(rows_),
-                                genotype.data()
-                                    + static_cast<size_t>(variant)
-                                        * static_cast<size_t>(rows_),
-                                static_cast<size_t>(rows_) * sizeof(double)
-                            );
-                        }
                         const double weight = sqrt_annotation_values_[
                             static_cast<size_t>(start + variant)
                                 * static_cast<size_t>(annotations_count_)
@@ -2223,29 +2345,13 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
                         );
                     } catch (const RetryableGemmInputMutation&) {
                         ++retry_count_;
-                        if (reuse_decoded_genotype) {
+                        if (sorted_is_decoded) {
                             decode_block(start, stop, genotype);
-                            singleton_genotype_data = genotype.data();
                         }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads_)
-#endif
-                        for (int position = 0;
-                             position < singleton_width; ++position) {
-                            if (reuse_decoded_genotype) continue;
-                            const int variant = singleton_variants[
-                                static_cast<size_t>(position)
-                            ];
-                            std::memcpy(
-                                singleton_genotype.data()
-                                    + static_cast<size_t>(position)
-                                        * static_cast<size_t>(rows_),
-                                genotype.data()
-                                    + static_cast<size_t>(variant)
-                                        * static_cast<size_t>(rows_),
-                                static_cast<size_t>(rows_) * sizeof(double)
-                            );
-                        }
+                        permute_singleton_block();
+                        singleton_genotype_data = sorted_genotype
+                            + static_cast<size_t>(first_position)
+                                * static_cast<size_t>(rows_);
                         dgemm_nn_tiled(
                             rows_, probe_width, singleton_width,
                             singleton_genotype_data, rows_,
@@ -2550,6 +2656,17 @@ void GeneralizedGxELDScoreDirectContext::seal_sources() {
         "generalized projection coefficients"
     ));
     std::vector<double> leakage(coefficients.size());
+    fixed_coefficients_.assign(checked_mul(
+        checked_mul(
+            checked_mul(
+                static_cast<size_t>(annotations_count_),
+                static_cast<size_t>(probes_),
+                "generalized barrier coefficients"
+            ),
+            static_cast<size_t>(q_), "generalized barrier coefficients"
+        ),
+        static_cast<size_t>(fixed_rank_), "generalized barrier coefficients"
+    ), 0.0);
     const int64_t total_blocks = progress_total_blocks_.load(
         std::memory_order_relaxed
     );
@@ -2595,6 +2712,23 @@ void GeneralizedGxELDScoreDirectContext::seal_sources() {
                     std::max(0.0, process_cpu_seconds_now() - tn_cpu)
                 );
                 record_integrity_resolution(tn_resolution);
+                // U^T D_c V_k, kept for the rank-R target correction at
+                // column (k*B + b)*Q + c of an R-row matrix.
+                for (int probe = 0; probe < probes_; ++probe) {
+                    std::copy_n(
+                        coefficients.data()
+                            + static_cast<size_t>(probe)
+                                * static_cast<size_t>(fixed_rank_),
+                        fixed_rank_,
+                        fixed_coefficients_.data()
+                            + ((static_cast<size_t>(annotation)
+                                    * static_cast<size_t>(probes_)
+                                + static_cast<size_t>(probe))
+                                   * static_cast<size_t>(q_)
+                               + static_cast<size_t>(coordinate))
+                                * static_cast<size_t>(fixed_rank_)
+                    );
+                }
                 GemmIntegrityResolution nn_resolution;
                 const auto nn_wall = std::chrono::steady_clock::now();
                 const double nn_cpu = process_cpu_seconds_now();
@@ -2643,9 +2777,17 @@ void GeneralizedGxELDScoreDirectContext::seal_sources() {
                     ];
                     invalid_projected_source |= !std::isfinite(value);
                     probe_squared += static_cast<long double>(value) * value;
-                    contextual_sources_[source_index(
-                        annotation, coordinate, row, probe
-                    )] = value;
+                }
+                if (retain_contextual_sources_) {
+                    std::copy_n(
+                        weighted.data()
+                            + static_cast<size_t>(probe)
+                                * static_cast<size_t>(rows_),
+                        rows_,
+                        contextual_sources_.data() + source_index(
+                            annotation, coordinate, 0, probe
+                        )
+                    );
                 }
                 projected_squared_by_probe[static_cast<size_t>(probe)] =
                     probe_squared;
@@ -2703,14 +2845,13 @@ void GeneralizedGxELDScoreDirectContext::seal_sources() {
             );
         }
     }
-    if (!retain_base_sources_) {
-        base_sources_.clear();
-    }
     state_ = State::sources_sealed;
     build_precomputed_rhs();
     std::vector<double>().swap(sqrt_annotation_values_);
-    if (precompute_rhs_ && !retain_contextual_sources_) {
-        contextual_sources_.clear();
+    // Pass 2 forms its right-hand sides from the base sources unless they
+    // were precomputed at this barrier.
+    if (precompute_rhs_ && !retain_base_sources_) {
+        base_sources_.clear();
     }
 }
 
@@ -2721,7 +2862,7 @@ void GeneralizedGxELDScoreDirectContext::build_precomputed_rhs() {
             "Generalized RHS precomputation has an invalid lifecycle"
         );
     }
-    const int family_count = q_ * q_;
+    const int family_count = families_;
     rhs_precomputed_columns_ = checked_blas_dim(
         checked_mul(
             checked_mul(
@@ -2759,6 +2900,9 @@ void GeneralizedGxELDScoreDirectContext::build_precomputed_rhs() {
     const auto wall = std::chrono::steady_clock::now();
     const double cpu = process_cpu_seconds_now();
     auto mapping = std::make_unique<ReadOnlyDoubleMapping>(elements);
+    // Tile-major layout: the columns of probe tile t start at
+    // t*tile*K*F, and within a tile column (k, b_local, f) is
+    // k*(b_w*F) + b_local*F + f, exactly as pass 2 forms them.
     for (int probe_start = 0; probe_start < probes_;
          probe_start += probe_tile_width_) {
         check_cancelled();
@@ -2778,91 +2922,36 @@ void GeneralizedGxELDScoreDirectContext::build_precomputed_rhs() {
             ),
             "generalized precomputed RHS tile columns"
         );
+        const size_t first_column = checked_mul(
+            static_cast<size_t>(probe_start),
+            checked_mul(
+                static_cast<size_t>(annotations_count_),
+                static_cast<size_t>(family_count),
+                "generalized precomputed RHS tile offset"
+            ),
+            "generalized precomputed RHS tile offset"
+        );
+        double* destination = mapping->data()
+            + first_column * static_cast<size_t>(rows_);
+        form_symmetric_rhs_columns(
+            0, probe_start, probe_width, columns_in_tile, destination
+        );
         int invalid = 0;
+        const size_t tile_elements = checked_mul(
+            static_cast<size_t>(columns_in_tile),
+            static_cast<size_t>(rows_),
+            "generalized precomputed RHS tile elements"
+        );
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads_) reduction(|:invalid)
 #endif
-        for (int local_column = 0;
-             local_column < columns_in_tile; ++local_column) {
-            const int annotation_stride = probe_width * family_count;
-            const int annotation = local_column / annotation_stride;
-            const int within_annotation =
-                local_column % annotation_stride;
-            const int probe =
-                probe_start + within_annotation / family_count;
-            const int family = within_annotation % family_count;
-            const int target_coordinate = family / q_;
-            const int source_coordinate = family % q_;
-            const size_t column = checked_mul(
-                static_cast<size_t>(probe_start),
-                checked_mul(
-                    static_cast<size_t>(annotations_count_),
-                    static_cast<size_t>(family_count),
-                    "generalized precomputed RHS tile offset"
-                ),
-                "generalized precomputed RHS tile offset"
-            ) + static_cast<size_t>(local_column);
-            double* destination = mapping->data()
-                + column * static_cast<size_t>(rows_);
-            const double* phi = basis_.data()
-                + static_cast<size_t>(target_coordinate)
-                    * static_cast<size_t>(rows_);
-            const double* source = contextual_sources_.data()
-                + source_index(
-                    annotation, source_coordinate, 0, probe
-                );
-            for (int row = 0; row < rows_; ++row) {
-                destination[row] = phi[row] * source[row];
-                invalid |= !std::isfinite(destination[row]);
-            }
+        for (int64_t index = 0; index < static_cast<int64_t>(tile_elements);
+             ++index) {
+            invalid |= !std::isfinite(destination[index]);
         }
         if (invalid != 0) {
-            for (int local_column = 0;
-                 local_column < columns_in_tile; ++local_column) {
-                const int annotation_stride = probe_width * family_count;
-                const int annotation = local_column / annotation_stride;
-                const int within_annotation =
-                    local_column % annotation_stride;
-                const int probe =
-                    probe_start + within_annotation / family_count;
-                const int family = within_annotation % family_count;
-                const int target_coordinate = family / q_;
-                const int source_coordinate = family % q_;
-                const size_t column = checked_mul(
-                    static_cast<size_t>(probe_start),
-                    checked_mul(
-                        static_cast<size_t>(annotations_count_),
-                        static_cast<size_t>(family_count),
-                        "generalized precomputed RHS diagnostic offset"
-                    ),
-                    "generalized precomputed RHS diagnostic offset"
-                ) + static_cast<size_t>(local_column);
-                const double* destination = mapping->data()
-                    + column * static_cast<size_t>(rows_);
-                const double* phi = basis_.data()
-                    + static_cast<size_t>(target_coordinate)
-                        * static_cast<size_t>(rows_);
-                const double* source = contextual_sources_.data()
-                    + source_index(
-                        annotation, source_coordinate, 0, probe
-                    );
-                for (int row = 0; row < rows_; ++row) {
-                    if (std::isfinite(destination[row])) continue;
-                    std::ostringstream message;
-                    message
-                        << "Generalized precomputed RHS is non-finite at "
-                        << "annotation=" << annotation
-                        << ", probe=" << probe
-                        << ", target_coordinate=" << target_coordinate
-                        << ", source_coordinate=" << source_coordinate
-                        << ", row=" << row
-                        << "; basis_finite=" << std::isfinite(phi[row])
-                        << ", source_finite=" << std::isfinite(source[row]);
-                    throw std::runtime_error(message.str());
-                }
-            }
             throw std::runtime_error(
-                "Generalized precomputed RHS finite reduction was inconsistent"
+                "Generalized precomputed RHS is non-finite"
             );
         }
         set_progress_units(
@@ -2937,6 +3026,47 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
             generalized_elapsed_seconds(product_wall),
             std::max(0.0, process_cpu_seconds_now() - product_cpu)
         );
+    }
+
+    // With one nonzero annotation per variant, the same-person features are
+    // formed with the block's variants grouped by annotation, so that each
+    // annotation's pair sums are contiguous vectorized reductions.
+    const bool grouped = singleton_annotation_rows_;
+    bool grouped_identity = true;
+    if (grouped) {
+        singleton_block_order(
+            start, stop, workspace.order, workspace.offsets
+        );
+        workspace.position_of.resize(static_cast<size_t>(width));
+        workspace.permuted_weights.resize(static_cast<size_t>(width));
+        for (int position = 0; position < width; ++position) {
+            const int variant = workspace.order[
+                static_cast<size_t>(position)];
+            workspace.position_of[static_cast<size_t>(variant)] = position;
+            workspace.permuted_weights[static_cast<size_t>(position)] =
+                singleton_annotation_weight_[
+                    static_cast<size_t>(start + variant)];
+            grouped_identity = grouped_identity && variant == position;
+        }
+    }
+    const int* order = grouped ? workspace.order.data() : nullptr;
+    const int* position_of = grouped ? workspace.position_of.data() : nullptr;
+    const double* feature_coefficients = coefficients.data();
+    if (grouped && !grouped_identity && projection_columns > 0) {
+        workspace.permuted_coefficients.resize(coefficients.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+        for (int column = 0; column < fixed_rank_ * q_; ++column) {
+            const double* source = coefficients.data()
+                + static_cast<size_t>(column) * static_cast<size_t>(width);
+            double* destination = workspace.permuted_coefficients.data()
+                + static_cast<size_t>(column) * static_cast<size_t>(width);
+            for (int position = 0; position < width; ++position) {
+                destination[position] = source[order[position]];
+            }
+        }
+        feature_coefficients = workspace.permuted_coefficients.data();
     }
 
     const int maximum_sample_width = std::min(
@@ -3031,11 +3161,13 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
 #endif
             for (int sample = 0; sample < sample_width; ++sample) {
                 const int global_sample = sample_start + sample;
-                for (int variant = 0; variant < width; ++variant) {
+                for (int position = 0; position < width; ++position) {
+                    const int variant = order == nullptr
+                        ? position : order[position];
                     genotype_tile[
                         static_cast<size_t>(sample)
                             * static_cast<size_t>(width)
-                        + static_cast<size_t>(variant)
+                        + static_cast<size_t>(position)
                     ] = (*genotype)[
                         static_cast<size_t>(variant)
                             * static_cast<size_t>(rows_)
@@ -3057,6 +3189,8 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                      ++local_variant) {
                     divisor /= 3;
                     const int variant = base + local_variant;
+                    const int position = position_of == nullptr
+                        ? variant : position_of[variant];
                     const double mean = packed->mean[
                         static_cast<size_t>(variant)
                     ];
@@ -3082,7 +3216,7 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                         genotype_tile[
                             static_cast<size_t>(sample)
                                 * static_cast<size_t>(width)
-                            + static_cast<size_t>(variant)
+                            + static_cast<size_t>(position)
                         ] = (mean - static_cast<double>(code)) * inverse;
                     }
                     for (int missing_row : packed->missing_rows[
@@ -3092,7 +3226,7 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                             genotype_tile[
                                 static_cast<size_t>(missing_row - sample_start)
                                     * static_cast<size_t>(width)
-                                + static_cast<size_t>(variant)
+                                + static_cast<size_t>(position)
                             ] = 0.0;
                         }
                     }
@@ -3125,7 +3259,7 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
             const double feature_cpu = process_cpu_seconds_now();
             (void)dgemm_nn_partitioned_rows(
                 feature_rows, sample_width, fixed_rank_,
-                coefficients.data(), feature_rows,
+                feature_coefficients, feature_rows,
                 fixed_tile.data(), fixed_rank_,
                 feature_tile.data(), feature_rows, threads_,
                 1.0, 0.0, &feature_resolution
@@ -3195,8 +3329,9 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                         + static_cast<size_t>(trait * q_ + coordinate) * variants_ + start;
                     const double* source = trait_score_tile.data()
                         + static_cast<size_t>(trait * q_ + coordinate) * width;
-                    for (int variant = 0; variant < width; ++variant)
-                        destination[variant] += source[variant];
+                    for (int position = 0; position < width; ++position)
+                        destination[order == nullptr
+                            ? position : order[position]] += source[position];
                 }
             }
             for (int pair = 0; pair < pairs_; ++pair) {
@@ -3231,8 +3366,9 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                         + static_cast<size_t>(pair * trait_residual_count_ + residual) * variants_ + start;
                     const double* source = trait_information_tile.data()
                         + static_cast<size_t>(residual) * width;
-                    for (int variant = 0; variant < width; ++variant)
-                        destination[variant] += source[variant];
+                    for (int position = 0; position < width; ++position)
+                        destination[order == nullptr
+                            ? position : order[position]] += source[position];
                 }
             }
             record_gemm_shape(
@@ -3252,43 +3388,74 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
             const auto annotation_wall = std::chrono::steady_clock::now();
             const double annotation_cpu = process_cpu_seconds_now();
             if (singleton_annotation_rows_) {
+                // Variants are grouped by annotation, so annotation k's
+                // pair sum is a contiguous weighted dot product over
+                // positions offsets[k] .. offsets[k+1].
+                const int* offsets = workspace.offsets.data();
+                const double* weights = workspace.permuted_weights.data();
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads_)
+#pragma omp parallel num_threads(threads_)
 #endif
-                for (int sample = 0; sample < sample_width; ++sample) {
-                    for (int local_pair = 0; local_pair < pair_width;
-                         ++local_pair) {
-                        double* destination = annotation_product.data()
-                            + (static_cast<size_t>(local_pair)
-                                   * static_cast<size_t>(sample_width)
-                               + static_cast<size_t>(sample))
-                                * static_cast<size_t>(annotations_count_);
-                        std::fill(
-                            destination,
-                            destination
-                                + static_cast<size_t>(annotations_count_),
-                            0.0
-                        );
-                        // Keep one pair's K accumulators hot. With power-of-two
-                        // sample tiles, cycling through every pair inside the
-                        // variant loop causes severe cache-set aliasing. The
-                        // variant reduction order for each cell is unchanged.
-                        const int pair = pair_start + local_pair;
-                        const int left = pair_q(pair);
-                        const int right = pair_r(pair);
-                        const double factor = pair_factor(pair);
-                        const double* left_values = feature_tile.data()
-                            + (static_cast<size_t>(sample) * q_ + left) * width;
-                        const double* right_values = feature_tile.data()
-                            + (static_cast<size_t>(sample) * q_ + right) * width;
-                        for (int variant = 0; variant < width; ++variant) {
-                            const size_t global_variant = static_cast<size_t>(start + variant);
-                            const int annotation = singleton_annotation_index_[global_variant];
-                            const double weight = singleton_annotation_weight_[global_variant];
-                            const double pair_value = factor
-                                * left_values[variant]
-                                * right_values[variant];
-                            destination[annotation] += weight * pair_value;
+                {
+                    std::vector<double> weighted_left(
+                        static_cast<size_t>(q_) * static_cast<size_t>(width)
+                    );
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                    for (int sample = 0; sample < sample_width; ++sample) {
+                        const double* sample_features = feature_tile.data()
+                            + static_cast<size_t>(sample)
+                                * static_cast<size_t>(q_)
+                                * static_cast<size_t>(width);
+                        for (int coordinate = 0; coordinate < q_;
+                             ++coordinate) {
+                            const double* values = sample_features
+                                + static_cast<size_t>(coordinate)
+                                    * static_cast<size_t>(width);
+                            double* destination = weighted_left.data()
+                                + static_cast<size_t>(coordinate)
+                                    * static_cast<size_t>(width);
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                            for (int position = 0; position < width;
+                                 ++position) {
+                                destination[position] =
+                                    weights[position] * values[position];
+                            }
+                        }
+                        for (int local_pair = 0; local_pair < pair_width;
+                             ++local_pair) {
+                            const int pair = pair_start + local_pair;
+                            const double factor = pair_factor(pair);
+                            const double* left_values = weighted_left.data()
+                                + static_cast<size_t>(pair_q(pair))
+                                    * static_cast<size_t>(width);
+                            const double* right_values = sample_features
+                                + static_cast<size_t>(pair_r(pair))
+                                    * static_cast<size_t>(width);
+                            double* destination = annotation_product.data()
+                                + (static_cast<size_t>(local_pair)
+                                       * static_cast<size_t>(sample_width)
+                                   + static_cast<size_t>(sample))
+                                    * static_cast<size_t>(annotations_count_);
+                            for (int annotation = 0;
+                                 annotation < annotations_count_;
+                                 ++annotation) {
+                                double sum = 0.0;
+                                const int begin = offsets[annotation];
+                                const int end = offsets[annotation + 1];
+#ifdef _OPENMP
+#pragma omp simd reduction(+:sum)
+#endif
+                                for (int position = begin; position < end;
+                                     ++position) {
+                                    sum += left_values[position]
+                                        * right_values[position];
+                                }
+                                destination[annotation] = factor * sum;
+                            }
                         }
                     }
                 }
@@ -3400,6 +3567,283 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
     );
 }
 
+void GeneralizedGxELDScoreDirectContext::initialize_symmetric_target_layout() {
+    // Distinct nonzero context products phi_a * phi_c (a <= c). Products are
+    // compared bitwise, so one-hot contexts give Q families and an intercept
+    // column shares its family with the context it multiplies.
+    const size_t rows = static_cast<size_t>(rows_);
+    family_of_ordered_.assign(
+        static_cast<size_t>(q_) * static_cast<size_t>(q_), -1
+    );
+    context_products_.clear();
+    families_ = 0;
+    std::vector<double> product(rows);
+    for (int left = 0; left < q_; ++left) {
+        for (int right = left; right < q_; ++right) {
+            const double* left_values = basis_.data()
+                + static_cast<size_t>(left) * rows;
+            const double* right_values = basis_.data()
+                + static_cast<size_t>(right) * rows;
+            bool nonzero = false;
+            for (size_t row = 0; row < rows; ++row) {
+                product[row] = left_values[row] * right_values[row];
+                nonzero = nonzero || product[row] != 0.0;
+            }
+            if (!nonzero) continue;
+            int found = -1;
+            for (int family = 0; family < families_ && found < 0; ++family) {
+                if (std::equal(
+                        product.begin(), product.end(),
+                        context_products_.begin()
+                            + static_cast<std::ptrdiff_t>(
+                                static_cast<size_t>(family) * rows))) {
+                    found = family;
+                }
+            }
+            if (found < 0) {
+                context_products_.insert(
+                    context_products_.end(), product.begin(), product.end()
+                );
+                found = families_++;
+            }
+            family_of_ordered_[
+                static_cast<size_t>(left * q_ + right)] = found;
+            family_of_ordered_[
+                static_cast<size_t>(right * q_ + left)] = found;
+        }
+    }
+    if (families_ <= 0 || families_ > q_ * (q_ + 1) / 2) {
+        throw std::runtime_error(
+            "Generalized context basis has no nonzero product family"
+        );
+    }
+
+    // Every ordered pair (u, v) of ordered target/source families occurs once
+    // in the canonical term table, and (u, v) and (v, u) occur in the same
+    // product cell. A cell is therefore a weighted sum of unordered Gram
+    // entries G[u, v] = sum_b Y_u Y_v, which halves the product work.
+    const int ordered = q_ * q_;
+    const size_t keys = static_cast<size_t>(ordered)
+        * static_cast<size_t>(ordered);
+    std::vector<int> cell_of_key(keys, -1);
+    std::vector<int> count_of_key(keys, 0);
+    const int cells = pairs_ * pairs_;
+    int64_t terms = 0;
+    for (int cell = 0; cell < cells; ++cell) {
+        for (int64_t term = product_offsets_[static_cast<size_t>(cell)];
+             term < product_offsets_[static_cast<size_t>(cell + 1)];
+             ++term, ++terms) {
+            const size_t offset = 4U * static_cast<size_t>(term);
+            const int first = static_cast<int>(
+                product_terms_[offset] * q_ + product_terms_[offset + 1U]
+            );
+            const int second = static_cast<int>(
+                product_terms_[offset + 2U] * q_
+                + product_terms_[offset + 3U]
+            );
+            const size_t key = static_cast<size_t>(std::min(first, second))
+                    * static_cast<size_t>(ordered)
+                + static_cast<size_t>(std::max(first, second));
+            if (cell_of_key[key] >= 0 && cell_of_key[key] != cell) {
+                throw std::runtime_error(
+                    "Generalized product terms split one Gram entry"
+                );
+            }
+            cell_of_key[key] = cell;
+            ++count_of_key[key];
+        }
+    }
+    gram_cells_.clear();
+    for (int first = 0; first < ordered; ++first) {
+        for (int second = first; second < ordered; ++second) {
+            const size_t key = static_cast<size_t>(first)
+                    * static_cast<size_t>(ordered)
+                + static_cast<size_t>(second);
+            const int expected = first == second ? 1 : 2;
+            if (count_of_key[key] != expected) {
+                throw std::runtime_error(
+                    "Generalized product terms do not form a symmetric Gram"
+                );
+            }
+            gram_cells_.push_back(GramCellEntry{
+                first, second, cell_of_key[key],
+                static_cast<double>(expected)
+            });
+        }
+    }
+    std::stable_sort(
+        gram_cells_.begin(), gram_cells_.end(),
+        [](const GramCellEntry& left, const GramCellEntry& right) {
+            return left.cell < right.cell;
+        }
+    );
+    if (terms != static_cast<int64_t>(ordered) * ordered) {
+        throw std::runtime_error(
+            "Generalized product term count is not Q^4"
+        );
+    }
+    probe_divisor_ = static_cast<double>(probes_);
+}
+
+void GeneralizedGxELDScoreDirectContext::form_symmetric_rhs_columns(
+    int annotation_start, int probe_start, int probe_width, int columns,
+    double* destination
+) const {
+    // Column (k_local, b_local, f) = context product f times V_k[:, b].
+    const int columns_per_annotation = probe_width * families_;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+    for (int column = 0; column < columns; ++column) {
+        const int local_annotation = column / columns_per_annotation;
+        const int within_annotation = column % columns_per_annotation;
+        const int probe = probe_start + within_annotation / families_;
+        const int family = within_annotation % families_;
+        const double* source = base_sources_.data()
+            + base_index(annotation_start + local_annotation, 0, probe);
+        const double* product = context_products_.data()
+            + static_cast<size_t>(family) * static_cast<size_t>(rows_);
+        double* output = destination
+            + static_cast<size_t>(column) * static_cast<size_t>(rows_);
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+        for (int row = 0; row < rows_; ++row) {
+            output[row] = product[row] * source[row];
+        }
+    }
+}
+
+void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
+    int width, int annotation_width, int probe_width,
+    const double* cross, const double* correction, double* lsum,
+    double* magnitude_by_variant, double* result_by_variant
+) {
+    // Y[a, c] = (X[family(a, c)] - (U^T D_a g)^T (U^T D_c V)) / r for every
+    // ordered target/source pair, then every product cell accumulates its
+    // weighted unordered Gram entries over the probes of this tile. Threads
+    // own disjoint groups of kChunk variants, so no output is shared.
+    constexpr int kChunk = 8;
+    const int ordered = q_ * q_;
+    const int cells = pairs_ * pairs_;
+    const int chunks = (width + kChunk - 1) / kChunk;
+    const double inverse_rank = 1.0 / static_cast<double>(residual_rank_);
+    const size_t feature_rows = static_cast<size_t>(width)
+        * static_cast<size_t>(q_);
+    const size_t correction_columns = static_cast<size_t>(probe_width)
+        * static_cast<size_t>(q_);
+    const size_t correction_per_annotation = feature_rows
+        * correction_columns;
+    const size_t columns_per_annotation = static_cast<size_t>(probe_width)
+        * static_cast<size_t>(families_);
+    const size_t tile_values = static_cast<size_t>(probe_width)
+        * static_cast<size_t>(ordered) * kChunk;
+    const int* family_of = family_of_ordered_.data();
+    const GramCellEntry* entries = gram_cells_.data();
+    const size_t entry_count = gram_cells_.size();
+#ifdef _OPENMP
+#pragma omp parallel num_threads(threads_)
+#endif
+    {
+        std::vector<double> values(tile_values);
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int chunk = 0; chunk < chunks; ++chunk) {
+            const int first_variant = chunk * kChunk;
+            const int active = std::min(kChunk, width - first_variant);
+            for (int local_annotation = 0;
+                 local_annotation < annotation_width; ++local_annotation) {
+                double magnitude[kChunk] = {};
+                double result[kChunk] = {};
+                for (int probe = 0; probe < probe_width; ++probe) {
+                    for (int target = 0; target < q_; ++target) {
+                        for (int source = 0; source < q_; ++source) {
+                            const int u = target * q_ + source;
+                            const int family = family_of[u];
+                            const double* x = family < 0 ? nullptr
+                                : cross
+                                    + (static_cast<size_t>(local_annotation)
+                                           * columns_per_annotation
+                                       + static_cast<size_t>(probe)
+                                           * static_cast<size_t>(families_)
+                                       + static_cast<size_t>(family))
+                                        * static_cast<size_t>(width)
+                                    + static_cast<size_t>(first_variant);
+                            const double* z = correction == nullptr
+                                ? nullptr
+                                : correction
+                                    + static_cast<size_t>(local_annotation)
+                                        * correction_per_annotation
+                                    + (static_cast<size_t>(probe)
+                                           * static_cast<size_t>(q_)
+                                       + static_cast<size_t>(source))
+                                        * feature_rows
+                                    + static_cast<size_t>(target)
+                                        * static_cast<size_t>(width)
+                                    + static_cast<size_t>(first_variant);
+                            double* y = values.data()
+                                + (static_cast<size_t>(probe)
+                                       * static_cast<size_t>(ordered)
+                                   + static_cast<size_t>(u)) * kChunk;
+                            for (int lane = 0; lane < kChunk; ++lane) {
+                                if (lane >= active) {
+                                    y[lane] = 0.0;
+                                    continue;
+                                }
+                                const double product =
+                                    x == nullptr ? 0.0 : x[lane];
+                                const double fixed =
+                                    z == nullptr ? 0.0 : z[lane];
+                                const double difference = product - fixed;
+                                magnitude[lane] +=
+                                    product * product + fixed * fixed;
+                                result[lane] += difference * difference;
+                                y[lane] = difference * inverse_rank;
+                            }
+                        }
+                    }
+                }
+                for (int lane = 0; lane < active; ++lane) {
+                    magnitude_by_variant[first_variant + lane] +=
+                        magnitude[lane];
+                    result_by_variant[first_variant + lane] += result[lane];
+                }
+                double* annotation_sum = lsum
+                    + static_cast<size_t>(local_annotation)
+                        * static_cast<size_t>(cells)
+                        * static_cast<size_t>(width)
+                    + static_cast<size_t>(first_variant);
+                for (size_t entry = 0; entry < entry_count; ++entry) {
+                    const GramCellEntry& gram = entries[entry];
+                    double accumulator[kChunk] = {};
+                    const double* left = values.data()
+                        + static_cast<size_t>(gram.left_family) * kChunk;
+                    const double* right = values.data()
+                        + static_cast<size_t>(gram.right_family) * kChunk;
+                    for (int probe = 0; probe < probe_width; ++probe) {
+                        const size_t offset = static_cast<size_t>(probe)
+                            * static_cast<size_t>(ordered) * kChunk;
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                        for (int lane = 0; lane < kChunk; ++lane) {
+                            accumulator[lane] += left[offset + lane]
+                                * right[offset + lane];
+                        }
+                    }
+                    double* destination = annotation_sum
+                        + static_cast<size_t>(gram.cell)
+                            * static_cast<size_t>(width);
+                    for (int lane = 0; lane < active; ++lane) {
+                        destination[lane] += gram.weight * accumulator[lane];
+                    }
+                }
+            }
+        }
+    }
+}
+
 void GeneralizedGxELDScoreDirectContext::execute_pass2() {
     if (state_ != State::sources_sealed || observed_passes_ != 1 ||
         observed_variant_visits_ != variants_) {
@@ -3415,14 +3859,16 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
         affine_inverse_scale_.begin(), affine_inverse_scale_.end(),
         std::numeric_limits<double>::quiet_NaN()
     );
-    const int family_count = q_ * q_;
+    const int family_count = families_;
     GeneralizedUninitializedDoubleBuffer genotype;
     MailmanPackedBlock packed;
     std::vector<double> rhs;
     std::vector<double> cross;
+    std::vector<double> correction;
     std::vector<double> lrow;
     std::vector<double> lsum;
-    std::vector<double> tile_sum;
+    std::vector<double> block_magnitude;
+    std::vector<double> block_result;
     std::vector<double> directed_block;
     ComponentDiagonalWorkspace component_workspace;
     std::unique_ptr<NativeGemmOutputAllocation> dense_cross;
@@ -3450,11 +3896,28 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             "generalized pass-2 RHS arena"
         ));
     }
-    cross.reserve(checked_mul(
-        static_cast<size_t>(maximum_width),
-        static_cast<size_t>(maximum_rhs_columns),
-        "generalized pass-2 cross arena"
-    ));
+    if (!dense_blas_hybrid_) {
+        cross.reserve(checked_mul(
+            static_cast<size_t>(maximum_width),
+            static_cast<size_t>(maximum_rhs_columns),
+            "generalized pass-2 cross arena"
+        ));
+    }
+    if (fixed_rank_ > 0) {
+        correction.reserve(checked_mul(
+            checked_mul(
+                checked_mul(
+                    static_cast<size_t>(maximum_width),
+                    static_cast<size_t>(q_) * static_cast<size_t>(q_),
+                    "generalized pass-2 correction arena"
+                ),
+                static_cast<size_t>(probe_tile_width_),
+                "generalized pass-2 correction arena"
+            ),
+            static_cast<size_t>(target_annotation_batch_width_),
+            "generalized pass-2 correction arena"
+        ));
+    }
     lrow.reserve(checked_mul(
         checked_mul(
             static_cast<size_t>(maximum_width),
@@ -3477,7 +3940,6 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
         static_cast<size_t>(target_annotation_batch_width_),
         "generalized pass-2 reduction arena"
     ));
-    tile_sum.reserve(lsum.capacity());
     directed_block.reserve(checked_mul(
         checked_mul(
             static_cast<size_t>(annotations_count_),
@@ -3503,8 +3965,19 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             ProgressPhase::pass2, ProgressSubphase::decode,
             block, block, start, stop, 0, 1
         );
+        // The decoded block is the left operand of every target product of
+        // this block. Its checksum projection and bitwise fingerprint are
+        // formed once here; the fingerprint is verified again after the last
+        // use of the block and before any of its results are published.
+        std::unique_ptr<PreparedTnLeftOperand> prepared;
         if (dense_blas_hybrid_) {
             decode_block(start, stop, genotype);
+            prepared = std::make_unique<PreparedTnLeftOperand>(
+                prepare_tn_left_operand(
+                    width, rows_, genotype.data(), rows_, threads_
+                )
+            );
+            ++prepared_left_operands_;
         } else {
             read_packed_block(start, stop, packed);
         }
@@ -3518,6 +3991,9 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             dense_blas_hybrid_ ? nullptr : &packed,
             component_workspace
         );
+        // (U^T D_a g_j) for every context a, as a (width*Q) x R matrix.
+        const double* fixed_projection = fixed_rank_ > 0
+            ? component_workspace.coefficients.data() : nullptr;
         lrow.assign(checked_mul(
             checked_mul(
                 static_cast<size_t>(width), static_cast<size_t>(pairs_),
@@ -3526,6 +4002,8 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             static_cast<size_t>(components_),
             "generalized target row block"
         ), 0.0);
+        block_magnitude.assign(static_cast<size_t>(width), 0.0);
+        block_result.assign(static_cast<size_t>(width), 0.0);
         int64_t completed_target_units = 0;
         for (int annotation_start = 0;
              annotation_start < annotations_count_;
@@ -3602,44 +4080,17 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                         static_cast<size_t>(rhs_columns),
                         "generalized target RHS"
                     ));
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads_)
-#endif
-                    for (int column = 0; column < rhs_columns; ++column) {
-                        const int local_annotation =
-                            column / columns_per_annotation;
-                        const int within_annotation =
-                            column % columns_per_annotation;
-                        const int local_probe =
-                            within_annotation / family_count;
-                        const int family = within_annotation % family_count;
-                        const int target_coordinate = family / q_;
-                        const int source_coordinate = family % q_;
-                        const int global_probe = probe_start + local_probe;
-                        const int annotation =
-                            annotation_start + local_annotation;
-                        const double* source = contextual_sources_.data()
-                            + source_index(
-                                annotation, source_coordinate, 0,
-                                global_probe
-                            );
-                        const double* phi = basis_.data()
-                            + static_cast<size_t>(target_coordinate)
-                                * static_cast<size_t>(rows_);
-                        double* destination = rhs.data()
-                            + static_cast<size_t>(column)
-                                * static_cast<size_t>(rows_);
-                        for (int row = 0; row < rows_; ++row) {
-                            destination[row] = phi[row] * source[row];
-                        }
-                    }
+                    form_symmetric_rhs_columns(
+                        annotation_start, probe_start, probe_width,
+                        rhs_columns, rhs.data()
+                    );
                     rhs_wall_seconds_ += generalized_elapsed_seconds(rhs_wall);
                     rhs_cpu_seconds_ += std::max(
                         0.0, process_cpu_seconds_now() - rhs_cpu
                     );
                     rhs_data = rhs.data();
                 }
-                double* cross_data = cross.data();
+                double* cross_data = nullptr;
                 set_progress(
                     ProgressPhase::pass2,
                     ProgressSubphase::target_product,
@@ -3690,21 +4141,11 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                     GemmIntegrityResolution resolution;
                     const auto product_wall = std::chrono::steady_clock::now();
                     const double product_cpu = process_cpu_seconds_now();
-                    try {
-                        (void)dgemm_tn_partitioned_rows(
-                            width, rhs_columns, rows_, genotype.data(), rows_,
-                            rhs_data, rows_, cross_data, width, threads_,
-                            1.0, 0.0, nullptr, precompute_rhs_, &resolution
-                        );
-                    } catch (const RetryableGemmInputMutation&) {
-                        ++retry_count_;
-                        decode_block(start, stop, genotype);
-                        dgemm_tn_tiled(
-                            width, rhs_columns, rows_, genotype.data(), rows_,
-                            rhs_data, rows_, cross_data, width, threads_
-                        );
-                        ++fallback_count_;
-                    }
+                    (void)dgemm_tn_partitioned_rows_prepared(
+                        width, rhs_columns, rows_, genotype.data(), rows_,
+                        rhs_data, rows_, cross_data, width, threads_,
+                        prepared.get(), precompute_rhs_, &resolution
+                    );
                     const double product_wall_seconds =
                         generalized_elapsed_seconds(product_wall);
                     const double product_cpu_seconds = std::max(
@@ -3744,6 +4185,24 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                         );
                     }
                     output_scope.complete();
+                    if (qualification_fault_phase_ == "pass2_tn_left" &&
+                        !qualification_fault_injected_) {
+                        // Qualification only: change the decoded block
+                        // between two products of the same block. The
+                        // end-of-block fingerprint must reject it.
+                        if (qualification_fault_row_ >= rows_ ||
+                            qualification_fault_column_ >= width) {
+                            throw std::runtime_error(
+                                "Generalized pass-2 qualification fault coordinate is out of range"
+                            );
+                        }
+                        genotype[
+                            static_cast<size_t>(qualification_fault_column_)
+                                * static_cast<size_t>(rows_)
+                            + static_cast<size_t>(qualification_fault_row_)
+                        ] += qualification_fault_delta_;
+                        qualification_fault_injected_ = true;
+                    }
                 } else {
                     cross.resize(checked_mul(
                         static_cast<size_t>(width),
@@ -3770,6 +4229,65 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                     );
                 }
                 ++target_tn_calls_;
+                const double* correction_data = nullptr;
+                if (fixed_rank_ > 0) {
+                    // Rank-R correction (U^T D_a g)^T (U^T D_c V_k): one
+                    // (width*Q) x (probes*Q) product per annotation.
+                    const auto correction_wall =
+                        std::chrono::steady_clock::now();
+                    const double correction_cpu = process_cpu_seconds_now();
+                    const int feature_rows = width * q_;
+                    const int correction_columns = probe_width * q_;
+                    const size_t per_annotation = checked_mul(
+                        static_cast<size_t>(feature_rows),
+                        static_cast<size_t>(correction_columns),
+                        "generalized target correction"
+                    );
+                    correction.resize(checked_mul(
+                        per_annotation,
+                        static_cast<size_t>(annotation_width),
+                        "generalized target correction"
+                    ));
+                    for (int local_annotation = 0;
+                         local_annotation < annotation_width;
+                         ++local_annotation) {
+                        const int annotation =
+                            annotation_start + local_annotation;
+                        const double* fixed_source =
+                            fixed_coefficients_.data()
+                            + (static_cast<size_t>(annotation)
+                                   * static_cast<size_t>(probes_)
+                               + static_cast<size_t>(probe_start))
+                                * static_cast<size_t>(q_)
+                                * static_cast<size_t>(fixed_rank_);
+                        GemmIntegrityResolution correction_resolution;
+                        (void)dgemm_nn_partitioned_rows(
+                            feature_rows, correction_columns, fixed_rank_,
+                            fixed_projection, feature_rows,
+                            fixed_source, fixed_rank_,
+                            correction.data()
+                                + static_cast<size_t>(local_annotation)
+                                    * per_annotation,
+                            feature_rows, threads_, 1.0, 0.0,
+                            &correction_resolution
+                        );
+                        record_integrity_resolution(correction_resolution);
+                    }
+                    const double correction_wall_seconds =
+                        generalized_elapsed_seconds(correction_wall);
+                    const double correction_cpu_seconds = std::max(
+                        0.0, process_cpu_seconds_now() - correction_cpu
+                    );
+                    correction_wall_seconds_ += correction_wall_seconds;
+                    correction_cpu_seconds_ += correction_cpu_seconds;
+                    record_gemm_shape(
+                        "pass2_target_correction_nn", false,
+                        feature_rows, correction_columns * annotation_width,
+                        fixed_rank_, correction_wall_seconds,
+                        correction_cpu_seconds
+                    );
+                    correction_data = correction.data();
+                }
                 set_progress(
                     ProgressPhase::pass2,
                     ProgressSubphase::row_reduction,
@@ -3778,92 +4296,11 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                 );
                 const auto reduction_wall = std::chrono::steady_clock::now();
                 const double reduction_cpu = process_cpu_seconds_now();
-                const double inverse_rank = 1.0 /
-                    static_cast<double>(residual_rank_);
-                const size_t cross_elements = checked_mul(
-                    static_cast<size_t>(width),
-                    static_cast<size_t>(rhs_columns),
-                    "generalized target cross scaling"
+                reduce_symmetric_target_tile(
+                    width, annotation_width, probe_width, cross_data,
+                    correction_data, lsum.data(), block_magnitude.data(),
+                    block_result.data()
                 );
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads_)
-#endif
-                for (int64_t index = 0;
-                     index < static_cast<int64_t>(cross_elements); ++index) {
-                    cross_data[index] *= inverse_rank;
-                }
-                const int batched_cells = annotation_width * cells;
-                const size_t cell_elements = checked_mul(
-                    static_cast<size_t>(batched_cells),
-                    static_cast<size_t>(width),
-                    "generalized target cell-major tile products"
-                );
-                tile_sum.assign(cell_elements, 0.0);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(threads_)
-#endif
-                for (int batched_cell = 0;
-                     batched_cell < batched_cells; ++batched_cell) {
-                    const int local_annotation = batched_cell / cells;
-                    const int cell = batched_cell % cells;
-                    double* destination = tile_sum.data()
-                        + static_cast<size_t>(batched_cell)
-                            * static_cast<size_t>(width);
-                    const int64_t term_start = product_offsets_[
-                        static_cast<size_t>(cell)
-                    ];
-                    const int64_t term_stop = product_offsets_[
-                        static_cast<size_t>(cell + 1)
-                    ];
-                    for (int64_t term = term_start; term < term_stop;
-                         ++term) {
-                        const size_t term_offset =
-                            4U * static_cast<size_t>(term);
-                        const int first_target = static_cast<int>(
-                            product_terms_[term_offset]
-                        );
-                        const int first_source = static_cast<int>(
-                            product_terms_[term_offset + 1U]
-                        );
-                        const int second_target = static_cast<int>(
-                            product_terms_[term_offset + 2U]
-                        );
-                        const int second_source = static_cast<int>(
-                            product_terms_[term_offset + 3U]
-                        );
-                        for (int probe = 0; probe < probe_width; ++probe) {
-                            const int first_column =
-                                local_annotation * columns_per_annotation
-                                + probe * family_count
-                                + first_target * q_ + first_source;
-                            const int second_column =
-                                local_annotation * columns_per_annotation
-                                + probe * family_count
-                                + second_target * q_ + second_source;
-                            const double* first = cross_data
-                                + static_cast<size_t>(first_column)
-                                    * static_cast<size_t>(width);
-                            const double* second = cross_data
-                                + static_cast<size_t>(second_column)
-                                    * static_cast<size_t>(width);
-#ifdef _OPENMP
-#pragma omp simd
-#endif
-                            for (int variant = 0; variant < width; ++variant) {
-                                destination[variant] +=
-                                    first[variant] * second[variant];
-                            }
-                        }
-                    }
-                }
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads_)
-#endif
-                for (int64_t index = 0;
-                     index < static_cast<int64_t>(cell_elements); ++index) {
-                    lsum[static_cast<size_t>(index)] +=
-                        tile_sum[static_cast<size_t>(index)];
-                }
                 reduction_wall_seconds_ +=
                     generalized_elapsed_seconds(reduction_wall);
                 reduction_cpu_seconds_ += std::max(
@@ -3901,7 +4338,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                                  + static_cast<size_t>(source_pair))
                                     * static_cast<size_t>(width)
                                 + static_cast<size_t>(variant)
-                            ] / static_cast<double>(probes_);
+                            ] / probe_divisor_;
                         }
                     }
                 }
@@ -3911,6 +4348,36 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             reduction_cpu_seconds_ += std::max(
                 0.0, process_cpu_seconds_now() - block_reduction_cpu
             );
+        }
+        if (prepared != nullptr) {
+            ++left_operand_verifications_;
+            if (!prepared_tn_left_operand_unchanged(*prepared, threads_)) {
+                ++integrity_failures_;
+                throw std::runtime_error(
+                    "Generalized pass-2 decoded block changed during its "
+                    "target products; integrity check failed and no result "
+                    "of the block was published"
+                );
+            }
+            prepared.reset();
+        }
+        for (int variant = 0; variant < width; ++variant) {
+            const double magnitude =
+                block_magnitude[static_cast<size_t>(variant)];
+            const double result = block_result[static_cast<size_t>(variant)];
+            symmetric_magnitude_squared_ +=
+                static_cast<long double>(magnitude);
+            symmetric_result_squared_ += static_cast<long double>(result);
+            if (magnitude <= 0.0) continue;
+            const double ratio = result > 0.0
+                ? std::sqrt(magnitude / result)
+                : std::numeric_limits<double>::infinity();
+            symmetric_maximum_row_cancellation_ = std::max(
+                symmetric_maximum_row_cancellation_, ratio
+            );
+            if (!(ratio <= kSymmetricRowCancellationReport)) {
+                ++symmetric_high_cancellation_rows_;
+            }
         }
 
         set_progress(
@@ -4002,7 +4469,24 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             "Generalized pass 2 did not visit every variant exactly once"
         );
     }
+    const long double aggregate_cancellation = symmetric_result_squared_ > 0.0L
+        ? std::sqrt(symmetric_magnitude_squared_ / symmetric_result_squared_)
+        : (symmetric_magnitude_squared_ > 0.0L
+               ? std::numeric_limits<long double>::infinity() : 1.0L);
+    symmetric_aggregate_cancellation_ =
+        static_cast<double>(aggregate_cancellation);
+    if (!(symmetric_aggregate_cancellation_ <=
+          kSymmetricAggregateCancellationLimit)) {
+        throw std::runtime_error(
+            "Generalized symmetric target cancellation exceeds its limit"
+        );
+    }
     precomputed_rhs_.reset();
+    std::vector<double>().swap(fixed_coefficients_);
+    std::vector<double>().swap(context_products_);
+    if (!retain_base_sources_) {
+        base_sources_.clear();
+    }
 }
 
 void GeneralizedGxELDScoreDirectContext::finalize_scientific_outputs() {
@@ -4328,6 +4812,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     subphase_wall["component_kernel_diagonal"] =
         component_diagonal_wall_seconds_;
     subphase_wall["target_tn"] = target_tn_wall_seconds_;
+    subphase_wall["target_correction"] = correction_wall_seconds_;
     subphase_wall["row_product_reduction"] = reduction_wall_seconds_;
     subphase_wall["directed_aggregation"] =
         directed_aggregation_wall_seconds_;
@@ -4347,6 +4832,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     subphase_cpu["component_kernel_diagonal"] =
         component_diagonal_cpu_seconds_;
     subphase_cpu["target_tn"] = target_tn_cpu_seconds_;
+    subphase_cpu["target_correction"] = correction_cpu_seconds_;
     subphase_cpu["row_product_reduction"] = reduction_cpu_seconds_;
     subphase_cpu["directed_aggregation"] =
         directed_aggregation_cpu_seconds_;
@@ -4431,7 +4917,8 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         checked_mul(
             checked_mul(
                 static_cast<uint64_t>(rows_),
-                static_cast<uint64_t>(probe_tile_width_ * q_ * q_),
+                static_cast<uint64_t>(probe_tile_width_)
+                    * static_cast<uint64_t>(families_),
                 "generalized resident RHS"
             ),
             static_cast<uint64_t>(target_annotation_batch_width_),
@@ -4479,6 +4966,22 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         target_annotation_batch_width_;
     telemetry["target_annotation_batching"] =
         "probe_tile_major_contiguous_rhs_v1";
+    telemetry["target_layout"] = "symmetric";
+    telemetry["target_family_count"] = families_;
+    telemetry["target_gemm_columns"] =
+        probe_tile_width_ * families_ * target_annotation_batch_width_;
+    telemetry["probe_design"] = "dense";
+    telemetry["target_precision"] = "fp64";
+    telemetry["symmetric_target_maximum_row_cancellation"] =
+        symmetric_maximum_row_cancellation_;
+    telemetry["symmetric_target_aggregate_cancellation"] =
+        symmetric_aggregate_cancellation_;
+    telemetry["symmetric_target_high_cancellation_rows"] =
+        symmetric_high_cancellation_rows_;
+    telemetry["symmetric_target_cancellation_limit"] =
+        kSymmetricAggregateCancellationLimit;
+    telemetry["prepared_left_operands"] = prepared_left_operands_;
+    telemetry["left_operand_verifications"] = left_operand_verifications_;
     telemetry["rhs_precomputed"] = precompute_rhs_;
     telemetry["rhs_precomputed_columns"] = rhs_precomputed_columns_;
     telemetry["rhs_precomputed_bytes"] = rhs_precomputed_bytes_;
@@ -4488,10 +4991,10 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         "stacked_context_fixed_rank_gemm_v1";
     telemetry["component_annotation_reduction"] =
         singleton_annotation_rows_
-            ? "single_nonzero_annotation_fused_pair_reduction_ordered_v1"
+            ? "single_nonzero_annotation_grouped_vector_pair_reduction_v2"
             : "dense_annotation_gemm_v1";
     telemetry["row_product_reduction"] =
-        "cell_major_parallel_contiguous_variant_v1";
+        "symmetric_family_gemm_rank_r_correction_gram_cells_v1";
     telemetry["directed_aggregation"] =
         "protected_row_major_tn_per_variant_block_v1";
     telemetry["publication"] = "zero_copy_vector_ownership_transfer_v1";

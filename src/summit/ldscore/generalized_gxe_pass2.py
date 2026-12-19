@@ -312,6 +312,10 @@ class GeneralizedGxEPass2Executor:
             > work_plan.memory_limit_bytes
         ):
             raise MemoryError("memory limit does not admit the Stage 05 resident panel")
+        if work_plan.tiling.get("target_layout", "ordered") != "ordered":
+            raise ValueError(
+                "the Python pass-2 executor needs an ordered target-layout plan"
+            )
         family_count = basis_array.shape[1] ** 2
         rhs_columns = int(work_plan.tiling["rhs_tile_columns"])
         if rhs_columns < family_count:

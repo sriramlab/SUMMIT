@@ -46,6 +46,18 @@ _COMPONENT_PAIR_BATCH_BYTE_LIMIT = 256 * 1024**2
 _SOURCE_ANNOTATION_BATCH_LIMIT = 8
 _SOURCE_ANNOTATION_BATCH_BYTE_LIMIT = 2 * 1024**3
 _TARGET_ANNOTATION_BATCH_LIMIT = 8
+# Default target GEMM width (columns per call, all annotations of a batch
+# included). Narrow calls run the dominant pass-2 product far below the
+# machine's DGEMM rate; the planner aims at the preferred width and only
+# narrows the tile to the floor before it shrinks the genotype block.
+_TARGET_GEMM_PREFERRED_COLUMNS = 1024
+_TARGET_GEMM_MINIMUM_COLUMNS = 512
+_PLANNER_MINIMUM_PREFERRED_BLOCK = 1024
+# Reducer chunk (variants per task) of the symmetric target layout.
+_SYMMETRIC_REDUCER_CHUNK = 8
+TARGET_LAYOUTS = ("ordered", "symmetric")
+PROBE_DESIGNS = ("dense",)
+TARGET_PRECISIONS = ("fp64",)
 
 
 def _require_positive_int(name: str, value: Any, *, allow_zero: bool = False) -> int:
@@ -150,6 +162,41 @@ def generate_global_variant_probes(
                 namespace_key=namespace_value,
             )
     return output
+
+
+def context_product_families(basis: np.ndarray) -> tuple[np.ndarray, int]:
+    """Map ordered context pairs to distinct nonzero products phi_a * phi_c.
+
+    Returns ``(family, count)``: ``family[a, c]`` is the index of the product
+    column used by the symmetric target layout, or -1 when the product is
+    identically zero (for example two disjoint one-hot contexts). Products are
+    deduplicated only when bitwise equal, the same rule the native executor
+    applies, so one-hot contexts need Q product families and continuous
+    contexts need Q(Q+1)/2.
+    """
+    values = np.asarray(basis, dtype=np.float64)
+    if values.ndim != 2 or values.shape[1] < 1:
+        raise ValueError("basis must be a nonempty matrix")
+    q = values.shape[1]
+    family = np.full((q, q), -1, dtype=np.int64)
+    kept: list[np.ndarray] = []
+    for left in range(q):
+        for right in range(left, q):
+            product = values[:, left] * values[:, right]
+            if not np.any(product != 0.0):
+                continue
+            index = -1
+            for candidate, existing in enumerate(kept):
+                if np.array_equal(
+                    product.view(np.uint64), existing.view(np.uint64)
+                ):
+                    index = candidate
+                    break
+            if index < 0:
+                index = len(kept)
+                kept.append(np.ascontiguousarray(product))
+            family[left, right] = family[right, left] = index
+    return family, len(kept)
 
 
 @dataclass(frozen=True)
@@ -262,6 +309,18 @@ class GeneralizedGxEPlanInputs:
     headroom_fraction: float = 0.15
     num_traits: int = 0
     num_residual_components: int = 0
+    # "ordered" plans the Q^2 ordered-pair right-hand side of the Python
+    # reference executors; "symmetric" plans the native layout, which forms
+    # one product family per distinct phi_a*phi_c plus a rank-R correction.
+    target_layout: str = "ordered"
+    # Distinct nonzero context products (symmetric layout only); defaults to
+    # Q(Q+1)/2. ``context_product_families(basis)[1]`` gives the exact count.
+    target_family_count: int | None = None
+    preferred_target_probe_tile_width: int | None = None
+    # Reserved settings. Only the dense Rademacher design with 1/B averaging
+    # and an FP64 target product are implemented; see the planner notes.
+    probe_design: str = "dense"
+    target_precision: str = "fp64"
 
     def __post_init__(self) -> None:
         for name in (
@@ -310,6 +369,31 @@ class GeneralizedGxEPlanInputs:
                     raise ValueError(f"{name} exceeds num_annotations")
         if self.genotype_format not in {"bed", "pgen"}:
             raise ValueError("genotype_format must be 'bed' or 'pgen'")
+        if self.target_layout not in TARGET_LAYOUTS:
+            raise ValueError("target_layout must be 'ordered' or 'symmetric'")
+        if self.target_family_count is not None:
+            if self.target_layout != "symmetric":
+                raise ValueError("target_family_count applies to the symmetric layout")
+            _require_positive_int("target_family_count", self.target_family_count)
+            if self.target_family_count > self.num_basis * (self.num_basis + 1) // 2:
+                raise ValueError("target_family_count exceeds Q(Q+1)/2")
+        if self.preferred_target_probe_tile_width is not None:
+            _require_positive_int(
+                "preferred_target_probe_tile_width",
+                self.preferred_target_probe_tile_width,
+            )
+            if self.preferred_target_probe_tile_width > self.num_probes:
+                raise ValueError(
+                    "preferred_target_probe_tile_width exceeds num_probes"
+                )
+        if self.probe_design not in PROBE_DESIGNS:
+            raise NotImplementedError(
+                "only the dense Rademacher probe design is implemented"
+            )
+        if self.target_precision not in TARGET_PRECISIONS:
+            raise NotImplementedError(
+                "only the FP64 target product is implemented"
+            )
         if self.rhs_policy not in {"auto", "precompute", "tiled"}:
             raise ValueError("rhs_policy must be auto, precompute, or tiled")
         if self.output_storage_bytes not in {4, 8}:
@@ -361,6 +445,8 @@ def _memory_candidate(
     source_probe_tile_width: int,
     source_annotation_batch_width: int,
     target_annotation_batch_width: int,
+    target_probe_tile_width: int = 1,
+    rhs_precomputed: bool = False,
 ) -> tuple[dict[str, int], int]:
     n = inputs.num_samples
     m = inputs.num_variants
@@ -495,6 +581,68 @@ def _memory_candidate(
             "directional panel bytes", 8, m, p, c
         ),
     }
+    if inputs.target_layout == "symmetric":
+        # The symmetric target product reads the base sources V_k and the
+        # context products phi_a*phi_c in pass 2. The projected contextual
+        # sources exist only transiently at the barrier (one (k, c) panel at
+        # a time, for the leakage audit), and the rank-R correction needs
+        # U^T D_c V_k from the barrier plus one correction block per tile.
+        families = (
+            inputs.target_family_count
+            if inputs.target_family_count is not None
+            else p
+        )
+        r = inputs.fixed_effect_rank
+        memory["contextual_sources"] = _checked_product(
+            "barrier contextual source bytes", 8, n, b
+        )
+        memory["barrier_fixed_coefficients"] = _checked_product(
+            "barrier fixed coefficient bytes", 8, k, q, r, b
+        )
+        memory["context_products"] = _checked_product(
+            "context product bytes", 8, n, families
+        )
+        memory["target_correction_block"] = _checked_product(
+            "target correction bytes",
+            8,
+            v * q + r,
+            q,
+            target_probe_tile_width,
+            target_annotation_batch_width,
+        )
+        memory["pair_reduction_tile_scratch"] = _checked_product(
+            "pair reduction tile bytes",
+            8,
+            inputs.threads,
+            q * q * target_probe_tile_width * 3 + 3 * q * q,
+            _SYMMETRIC_REDUCER_CHUNK,
+        )
+        memory["protected_rhs_snapshot"] = (
+            0
+            if rhs_precomputed
+            else _checked_product(
+                "protected RHS snapshot bytes",
+                8,
+                n,
+                target_tile_columns,
+                target_annotation_batch_width,
+            )
+        )
+        memory["gemm_integrity_left_projection"] = _checked_product(
+            "left projection bytes", 8, 8, n
+        )
+        memory["component_diagonal_permuted_coefficients"] = (
+            _checked_product(
+                "permuted projection bytes", 8, q, r, v
+            )
+            if inputs.genotype_format == "bed" and k > 1
+            else 0
+        )
+        # Grouped single-annotation pair sums: one weighted feature row set
+        # per thread.
+        memory["component_diagonal_weighted_left"] = _checked_product(
+            "weighted left feature bytes", 8, inputs.threads, q, v
+        )
     if inputs.num_traits:
         t, h = inputs.num_traits, inputs.num_residual_components
         memory["fused_trait_inputs"] = _checked_product("trait inputs", 16, n, t + h)
@@ -530,13 +678,35 @@ def plan_generalized_gxe_variant_work(
     b = inputs.num_probes
     p = _checked_product("pair count numerator", q, q + 1) // 2
     c = _checked_product("component count", k, p)
-    total_rhs_columns = _checked_product("total RHS columns", k, q, q, b)
+    symmetric = inputs.target_layout == "symmetric"
+    # GEMM columns per (annotation, probe) of the pass-2 target product.
+    families = (
+        (inputs.target_family_count if inputs.target_family_count is not None else p)
+        if symmetric
+        else q * q
+    )
+    total_rhs_columns = _checked_product("total RHS columns", k, families, b)
     pass1_flops = _checked_product("pass-1 work", 2, n, m, k, b)
-    pass2_flops = _checked_product("pass-2 work", 2, n, m, k, q, q, b)
+    pass2_flops = _checked_product("pass-2 work", 2, n, m, k, families, b)
     if pass1_flops + pass2_flops > _MAX_INT64:
         raise OverflowError("total leading work exceeds signed 64-bit range")
-    reduction_terms = _checked_product(
-        "pair reduction product terms", m, k, b, q, q, q, q
+    reduction_terms = (
+        # One product per unordered pair of ordered-pair families: the
+        # probe Gram Y Y^T is symmetric, so each product is formed once.
+        _checked_product(
+            "pair reduction product terms", m, k, b, q * q * (q * q + 1) // 2
+        )
+        if symmetric
+        else _checked_product(
+            "pair reduction product terms", m, k, b, q, q, q, q
+        )
+    )
+    target_correction_flops = (
+        _checked_product(
+            "target correction work", 2, m, k, q, q, b, inputs.fixed_effect_rank
+        )
+        if symmetric
+        else 0
     )
     barrier_projection_flops = _checked_product(
         "barrier projection work", 6, n, k, q, b, inputs.fixed_effect_rank
@@ -576,16 +746,55 @@ def plan_generalized_gxe_variant_work(
             q*inputs.num_traits+p*inputs.num_residual_components)
 
     preferred_variant_width = min(inputs.preferred_variant_block_width, m)
-    requested_rhs_columns = inputs.preferred_rhs_tile_columns
-    if requested_rhs_columns is None:
-        requested_rhs_columns = min(total_rhs_columns, max(128, b))
-    preferred_probe_tile_width = min(
-        b, max(1, requested_rhs_columns // (q * q))
+    preferred_target_batch = min(
+        k,
+        _TARGET_ANNOTATION_BATCH_LIMIT
+        if inputs.preferred_target_annotation_batch_width is None
+        else inputs.preferred_target_annotation_batch_width,
     )
+    explicit_target_tile = (
+        inputs.preferred_target_probe_tile_width is not None
+        or inputs.preferred_rhs_tile_columns is not None
+    )
+    if inputs.preferred_target_probe_tile_width is not None:
+        preferred_probe_tile_width = inputs.preferred_target_probe_tile_width
+    elif inputs.preferred_rhs_tile_columns is not None:
+        preferred_probe_tile_width = min(
+            b, max(1, inputs.preferred_rhs_tile_columns // families)
+        )
+    else:
+        # Decoupled default: enough probes that one target GEMM call has
+        # about _TARGET_GEMM_PREFERRED_COLUMNS columns.
+        preferred_probe_tile_width = min(
+            b,
+            max(
+                1,
+                math.ceil(
+                    _TARGET_GEMM_PREFERRED_COLUMNS
+                    / (families * preferred_target_batch)
+                ),
+            ),
+        )
+    minimum_probe_tile_width = (
+        1
+        if explicit_target_tile
+        else min(
+            preferred_probe_tile_width,
+            max(
+                1,
+                math.ceil(
+                    _TARGET_GEMM_MINIMUM_COLUMNS
+                    / (families * preferred_target_batch)
+                ),
+            ),
+        )
+    )
+    explicit_source_tile = inputs.preferred_source_probe_tile_width is not None
+    # Pass 1 forms each source with one GEMM per block and annotation batch
+    # by default. Source and target tiles are independent: only the target
+    # tile shapes the pass-2 right-hand side.
     preferred_source_probe_tile_width = (
-        preferred_probe_tile_width
-        if inputs.preferred_source_probe_tile_width is None
-        else inputs.preferred_source_probe_tile_width
+        b if not explicit_source_tile else inputs.preferred_source_probe_tile_width
     )
 
     def source_batch_limit(probe_tile_width: int) -> int:
@@ -610,16 +819,9 @@ def plan_generalized_gxe_variant_work(
         rhs_precomputed: bool,
     ) -> tuple[int, int, int, int, int, bool, dict[str, int], int] | None:
         target_tile_columns = _checked_product(
-            "target tile columns", q, q, probe_tile_width
+            "target tile columns", families, probe_tile_width
         )
-        maximum_target_batch_width = min(
-            k,
-            (
-                _TARGET_ANNOTATION_BATCH_LIMIT
-                if inputs.preferred_target_annotation_batch_width is None
-                else inputs.preferred_target_annotation_batch_width
-            ),
-        )
+        maximum_target_batch_width = preferred_target_batch
         for target_batch_width in range(maximum_target_batch_width, 0, -1):
             rhs_resident_columns = (
                 total_rhs_columns
@@ -637,6 +839,8 @@ def plan_generalized_gxe_variant_work(
                     source_probe_tile_width=source_probe_tile_width,
                     source_annotation_batch_width=source_batch_width,
                     target_annotation_batch_width=target_batch_width,
+                    target_probe_tile_width=probe_tile_width,
+                    rhs_precomputed=rhs_precomputed,
                 )
                 if peak <= inputs.memory_limit_bytes:
                     return (
@@ -650,6 +854,41 @@ def plan_generalized_gxe_variant_work(
                         peak,
                     )
         return None
+
+    def tiled_ladder():
+        """Yield (variant, target tile, source tile) in order of preference.
+
+        Narrow the target tile to the minimum GEMM width first, then the
+        source tile, then the genotype block down to 1024 variants; only
+        then fall back to the original order (block to one variant, then
+        target tile, then source tile). Explicit tiles are kept until the
+        final fallback.
+        """
+        variant_width = preferred_variant_width
+        probe_tile_width = preferred_probe_tile_width
+        source_probe_tile_width = preferred_source_probe_tile_width
+        yield variant_width, probe_tile_width, source_probe_tile_width
+        while probe_tile_width > minimum_probe_tile_width:
+            probe_tile_width = max(minimum_probe_tile_width, probe_tile_width // 2)
+            yield variant_width, probe_tile_width, source_probe_tile_width
+        if not explicit_source_tile:
+            floor = min(source_probe_tile_width, max(1, probe_tile_width))
+            while source_probe_tile_width > floor:
+                source_probe_tile_width = max(floor, source_probe_tile_width // 2)
+                yield variant_width, probe_tile_width, source_probe_tile_width
+        variant_floor = min(variant_width, _PLANNER_MINIMUM_PREFERRED_BLOCK)
+        while variant_width > variant_floor:
+            variant_width = max(variant_floor, variant_width // 2)
+            yield variant_width, probe_tile_width, source_probe_tile_width
+        while variant_width > 1:
+            variant_width = max(1, variant_width // 2)
+            yield variant_width, probe_tile_width, source_probe_tile_width
+        while probe_tile_width > 1:
+            probe_tile_width = max(1, probe_tile_width // 2)
+            yield 1, probe_tile_width, source_probe_tile_width
+        while source_probe_tile_width > 1:
+            source_probe_tile_width = max(1, source_probe_tile_width // 2)
+            yield 1, 1, source_probe_tile_width
 
     selected: tuple[
         int, int, int, int, int, bool, dict[str, int], int
@@ -684,10 +923,7 @@ def plan_generalized_gxe_variant_work(
                 )
 
     if selected is None and inputs.rhs_policy != "precompute":
-        probe_tile_width = preferred_probe_tile_width
-        source_probe_tile_width = preferred_source_probe_tile_width
-        variant_width = preferred_variant_width
-        while selected is None and variant_width >= 1:
+        for variant_width, probe_tile_width, source_probe_tile_width in tiled_ladder():
             selected = candidate_at(
                 variant_width=variant_width,
                 probe_tile_width=probe_tile_width,
@@ -696,26 +932,6 @@ def plan_generalized_gxe_variant_work(
             )
             if selected is not None:
                 break
-            if variant_width > 1:
-                variant_width = max(1, variant_width // 2)
-            else:
-                break
-        while selected is None and probe_tile_width > 1:
-            probe_tile_width = max(1, probe_tile_width // 2)
-            selected = candidate_at(
-                variant_width=1,
-                probe_tile_width=probe_tile_width,
-                source_probe_tile_width=source_probe_tile_width,
-                rhs_precomputed=False,
-            )
-        while selected is None and source_probe_tile_width > 1:
-            source_probe_tile_width = max(1, source_probe_tile_width // 2)
-            selected = candidate_at(
-                variant_width=1,
-                probe_tile_width=1,
-                source_probe_tile_width=source_probe_tile_width,
-                rhs_precomputed=False,
-            )
     if selected is None:
         raise MemoryError(
             "memory limit cannot admit fixed global sources and minimum two-pass tiles"
@@ -732,7 +948,7 @@ def plan_generalized_gxe_variant_work(
         peak,
     ) = selected
     rhs_width = _checked_product(
-        "selected target tile columns", q, q, probe_tile_width
+        "selected target tile columns", families, probe_tile_width
     )
     decoded_blocks = math.ceil(m / variant_width)
     pass1_rhs_products = _checked_product(
@@ -742,8 +958,7 @@ def plan_generalized_gxe_variant_work(
         "pass-2 RHS products",
         n,
         k,
-        q,
-        q,
+        families,
         b,
         1 if rhs_precomputed else decoded_blocks,
     )
@@ -765,6 +980,7 @@ def plan_generalized_gxe_variant_work(
             component_annotation_flops,
             pair_reduction_flops,
             directed_aggregation_flops,
+            target_correction_flops,
         )
     )
     if total_estimated_flops > _MAX_INT64:
@@ -814,6 +1030,11 @@ def plan_generalized_gxe_variant_work(
             "pass1_rhs_products": pass1_rhs_products,
             "pass2_rhs_products": pass2_rhs_products,
             "target_cross_scale_products": target_cross_scale_products,
+            **(
+                {"target_correction_flops": target_correction_flops}
+                if symmetric
+                else {}
+            ),
         },
         memory=memory,
         tiling={
@@ -828,6 +1049,11 @@ def plan_generalized_gxe_variant_work(
             "component_pair_batch_width": component_pair_batch_width,
             "pass1_decoded_blocks": decoded_blocks,
             "pass2_decoded_blocks": decoded_blocks,
+            "target_layout": inputs.target_layout,
+            "target_family_count": families,
+            "target_gemm_columns": rhs_width * target_annotation_batch_width,
+            "probe_design": inputs.probe_design,
+            "target_precision": inputs.target_precision,
         },
         descriptor={
             "format": inputs.genotype_format,
