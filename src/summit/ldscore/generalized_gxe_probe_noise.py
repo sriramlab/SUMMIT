@@ -6,10 +6,15 @@ probe columns and averages them, so the directed numerator ``D`` is the mean of
 A reference built with the probe-column diagnostic stores them
 (``probe_directed_numerator``, ``B x C x C``).  The fitted coefficients depend
 on the reference only through the transported genetic Gram, which is affine in
-``D``, so to first order a fit moves by ``u_b = -A^{-1} dA(D_b - D) theta`` when
-column ``b`` replaces the average.  The probe variance of the fitted values is
-then ``sum_b u_b u_b' / (B (B - 1))`` (the sample covariance of the ``u_b``,
-with ``B - 1`` degrees of freedom, over ``B``).
+``D``, and the normal-equation right-hand side does not depend on the probes.
+The probe variance of the fitted values is the delete-one-probe jackknife:
+the fit is re-solved with ``D_(-b) = (B D - D_b) / (B - 1)`` for every ``b``
+(``B`` solves of the ``(C + H)``-square normal system) and the variance is
+``(B - 1) / B * sum_b (theta_(-b) - mean)^2``.  Its first-order version, the
+infinitesimal jackknife ``sum_b u_b u_b' / (B (B - 1))`` with
+``u_b = -A^{-1} dA(D_b - D) theta``, is reported alongside; the two agree when
+the probe error is small, and the exact jackknife is the more robust of the
+two when the normal matrix is ill-conditioned and B is small.
 
 The delete-block jackknife sees only part of this variance: probe error that is
 common to all blocks does not change when one block is deleted.  The fit
@@ -306,15 +311,28 @@ def probe_noise_diagnostic(
             "probe-noise diagnostic does not reproduce the fit's transported Gram"
         )
     genetic = theta[:c]
+    rhs = matrix @ theta
     shifts = np.empty((probes, matrix.shape[0]), dtype=np.float64)
     perturbation = np.zeros((matrix.shape[0], probes), dtype=np.float64)
+    deleted = np.empty((probes, matrix.shape[0]), dtype=np.float64)
     for probe in range(probes):
         changed = _transferred_genetic_gram(columns[probe], **arguments) - base
         changed = 0.5 * (changed + changed.T)
         perturbation[:c, probe] = changed @ genetic
+        # Delete-one-probe system: D_(-b) - D = -(D_b - D) / (B - 1), and
+        # the transported Gram is affine in D.
+        system = matrix.copy()
+        system[:c, :c] -= changed / (probes - 1.0)
+        try:
+            deleted[probe] = np.linalg.solve(system, rhs)
+        except np.linalg.LinAlgError:
+            deleted[probe] = np.linalg.lstsq(system, rhs, rcond=None)[0]
     shifts[:] = -np.linalg.solve(matrix, perturbation).T
     mean_shift = np.mean(shifts, axis=0)
-    covariance = (shifts.T @ shifts) / (probes * (probes - 1.0))
+    linear_covariance = (shifts.T @ shifts) / (probes * (probes - 1.0))
+    linear_sd = np.sqrt(np.maximum(np.diag(linear_covariance), 0.0))
+    centered = deleted - np.mean(deleted, axis=0, keepdims=True)
+    covariance = (probes - 1.0) / probes * (centered.T @ centered)
     probe_variance = np.maximum(np.diag(covariance), 0.0)
     probe_sd = np.sqrt(probe_variance)
     jackknife = np.asarray(jackknife_standard_errors, dtype=np.float64)
@@ -345,11 +363,12 @@ def probe_noise_diagnostic(
         )
     return {
         "schema": PROBE_NOISE_SCHEMA,
-        "method": "per_probe_column_linearized_sample_variance_over_b_v1",
+        "method": "delete_one_probe_column_jackknife_v1",
         "probe_count": int(probes),
         "degrees_of_freedom": int(probes - 1),
         "note_share": float(note_share),
         "probe_standard_errors": probe_sd.tolist(),
+        "infinitesimal_jackknife_standard_errors": linear_sd.tolist(),
         "ratio_to_jackknife_standard_errors": [
             None if not np.isfinite(value) else float(value) for value in ratio
         ],

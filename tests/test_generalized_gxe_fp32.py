@@ -417,6 +417,32 @@ def _workflow_case(tmp_path: Path, *, n=800, m=160, probes=16, seed=8401):
     )
 
 
+def _independent_exposure_case(tmp_path: Path, *, n, m, probes, seed):
+    """Two exposures independent of ancestry, so the G x E kernels are not
+    nearly collinear with the additive one (a well-conditioned fit)."""
+    prefix, genotype, _, _, annotations, _ = _structured_fixture(
+        tmp_path, n=n, m=m, q=3, k=2, basis_kind="continuous",
+        annotation_kind="disjoint", rank=6, probes=probes, seed=seed,
+    )
+    rng = np.random.default_rng(seed + 2)
+    exposures = rng.normal(size=(n, 2))
+    exposures = (exposures - exposures.mean(axis=0)) / exposures.std(axis=0)
+    basis = np.asfortranarray(np.column_stack([np.ones(n), exposures]))
+    left, _, _ = np.linalg.svd(genotype, full_matrices=False)
+    design = np.column_stack(
+        [np.ones(n), exposures, exposures**2, left[:, :2] * np.sqrt(n)]
+    )
+    fixed = np.asfortranarray(np.linalg.qr(design)[0])
+    annotations = np.ascontiguousarray((annotations > 0.0).astype(np.float64))
+    beta = rng.normal(scale=np.sqrt(0.3 / m), size=m)
+    gamma = rng.normal(scale=np.sqrt(0.1 / m), size=m)
+    trait = genotype @ beta + exposures[:, 0] * (genotype @ gamma)
+    trait = trait + rng.normal(scale=np.sqrt(0.6), size=n)
+    return prefix, genotype, basis, fixed, annotations, np.asfortranarray(
+        trait[:, None]
+    )
+
+
 def _workflow_fit(wf, data, *, probes, seed, threads=1, **reference_options):
     from summit import gxeldcore
 
@@ -516,15 +542,25 @@ def test_reference_build_record_round_trips_to_inspect_report_and_fit(
 
 
 def test_legacy_reference_reports_fp64_dense_without_a_record() -> None:
+    """References written before the build record read as dense FP64."""
+    import copy
+    import dataclasses
+
     from test_generalized_gxe_reference_v1 import _artifact
 
     artifact = _artifact(omit_panel=True)
-    build = artifact.reference_build
+    # Built by the Python (FP64) reference builder, which records its build.
+    assert artifact.reference_build["target_precision"] == "fp64"
+    assert artifact.reference_build["recorded"] is True
+    manifest = copy.deepcopy(dict(artifact.manifest))
+    manifest.pop("reference_build")
+    legacy = dataclasses.replace(artifact, manifest=manifest)
+    build = legacy.reference_build
     assert build["target_precision"] == "fp64"
     assert build["probe_design"] == "dense"
     assert build["recorded"] is False
-    assert build["probe_count"] == artifact.manifest["randomization"]["probe_count"]
-    assert reference_build_of({"randomization": {}})["probe_column_diagnostic"] is False
+    assert build["probe_column_diagnostic"] is False
+    assert build["probe_count"] == manifest["randomization"]["probe_count"]
 
 
 def test_probe_noise_diagnostic_matches_monte_carlo_over_probe_seeds(
@@ -532,32 +568,39 @@ def test_probe_noise_diagnostic_matches_monte_carlo_over_probe_seeds(
 ) -> None:
     """The across-seed variance of the fitted coefficients (data fixed, probe
     seed varied) agrees with the mean of the per-build probe-variance
-    estimates within Monte Carlo error."""
+    estimates within Monte Carlo error: the first-order (infinitesimal
+    jackknife) estimate closely, the reported delete-one-probe jackknife from
+    above, as a jackknife variance does when the probe error is large (here
+    the probe variance exceeds the sampling variance)."""
     wf = _workflow()
-    data = _workflow_case(tmp_path, n=600, m=120, probes=6, seed=8501)
-    seeds = 48
-    coefficients, predicted = [], []
+    data = _independent_exposure_case(tmp_path, n=1000, m=300, probes=16, seed=8501)
+    seeds = 40
+    coefficients, reported, linear = [], [], []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for index in range(seeds):
             _, fit = _workflow_fit(
-                wf, data, probes=6, seed=5000 + 17 * index,
+                wf, data, probes=16, seed=5000 + 17 * index,
                 probe_column_diagnostic=True,
             )
-            coefficients.append(fit.raw_coefficients)
-            predicted.append(fit.raw_probe_standard_errors**2)
+            noise = fit.manifest["probe_noise"]
+            coefficients.append(np.asarray(fit.raw_coefficients))
+            reported.append(fit.raw_probe_standard_errors**2)
+            linear.append(
+                np.asarray(noise["infinitesimal_jackknife_standard_errors"])**2
+            )
     # The workflow builds with the default (FP32) target product.
     assert fit.manifest["reference_build"]["target_precision"] == "fp32"
-    coefficients = np.asarray(coefficients)
-    predicted = np.asarray(predicted).mean(axis=0)
-    genetic = np.asarray(fit.manifest["probe_noise"]["gxe_coefficients"])
-    observed = coefficients.var(axis=0, ddof=1)
-    ratio = observed[genetic] / predicted[genetic]
-    # One variance ratio has relative SE sqrt(2 / 47) = 0.21; the pooled
-    # ratio over the G x E coefficients is tighter.
-    pooled = float(np.sum(observed[genetic]) / np.sum(predicted[genetic]))
-    assert 0.6 <= pooled <= 1.6, (pooled, ratio)
-    assert np.all((ratio > 0.25) & (ratio < 4.0)), ratio
+    assert noise["method"] == "delete_one_probe_column_jackknife_v1"
+    genetic = np.asarray(noise["gxe_coefficients"])
+    observed = np.asarray(coefficients).var(axis=0, ddof=1)[genetic]
+    reported = np.asarray(reported).mean(axis=0)[genetic]
+    linear = np.asarray(linear).mean(axis=0)[genetic]
+    # One variance ratio has relative SE sqrt(2 / 39) = 0.23.
+    assert 0.75 <= observed.sum() / linear.sum() <= 1.3, observed / linear
+    assert np.all((observed / linear > 0.4) & (observed / linear < 2.5))
+    assert 0.6 <= observed.sum() / reported.sum() <= 1.3, observed / reported
+    assert np.all(reported >= 0.9 * linear)
 
 
 def test_context_fourth_moment_warning() -> None:
