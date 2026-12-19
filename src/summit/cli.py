@@ -387,6 +387,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Phenotype/NxE moments JSON generated with the GxE reference bundle.")
     gxe.add_argument("--gxe-max-condition", default=1e12, type=float,
                         help="Maximum allowed GxE normal-equation condition number.")
+    gxe.add_argument("--gxe-nxe-se", default="auto", choices=("auto", "on", "off"),
+                        help="Standard errors of N×E (the context-dependent noise). Scoring: auto or on forms the "
+                             "person-level moments they need in the same genotype pass, off skips them. Fitting: "
+                             "auto adds the person-level term when the moments carry it, on requires it, off leaves "
+                             "it out; without it the N×E SE and P are left blank.")
     gxe.add_argument("--allow-ill-conditioned-gxe", action="store_true", default=False,
                         help="Solve a poorly identified GxE system by least squares after reporting diagnostics.")
     modes.add_argument(
@@ -1041,6 +1046,7 @@ def _dispatch_gxe_score(args, log):
         missing_values=tuple(x.strip() for x in args.gxe_missing_values.split(",") if x.strip()),
         step_size=args.step_size,
         num_threads=args.num_threads,
+        person_level=getattr(args, "gxe_nxe_se", "auto") != "off",
     )
     if args.gxe_population_reference:
         if args.gxe_pheno_cols is not None or args.gxe_pheno_col is None:
@@ -2444,6 +2450,7 @@ def _dispatch_gxe_fit_batch(args, log):
         njack=args.njack,
         allow_ill_conditioned=args.allow_ill_conditioned_gxe,
         max_condition=args.gxe_max_condition,
+        person_level=args.gxe_nxe_se,
     )
     outputs = write_gxe_fits(
         {
@@ -2466,6 +2473,8 @@ def _dispatch_gxe_fit_batch(args, log):
             f"[gxe] {entry.name}: rank={fit.rank}, condition={fit.condition_number:.6g}; "
             f"results={table_path}; diagnostics={json_path}."
         )
+        for note in fit.notes:
+            log._log(f"[gxe:note] {entry.name}: {note}.")
         if args.write_model:
             _write_gxe_model(entry.output_prefix, fit, entry.phenotype_input.phenotype_moments, reference, log)
 
@@ -2492,6 +2501,7 @@ def _dispatch_gxe_fit(args, log):
         njack=args.njack,
         allow_ill_conditioned=args.allow_ill_conditioned_gxe,
         max_condition=args.gxe_max_condition,
+        person_level=args.gxe_nxe_se,
     )
     table_path, json_path = write_gxe_fit(args.out, fit, equations, overwrite=args.gxe_overwrite)
     log._log(
@@ -2518,6 +2528,8 @@ def _dispatch_gxe_fit(args, log):
                 "[gxe:warning] NxE and residual kernels are nearly collinear; "
                 "their separate estimates can be unstable even when their sum is well determined."
             )
+    for note in fit.notes:
+        log._log(f"[gxe:note] {note}.")
     log._log(f"[gxe] wrote {table_path} and {json_path}.")
     if args.write_model:
         _write_gxe_model(args.out, fit, args.gxe_moments, args.gxe_fit, log, overwrite=args.gxe_overwrite)

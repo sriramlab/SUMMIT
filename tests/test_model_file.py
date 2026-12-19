@@ -31,7 +31,7 @@ def _model(rng=None, B=12, crossblock=True, snp_axis=None, sizes=None):
                                        snp_axis=snp_axis, weights_source="test")
     W = rng.normal(size=(p, p))
     return Model(parameters=names, estimate=estimate, replicates=replicates, block_weights=weights, blocks=blocks,
-                 groups=groups, crossblock=1e-4 * W @ W.T if crossblock else None,
+                 groups=groups, added={"crossblock": 1e-4 * W @ W.T} if crossblock else {},
                  extra={"normal_matrix": np.eye(p)}, keywords=["gxe", "nxe"], status="experimental",
                  traits=["ldl"], features=labels, classes=["c0", "c1"], sample={"n": 5000},
                  counts={"people in the fit of ldl": 5000}, source={"made_from": "test"}, notes=["a note"])
@@ -52,6 +52,7 @@ def test_round_trip_keeps_every_array_and_the_header(tmp_path):
     r = read_model(path)
     for name in ("estimate", "replicates", "block_weights", "crossblock"):
         np.testing.assert_array_equal(getattr(r, name), getattr(m, name))
+    assert list(r.added) == ["crossblock"]
     np.testing.assert_array_equal(r.extra["normal_matrix"], np.eye(8))
     assert r.groups["omega"].axes == m.groups["omega"].axes and r.counts == m.counts
     np.testing.assert_array_equal(r.group_values("omega_by_class").sum(0), r.group_values("omega"))
@@ -97,7 +98,10 @@ def _rewrite(path, tmp_path, change_header=None, arrays=None, name="bad.model.np
 
 
 @pytest.mark.parametrize("change, arrays, message", [
-    (lambda h: h.update(schema=2), None, "newer than this SUMMIT reads"),
+    (lambda h: h.update(schema=3), None, "newer than this SUMMIT reads"),
+    (None, lambda d: d.update(person=np.eye(8)), "not listed: person"),
+    (lambda h: h["arrays"].__setitem__("added_probe", [8, 8]), lambda d: d.update(added_probe=np.eye(8)),
+     "unknown arrays added_probe"),
     (lambda h: h.update(content="participant-level"), None, "aggregate statistics only"),
     (lambda h: h.update(summit_file="sumstats"), None, "not a model file"),
     (lambda h: h.pop("blocks"), None, "lacks blocks"),
@@ -166,3 +170,65 @@ def test_describe_and_show(tmp_path, capsys):
     assert "made by summit" in text and "summit fit gxe nxe" in text and "status: experimental" in text
     assert "between-block covariance: yes" in text and "omega" in text and "note: a note" in text
     assert zipfile.is_zipfile(path)
+
+
+def test_named_added_covariances_are_schema_2_and_add(tmp_path):
+    m = _model()
+    p = m.n_parameters
+    m.added = {"probe": 2e-3 * np.eye(p), "crossblock": m.crossblock, "person_level": 1e-3 * np.eye(p)}
+    m.validate()
+    assert list(m.added) == ["crossblock", "person_level", "probe"]          # the order of ADDED_TERMS
+    path = write_model(tmp_path / "fit", m)
+    with np.load(path, allow_pickle=False) as archive:
+        assert {"added_crossblock", "added_person_level", "added_probe"} <= set(archive.files)
+        assert "crossblock" not in archive.files and json.loads(str(archive["header"].item()))["schema"] == 2
+    r = read_model(path)
+    assert list(r.added) == ["crossblock", "person_level", "probe"]
+    for name in r.added:
+        np.testing.assert_array_equal(r.added[name], m.added[name])
+    jk = r.jackknife().covariance
+    np.testing.assert_allclose(r.covariance(), jk + m.crossblock + 1e-3 * np.eye(p) + 2e-3 * np.eye(p), rtol=1e-13)
+    np.testing.assert_allclose(r.covariance(["crossblock", "probe"]), jk + m.crossblock + 2e-3 * np.eye(p),
+                               rtol=1e-13)
+    assert r.added_covariance(["nothing"]) is None
+    # a schema-1 header cannot carry the named arrays
+    bad = _rewrite(path, tmp_path, lambda h: h.update(schema=1))
+    with pytest.raises(ModelError, match="unknown arrays added_crossblock"):
+        read_model(bad)
+    d = describe(r)
+    assert d["added"] == ["crossblock", "person_level", "probe"] and d["crossblock"]
+    import io
+    out = io.StringIO()
+    show(d, out)
+    text = out.getvalue()
+    assert "between-block covariance: yes" in text and "se (jackknife + added)" in text
+    assert "also added to the jackknife: person-level, probe (random vectors) covariance" in text
+    # without the between-block term
+    m.added = {"person_level": 1e-3 * np.eye(p)}
+    r = read_model(write_model(tmp_path / "pl", m))
+    assert r.crossblock is None and list(r.added) == ["person_level"]
+    assert describe(read_model(write_model(tmp_path / "plain", _model())))["added"] == ["crossblock"]
+
+
+def test_crossblock_only_and_plain_models_stay_schema_1(tmp_path):
+    for crossblock in (True, False):
+        path = write_model(tmp_path / f"cb{crossblock}", _model(crossblock=crossblock))
+        with np.load(path, allow_pickle=False) as archive:
+            header = json.loads(str(archive["header"].item()))
+            assert header["schema"] == 1 and ("crossblock" in archive.files) == crossblock
+            assert not [n for n in archive.files if n.startswith("added_")]
+        r = read_model(path)
+        assert list(r.added) == (["crossblock"] if crossblock else [])
+
+
+def test_added_covariances_are_checked():
+    m = _model()
+    p = m.n_parameters
+    for value, message in ((np.ones((p, p + 1)), "probe"), (np.full((p, p), np.nan), "finite"),
+                           (np.triu(np.ones((p, p))), "symmetric")):
+        m.added = {"probe": value}
+        with pytest.raises(ModelError, match=message):
+            m.validate()
+    m.added = {"a b": np.eye(p)}
+    with pytest.raises(ModelError, match="not an identifier"):
+        m.validate()

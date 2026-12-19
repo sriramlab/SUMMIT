@@ -339,15 +339,19 @@ def derived_variance(
     added_covariance: object | None,
     *,
     block_sizes: object | None = None,
-) -> dict[str, float]:
+) -> dict[str, Any]:
     """Variance of a scalar derived quantity f(theta).
 
     The jackknife part is the delete-one-block variance of f over the stored
     deletion coefficients (no linearization), weighted by the SNPs of each
     deleted block (``block_sizes``) when the blocks are unequal (summit.core.
-    jackknife); the between-block part is
-    ``grad f' A grad f`` with A the added covariance on the full coefficient
-    axis (None or zeros for a jackknife-only fit).
+    jackknife). Each added covariance A (on the full coefficient axis) adds
+    ``grad f' A grad f``. ``added_covariance`` is None (a jackknife-only fit),
+    one matrix (the between-block covariance, as before), or a mapping of
+    named terms (``crossblock``, ``person_level``, ``probe``; summit.core.model.
+    ADDED_TERMS). The result gives each term's variance in ``added_variances``,
+    their sum in ``added_variance``, and the between-block part alone in
+    ``crossblock_variance``.
     """
     theta = _finite("coefficients", coefficients, 1)
     loo = _finite("loo_coefficients", loo_coefficients, 2)
@@ -361,16 +365,28 @@ def derived_variance(
         jackknife = float(delete_one_covariance(float(function(theta)), values, block_sizes)[0, 0])
     else:
         jackknife = float((b - 1.0) / b * np.sum((values - values.mean()) ** 2))
-    added = 0.0
-    if added_covariance is not None:
-        matrix = _finite("added_covariance", added_covariance, 2)
+    if added_covariance is None:
+        terms = {}
+    elif isinstance(added_covariance, Mapping):
+        terms = {str(k): v for k, v in added_covariance.items() if v is not None}
+    else:
+        terms = {"crossblock": added_covariance}
+    gradient = None
+    parts = {}
+    for name, value in terms.items():
+        matrix = _finite(f"{name} covariance", value, 2)
         if matrix.shape != (theta.size, theta.size):
-            raise ValueError("added_covariance must match the coefficient axis")
-        if np.any(matrix != 0.0):
+            raise ValueError(f"the {name} covariance must match the coefficient axis")
+        if not np.any(matrix != 0.0):
+            parts[name] = 0.0
+            continue
+        if gradient is None:
             gradient = numerical_gradient(function, theta)
-            added = float(gradient @ matrix @ gradient)
+        parts[name] = float(gradient @ matrix @ gradient)
+    added = float(sum(parts.values()))
     return {"estimate": float(function(theta)), "jackknife_variance": jackknife,
-            "crossblock_variance": added, "variance": jackknife + added,
+            "crossblock_variance": parts.get("crossblock", 0.0), "added_variances": parts,
+            "added_variance": added, "variance": jackknife + added,
             "standard_error": float(np.sqrt(max(jackknife + added, 0.0)))}
 
 

@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from ..ldscore.gwe_ldscore import _validate_gxe_annotation_names
+from ..context import person_level as _person_level
 from ..core.jackknife import delete_one
 from .jackknife import JackknifeSpec
 
@@ -32,7 +33,9 @@ _SCHEMA_VERSION = 4
 _FIT_BATCH_KIND = "summit.gxe.fit_batch"
 _FIT_BATCH_SCHEMA_VERSION = 1
 _FIT_BATCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-_POSTHOC_JACKKNIFE_METHOD = "frozen_full_genome_variant_ldscore_delete_block_v1"
+# v2 (19 December 2026): a deleted system normalizes the column side of its genetic Gram by the full annotation
+# masses (its rows are the retained SNPs, its columns every SNP), so each replicate estimates the full-genome kernels.
+_POSTHOC_JACKKNIFE_METHOD = "frozen_full_genome_variant_ldscore_delete_block_v2"
 # Standard errors: delete-one jackknife with each block weighted by its SNP count (jackknife_block_sizes).
 _JACKKNIFE_WEIGHTS = "snp_count"
 _MATCHED_REFERENCE_MODE = "matched"
@@ -89,6 +92,12 @@ class GxEFitResult:
     phenotype_residual_variance_fraction: float | None = None
     # SNPs of the fit in each deleted block (chromosome or contiguous block), the weights of its jackknife
     jackknife_block_sizes: tuple[int, ...] = ()
+    # Person-level covariance added to the jackknife (summit.context.person_level), over the coefficients then the
+    # proportions (2p x 2p); None when not applied, and then the N×E standard errors are NaN. ``person_level``
+    # records how it was formed.
+    person_level_covariance: np.ndarray | None = None
+    person_level: dict[str, Any] | None = None
+    notes: tuple[str, ...] = ()
 
     def to_frame(self) -> pd.DataFrame:
         return pd.DataFrame(
@@ -400,11 +409,15 @@ def classic_different_individual_correction(
     *,
     masses: np.ndarray,
     retained: np.ndarray | None = None,
+    column_masses: np.ndarray | None = None,
 ) -> np.ndarray:
     """``kron(F_S - s F_R, L)`` with ``L = sum_retained ell_b / (m m')``.
 
     ``masses`` normalize the (possibly deleted) reference Gram; ``retained``
-    is a boolean block mask (all blocks when None).
+    is a boolean block mask (all blocks when None).  ``column_masses`` (the
+    full masses) normalize the column side of a deleted Gram, whose rows are
+    the retained SNPs and whose columns are all SNPs: ``L`` is then averaged
+    over the two orientations, ``ell (1/(m M') + 1/(M m')) / 2``.
     """
     scalars = _as_float_array("LD scalars", ld_scalars, ndim=3)
     difference = _as_float_array("exposure difference", exposure_difference, ndim=2)
@@ -412,7 +425,13 @@ def classic_different_individual_correction(
     _require_shape("exposure difference", difference, (2, 2))
     if retained is not None:
         scalars = scalars[np.asarray(retained, dtype=bool)]
-    total = np.sum(scalars, axis=0, dtype=np.float64) / np.outer(normalizing, normalizing)
+    summed = np.sum(scalars, axis=0, dtype=np.float64)
+    if column_masses is None:
+        total = summed / np.outer(normalizing, normalizing)
+    else:
+        columns = _as_float_array("column masses", column_masses, ndim=1)
+        _require_shape("column masses", columns, normalizing.shape)
+        total = summed * 0.5 * (1.0 / np.outer(normalizing, columns) + 1.0 / np.outer(columns, normalizing))
     return np.kron(difference, total)
 
 
@@ -1237,6 +1256,14 @@ def _prepare_reference_sufficient_statistics(
             left: int,
             source: int,
         ) -> float:
+            # Rows are the retained SNPs of annotation `left`; each row's LD
+            # score runs over every SNP of annotation `source`, the deleted
+            # block's included, so the source side keeps the full mass. A
+            # replicate then estimates the same genome-wide kernels as the
+            # full fit (the deleted SNPs leave the equations, not the model).
+            # Dividing by the retained source mass instead overstated the
+            # genetic Gram by about M/m_retained and moved a share of G into
+            # the residual, and of G×E into N×E, in proportion to the block.
             cross_sum = (
                 panel_full[forward][left, source]
                 - panel_block[forward][block_id, left, source]
@@ -1245,7 +1272,7 @@ def _prepare_reference_sufficient_statistics(
                 r
                 * r
                 * cross_sum
-                / (remain[block_id, left] * remain[block_id, source])
+                / (remain[block_id, left] * masses[source])
             )
 
         for block_id in range(nblock):
@@ -1378,7 +1405,8 @@ def _equations_from_prepared_scores(
     reference's and the study's ``environment_moments`` when both exist
     (:func:`_classic_transport_plan`).  Deleted systems reuse the full study
     same-individual products; their correction drops the deleted block's LD
-    scalar and uses that deletion's retained annotation masses.
+    scalar and, like the deleted Gram, normalizes retained rows by the
+    retained annotation masses and columns by the full ones.
     """
     annot = prepared.annotations
     m, k = annot.shape
@@ -1462,6 +1490,7 @@ def _equations_from_prepared_scores(
                 plan["exposure_difference"],
                 masses=retained_masses,
                 retained=retained,
+                column_masses=None if retained is None else prepared.annotation_masses,
             )
         return {
             "study_same_individual_products": plan["study_same"],
@@ -1898,13 +1927,50 @@ def _load_score_table(
     return score, d_nxe
 
 
+_NXE_SE_NOTE = ("N×E has no standard error: {reason}. The SNP-block jackknife holds the N×E moment fixed and misses "
+                "its person-level variance; score the trait with this SUMMIT (summit sumstats gxe forms the "
+                "person-level moments by default) and fit with --nxe-se auto or on for a valid one")
+
+
+def _classic_person_level_aggregates(
+    block: Any, component_names: Sequence[str], k: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(s_ff, y_fc, w_fh)`` of a moments file's person_level block, checked against the fit's components."""
+    if not isinstance(block, Mapping) or block.get("method") != _person_level.METHOD:
+        raise ValueError("Phenotype moments carry person-level moments of an unsupported method.")
+    if list(block.get("components", [])) != list(component_names[: 2 * k]):
+        raise ValueError("Person-level moments do not follow the reference's genetic components.")
+    try:
+        s_ff = np.asarray(block["s_ff"], dtype=np.float64)
+        y_fc = np.asarray(block["y_fc"], dtype=np.float64)
+        w_fh = np.asarray(block["w_fh"], dtype=np.float64)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Phenotype person-level moments are invalid ({error}).") from None
+    if s_ff.shape != (3, 3) or y_fc.shape != (3, 2 * k) or w_fh.shape != (3, 2):
+        raise ValueError("Phenotype person-level moments have the wrong shapes.")
+    if not (np.all(np.isfinite(s_ff)) and np.all(np.isfinite(y_fc)) and np.all(np.isfinite(w_fh))):
+        raise ValueError("Phenotype person-level moments must be finite.")
+    return s_ff, y_fc, w_fh
+
+
+def _proportion_jacobian(coefficients: np.ndarray, traces: np.ndarray) -> np.ndarray:
+    """d proportions / d coefficients for proportions = coef * traces / sum(coef * traces)."""
+    total = float(np.dot(coefficients, traces))
+    proportions = coefficients * traces / total
+    return (np.diag(traces) - np.outer(proportions, traces)) / total
+
+
 def _fit_prepared_trait(
     prepared: _PreparedGxEReference,
     phenotype_input: GxEPhenotypeInput,
     *,
     allow_ill_conditioned: bool,
     max_condition: float,
+    person_level: str | bool | None = None,
 ) -> tuple[GxEFitResult, GxENormalEquations]:
+    """Fit one trait. ``person_level`` (auto, on or off) adds the person-level covariance of the moments that the
+    moments file carries (summit.context.person_level) to the jackknife; without it the N×E SEs are NaN."""
+    requested_person_level = _person_level.resolve(person_level)
     moments_path = Path(phenotype_input.phenotype_moments).expanduser().resolve()
     moments = _load_json(moments_path)
     if moments.get("kind") != _MOMENTS_KIND or moments.get("schema_version") != _SCHEMA_VERSION:
@@ -2063,14 +2129,72 @@ def _fit_prepared_trait(
         raise RuntimeError("GxE jackknife blocks and their SNP counts disagree.")
     coefficient_jackknife = delete_one(fit.coefficients, coefficient_replicates, sizes)
     proportion_jackknife = delete_one(fit.proportions, proportion_replicates, sizes)
+    coefficient_se = coefficient_jackknife.se
+    proportion_se = proportion_jackknife.se
+
+    # Person-level term of the moments (the N×E SEs): the SNP-block jackknife holds the N×E and residual moments
+    # fixed, so it misses their same-person variance and its covariance with the genetic moments.
+    k = len(prepared.annotation_names)
+    nxe_index = 2 * k
+    person = None
+    diagnostics = None
+    block = moments.get("person_level")
+    if requested_person_level == "off":
+        status = "not_requested"
+    elif block is None:
+        if requested_person_level == "on":
+            raise ValueError(
+                "--nxe-se on needs person-level moments in the phenotype moments file; score the trait with this "
+                "SUMMIT (summit sumstats gxe forms them by default).")
+        status = "not_available"
+    elif fit.rank < len(fit.component_names):
+        if requested_person_level == "on":
+            raise ValueError("--nxe-se on needs a full-rank G×E fit.")
+        status = "not_available_rank_deficient"
+    else:
+        s_ff, y_fc, w_fh = _classic_person_level_aggregates(block, fit.component_names, k)
+        person, diagnostics = _person_level.covariance(
+            equations.matrix, fit.coefficients, study_rank, 2 * k, s_ff, y_fc, w_fh)
+        status = "applied"
+    notes: list[str] = []
+    if person is not None:
+        jacobian = _proportion_jacobian(fit.coefficients, np.asarray(equations.traces, dtype=np.float64))
+        lift = np.vstack([np.eye(len(fit.coefficients)), jacobian])
+        person = lift @ person @ lift.T
+        person = 0.5 * (person + person.T)
+        p = len(fit.coefficients)
+        coefficient_variance = np.diag(coefficient_jackknife.covariance) + np.diag(person)[:p]
+        proportion_variance = np.diag(proportion_jackknife.covariance) + np.diag(person)[p:]
+        coefficient_se = np.where(coefficient_variance >= 0.0, np.sqrt(np.abs(coefficient_variance)), np.nan)
+        proportion_se = np.where(proportion_variance >= 0.0, np.sqrt(np.abs(proportion_variance)), np.nan)
+        diagnostics["negative_variances"] = int(np.count_nonzero(coefficient_variance < 0.0)
+                                                + np.count_nonzero(proportion_variance < 0.0))
+        negative = [name for name, a, b in zip(fit.component_names, coefficient_variance, proportion_variance)
+                    if a < 0.0 or b < 0.0]
+        if negative:
+            notes.append(f"{', '.join(negative)} has no standard error: its jackknife variance plus the person-level "
+                         "term is negative, which happens with few people or SNPs")
+    else:
+        coefficient_se = np.array(coefficient_se, copy=True)
+        proportion_se = np.array(proportion_se, copy=True)
+        coefficient_se[nxe_index] = np.nan
+        proportion_se[nxe_index] = np.nan
+        reason = {"not_requested": "--nxe-se off",
+                  "not_available": "the phenotype moments carry no person-level moments",
+                  "not_available_rank_deficient": "the fit is rank deficient"}[status]
+        notes.append(_NXE_SE_NOTE.format(reason=reason))
+    record = _person_level.record(requested_person_level, status, diagnostics)
     fit = replace(
         fit,
-        coefficient_standard_errors=coefficient_jackknife.se,
-        proportion_standard_errors=proportion_jackknife.se,
+        coefficient_standard_errors=coefficient_se,
+        proportion_standard_errors=proportion_se,
         jackknife_coefficients=coefficient_replicates,
         jackknife_proportions=proportion_replicates,
         jackknife_block_labels=prepared.block_labels,
         jackknife_block_sizes=tuple(int(size) for size in sizes),
+        person_level_covariance=person,
+        person_level=record,
+        notes=tuple(notes),
     )
     return fit, equations
 
@@ -2084,8 +2208,10 @@ def fit_from_files(
     njack: str | int = "chr",
     allow_ill_conditioned: bool = False,
     max_condition: float = 1.0e12,
+    person_level: str | bool | None = None,
 ) -> tuple[GxEFitResult, GxENormalEquations]:
-    """Fit one phenotype from fixed per-SNP reference and trait summaries."""
+    """Fit one phenotype from fixed per-SNP reference and trait summaries. ``person_level`` (auto, on, off): the
+    person-level term of the N×E standard errors (summit.context.person_level)."""
     return fit_many_from_files(
         reference_manifest,
         {
@@ -2098,6 +2224,7 @@ def fit_from_files(
         njack=njack,
         allow_ill_conditioned=allow_ill_conditioned,
         max_condition=max_condition,
+        person_level=person_level,
     )["phenotype"]
 
 
@@ -2108,8 +2235,10 @@ def fit_many_from_files(
     njack: str | int = "chr",
     allow_ill_conditioned: bool = False,
     max_condition: float = 1.0e12,
+    person_level: str | bool | None = None,
 ) -> dict[str, tuple[GxEFitResult, GxENormalEquations]]:
     """Fit several phenotype triplets after preparing one reference once."""
+    person_level = _person_level.resolve(person_level)
     if not isinstance(phenotype_inputs, Mapping) or not phenotype_inputs:
         raise ValueError("phenotype_inputs must be a non-empty mapping.")
     normalized: list[tuple[str, GxEPhenotypeInput]] = []
@@ -2138,6 +2267,7 @@ def fit_many_from_files(
             phenotype_input,
             allow_ill_conditioned=allow_ill_conditioned,
             max_condition=max_condition,
+            person_level=person_level,
         )
         for name, phenotype_input in normalized
     }
@@ -2337,6 +2467,12 @@ def write_fit(
         "jackknife_method": _POSTHOC_JACKKNIFE_METHOD,
         "phenotype_residual_variance_fraction": fit.phenotype_residual_variance_fraction,
     }
+    if fit.person_level is not None:
+        payload["person_level"] = fit.person_level
+    if fit.person_level_covariance is not None:
+        payload["person_level_covariance"] = np.asarray(fit.person_level_covariance).tolist()
+    if fit.notes:
+        payload["notes"] = list(fit.notes)
     if fit.coefficient_standard_errors is not None:
         payload["coefficient_standard_errors"] = (
             fit.coefficient_standard_errors.tolist()

@@ -25,6 +25,7 @@ import pandas as pd
 from bed_reader import open_bed
 from threadpoolctl import threadpool_limits
 
+from ..context import person_level as _person_level
 from ..core.genotype import require_plink1
 from ..inference.gxe import (
     _population_same_individual_products,
@@ -1277,6 +1278,68 @@ def _population_design_moments(
     }
 
 
+def _person_level_phenotypes(
+    phenotype: np.ndarray, environment: np.ndarray, fixed_basis: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Weighted phenotypes and genotype-free aggregates of the N×E standard errors (summit.context.person_level).
+
+    The residual design of the classic model is ``D = (E^2, 1)``, so the diagonal functions are ``f = (E^2, 1, 1)``
+    (the last is the normalization ``y'y``). Returns the two distinct weighted phenotypes of every trait,
+    ``E^2 eps y`` then ``eps y`` (n x 2T, projected like the phenotype so both backends score them; a projected
+    feature gives the same score either way), and ``s_ff`` (T, 3, 3), ``w_fh`` (T, 3, 2).
+    """
+    y = np.asarray(phenotype, dtype=np.float64)
+    if y.ndim == 1:
+        y = y[:, None]
+    e2 = np.asarray(environment, dtype=np.float64) ** 2
+    design = np.column_stack([e2, np.ones_like(e2)])
+    _, eps, s_ff, w_fh = _person_level.diagonal_aggregates(y, design)
+    weighted = np.concatenate([e2[:, None] * eps * y, eps * y], axis=1)
+    n = y.shape[0]
+    basis = np.column_stack([np.full(n, 1.0 / math.sqrt(float(n))), np.asarray(fixed_basis, dtype=np.float64)])
+    weighted -= basis @ (basis.T @ weighted)
+    return np.asfortranarray(weighted), s_ff, w_fh
+
+
+def _person_level_blocks(
+    reference: _ValidatedReference,
+    score_x: np.ndarray,
+    score_w: np.ndarray,
+    weighted_x: np.ndarray,
+    weighted_w: np.ndarray,
+    s_ff: np.ndarray,
+    w_fh: np.ndarray,
+    residual_rank: int,
+) -> list[dict[str, Any]]:
+    """One ``person_level`` moments block per trait: ``y_fc[f, c] = r sum_j a_c(j) s^v_f(j) s(j) / mass_c`` from the
+    scores of the weighted phenotypes (columns E^2 block then 1 block) and of the trait."""
+    names = tuple(str(value) for value in reference.payload["annotation_names"])
+    weight_columns = [f"ANNOT_{index}" for index in range(len(names))]
+    annotations = reference.diagonal.loc[:, weight_columns].to_numpy(dtype=np.float64)
+    masses = annotations.sum(axis=0, dtype=np.float64)
+    traits = score_x.shape[1]
+    rank = float(residual_rank)
+    blocks = []
+    for t in range(traits):
+        rows = []
+        for column in (t, traits + t, traits + t):          # f = (E^2, 1, 1)
+            genetic = annotations.T @ (weighted_x[:, column] * score_x[:, t])
+            interaction = annotations.T @ (weighted_w[:, column] * score_w[:, t])
+            rows.append(np.concatenate([genetic, interaction]) * rank / np.concatenate([masses, masses]))
+        y_fc = np.asarray(rows)
+        if not np.all(np.isfinite(y_fc)):
+            raise RuntimeError("Person-level moments are non-finite.")
+        blocks.append({
+            "method": _person_level.METHOD,
+            "functions": ["NxE", "residual", "normalization"],
+            "components": [*[f"G:{name}" for name in names], *[f"GxE:{name}" for name in names]],
+            "s_ff": s_ff[t].tolist(),
+            "y_fc": y_fc.tolist(),
+            "w_fh": w_fh[t].tolist(),
+        })
+    return blocks
+
+
 def _relative_path(target: Path, manifest: Path) -> str:
     return os.path.relpath(target.resolve(), start=manifest.parent.resolve())
 
@@ -1404,6 +1467,7 @@ def score_phenotype_from_reference(
     eps_var: float = 1.0e-10,
     num_threads: int | None = None,
     population_transfer: bool = False,
+    person_level: bool = True,
 ) -> GxEPhenotypeScoreArtifacts:
     """Score one quantitative phenotype against an existing GxE reference.
 
@@ -1411,6 +1475,9 @@ def score_phenotype_from_reference(
     With ``population_transfer=True``, the SNP axis and feature convention stay
     fixed but the retained study cohort may differ; the reference must contain
     the population trace statistic required to transfer its kernel moments.
+    ``person_level`` (default) also scores two weighted phenotypes in the same
+    pass and writes the person-level moments the fit needs for the N×E
+    standard errors (summit.context.person_level).
     """
 
     step_size = int(step_size)
@@ -1466,13 +1533,17 @@ def score_phenotype_from_reference(
         study_n = int(len(row_selection))
         study_rank = int(study_n - fixed_basis.shape[1] - 1)
         score_backend: dict[str, Any] = {}
+        scored = phenotype
+        if person_level:
+            weighted, s_ff, w_fh = _person_level_phenotypes(phenotype, environment, fixed_basis)
+            scored = np.asfortranarray(np.column_stack([phenotype, weighted]))
         score_result = _score_one_genotype_pass(
             prefix=stable_prefix,
             reference=reference,
             row_selection=row_selection,
             environment=environment,
             fixed_basis=fixed_basis,
-            phenotype=phenotype,
+            phenotype=scored,
             total_samples=total_samples,
             step_size=step_size,
             eps_var=eps_var,
@@ -1499,6 +1570,13 @@ def score_phenotype_from_reference(
         else:
             score_x, score_w = score_result
             population_design = None
+        person_block = None
+        if person_level:
+            person_block = _person_level_blocks(
+                reference, score_x[:, :1], score_w[:, :1], score_x[:, 1:], score_w[:, 1:], s_ff, w_fh, study_rank
+            )[0]
+            score_x = np.ascontiguousarray(score_x[:, 0])
+            score_w = np.ascontiguousarray(score_w[:, 0])
         # Recheck shape and descriptor state after the final decode so a
         # moving PLINK input cannot be published as one coherent score set.
         _validate_genotype_files(
@@ -1554,6 +1632,8 @@ def score_phenotype_from_reference(
             }
             if population_design is not None:
                 moments["population_design"] = population_design
+            if person_block is not None:
+                moments["person_level"] = person_block
             temporary_moments = _write_json_temp(moments, moments_target, stage_dir)
             temporary_paths.append(temporary_moments)
             for temporary, target in zip(temporary_paths, targets):
@@ -1655,6 +1735,7 @@ def _write_wide_score_bundles(
     score_backend: Mapping[str, Any],
     targets: dict[str, tuple[Path, Path, Path]],
     staging_dir: Path,
+    person_blocks: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, GxEPhenotypeScoreArtifacts]:
     trait_count = len(traits)
     expected_score_shape = (len(reference.variants), trait_count)
@@ -1709,6 +1790,8 @@ def _write_wide_score_bundles(
                     "gwis": _relative_path(gwis_target, moments_target),
                 },
             }
+            if person_blocks is not None:
+                moments["person_level"] = dict(person_blocks[index])
             temporary_moments = _write_json_temp(moments, moments_target, staging_dir)
             temporary_pairs.append((temporary_moments, moments_target))
             results[trait] = GxEPhenotypeScoreArtifacts(
@@ -1760,13 +1843,16 @@ def score_phenotypes_from_reference(
     step_size: int = 1000,
     eps_var: float = 1.0e-10,
     num_threads: int | None = None,
+    person_level: bool = True,
 ) -> dict[str, GxEPhenotypeScoreArtifacts]:
     """Score an all-complete wide quantitative phenotype table in one BED pass.
 
     The environment and covariates first establish the exact reference cohort.
     Every selected trait must then be finite and complete on every one of those
     rows; the API never creates trait-specific sample sets.  All trait triplets
-    are staged and published as one all-or-none batch.
+    are staged and published as one all-or-none batch.  ``person_level``
+    (default) scores two weighted phenotypes per trait in the same pass for the
+    N×E standard errors (summit.context.person_level).
     """
 
     step_size = int(step_size)
@@ -1811,9 +1897,10 @@ def score_phenotypes_from_reference(
             covar_path=covar_path,
             missing_values=tuple(str(value) for value in missing_values),
         )
+        scored_columns = len(traits) * (3 if person_level else 1)
         estimated_working_bytes = (
-            6 * len(row_selection) * len(traits) * np.dtype(np.float64).itemsize
-            + 2 * len(reference.variants) * len(traits) * np.dtype(np.float64).itemsize
+            6 * len(row_selection) * scored_columns * np.dtype(np.float64).itemsize
+            + 2 * len(reference.variants) * scored_columns * np.dtype(np.float64).itemsize
         )
         if estimated_working_bytes > _MAX_WIDE_WORKING_BYTES:
             raise MemoryError(
@@ -1836,13 +1923,17 @@ def score_phenotypes_from_reference(
         if validated_traits != traits:
             raise RuntimeError("Wide phenotype trait order changed during validation.")
         score_backend: dict[str, Any] = {}
+        scored = phenotype
+        if person_level:
+            weighted, s_ff, w_fh = _person_level_phenotypes(phenotype, environment, fixed_basis)
+            scored = np.asfortranarray(np.column_stack([phenotype, weighted]))
         score_x, score_w = _score_one_genotype_pass(
             prefix=stable_prefix,
             reference=reference,
             row_selection=row_selection,
             environment=environment,
             fixed_basis=fixed_basis,
-            phenotype=phenotype,
+            phenotype=scored,
             total_samples=total_samples,
             step_size=step_size,
             eps_var=eps_var,
@@ -1850,6 +1941,15 @@ def score_phenotypes_from_reference(
             genotype_descriptors=stable_descriptors,
             backend_diagnostics=score_backend,
         )
+        person_blocks = None
+        if person_level:
+            t = len(traits)
+            person_blocks = _person_level_blocks(
+                reference, score_x[:, :t], score_w[:, :t], score_x[:, t:], score_w[:, t:], s_ff, w_fh,
+                int(reference.payload["residual_rank"]),
+            )
+            score_x = np.ascontiguousarray(score_x[:, :t])
+            score_w = np.ascontiguousarray(score_w[:, :t])
         _validate_genotype_files(stable_prefix, reference)
         _assert_stable_genotype_snapshot(stable_descriptors, stable_state)
         # Match the scalar scorer's dot-product reduction exactly for each
@@ -1884,6 +1984,7 @@ def score_phenotypes_from_reference(
             score_backend=score_backend,
             targets=targets,
             staging_dir=stage_dir,
+            person_blocks=person_blocks,
         )
 
     return _with_wide_output_lock(output_prefix, targets, run)

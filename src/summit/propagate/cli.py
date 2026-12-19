@@ -18,6 +18,7 @@ import sys
 
 from ..cli_options import ArgumentParser
 from ..quantile.cli import DEFAULT_MISSING, _numeric, _out_dir, _read_table, _split
+from ..core.model import ADDED_TERMS
 
 
 def _loadings(args, log):
@@ -84,12 +85,17 @@ def _predict(args, log):
     if src.origin == "model":
         if src.weights is not None and not np.all(src.weights == src.weights[0]):
             reps += " weighted by block size"
-        if src.crossblock is None:
+        others = [ADDED_TERMS.get(n, n) for n in (src.added or {}) if n != "crossblock"]
+        if src.crossblock is None and not others:
             reps += "; the model has no between-block covariance, so the SEs use the jackknife alone"
-        elif not np.any(np.diag(src.crossblock) > 0):
+        elif src.crossblock is None:
+            reps += "; the model has no between-block covariance; the SEs add its " + ", ".join(others) + " covariance"
+        elif not np.any(np.diag(src.crossblock) > 0) and not others:
             reps += "; the model's between-block term is zero, so the SEs use the jackknife alone"
         else:
             reps += ", with the model's between-block term"
+            if others:
+                reps += " and its " + ", ".join(others) + " covariance"
         reps = f"model {src.label}; {reps}"
     elif src.kind == "rg" and src.weights is not None and not np.all(src.weights == src.weights[0]):
         reps += " weighted by the SNP counts of the rg fits' blocks"

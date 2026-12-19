@@ -107,11 +107,19 @@ def test_classic_gxe_fit_weights_blocks_and_records_their_sizes(tmp_path, monkey
     payload = json.loads((tmp_path / "fit.gxe.fit.json").read_text())
     sizes = np.asarray(payload["jackknife_block_sizes"], dtype=float)
     assert payload["jackknife_weights"] == "snp_count" and sizes.tolist() == [5, 6, 6] and unequal(sizes) is False
-    for kind, values in (("coefficient", "coefficients"), ("proportion", "proportions")):
+    k = len(payload["component_names"])
+    # the person-level term of the N×E SEs adds to the weighted jackknife (blank where the sum is negative)
+    person = np.diag(np.asarray(payload["person_level_covariance"], dtype=float))
+    for kind, values, part in (("coefficient", "coefficients", slice(0, k)), ("proportion", "proportions",
+                                                                              slice(k, 2 * k))):
         full = np.asarray(payload[values], dtype=float)
         reps = np.asarray(payload[f"jackknife_{values}"], dtype=float)
-        np.testing.assert_allclose(payload[f"{kind}_standard_errors"], delete_one(full, reps, sizes).se, rtol=1e-12)
+        variance = np.diag(delete_one(full, reps, sizes).covariance) + person[part]
+        reported = np.array([np.nan if x is None else x for x in payload[f"{kind}_standard_errors"]])
+        np.testing.assert_array_equal(np.isnan(reported), variance < 0)
+        np.testing.assert_allclose(reported[variance >= 0], np.sqrt(variance[variance >= 0]), rtol=1e-12)
     model = read_model(tmp_path / "fit.model.npz")
-    k = len(payload["component_names"])
-    np.testing.assert_allclose(model.standard_errors()[:k], payload["coefficient_standard_errors"], rtol=1e-12)
+    reported = np.array([np.nan if x is None else x for x in payload["coefficient_standard_errors"]])
+    given = np.isfinite(reported)
+    np.testing.assert_allclose(model.standard_errors()[:k][given], reported[given], rtol=1e-12)
     np.testing.assert_allclose(model.block_weights, sizes / sizes.sum(), rtol=1e-12)

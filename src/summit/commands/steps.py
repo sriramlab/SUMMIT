@@ -93,6 +93,13 @@ OPTION_HELP = {
                                                      "chr for one block per chromosome"),
     "seed": dict(type=int, help="random seed"),
     "block_size": dict(type=int, metavar="N", help="variants per genotype block"),
+    "nxe_se": dict(choices=("auto", "on", "off"),
+                   help="standard errors of N×E, the context-dependent noise (default auto). summit sumstats gxe: "
+                        "auto or on scores two weighted copies of each trait in the same genotype pass for them, off "
+                        "skips that (the copies cost little for a few traits and up to about half the run time for "
+                        "hundreds of traits at biobank scale); summit fit gxe: auto uses them when the statistics carry them, on requires "
+                        "them, off leaves them out. Without them the N×E SE and P are left blank, because the SNP-block "
+                        "jackknife misses the N×E variance that comes from people"),
     "write_model": dict(action="store_true",
                         help="also write the model file OUT.model.npz (estimates, jackknife replicates and block "
                              "weights), which summit report --function and summit propagate read"),

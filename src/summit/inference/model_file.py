@@ -398,11 +398,20 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
                            "equally whatever their size")
         weighting = "weighed blocks equally (a fit written before block sizes were recorded)"
     estimate = np.concatenate([coefficients, proportions])
+    person = getattr(fit, "person_level_covariance", None)
+    if person is not None:
+        person = np.asarray(person, dtype=np.float64)
+        if person.shape != (2 * k, 2 * k):
+            raise ModelError("the G×E fit's person-level covariance does not match its coefficients and proportions")
     reported = [getattr(fit, "coefficient_standard_errors", None), getattr(fit, "proportion_standard_errors", None)]
     if all(r is not None for r in reported):
         reported = np.concatenate([np.asarray(r, dtype=np.float64) for r in reported])
-        se = delete_one(estimate, reps, weights).se
-        if reported.shape != se.shape or not np.allclose(se, reported, rtol=1e-9, atol=0.0, equal_nan=True):
+        variance = np.diag(delete_one(estimate, reps, weights).covariance)
+        if person is not None:
+            variance = variance + np.diag(person)
+        se = np.sqrt(np.clip(variance, 0.0, None))
+        given = np.isfinite(reported)              # N×E SEs are blank (NaN) when the person-level term is missing
+        if reported.shape != se.shape or not np.allclose(se[given], reported[given], rtol=1e-9, atol=0.0):
             raise ModelError("the G×E fit's replicates and block weights do not reproduce its standard errors")
     counts, sample = {}, {}
     if n is not None:
@@ -420,13 +429,20 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
     }
     extra = {"normal_matrix": np.asarray(fit.normal_matrix, dtype=np.float64),
              "normal_rhs": np.asarray(fit.rhs, dtype=np.float64)}
+    notes = ["parameters are the coefficients of the components and, prefixed prop_, their proportions of the "
+             f"variance; the fit's jackknife {weighting}, and the model's standard errors are the fit's"]
+    if person is not None:
+        notes.append("the person-level covariance of the moments (the N×E standard errors) is added to the jackknife")
+    else:
+        notes.append("the fit has no person-level term, so the N×E standard errors here are the jackknife alone, "
+                     "which understates them; the fit itself leaves them blank. Score the trait with this SUMMIT "
+                     "and refit for valid ones")
     model = Model(
         parameters=_gxe_names(components), estimate=estimate, replicates=reps,
         block_weights=weights, blocks=blocks, groups=groups, extra=extra, command="fit", keywords=["gxe"],
         status=_route_status("fit", ("gxe",)), traits=[trait] if trait else [], sample=sample, counts=counts,
         source={"made_from": made_from, "solve_method": str(getattr(fit, "solve_method", ""))},
-        notes=["parameters are the coefficients of the components and, prefixed prop_, their proportions of the "
-               f"variance; the fit's jackknife {weighting}, and the model's standard errors are the fit's"])
+        notes=notes, added={} if person is None else {"person_level": person})
     return model.validate()
 
 
@@ -467,7 +483,9 @@ def model_from_gxe_fit_json(path: str | os.PathLike) -> Model:
                                     if "proportion_standard_errors" in payload else None),
         normal_matrix=array("normal_matrix"),
         rhs=array("rhs"), solve_method=payload.get("solve_method", ""),
-        phenotype_residual_variance_fraction=payload.get("phenotype_residual_variance_fraction"))
+        phenotype_residual_variance_fraction=payload.get("phenotype_residual_variance_fraction"),
+        person_level_covariance=(array("person_level_covariance")
+                                 if payload.get("person_level_covariance") is not None else None))
     try:
         model = gxe_fit_model(fit, made_from=f"G×E fit {os.fspath(path)}")
     except ModelError as error:

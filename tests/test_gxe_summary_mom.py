@@ -296,7 +296,7 @@ def test_fit_json_serializes_nonfinite_diagnostics_as_null(tmp_path):
     assert payload["condition_number"] is None
     assert payload["proportions"][0] is None
     assert payload["jackknife_method"] == (
-        "frozen_full_genome_variant_ldscore_delete_block_v1"
+        "frozen_full_genome_variant_ldscore_delete_block_v2"
     )
 
 def test_fit_publication_rollback_preserves_competing_json(tmp_path, monkeypatch):
@@ -428,14 +428,18 @@ def test_posthoc_deletion_drops_only_fixed_target_rows_and_rescales():
     np.testing.assert_allclose(observed_full.matrix, full.matrix, rtol=0.0, atol=0.0)
     for block_id, observed in enumerate(deleted):
         keep = blocks != block_id
+        # A deleted system drops the block's SNPs from the equations (rows) but keeps the genome-wide kernels: each
+        # retained row's LD score runs over every SNP of the source annotation, so the source side keeps its full
+        # mass. Assembling the retained rows with each source column scaled by retained/full mass gives that.
+        ratio = annotations[keep].sum(axis=0) / annotations.sum(axis=0)
         expected = assemble_normal_equations(
             annotations=annotations[keep],
             score_x=score_x[keep],
             score_w=score_w[keep],
-            ld_xx=panels["xx"][keep],
-            ld_xw=panels["xw"][keep],
-            ld_wx=panels["wx"][keep],
-            ld_ww=panels["ww"][keep],
+            ld_xx=panels["xx"][keep] * ratio,
+            ld_xw=panels["xw"][keep] * ratio,
+            ld_wx=panels["wx"][keep] * ratio,
+            ld_ww=panels["ww"][keep] * ratio,
             norm_x=norm_x[keep],
             norm_w=norm_w[keep],
             diag_nxe_x=diag_x[keep],

@@ -64,10 +64,29 @@ def _fit_parts(fit: Any) -> dict:
             notes.append(f"the fit's between-block term was not applied ({uncertainty.get('crossblock_status')}); "
                          "standard errors are the jackknife alone, which understates the variance of G-GxE "
                          "covariances (amplification)")
+        person_record = uncertainty.get("person_level") or {}
+        person_applied = person_record.get("status") == "applied"
+        if person_record and not person_applied:
+            notes.append(f"the fit's person-level term was not applied ({person_record.get('status')}); the "
+                         "jackknife alone understates the variance of the context-dependent residual (N×E) terms, "
+                         "so their standard errors here are too small; form the person-level aggregates in the "
+                         "trait pass (run_trait_batch person_level=True) and refit for valid ones")
+        probe_record = uncertainty.get("probe") or {}
+        probe_applied = probe_record.get("status") == "applied"
+        if probe_record.get("status") == "not_available":
+            notes.append("the fit's standard errors leave out the probe variance: " + str(
+                probe_record.get("note") or "the reference has no per-probe-column numerators"))
+        added = {}
+        if applied:
+            added["crossblock"] = np.asarray(fit.raw_crossblock_covariance)
+        if person_applied:
+            added["person_level"] = np.asarray(fit.raw_person_level_covariance)
+        if probe_applied:
+            added["probe"] = np.asarray(fit.raw_probe_covariance)
         return dict(
             made_from="SUMMIT-GxE fit (fit_generalized_gxe_variant_model_v1)",
             coefficients=fit.raw_coefficients, loo=fit.raw_loo_coefficients,
-            crossblock=np.asarray(fit.raw_crossblock_covariance) if applied else None,
+            added=added,
             index=fit.component_index, trait=str(fit.selected_trait_id), residual_names=None,
             labels=compatibility.get("group_sequence"), n_snps=compatibility.get("variant_count"), n=None,
             normal=dict(normal_matrix=fit.normal_matrix, normal_rhs=fit.normal_rhs, traces=fit.traces),
@@ -79,7 +98,7 @@ def _fit_parts(fit: Any) -> dict:
         dims = manifest.get("dimensions", {})
         return dict(
             made_from="SUMMIT-GxE fit in memory (fit_context_model)",
-            coefficients=fit.raw_coefficients, loo=fit.loo_coefficients, crossblock=None,
+            coefficients=fit.raw_coefficients, loo=fit.loo_coefficients, added={},
             index=fit.component_index, trait=None, residual_names=list(fit.residual_names),
             labels=list(fit.jackknife_groups), n_snps=dims.get("n_variants"), n=dims.get("n_samples"),
             normal=dict(normal_matrix=fit.equations.matrix, normal_rhs=fit.equations.rhs, traces=fit.equations.traces),
@@ -184,7 +203,8 @@ def gxe_model(fit: Any, *, reference: Any = None, trait: Any = None, basis_names
     model = Model(
         parameters=_parameter_names(index, features, classes, residual), estimate=coefficients, replicates=loo,
         block_weights=weights, blocks=blocks, groups=_gxe_groups(index, features, classes, residual),
-        crossblock=parts["crossblock"], extra=extra, command="fit", keywords=list(KEYWORDS), status=status,
+        added=parts["added"], extra=extra, command="fit", keywords=list(KEYWORDS),
+        status=status,
         traits=[trait_name] if trait_name else [], features=features if named_features else [], classes=classes,
         sample=sample, counts=counts,
         source={"made_from": parts["made_from"], "uncertainty": parts["method"], "jackknife": parts["jackknife"],
@@ -209,6 +229,10 @@ def write_model(path: str | os.PathLike, fit: Any, *, reference: Any = None, tra
 
 # --------------------------------------------------------------------------------- fit.npz of the propagate recipe
 FIT_FILE_KEYS = ("omega", "coefficients")
+# The covariances a fit.npz may carry besides the jackknife, by added-term name (summit.core.model.ADDED_TERMS); the
+# fit's raw_crossblock_covariance, raw_person_level_covariance and raw_probe_covariance saved under these keys.
+FIT_FILE_ADDED = {"crossblock": "crossblock_covariance", "person_level": "person_level_covariance",
+                  "probe": "probe_covariance"}
 
 
 def is_fit_file(path: str | os.PathLike) -> bool:
@@ -225,7 +249,8 @@ def is_fit_file(path: str | os.PathLike) -> bool:
 
 def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] | None = None) -> Model:
     """The model of a SUMMIT-GxE ``fit.npz`` written for propagate's ``gxe:`` source (omega, coefficients,
-    loo_coefficients and optionally crossblock_covariance). The file holds no names: SNP classes are class0, class1, ...
+    loo_coefficients and optionally crossblock_covariance, person_level_covariance and probe_covariance, the fit's
+    added terms; FIT_FILE_ADDED). The file holds no names: SNP classes are class0, class1, ...
     as in the gxe: source, features f0, f1, ... unless ``basis_names`` is given, residual terms r0, r1, ...."""
     from .oracle import coefficients_to_omegas
     from .spec import ContextComponentIndex, ContextPairIndex
@@ -238,8 +263,9 @@ def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] |
         omega = np.asarray(archive["omega"], dtype=np.float64)
         coefficients = np.asarray(archive["coefficients"], dtype=np.float64)
         loo = np.asarray(archive["loo_coefficients"], dtype=np.float64)
-        cross = (np.asarray(archive["crossblock_covariance"], dtype=np.float64)
-                 if "crossblock_covariance" in archive.files else None)
+        added = {name: np.asarray(archive[key], dtype=np.float64) for name, key in FIT_FILE_ADDED.items()
+                 if key in archive.files}
+    cross = added.get("crossblock")
     if omega.ndim != 3 or omega.shape[1] != omega.shape[2]:
         raise ModelError(f"{path}: omega must be (classes, Q, Q)")
     K, Q = omega.shape[0], omega.shape[1]
@@ -252,8 +278,9 @@ def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] |
         raise ModelError(f"{path}: the stored omega does not follow SUMMIT's coefficient layout")
     if loo.ndim != 2 or loo.shape[1] != coefficients.size:
         raise ModelError(f"{path}: loo_coefficients must be (blocks, {coefficients.size})")
-    if cross is not None and cross.shape != (coefficients.size, coefficients.size):
-        raise ModelError(f"{path}: crossblock_covariance must be square over the {coefficients.size} coefficients")
+    for name, value in added.items():
+        if value.shape != (coefficients.size, coefficients.size):
+            raise ModelError(f"{path}: {FIT_FILE_ADDED[name]} must be square over the {coefficients.size} coefficients")
     features = _names(basis_names, Q, "feature")
     labels = features or [f"f{q}" for q in range(Q)]
     classes = list(index.annotation_names)
@@ -266,7 +293,8 @@ def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] |
         notes.append("the fit file has no crossblock_covariance, so standard errors leave out the between-block term")
     model = Model(parameters=_parameter_names(index, labels, classes, residual), estimate=coefficients, replicates=loo,
                   block_weights=weights, blocks=blocks, groups=_gxe_groups(index, labels, classes, residual),
-                  crossblock=cross, command="fit", keywords=list(KEYWORDS), status=None, classes=classes,
+                  added=added, command="fit", keywords=list(KEYWORDS),
+                  status=None, classes=classes,
                   features=features or [], source={"made_from": f"SUMMIT-GxE fit file {os.fspath(path)}"},
                   notes=notes, path=os.fspath(path))
     return model.validate()

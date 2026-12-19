@@ -457,7 +457,7 @@ def _independent_exposure_case(tmp_path: Path, *, n, m, probes, seed):
     )
 
 
-def _workflow_fit(wf, data, *, probes, seed, threads=1, **reference_options):
+def _workflow_fit(wf, data, *, probes, seed, threads=1, return_trait=False, **reference_options):
     from summit import gxeldcore
 
     prefix, genotype, basis, fixed, annotations, phenotypes = data
@@ -484,6 +484,8 @@ def _workflow_fit(wf, data, *, probes, seed, threads=1, **reference_options):
         residual_basis=residual, residual_names=residual_names,
     )
     (fit,) = wf.full_fits(reference.artifact, trait)
+    if return_trait:
+        return reference, fit, trait
     return reference, fit
 
 
@@ -576,6 +578,76 @@ def test_legacy_reference_reports_fp64_dense_without_a_record() -> None:
     assert build["recorded"] is False
     assert build["probe_column_diagnostic"] is False
     assert build["probe_count"] == manifest["randomization"]["probe_count"]
+
+def test_probe_covariance_is_added_to_the_standard_errors_by_name(tmp_path: Path) -> None:
+    """With per-probe numerators the fit adds the probe covariance to its covariance and SEs by default; "off"
+    leaves the SEs as before; a reference without them keeps the SEs and says so; "on" then refuses. The model file
+    carries the term by name (schema 2) and reproduces the fit's covariance."""
+    import dataclasses
+
+    from summit.context.model import gxe_model
+    from summit.core.model import read_model, write_model
+    from summit.ldscore.generalized_gxe_fit_v1 import (
+        PROBE_COVARIANCE_UNAVAILABLE_NOTE,
+        fit_generalized_gxe_variant_model_v1 as fit_model,
+    )
+
+    wf = _workflow()
+    data = _independent_exposure_case(tmp_path, n=800, m=200, probes=16, seed=8601)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        reference, fit, trait = _workflow_fit(
+            wf, data, probes=16, seed=77, probe_column_diagnostic=True, target_precision="fp64",
+            return_trait=True,
+        )
+        off = fit_model(reference.artifact, trait, probe_covariance="off")
+        plain_reference = dataclasses.replace(reference.artifact, probe_directed_numerator=None)
+        plain = fit_model(plain_reference, trait)
+        with pytest.raises(ValueError, match="per-probe-column numerators"):
+            fit_model(plain_reference, trait, probe_covariance="on")
+    record = fit.manifest["uncertainty"]["probe"]
+    assert record["status"] == "applied" and record["requested"] == "auto" and record["probe_count"] == 16
+    assert record["method"] == "delete_one_probe_column_jackknife_v1"
+    assert "probe" in fit.manifest["uncertainty"]["added_terms"]
+    assert fit.manifest["uncertainty"]["covariance"].endswith("+ raw_probe_covariance")
+    assert fit.manifest["probe_noise"]["added_to_standard_errors"] is True
+    record = json.loads(json.dumps(wf.fit_record(fit)))
+    assert list(record["added_covariances"]) == fit.manifest["uncertainty"]["added_terms"]
+    assert record["uncertainty"]["probe"]["status"] == "applied"
+    probe = np.asarray(fit.raw_probe_covariance)
+    np.testing.assert_array_equal(np.asarray(record["added_covariances"]["probe"]), probe)
+    np.testing.assert_allclose(np.sqrt(np.diag(probe)), fit.raw_probe_standard_errors, rtol=1e-12)
+    np.testing.assert_array_equal(fit.raw_coefficients, off.raw_coefficients)
+    np.testing.assert_allclose(
+        fit.raw_covariance,
+        fit.raw_jackknife_covariance + fit.raw_crossblock_covariance + fit.raw_person_level_covariance + probe,
+        rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(fit.raw_covariance - off.raw_covariance, probe, rtol=1e-10, atol=1e-15)
+    # blank (NaN) where the total variance is negative (person-level term on this tiny fixture); adding the probe
+    # term can only fill a blank in
+    given = np.isfinite(off.raw_standard_errors)
+    assert np.all(np.isfinite(fit.raw_standard_errors)[given])
+    np.testing.assert_allclose(fit.raw_standard_errors[given] ** 2,
+                               off.raw_standard_errors[given] ** 2 + np.diag(probe)[given], rtol=1e-10)
+    # off: the SEs of fits made before the term, the diagnostic still reported
+    assert off.manifest["uncertainty"]["probe"]["status"] == "not_requested"
+    assert "probe" not in off.manifest["uncertainty"]["added_terms"]
+    assert not np.any(off.raw_probe_covariance) and off.manifest["probe_noise"]["added_to_standard_errors"] is False
+    np.testing.assert_array_equal(off.raw_probe_standard_errors, fit.raw_probe_standard_errors)
+    # a reference without the numerators: SEs unchanged, one note
+    assert plain.manifest["uncertainty"]["probe"]["status"] == "not_available"
+    assert plain.manifest["uncertainty"]["probe"]["note"] == PROBE_COVARIANCE_UNAVAILABLE_NOTE
+    np.testing.assert_array_equal(plain.raw_standard_errors, off.raw_standard_errors)
+    # the model file names each added term and reproduces the fit's covariance
+    model = gxe_model(fit, reference=reference.artifact, trait=trait)
+    assert "probe" in model.added
+    back = read_model(write_model(tmp_path / "fit", model))
+    assert back.header["schema"] == 2 and list(back.added) == list(model.added)
+    k = fit.raw_coefficients.size
+    np.testing.assert_allclose(back.covariance()[:k, :k], fit.raw_covariance, rtol=1e-10, atol=1e-15)
+    plain_model = gxe_model(plain, reference=plain_reference, trait=trait)
+    assert "probe" not in plain_model.added
+    assert any("leave out the probe variance" in note for note in plain_model.notes)
 
 
 @needs_fp32

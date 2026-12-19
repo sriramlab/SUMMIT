@@ -15,6 +15,12 @@ from summit.core.model import ModelError, read_model
 
 
 # ------------------------------------------------------------------------------------------------ SUMMIT-GxE
+def _rows_with_se(fit, trait):
+    from test_crossblock_signal import _rows_with_se as rows
+
+    return rows(fit, trait)
+
+
 @pytest.fixture(scope="module")
 def gxe_fit():
     from test_crossblock_signal import _with_context_moments
@@ -42,7 +48,9 @@ def test_gxe_fit_writes_a_model_with_the_fit_standard_errors(gxe_fit, tmp_path):
     assert m.features == list(reference.manifest["axes"]["basis"]["names"])
     np.testing.assert_array_equal(m.estimate, fit.raw_coefficients)
     np.testing.assert_array_equal(m.replicates, fit.raw_loo_coefficients)
-    np.testing.assert_allclose(m.standard_errors(), fit.raw_standard_errors, rtol=1e-12)
+    rows = _rows_with_se(fit, trait)          # the fit leaves N×E SEs out without its person-level term
+    np.testing.assert_allclose(m.standard_errors()[rows], fit.raw_standard_errors[rows], rtol=1e-12)
+    assert any("person-level term was not applied" in n for n in m.notes)
     np.testing.assert_allclose(m.crossblock, fit.raw_crossblock_covariance)
     np.testing.assert_allclose(m.group_values("omega"), fit.raw_omegas.sum(0), rtol=0, atol=0)
     assert m.blocks["weights"] == "equal" and m.blocks["sizes"] is not None
@@ -52,7 +60,7 @@ def test_gxe_fit_writes_a_model_with_the_fit_standard_errors(gxe_fit, tmp_path):
     # a jackknife-only fit has no between-block term, and the model says so
     p = read_model(write_model(tmp_path / "plain", plain, reference=reference, trait=trait))
     assert p.crossblock is None and any("not applied" in n for n in p.notes)
-    np.testing.assert_allclose(p.standard_errors(), plain.raw_standard_errors, rtol=1e-12)
+    np.testing.assert_allclose(p.standard_errors()[rows], plain.raw_standard_errors[rows], rtol=1e-12)
     with pytest.raises(ModelError, match="feature names"):
         write_model(tmp_path / "x", fit, basis_names=["a", "b", "c"][: len(m.features) + 1])
 
@@ -74,12 +82,13 @@ def test_context_fit_model():
 def test_fit_npz_reads_as_a_model(gxe_fit, tmp_path):
     from summit.context.model import is_fit_file, model_from_fit_file
 
-    _, _, fit, _ = gxe_fit
+    _, trait, fit, _ = gxe_fit
+    rows = _rows_with_se(fit, trait)
     np.savez(tmp_path / "fit.npz", omega=fit.raw_omegas, coefficients=fit.raw_coefficients,
              loo_coefficients=fit.raw_loo_coefficients, crossblock_covariance=fit.raw_crossblock_covariance)
     assert is_fit_file(tmp_path / "fit.npz")
     m = model_from_fit_file(tmp_path / "fit.npz")
-    np.testing.assert_allclose(m.standard_errors(), fit.raw_standard_errors, rtol=1e-12)
+    np.testing.assert_allclose(m.standard_errors()[rows], fit.raw_standard_errors[rows], rtol=1e-12)
     assert m.classes == ["class0"] and "holds no names" in m.notes[0]
     np.savez(tmp_path / "noloo.npz", omega=fit.raw_omegas, coefficients=fit.raw_coefficients)
     with pytest.raises(ModelError, match="no loo_coefficients"):
@@ -255,8 +264,11 @@ def test_gxe_fit_write_model_adds_a_file_and_changes_nothing_else(tmp_path, monk
     payload = json.loads((tmp_path / "with.gxe.fit.json").read_text())
     k = len(payload["component_names"])
     se = m.standard_errors()
-    np.testing.assert_allclose(se[:k], payload["coefficient_standard_errors"], rtol=1e-12)
-    np.testing.assert_allclose(se[k:], payload["proportion_standard_errors"], rtol=1e-12)
+    reported = np.array([np.nan if x is None else x for x in payload["coefficient_standard_errors"]
+                         + payload["proportion_standard_errors"]])
+    given = np.isfinite(reported)       # blank where jackknife plus person-level variance is negative (41 people)
+    np.testing.assert_allclose(se[given], reported[given], rtol=1e-12)
+    assert list(m.added) == ["person_level"] and payload["person_level"]["status"] == "applied"
     assert m.parameters[:k] == ["G_L2_0", "GxE_L2_0", "NxE", "residual"]
     assert m.traits == ["Y1"] and m.counts["people in the fit of Y1"] == 41 and m.keywords == ["gxe"]
     assert m.blocks["labels"] == payload["jackknife_block_labels"]

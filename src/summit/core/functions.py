@@ -30,7 +30,7 @@ import numpy as np
 from scipy import stats
 
 from .jackknife import delete_one
-from .model import Model, ModelError, pairable
+from .model import ADDED_TERMS, Model, ModelError, pairable
 
 FUNCTIONS = {"sqrt": np.sqrt, "log": np.log, "exp": np.exp, "abs": np.abs}
 LEVEL = 0.95
@@ -274,23 +274,31 @@ def evaluate(function: Function, models: Sequence[Model], names: Sequence[str], 
         advice = result.advice()
         if advice and np.isfinite(result.n_eff):
             notes.append(advice)
-    var_cb = 0.0
-    with_cb = []
+    # Covariances the fits add to their jackknives, by name (summit.core.model.ADDED_TERMS): each adds g' C g.
+    var_added: dict[str, float] = {}
+    with_added: dict[str, list[str]] = {}
     for m in function.models:
-        cross = models[m].crossblock
-        if cross is None:
-            continue
-        ix = np.array([k for k in function.parameters[m] if cross[k, k] > 0], dtype=np.int64)
-        if ix.size == 0:
-            continue
-        steps = 1e-4 * np.sqrt(np.diag(cross)[ix])
-        g = _gradient(function, models, m, ix, steps)
-        var_cb += float(g @ cross[np.ix_(ix, ix)] @ g)
-        with_cb.append(names[m])
+        for term, cross in models[m].added.items():
+            if term == "crossblock":            # positive semidefinite: its diagonal sets the steps
+                ix = np.array([k for k in function.parameters[m] if cross[k, k] > 0], dtype=np.int64)
+                if ix.size == 0:
+                    continue
+                steps = 1e-4 * np.sqrt(np.diag(cross)[ix])
+            else:                               # may have negative diagonal entries (person-level cross terms)
+                ix = np.array([k for k in function.parameters[m] if np.any(cross[k] != 0)], dtype=np.int64)
+                if ix.size == 0:
+                    continue
+                scale = np.abs(np.diag(models[m].covariance())[ix])
+                steps = 1e-4 * np.sqrt(np.where(scale > 0, scale, 1e-8 * np.maximum(1.0, models[m].estimate[ix] ** 2)))
+            g = _gradient(function, models, m, ix, steps)
+            var_added[term] = var_added.get(term, 0.0) + float(g @ cross[np.ix_(ix, ix)] @ g)
+            with_added.setdefault(names[m], []).append(term)
+    var_cb = var_added.get("crossblock", 0.0)          # se_between_block: the between-block term alone
+    var_all = float(sum(var_added.values()))           # every added term, in se
     var_jk = float(np.sum(var_parts))
     se_jk = float(np.sqrt(var_jk)) if var_jk >= 0 else float("nan")
     se_cb = float(np.sqrt(var_cb)) if var_cb >= 0 else float("nan")
-    se = float(np.sqrt(var_jk + var_cb)) if var_jk + var_cb >= 0 else float("nan")
+    se = float(np.sqrt(var_jk + var_all)) if var_jk + var_all >= 0 else float("nan")
     if len(sets) == 1:
         df = df_parts[0]
     else:
@@ -305,8 +313,12 @@ def evaluate(function: Function, models: Sequence[Model], names: Sequence[str], 
     else:
         blocks = "independent fits (" + " | ".join(", ".join(names[i] for i in s) for s in sets) + ")"
         notes.insert(0, "the SE assumes independent fits, because their jackknife blocks differ or are not recorded")
-    if with_cb:
-        notes.append("between-block term of " + ", ".join(with_cb) + " included")
+    for fit_name, terms in with_added.items():
+        if terms == ["crossblock"]:
+            notes.append(f"between-block term of {fit_name} included")
+        else:
+            notes.append(f"added terms of {fit_name} included ("
+                         + ", ".join(ADDED_TERMS.get(t, t) for t in terms) + ")")
     with np.errstate(all="ignore"):
         t = estimate / se if se > 0 else float("nan")
         p = float(2.0 * stats.t.sf(abs(t), df)) if np.isfinite(t) else float("nan")
