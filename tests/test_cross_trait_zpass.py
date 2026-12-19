@@ -90,7 +90,9 @@ def test_guarded_shared_product_supplies_z_without_an_extra_product():
     batch=MaskedTraitBatch(basis=phi,fixed_basis=u,residual_basis=phi,traits=[dict(name='x',
         indices=np.arange(len(phi)),fixed_basis=u,phenotype=np.random.default_rng(61).normal(size=len(phi)))])
     expected=list(batch.block(g.T));values=[]
-    operator=ProtectedTNOperator(threads=int(gxeldcore.build_info()['blas_runtime_threads']))
+    # The native runtime fixes its BLAS thread count at first use in a process: reuse the one an earlier test set.
+    operator=ProtectedTNOperator(threads=int(gxeldcore.configured_blas_threads())
+        or int(gxeldcore.build_info()['blas_runtime_threads']))
     operator.begin_execution()
     actual=list(batch.block(g.T,z_callback=values.append,shared_tn_operator=operator))
     assert operator.calls==1

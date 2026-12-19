@@ -35,11 +35,20 @@ def _sealed_reference(tmp_path,trait_sources):
                 expected_z=expected_z)
 
 
+def _native_threads(gxeldcore):
+    """The native runtime fixes its BLAS thread count at first use in a process: reuse it when an earlier test in the
+    session configured one (the live BLAS count may since have been changed by threadpoolctl), else the live count."""
+    build=gxeldcore.build_info()
+    if build.get('blas_runtime_environment_immutable'):
+        return int(build['blas_runtime_threads'])
+    return int(gxeldcore.configured_blas_threads()) or int(build['blas_runtime_threads'])
+
+
 def test_native_zpass_bed_scaling_ledger_and_hashes(tmp_path):
     from summit import gxeldcore
     ref=_sealed_reference(tmp_path,{'height_raw':None})
     output=tmp_path/'z.npz'
-    threads=int(gxeldcore.build_info()['blas_runtime_threads'])
+    threads=_native_threads(gxeldcore)
     run_zpass(manifest_path=ref['manifest'],reference_root=ref['root'],chromosome=22,master_input=ref['master'],
         bed_prefix=ref['prefix'],annotations_path=ref['annotations'],output=output,threads=threads,width=7)
     arrays,provenance=load_array_artifact(output,kind='summit.cross_trait.z_moments')
@@ -56,7 +65,7 @@ def test_native_zpass_bed_scaling_ledger_and_hashes(tmp_path):
 def test_zpass_master_input_may_be_any_trait_source(tmp_path):
     from summit import gxeldcore
     ref=_sealed_reference(tmp_path,{'ldl_direct':None,'other_trait':'0'*64})
-    threads=int(gxeldcore.build_info()['blas_runtime_threads'])
+    threads=_native_threads(gxeldcore)
     found=tmp_path/'found.npz';named=tmp_path/'named.npz'
     common=dict(manifest_path=ref['manifest'],reference_root=ref['root'],chromosome=22,master_input=ref['master'],
                 bed_prefix=ref['prefix'],annotations_path=ref['annotations'],threads=threads,width=7)

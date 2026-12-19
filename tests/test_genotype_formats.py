@@ -65,6 +65,7 @@ def test_fit_binary_from_genotypes_follows_the_preparation_format(tmp_path, outp
         pytest.skip("native build lacks shared genotype source")
     from bed_reader import to_bed
     from summit.prediction.artifacts import write_genotype_scale
+    from prediction_helpers import prediction_threads
     from test_pcgc_io import fixture
     raw, _, axis, risk, scale = fixture(128, 256)
     fid, iid = [f"f{i}" for i in range(len(raw))], [f"i{i}" for i in range(len(raw))]
@@ -77,7 +78,7 @@ def test_fit_binary_from_genotypes_follows_the_preparation_format(tmp_path, outp
     out = str(tmp_path / "fit")
     argv = ["fit", "binary", "--geno", str(tmp_path / "test"), "--pheno", str(tmp_path / "people.tsv"),
             "--binary-scale", str(tmp_path / "scale"), "--binary-prevalence", ".1", "--binary-risk-column", "RISK",
-            "--genome-build", "test", "--seed", "81", "--threads", "1", "--out", out]
+            "--genome-build", "test", "--seed", "81", "--threads", str(prediction_threads()), "--out", out]
     if output_format == "combined":
         argv += ["--binary-output-format", "combined"]
     assert main(argv) in (0, None)

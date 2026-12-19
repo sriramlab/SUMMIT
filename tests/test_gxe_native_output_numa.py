@@ -24,7 +24,9 @@ def _configured_native_threads() -> int:
         return int(gxeldcore.configure_blas_threads(desired))
     except RuntimeError as exc:
         assert "different thread count" in str(exc)
-        configured = int(gxeldcore.build_info()["blas_runtime_threads"])
+        configured = int(gxeldcore.configured_blas_threads()) or int(
+            gxeldcore.build_info()["blas_runtime_threads"]
+        )
         assert gxeldcore.configure_blas_threads(configured) == configured
         return configured
 
