@@ -6,7 +6,6 @@ files that hold data on people, which are named only to refuse them.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import sys
 

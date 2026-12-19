@@ -33,7 +33,8 @@ examples:
   summit report out/gwas.sumstats --release-check --min-count 20
   summit report fits/ldl.model.npz
   summit report fits/ldl.model.npz --function ratio="omega['age', 'age'] / omega[0, 0]" --out fits/ldl
-  summit report --model men=fits/men.model.npz --model women=fits/women.model.npz --function diff=men.h2-women.h2
+  summit report --model men=fits/men.ldl.jack --model women=fits/women.ldl.jack \\
+      --function "diff=men.total_h2 - women.total_h2"
 """
 
 
