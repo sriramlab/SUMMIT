@@ -16,9 +16,10 @@ Describe a SUMMIT output and check that it is complete: what made it, from which
 per trait the number of people and of variants with statistics. It reads the PREFIX.sumstats directories written by
 summit sumstats, run records OUT.run.json, model files OUT.model.npz, and the fits that read as models (h2 and rg
 replicate dumps OUT.TRAIT.jack and OUT.rg.jack, G×E fits OUT.gxe.fit.json, cross-quantile matrices OUT.gmat.npz and
-SUMMIT-GxE fit.npz files); polygenic-score weights and G×E references go to their own inspect commands. Given the
-PREFIX of a GWAS run in parts (summit sumstats --part K/N --out PREFIX), it lists which parts are done, failed and
-missing; given the directory of a run with --each TABLE, which units are done, failed and missing.
+SUMMIT-GxE fit.npz files), and the direction.json files of summit epistasis train-direction; polygenic-score weights
+and G×E references go to their own inspect commands. Given the PREFIX of a GWAS run in parts (summit sumstats --part
+K/N --out PREFIX), it lists which parts are done, failed and missing; given the directory of a run with --each TABLE,
+which units are done, failed and missing.
 
 --function NAME=EXPR estimates a function of a model's parameters with its standard error, like lincom and nlcom:
 numbers, parameter names, group elements such as omega['age', 'age'] or omega[1, 1], + - * / ** and parentheses,

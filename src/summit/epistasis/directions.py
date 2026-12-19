@@ -1,16 +1,103 @@
-"""Independently train and score frozen interaction directions with SUMMIT prediction."""
+"""Independently train and score frozen interaction directions with SUMMIT prediction.
+
+The direction file (``direction.json``) is meant to be shared and carries no per-person record: the training set
+is identified by its size and one SHA-256 of its sorted [FID, IID] pairs. The training people themselves are
+written with plain IDs to ``training_samples.tsv`` next to it, a participant-level file that stays where the data
+are. Confirming or scoring checks that the people scored are not training people when that list is present (the
+same cohort), and records that the check was skipped, and why, when it is not (a direction trained elsewhere).
+"""
 from pathlib import Path
 from dataclasses import asdict, replace
 import json
 import numpy as np
 from summit.context.spec import canonical_sha256
-from summit.prediction._validation import closed
+from summit.core.io import SHAREABLE
+from summit.prediction._validation import closed, digest
 from summit.prediction.artifacts import load_prediction_models
+
+# Version 1 direction files list a per-person hash of every training person (``training_samples``); they are still
+# read, but are participant-level. Version 2 files carry only the count and one digest of the training set.
+DIRECTION_SCHEMA = 2
+TRAINING_SAMPLES_FILE = "training_samples.tsv"
 
 
 def sample_tokens(samples):
-    # Local provenance, not a claim of anonymization. Keep with cohort artifacts.
+    # Local provenance, not a claim of anonymization: one reversible hash per person. Only cohort-side
+    # (participant-level) files carry these, and version 1 direction files, which are read but no longer written.
     return [canonical_sha256([str(a), str(b)]) for a, b in samples]
+
+
+def training_set_sha256(samples):
+    """One SHA-256 of the sorted [FID, IID] pairs: identifies a whole training set, not anyone in it."""
+    return digest(sorted([str(a), str(b)] for a, b in samples))
+
+
+def same_training_set(record, samples):
+    """Whether a frozen direction was trained on exactly these people."""
+    if record.get("schema_version") == 1:
+        return bool(record.get("training_samples")) and record["training_samples"] == sample_tokens(samples)
+    return (record.get("training_sample_count") == len(samples)
+            and record.get("training_set_sha256") == training_set_sha256(samples))
+
+
+def _training_list_path(record, direction_path):
+    name = record.get("training_samples_file")
+    if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+        raise ValueError("frozen direction names no valid training sample list")
+    return Path(direction_path).parent / name
+
+
+def read_training_samples(path, record):
+    """The training people of a direction, from its participant-level list, checked against the direction's count
+    and digest (messages carry counts only)."""
+    from summit.prediction.cli import _table
+
+    samples = [(str(a), str(b)) for a, b in _table(path).index]
+    if len(samples) != record.get("training_sample_count") or training_set_sha256(samples) != record.get(
+            "training_set_sha256"):
+        raise ValueError(f"training sample list {Path(path).name} ({len(samples)} people) does not match its "
+                         f"direction ({record.get('training_sample_count')} people and a different digest)")
+    return samples
+
+
+def training_separation(record, direction_path, source, samples):
+    """Check, where the data are, that the people scored were not used to train the direction.
+
+    With the participant-level training list next to the direction (the same cohort), overlap is refused. Without
+    it, and on a genotype source other than the training one, the check is skipped and the returned record says so
+    and why; without it on the training source itself the check cannot be skipped, so this raises. Version 1
+    direction files are checked with the per-person hashes they carry. Returns counts and notes only.
+    """
+    overlap_message = "training and confirmation samples overlap ({} of {} people scored)"
+    if record.get("schema_version") == 1:
+        tokens = record.get("training_samples")
+        if not tokens:
+            raise ValueError("training and confirmation samples overlap or separation is unavailable")
+        overlap = len(set(sample_tokens(samples)).intersection(tokens))
+        if overlap:
+            raise ValueError(overlap_message.format(overlap, len(samples)))
+        return dict(status="checked", method="per-person hashes in the direction file", training_n=len(tokens),
+                    scored_n=len(samples),
+                    note="this direction file predates version 2: it carries a per-person hash of each training "
+                         "person, so it is participant-level and cannot be shared; train again to write a "
+                         "shareable direction and a separate training sample list")
+    listing = _training_list_path(record, direction_path)
+    if listing.is_file():
+        training = set(read_training_samples(listing, record))
+        overlap = sum((str(a), str(b)) in training for a, b in samples)
+        if overlap:
+            raise ValueError(overlap_message.format(overlap, len(samples)))
+        return dict(status="checked", method=f"participant-level training list {listing.name}",
+                    training_n=len(training), scored_n=len(samples))
+    if record.get("training_source") == source.identity:
+        raise ValueError(f"this direction was trained on these genotypes, but its training sample list "
+                         f"{listing.name} is not next to {Path(direction_path).name}; restore it to check that "
+                         "training and confirmation samples do not overlap")
+    return dict(status="skipped", training_n=record.get("training_sample_count"), scored_n=len(samples),
+                reason=f"no training sample list ({listing.name}) next to the direction, and the genotypes scored "
+                       "are not the training genotypes: the direction was trained in another cohort",
+                note="the separation of training and scored people was not checked here; it holds only if the "
+                     "two cohorts share no people")
 
 
 def train_direction(
@@ -273,11 +360,29 @@ def train_direction(
                 checkpoint=checkpoint,
                 resume=resume and checkpoint.exists(),
             )
+        # The training people, with plain IDs, in a participant-level file that stays with the data. Written
+        # before the direction, so that a direction file on disk always has its list beside it.
+        listing = output / TRAINING_SAMPLES_FILE
+        training_digest = training_set_sha256(samples)
+        if listing.exists():
+            try:
+                read_training_samples(listing, dict(training_sample_count=len(samples),
+                                                    training_set_sha256=training_digest))
+            except ValueError as error:
+                raise ValueError("completed training sample list changed; use a new output path") from error
+        else:
+            from summit.core.io import atomic_write_bytes
+
+            atomic_write_bytes(listing, ("FID\tIID\n" + "".join(f"{a}\t{b}\n" for a, b in samples)).encode())
+        listing.chmod(0o600)
         common = dict(
             kind="summit.epistasis.frozen_direction",
-            schema_version=1,
+            schema_version=DIRECTION_SCHEMA,
+            content=SHAREABLE,
             models="models",
-            training_samples=sample_tokens(samples),
+            training_sample_count=len(samples),
+            training_set_sha256=training_digest,
+            training_samples_file=TRAINING_SAMPLES_FILE,
             training_source=source.identity,
             training_sample_identity=scale.sample_identity,
             training_target=spec["target"],
@@ -297,7 +402,11 @@ def train_direction(
             filename = f"direction.{i}.json" if batched else "direction.json"
             path = output / filename
             if path.exists():
-                if json.loads(path.read_text()) != record:
+                previous = json.loads(path.read_text())
+                if previous.get("schema_version") == 1:
+                    raise ValueError("this output holds a version 1 direction file, which lists a hash of each "
+                                     "training person; train into a new output path")
+                if previous != record:
                     raise ValueError("completed frozen direction inputs changed")
             else:
                 with path.open("x") as handle:
@@ -336,7 +445,8 @@ def score_frozen(
         {d["name"] for d in definitions}
     ) != len(definitions):
         raise ValueError("frozen scores require distinct names")
-    heldout = set(sample_tokens([source.samples[i] for i in rows]))
+    scored = [source.samples[i] for i in rows]
+    separation = {}
     models = {}
     inputs = {}
     entries = []
@@ -363,15 +473,11 @@ def score_frozen(
         record = json.loads(path.read_text())
         if (
             record.get("kind") != "summit.epistasis.frozen_direction"
-            or record.get("schema_version") != 1
+            or record.get("schema_version") not in (1, DIRECTION_SCHEMA)
         ):
             raise ValueError("unsupported frozen direction")
-        if not record.get("training_samples") or heldout.intersection(
-            record["training_samples"]
-        ):
-            raise ValueError(
-                "training and confirmation samples overlap or separation is unavailable"
-            )
+        if d["direction"] not in separation:
+            separation[d["direction"]] = training_separation(record, path, source, scored)
         cache_key = str(path.parent / record["models"])
         if cache_key not in loaded_cache:
             loaded_cache[cache_key] = load_prediction_models(
@@ -434,6 +540,8 @@ def score_frozen(
         components_only=True,
     )
     result.report["frozen_model_names"] = original_model_names
+    # Whether the people scored were checked against each direction's training people, or why not.
+    result.report["training_separation"] = separation
     scores = {}
     adjust = []
     requested_main = set(main_variants)
