@@ -106,6 +106,7 @@ def _plan(
     threads: int,
     rhs_policy: str = "tiled",
     source_probe_width: int | None = None,
+    layout: str = "symmetric",
 ):
     return plan_generalized_gxe_variant_work(
         GeneralizedGxEPlanInputs(
@@ -118,9 +119,40 @@ def _plan(
             genotype_format="bed",
             threads=threads,
             preferred_variant_block_width=variant_width,
-            preferred_rhs_tile_columns=basis.shape[1] ** 2 * probe_width,
+            preferred_target_probe_tile_width=min(13, probe_width),
             preferred_source_probe_tile_width=source_probe_width,
             rhs_policy=rhs_policy,
+            target_layout=layout,
+        )
+    )
+
+
+def _ordered_plan_like(plan):
+    """Python reference executors use the ordered Q^2 target layout."""
+    if plan.tiling.get("target_layout", "ordered") == "ordered":
+        return plan
+    dimensions = plan.dimensions
+    return plan_generalized_gxe_variant_work(
+        GeneralizedGxEPlanInputs(
+            num_samples=dimensions["N"],
+            num_variants=dimensions["M"],
+            num_basis=dimensions["Q"],
+            num_annotations=dimensions["K"],
+            num_probes=dimensions["B"],
+            memory_limit_bytes=plan.memory_limit_bytes,
+            genotype_format="bed",
+            preferred_variant_block_width=int(
+                plan.tiling["variant_block_width"]
+            ),
+            preferred_target_probe_tile_width=int(
+                plan.tiling["probe_tile_width"]
+            ),
+            preferred_source_probe_tile_width=int(
+                plan.tiling["source_probe_tile_width"]
+            ),
+            rhs_policy=(
+                "precompute" if plan.tiling["rhs_precomputed"] else "tiled"
+            ),
         )
     )
 
@@ -135,6 +167,7 @@ def _reference(
     plan,
     probe_width: int,
 ):
+    plan = _ordered_plan_like(plan)
     operator = ArraySequentialGenotypeOperator(genotype)
     names = tuple(f"annotation_{index}" for index in range(annotations.shape[1]))
     pass1 = GeneralizedGxEPass1Executor(
@@ -389,7 +422,7 @@ def test_native_singleton_annotation_fast_path_matches_reference(
     assert dict(executor.info())["singleton_annotation_rows"] is True
     telemetry = dict(observed.telemetry)
     assert telemetry["component_annotation_reduction"] == (
-        "single_nonzero_annotation_fused_pair_reduction_ordered_v1"
+        "single_nonzero_annotation_grouped_vector_pair_reduction_v2"
     )
 
 
@@ -544,10 +577,11 @@ def test_precomputed_rhs_matches_tiled_without_extra_genotype_visits(
         )
     telemetry = dict(precomputed.telemetry)
     assert telemetry["rhs_precomputed"] is True
+    # Symmetric layout: one column per distinct context product phi_a*phi_c.
     assert telemetry["rhs_precomputed_columns"] == (
         annotations.shape[1]
         * probe_spec.probe_count
-        * basis.shape[1] ** 2
+        * basis.shape[1] * (basis.shape[1] + 1) // 2
     )
     assert telemetry["rhs_precomputed_bytes"] == (
         genotype.shape[0] * telemetry["rhs_precomputed_columns"] * 8

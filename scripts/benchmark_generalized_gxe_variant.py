@@ -58,9 +58,8 @@ def _plan(args: argparse.Namespace):
             fixed_effect_rank=args.fixed_effect_rank,
             threads=args.threads,
             preferred_variant_block_width=args.variant_block_width,
-            preferred_rhs_tile_columns=(
-                args.basis**2 * args.probe_tile_width
-            ),
+            target_layout="symmetric",
+            preferred_target_probe_tile_width=args.probe_tile_width,
             preferred_source_probe_tile_width=(
                 args.source_probe_tile_width
             ),
@@ -270,7 +269,7 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
             "cpu_ids": args.cpu_ids,
             "annotation_layout": args.annotation_layout,
             "variant_block_width": plan.tiling["variant_block_width"],
-            "probe_tile_width": args.probe_tile_width,
+            "probe_tile_width": plan.tiling["probe_tile_width"],
             "source_probe_tile_width": plan.tiling[
                 "source_probe_tile_width"
             ],
@@ -336,7 +335,10 @@ def _add_dimensions(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--probes", type=_positive, default=128)
     parser.add_argument("--threads", type=_positive, default=1)
     parser.add_argument("--variant-block-width", type=_positive, default=4096)
-    parser.add_argument("--probe-tile-width", type=_positive, default=16)
+    parser.add_argument(
+        "--probe-tile-width", type=_positive,
+        help="target probe tile (default: planner's GEMM-width choice)",
+    )
     parser.add_argument("--source-probe-tile-width", type=_positive)
     parser.add_argument("--fixed-effect-rank", type=_nonnegative, default=2)
     parser.add_argument(
@@ -389,7 +391,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    if args.probe_tile_width > args.probes:
+    if args.probe_tile_width is not None and args.probe_tile_width > args.probes:
         raise SystemExit("--probe-tile-width cannot exceed --probes")
     if args.fixed_effect_rank >= args.samples:
         raise SystemExit("--fixed-effect-rank must be smaller than --samples")

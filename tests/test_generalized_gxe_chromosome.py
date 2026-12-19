@@ -52,8 +52,9 @@ def test_interval_fused_statistics_and_joint_profile(tmp_path, q, k, backend):
         a = annotations[start:stop]
         inputs = GeneralizedGxEPlanInputs(len(phi), stop-start, q, k, probe.probe_count,
             512*2**20, 'bed', fixed_effect_rank=fixed.shape[1], threads=threads,
-            preferred_variant_block_width=3, preferred_rhs_tile_columns=q*q*4,
-            component_diagonal_sample_tile_width=4, num_traits=2, num_residual_components=3)
+            preferred_variant_block_width=3, preferred_target_probe_tile_width=4,
+            component_diagonal_sample_tile_width=4, num_traits=2, num_residual_components=3,
+            target_layout="symmetric")
         plan = plan_generalized_gxe_variant_work(inputs)
         descriptors = {suffix: os.open(str(prefix)+suffix, os.O_RDONLY) for suffix in ('.bed', '.bim', '.fam')}
         try:
@@ -75,7 +76,8 @@ def test_interval_fused_statistics_and_joint_profile(tmp_path, q, k, backend):
         assert not result.trait_scores.flags.writeable
         # Independent Python stochastic oracle on exactly the chromosome
         # columns catches accidental full-panel source/target traversal.
-        oracle_plan = plan_generalized_gxe_variant_work(replace(inputs, num_traits=0, num_residual_components=0))
+        oracle_plan = plan_generalized_gxe_variant_work(replace(
+            inputs, num_traits=0, num_residual_components=0, target_layout="ordered"))
         _, oracle = _reference(genotype=genotype[:, start:stop], basis=phi, fixed=fixed,
             annotations=a, probe_spec=probe, plan=oracle_plan, probe_width=4)
         np.testing.assert_allclose(result.directional_ldscores, oracle.directional_ldscores, rtol=1e-10, atol=1e-10)

@@ -42,6 +42,7 @@ from summit.ldscore.generalized_gxe_reference_v1 import (
 from summit.ldscore.generalized_gxe_variant import (
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
+    context_product_families,
     plan_generalized_gxe_variant_work,
 )
 
@@ -474,11 +475,9 @@ def run_reference(
             fixed_effect_rank=fixed.shape[1],
             threads=threads,
             preferred_variant_block_width=variant_block_width,
-            preferred_rhs_tile_columns=(
-                None
-                if probe_tile_width is None
-                else q * q * probe_tile_width
-            ),
+            target_layout="symmetric",
+            target_family_count=context_product_families(basis)[1],
+            preferred_target_probe_tile_width=probe_tile_width,
             preferred_source_probe_tile_width=source_probe_tile_width,
             rhs_policy="auto",
             write_directional_panel=include_directional_panel,

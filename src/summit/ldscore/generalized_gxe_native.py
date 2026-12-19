@@ -19,6 +19,7 @@ from summit.ldscore.generalized_gxe_pass2 import build_pair_product_plan
 from summit.ldscore.generalized_gxe_variant import (
     GeneralizedGxEWorkPlan,
     GlobalVariantProbeSpec,
+    context_product_families,
 )
 
 
@@ -245,6 +246,31 @@ class GeneralizedGxENativeBEDExecutor:
                 raise ValueError(f"work plan dimension {name} does not match inputs")
         if work_plan.peak_resident_bytes > work_plan.memory_limit_bytes:
             raise MemoryError("native work plan exceeds its memory limit")
+        # The native context runs the symmetric target layout: one GEMM
+        # family per distinct nonzero product phi_a*phi_c plus a rank-R
+        # correction. Its plan must budget that layout.
+        tiling = work_plan.tiling
+        if tiling.get("target_layout") != "symmetric":
+            raise ValueError(
+                "native execution requires a work plan with "
+                "target_layout='symmetric'"
+            )
+        if tiling.get("probe_design", "dense") != "dense":
+            raise NotImplementedError("only the dense probe design is implemented")
+        if tiling.get("target_precision", "fp64") != "fp64":
+            raise NotImplementedError("only the FP64 target product is implemented")
+        _, family_count = context_product_families(basis_value)
+        if family_count > int(tiling["target_family_count"]):
+            raise ValueError(
+                "work plan budgets fewer context product families than the basis has"
+            )
+        if retain_contextual_sources and (
+            work_plan.peak_resident_bytes + 8 * n * k * q * probe_spec.probe_count
+            > work_plan.memory_limit_bytes
+        ):
+            raise MemoryError(
+                "memory limit does not admit retained contextual sources"
+            )
 
         if threads is None:
             threads = 1
@@ -257,7 +283,8 @@ class GeneralizedGxENativeBEDExecutor:
                 "probe_tile_width",
                 min(
                     probe_spec.probe_count,
-                    int(work_plan.tiling["rhs_tile_columns"]) // (q * q),
+                    int(work_plan.tiling["rhs_tile_columns"])
+                    // int(work_plan.tiling["target_family_count"]),
                 ),
             )
         )
@@ -322,7 +349,9 @@ class GeneralizedGxENativeBEDExecutor:
             fault_column = fault["column"]
             fault_delta = fault["delta"]
             if (
-                fault_phase not in {"pass1_nn", "pass2_tn"}
+                fault_phase not in {
+                    "pass1_nn", "pass2_tn", "pass2_tn_left", "pass2_correction_nn"
+                }
                 or isinstance(fault_row, bool)
                 or not isinstance(fault_row, int)
                 or fault_row < 0

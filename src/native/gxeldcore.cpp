@@ -4889,6 +4889,34 @@ bool gemm_vendor_value_materially_disagrees(
     return std::abs(vendor - deterministic) > relative_bound * scale;
 }
 
+// Left-operand state of a protected TN product C = A^T B that can be shared
+// by every call with the same A: the checksum coefficients (m x 8), the
+// A-side checksum projection A u (k x 8), and A's bitwise fingerprint.  A
+// caller that multiplies one decoded block by many right-hand sides prepares
+// this once per block and must call verify_prepared_tn_left_operand() after
+// the last product and before publishing any result derived from the block.
+struct PreparedTnLeftOperand {
+    const double* a = nullptr;
+    int m = 0;
+    int k = 0;
+    int lda = 0;
+    std::vector<double> coefficients;
+    std::vector<double> projected;
+    MatrixFingerprint fingerprint;
+};
+
+int64_t dgemm_tn_checked_core(int m, int n, int k,
+                              const double* a, int lda,
+                              const double* b, int ldb,
+                              double* c, int ldc,
+                              int requested_threads,
+                              const std::vector<double>& coefficients,
+                              const std::vector<double>& projected,
+                              bool verify_left_per_call,
+                              const MatrixFingerprint* immutable_b_fingerprint,
+                              bool immutable_b_is_read_only,
+                              GemmIntegrityResolution* resolution);
+
 int64_t dgemm_tn_checked(int m, int n, int k,
                          const double* a, int lda,
                          const double* b, int ldb,
@@ -4905,6 +4933,63 @@ int64_t dgemm_tn_checked(int m, int n, int k,
             "GEMM integrity projection"
         )
     );
+    dgemm_nn_tiled(
+        k, kGemmIntegrityChecks, m,
+        a, lda, coefficients.data(), m,
+        projected.data(), k, requested_threads
+    );
+    return dgemm_tn_checked_core(
+        m, n, k, a, lda, b, ldb, c, ldc, requested_threads,
+        coefficients, projected, true,
+        immutable_b_fingerprint, immutable_b_is_read_only, resolution
+    );
+}
+
+PreparedTnLeftOperand prepare_tn_left_operand(
+    int m, int k, const double* a, int lda, int requested_threads
+) {
+    PreparedTnLeftOperand prepared;
+    prepared.a = a;
+    prepared.m = m;
+    prepared.k = k;
+    prepared.lda = lda;
+    prepared.coefficients = gemm_integrity_coefficients(m);
+    prepared.projected.resize(checked_mul(
+        static_cast<size_t>(k),
+        static_cast<size_t>(kGemmIntegrityChecks),
+        "prepared GEMM integrity projection"
+    ));
+    dgemm_nn_tiled(
+        k, kGemmIntegrityChecks, m,
+        a, lda, prepared.coefficients.data(), m,
+        prepared.projected.data(), k, requested_threads
+    );
+    prepared.fingerprint = fingerprint_col_major_matrix(
+        k, m, a, lda, requested_threads
+    );
+    return prepared;
+}
+
+bool prepared_tn_left_operand_unchanged(
+    const PreparedTnLeftOperand& prepared, int requested_threads
+) {
+    return prepared.a != nullptr && fingerprint_col_major_matrix(
+        prepared.k, prepared.m, prepared.a, prepared.lda,
+        requested_threads
+    ) == prepared.fingerprint;
+}
+
+int64_t dgemm_tn_checked_core(int m, int n, int k,
+                              const double* a, int lda,
+                              const double* b, int ldb,
+                              double* c, int ldc,
+                              int requested_threads,
+                              const std::vector<double>& coefficients,
+                              const std::vector<double>& projected,
+                              bool verify_left_per_call,
+                              const MatrixFingerprint* immutable_b_fingerprint,
+                              bool immutable_b_is_read_only,
+                              GemmIntegrityResolution* resolution) {
     const size_t check_elements = checked_mul(
         static_cast<size_t>(kGemmIntegrityChecks),
         static_cast<size_t>(n),
@@ -4912,11 +4997,6 @@ int64_t dgemm_tn_checked(int m, int n, int k,
     );
     std::vector<double> expected(check_elements);
     std::vector<double> observed(check_elements);
-    dgemm_nn_tiled(
-        k, kGemmIntegrityChecks, m,
-        a, lda, coefficients.data(), m,
-        projected.data(), k, requested_threads
-    );
     std::unique_ptr<double[]> protected_b;
     const double* stable_b = b;
     int stable_ldb = ldb;
@@ -4937,12 +5017,17 @@ int64_t dgemm_tn_checked(int m, int n, int k,
         projected.data(), k, stable_b, stable_ldb,
         expected.data(), kGemmIntegrityChecks, requested_threads
     );
-    const MatrixFingerprint a_before = fingerprint_col_major_matrix(
-        k, m, a, lda, requested_threads
-    );
+    MatrixFingerprint a_before;
+    if (verify_left_per_call) {
+        a_before = fingerprint_col_major_matrix(
+            k, m, a, lda, requested_threads
+        );
+    }
     // The non-reconstructable right operand is snapshotted. The decoded left
     // operand is protected by a bitwise 128-bit fingerprint; its caller can
     // discard and re-decode the block on the rare affected-host mutation.
+    // A prepared left operand moves that fingerprint to the caller, which
+    // verifies it once after the last product of the block.
 #ifdef GWLDCORE_USE_FIXED_VENDOR_BLAS
     dgemm_tn_fixed_vendor(
         m, n, k, a, lda, stable_b, stable_ldb, c, ldc,
@@ -4962,7 +5047,8 @@ int64_t dgemm_tn_checked(int m, int n, int k,
             "Vendor BLAS altered an immutable protected GxE GEMM input"
         );
     }
-    if (!(a_before == fingerprint_col_major_matrix(
+    if (verify_left_per_call &&
+        !(a_before == fingerprint_col_major_matrix(
               k, m, a, lda, requested_threads))) {
         throw RetryableGemmInputMutation();
     }
@@ -6339,6 +6425,46 @@ int64_t dgemm_tn_partitioned_rows(int m, int n, int k,
 #endif
     return 0;
 #endif
+}
+
+// Overwrite product C = A^T B that takes the A-side checksum state from a
+// prepared left operand.  It follows dgemm_tn_partitioned_rows exactly
+// (same kernel selection, same checksum and repair arithmetic, hence the
+// same output bits) except that the protected path neither re-projects nor
+// fingerprints A around the vendor call; the caller owns that verification.
+int64_t dgemm_tn_partitioned_rows_prepared(
+    int m, int n, int k,
+    const double* a, int lda,
+    const double* b, int ldb,
+    double* c, int ldc,
+    int requested_threads,
+    const PreparedTnLeftOperand* prepared,
+    bool immutable_b_is_read_only = false,
+    GemmIntegrityResolution* resolution = nullptr
+) {
+#if defined(GWLDCORE_GEMM_INTEGRITY) && defined(GWLDCORE_USE_FIXED_VENDOR_BLAS)
+    if (prepared != nullptr &&
+        !gemm_uses_deterministic_small_tn(m, n, k) &&
+        gemm_requires_integrity_checks(m, n, k)) {
+        if (prepared->a != a || prepared->m != m || prepared->k != k ||
+            prepared->lda != lda) {
+            throw std::logic_error(
+                "Prepared TN left operand does not match the product"
+            );
+        }
+        return dgemm_tn_checked_core(
+            m, n, k, a, lda, b, ldb, c, ldc, requested_threads,
+            prepared->coefficients, prepared->projected, false,
+            nullptr, immutable_b_is_read_only, resolution
+        );
+    }
+#else
+    (void)prepared;
+#endif
+    return dgemm_tn_partitioned_rows(
+        m, n, k, a, lda, b, ldb, c, ldc, requested_threads,
+        1.0, 0.0, nullptr, immutable_b_is_read_only, resolution
+    );
 }
 
 int64_t dgemm_tt_partitioned(int m, int n, int k,
