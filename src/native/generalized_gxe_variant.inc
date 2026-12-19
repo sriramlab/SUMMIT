@@ -77,7 +77,7 @@ private:
 // sums random-walk and when they drift towards the result. lambda is a
 // safety multiple of that model: the largest observed ratio |e - o| /
 // (u32 sqrt(L) S_j) was 0.48 over the ten differential cases (chunks of 512
-// to 20,000 people) and 0.2 at n = 60,000 with chunks of 2,048 to 60,000
+// to 20,000 people) and 0.25 at n = 60,000 with chunks of 2,048 to 60,000
 // (checks/gxe_fp32_20261219), so lambda = 8 leaves a margin of 16 or more;
 // the telemetry reports the largest ratio of every run. A column that exceeds it is
 // recomputed in FP64 from the same FP32 operands and the recomputed values
