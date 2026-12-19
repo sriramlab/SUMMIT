@@ -197,7 +197,11 @@ def test_numactl_reexecution_only_for_summits_own_command_on_numa_machines(monke
     program (never in a Python session, notebook, test runner or user script that calls SUMMIT), and only when the
     machine has more than one NUMA node."""
     import ctypes
+    import os
     import shutil as shutil_module
+    from unittest import mock
+
+    import threadpoolctl
 
     from summit.ldscore import gw_ldscore
 
@@ -218,6 +222,12 @@ def test_numactl_reexecution_only_for_summits_own_command_on_numa_machines(monke
 
     monkeypatch.setattr(gw_ldscore.shutil, "which", which)
     monkeypatch.setattr(gw_ldscore.os, "execv", fake_exec)
+    # apply_env asks threadpoolctl for the BLAS thread counts. threadpoolctl opens each library with ctypes.CDLL and
+    # remembers, for the rest of the process, a library it could not open as not being a BLAS; with CDLL replaced
+    # below it would forget the process's MKL, and the direct GxE backend of every later test would find no BLAS.
+    # Give it what it reports before CDLL is replaced.
+    blas_runtimes = threadpoolctl.threadpool_info()
+    monkeypatch.setattr(threadpoolctl, "threadpool_info", lambda: blas_runtimes)
     monkeypatch.setattr(ctypes, "CDLL", no_libnuma)  # keep the test process's memory policy unchanged
     monkeypatch.setenv("SUMMIT_NUMACTL_WRAPPED", "0")
     config = {"numa_mode": "interleave", "numa_nodes": "all", "force_affinity_all": False,
@@ -227,10 +237,12 @@ def test_numactl_reexecution_only_for_summits_own_command_on_numa_machines(monke
         monkeypatch.delenv("SUMMIT_NUMACTL_WRAPPED", raising=False)
         monkeypatch.setattr(gw_ldscore, "numa_node_count", lambda *_: nodes)
         monkeypatch.setattr(gw_ldscore, "summit_command_is_main", lambda: summit_main)
-        try:
-            gw_ldscore.apply_env(dict(config))
-        except Reexecuted:
-            pass
+        # apply_env sets the thread variables of the process; give later tests the environment they had.
+        with mock.patch.dict(os.environ):
+            try:
+                gw_ldscore.apply_env(dict(config))
+            except Reexecuted:
+                pass
 
     run(nodes=2, summit_main=False)                  # a caller that is not SUMMIT's command keeps its process
     run(nodes=1, summit_main=True)                   # one NUMA node: nothing to interleave
