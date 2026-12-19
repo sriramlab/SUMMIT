@@ -253,6 +253,21 @@ def h2_model(path: str | os.PathLike, *, trait: str | None = None, block_sizes: 
 
 
 # ------------------------------------------------------------------------------------------------------- rg
+def _rg_results(prefix: str) -> tuple[float, float] | None:
+    """gamma_g_total and its SE from the one-row PREFIX.results.tsv of a single rg fit, or None."""
+    text = _read_text(prefix + ".results.tsv")
+    if not text:
+        return None
+    lines = [line.split("\t") for line in text.splitlines() if line.strip()]
+    if len(lines) != 2 or "gamma_g_total" not in lines[0] or "gamma_g_total_se" not in lines[0]:
+        return None
+    row = dict(zip(lines[0], lines[1]))
+    try:
+        return float(row["gamma_g_total"]), float(row["gamma_g_total_se"])
+    except ValueError:
+        return None
+
+
 def rg_model(path: str | os.PathLike, *, traits: Sequence[str] | None = None,
              block_sizes: Sequence[float] | None = None, equal_weights: bool = False,
              snp_axis: str | None = None) -> Model:
@@ -286,11 +301,18 @@ def rg_model(path: str | os.PathLike, *, traits: Sequence[str] | None = None,
     log_sizes, log_line = _even_sizes(log, start, n_snps, reps.shape[0], path) if start is not None else (None, "")
     total = columns.index("gamma_g_total")
     gcov, reported = (pair[2], pair[3]) if pair else (None, None)
-    if gcov is not None and np.isfinite(gcov) and abs(gcov - full[total]) > _LOG_TOLERANCE * max(1e-12, abs(gcov)):
-        raise ModelError(f"{path}: the dump's gamma_g_total ({full[total]:.6g}) is not the covariance in {prefix}.log "
-                         f"({gcov:.6g}); the dump and the log come from different fits")
+    reported_in, tolerance = f"{prefix}.log", _LOG_TOLERANCE
+    table = _rg_results(prefix) if prefix is not None else None
+    if table is not None:                # OUT.results.tsv (written since 19 Dec) carries the values in full
+        gcov, reported = table
+        reported_in, tolerance = f"{prefix}.results.tsv", 1e-6
+        if names == [] and pair:
+            names = [pair[0], pair[1]]
+    if gcov is not None and np.isfinite(gcov) and abs(gcov - full[total]) > tolerance * max(1e-12, abs(gcov)):
+        raise ModelError(f"{path}: the dump's gamma_g_total ({full[total]:.6g}) is not the covariance in {reported_in} "
+                         f"({gcov:.6g}); the dump and the table come from different fits")
     blocks, weights, notes = _choose_weights(
-        path, full[total], reps[:, total], reported=reported, reported_in=f"{prefix}.log", tolerance=_LOG_TOLERANCE,
+        path, full[total], reps[:, total], reported=reported, reported_in=reported_in, tolerance=tolerance,
         block_sizes=block_sizes, log_sizes=log_sizes, log_line=log_line, equal_weights=equal_weights, n_snps=n_snps)
     blocks = _with_axis(blocks, snp_axis)
     counts, sample = {}, {}

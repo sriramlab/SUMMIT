@@ -86,9 +86,11 @@ class Sumcore:
         snp_var_weights: bool = True,
         long_range=None,
         ldscores_h2=None,
+        write_results: bool = True,
     ):
 
         self.log = log
+        self.write_results = bool(write_results)   # False for the pairs of --matrix, which share manifest.results.tsv
         self.verbose = verbose
         self.verbose_level = utils._parse_verbose(verbose)
         parsed_write_jack, parsed_write_normeq = utils._parse_verbose_outputs(verbose)
@@ -866,6 +868,7 @@ class Sumcore:
                 f"gamma_g {li['rg']['se_jk']:.6g}, rg {li['rg']['se_jk_rg']:.6g}; between-block share "
                 f"{li['rg']['rho']:.4g}."
             )
+        self._write_rg_results_table(rg_fit, h2_fit1, h2_fit2, intercept)
 
         self.end_time = utils._get_time()
         self.log._log("Analysis ended at: " + utils._get_timestr(self.end_time))
@@ -873,6 +876,36 @@ class Sumcore:
         if self.out is not None:
             self.log._log("Saved log in " + self.out + ".log")
             self.log._save_log(self.out + ".log")
+
+    def _write_rg_results_table(self, rg_fit, h2_fit1, h2_fit2, intercept) -> None:
+        """OUT.results.tsv of one pair: the row summit fit --matrix writes for each pair to manifest.results.tsv."""
+        if self.out is None or not self.write_results:
+            return
+        from .rgcore import build_manifest_summary_row
+
+        ss1, ss2 = self.result.get("sumstats1"), self.result.get("sumstats2")
+        supplied = self.intercept_rg
+        if supplied is None and (getattr(intercept, "info", None) or {}).get("fixed"):
+            supplied = float(intercept.c[0])        # the overlap stored with the GWAS (or given as a phenotype file)
+        prepared = getattr(rg_fit, "prepared", None)
+        view = getattr(prepared, "trace_view", None)
+        row = build_manifest_summary_row(
+            phen1=self.phen_names[0], phen2=self.phen_names[1],
+            sumstats1=str(self.phen_paths[0] or ""), sumstats2=str(self.phen_paths[1] or ""),
+            cov_rank1=getattr(ss1, "cov_rank", None), cov_rank2=getattr(ss2, "cov_rank", None),
+            intercept_rg_input=supplied, out_prefix=self.out,
+            n_snps=(int(view.nsnps) if view is not None else None),
+            annot_header=self.trace.annot_header, h2_fit1=h2_fit1, h2_fit2=h2_fit2, intercept=intercept,
+            rg_fit=rg_fit, rel_m12_input=self.rel_m12_path, long_range_info=self.long_range_info,
+            report_rel=self.rel_m12_path is not None, report_long_range=self.long_range is not None)
+        frame = pd.DataFrame([row])
+        for column in ("cov_rank1", "cov_rank2"):
+            frame[column] = frame[column].astype("Int64")
+        path = f"{self.out}.results.tsv"
+        tmp = f"{path}.{os.getpid()}.tmp"
+        frame.to_csv(tmp, sep="\t", index=False)
+        os.replace(tmp, path)
+        self.log._log(f"Saved results table in {path}")
 
     @staticmethod
     def _parse_missing_tokens(raw):

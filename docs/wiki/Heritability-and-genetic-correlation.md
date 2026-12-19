@@ -86,8 +86,9 @@ summit fit --sumstats gwas/traits.sumstats:ldl gwas/traits.sumstats:crp \
   --ldscores ld/reference --out results/ldl.crp
 ```
 
-The estimates of rg, the genetic covariance and both h² go to the log `OUT.log`.
-For a table, fit the pair with `--matrix` ([below](#many-traits)).
+The estimates of rg, the genetic covariance and both h², with their standard
+errors, go to the table `OUT.results.tsv` and to the log `OUT.log`. The table has
+one row with the columns of the table of `--matrix` ([below](#many-traits)).
 
 rg needs the overlapping covariance of the two GWAS. For each trait, let r be the
 residual of the phenotype on its covariates in the people with that trait. The

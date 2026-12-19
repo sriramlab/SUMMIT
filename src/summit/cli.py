@@ -3117,6 +3117,7 @@ def _dispatch_rg_manifest(args, log):
             ldsc_m=args.ldsc_m,
             ldsc_irwls_iters=args.ldsc_irwls_iters,
             ldsc_irwls_tol=args.ldsc_irwls_tol,
+            write_results=False,
         )
 
         try:

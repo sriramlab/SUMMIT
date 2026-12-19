@@ -229,3 +229,11 @@ def test_fit_matrix_uses_the_stored_overlaps(data):
     row = table[(table.phen1 == "q1") & (table.phen2 == "b1")].iloc[0]
     line = [x for x in (t / "mx_one.log").read_text().splitlines() if "Total genetic correlation" in x][-1]
     assert f"{row.rg_total:.6g}" in line
+    # the single pair writes the matrix's row as OUT.results.tsv; the pairs of --matrix share manifest.results.tsv
+    one = pd.read_csv(t / "mx_one.results.tsv", sep="\t")
+    assert len(one) == 1 and list(one.columns) == list(table.columns)
+    paths = {"sumstats1", "sumstats2", "out_prefix"}
+    for column in table.columns:
+        if column not in paths:
+            assert str(one[column].iloc[0]) == str(row[column]), column
+    assert [p.name for p in (t / "mx").glob("*.results.tsv")] == ["manifest.results.tsv"]
