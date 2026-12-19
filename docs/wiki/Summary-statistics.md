@@ -1,7 +1,8 @@
 # `summit sumstats`
 
 `summit sumstats` computes GWAS summary statistics of many traits in one pass over
-PLINK 1 genotype files (`.bed`, `.bim`, `.fam`). For each trait it uses the people
+PLINK 1 genotype files (`.bed`, `.bim`, `.fam`) or PLINK 2 files (`.pgen`, `.pvar`,
+`.psam`), whose genotypes it reads as hard calls. For each trait it uses the people
 with a value for that trait and for every covariate, and leaves out a covariate
 that is constant among them. The linear-regression estimates equal those of plink2
 `--glm`, with missing genotype calls left out variant by variant. The output is a
@@ -21,13 +22,14 @@ correlation needs. On a synthetic benchmark it ran faster than plink2 and regeni
 | `ancestry` | effects estimated separately for the alleles inherited from each source population of an admixed sample ([Local ancestry](Local-ancestry.md)) | experimental |
 
 `summit sumstats ancestry` reads phased PGEN files with local-ancestry calls and
-has been checked in simulations only. The other keywords read PLINK 1 files only ([Input files](Input-files.md#genotypes)).
+has been checked in simulations only. `gxe` and `relatives` read PLINK 1 files only
+([Input files](Input-files.md#genotypes)).
 
 ## Options
 
 | Option | Meaning |
 |---|---|
-| `--geno PREFIX` | PLINK 1 genotypes `PREFIX.bed`, `.bim` and `.fam` |
+| `--geno PREFIX` | genotypes: PLINK 1 (`PREFIX.bed`, `.bim`, `.fam`) or PLINK 2 (`PREFIX.pgen`, `.pvar`, `.psam`); give the file name with its extension when both share the prefix |
 | `--pheno FILE` | phenotype table, `FID IID` (or `IID`) then one column per trait |
 | `--trait NAME` | traits to analyze; repeat the option or separate names with commas (default every column) |
 | `--covar FILE` | covariate table, `FID IID` (or `IID`) then one column per covariate |
@@ -37,6 +39,7 @@ has been checked in simulations only. The other keywords read PLINK 1 files only
 | `--text` | also write one compressed table per trait |
 | `--out PREFIX` | output prefix; the statistics go to `PREFIX.sumstats/` |
 | `--threads`, `--memory-gib` | threads and memory budget (default every CPU the process may use and 90% of the available memory) |
+| `--part K/N`, `--merge` | split the variants into N parts run separately, then join them ([below](#splitting-a-run-into-parts)) |
 
 In the phenotype and covariate tables, `NA`, `N/A`, `na`, `nan`, `NaN`, `-9` and
 empty fields are missing (`--missing-values` changes the list). `--help-all` lists
@@ -55,6 +58,28 @@ summit report gwas/diseases.sumstats
 `--dry-run` reads only the headers and line counts of the inputs, and prints the
 traits, the block size, the threads and the memory the run would use.
 [`summit report`](Reports.md) describes a finished output.
+
+## Splitting a run into parts
+
+On a cluster, a large GWAS can run as N separate jobs. `--part K/N` computes the
+K-th of N ranges of the variants, in `.bim` order, and writes
+`PREFIX.part-K-of-N.sumstats` (K padded with zeros, as in
+`gwas.part-03-of-10.sumstats`). When every part has finished,
+`summit sumstats --merge --out PREFIX` checks that all N parts are there and were
+made from the same inputs and options, and joins them into `PREFIX.sumstats`.
+
+```bash
+summit sumstats binary --geno data/chr1-22 --pheno diseases.tsv --covar covar.tsv \
+  --part $SLURM_ARRAY_TASK_ID/10 --out gwas/diseases          # array indices 1 to 10
+summit report gwas/diseases                                     # which parts are done, failed or missing
+summit sumstats --merge --out gwas/diseases
+```
+
+The joined output holds the same numbers, to the last bit, as one run over every
+variant, provided the parts use the same block size and number of threads. Each
+part also fits the null models of the binary traits, which takes little time next
+to the variants. `--merge` takes no data options, and it stops with the reason when
+a part is missing, failed, or was made from other inputs.
 
 ## Binary traits
 
@@ -86,7 +111,7 @@ been compared with those of regenie and plink2.
 
 | File | Contents |
 |---|---|
-| `manifest.json` | the header (version, command, keywords, status, checksums of the `.bim` and `.fam` files, options) and, per trait, the model, N, cases and controls, covariate rank and covariates left out |
+| `manifest.json` | the header (version, command, keywords, status, checksums of the genotype files, a checksum of the variant list, options) and, per trait, the model, N, cases and controls, covariate rank and covariates left out |
 | `variants.tsv` | `CHR POS SNP A1 A2`, one row per variant in `.bim` order; A1, the fifth `.bim` column, is the effect allele |
 | `beta.npy`, `se.npy`, `af.npy`, `n.npy` | linear-regression estimates, standard errors, A1 frequencies and sample sizes (traits × variants) |
 | `overlap_c.npy`, `overlap_n.npy` | the overlapping covariance of every pair of traits and the number of people with both (traits × traits) |

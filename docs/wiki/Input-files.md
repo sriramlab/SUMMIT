@@ -14,7 +14,9 @@ of files.
 | PLINK 2 | `.pgen`, `.pvar`, `.psam` |
 
 PGEN input must contain biallelic diploid variants and a plain-text PVAR. Stored
-fractional dosages are retained, and missing values are mean-imputed. Convert BGEN
+fractional dosages are retained, and missing values are mean-imputed, except in
+`summit sumstats`, which reads hard calls (each dosage rounded to the nearest
+genotype, as `plink2 --make-bed` would write it) with the ALT allele as A1. Convert BGEN
 or compressed PVAR input before running SUMMIT. If both genotype formats share a
 prefix, give the file name of the one to use. The table lists the formats that
 each command reads.
@@ -25,9 +27,10 @@ each command reads.
 | `summit ldscore relatives --step traces` or `--step longrange` | yes | no |
 | `summit ldscore ancestry --step merge`, `summit fit ancestry --step test`, `summit fit direct` | yes | no |
 | `summit ldscore admixed`, `summit ldmatrix admixed` | yes | yes |
-| `summit sumstats` with no keyword or any keyword other than `ancestry` | yes | no |
+| `summit sumstats` with no keyword, `binary` or `quantile` | yes | yes, as hard calls |
+| `summit sumstats gxe`, `summit sumstats relatives` | yes | no |
 | `summit sumstats ancestry` | no | phased PGEN with local-ancestry calls |
-| `summit fit --geno` (through `summit sumstats`) | yes | no |
+| `summit fit --geno` (through `summit sumstats`) | yes | yes |
 | `summit fit binary --geno` (PCGC) | yes | yes |
 | `summit pgs`, `summit epistasis` | yes | yes |
 
