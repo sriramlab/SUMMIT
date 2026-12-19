@@ -7,7 +7,9 @@ Contents:
 - beta.npy, se.npy, af.npy, n.npy: traits x variants. For a binary trait these are the linear-probability (linear
   regression of the 0/1 trait) estimates, which are the ones SUMMIT's heritability and genetic-correlation fits use;
 - logistic_z.npy, logistic_p.npy, logistic_u.npy, logistic_info.npy: binary traits x variants, the logistic score test:
-  z = U / sqrt(I), the two-sided P value (saddlepoint-calibrated below 0.05), the score U and its variance I;
+  z = U / sqrt(I), the two-sided P value (saddlepoint-calibrated below 0.05), the score U and its variance I. Another
+  score-test family (summit.gwas.families) writes FAMILY_z, FAMILY_p, FAMILY_u and FAMILY_info for its traits, whose
+  manifest entries name the family as their model;
 - firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
 - optionally text/<trait>.tsv.zst (or .gz): one table per trait.
 
@@ -57,7 +59,11 @@ class Bundle:
         if int(self.manifest.get("schema", -1)) != SCHEMA:
             raise ValueError(f"{self.path}: unsupported schema {self.manifest.get('schema')}")
         self.traits = [t["name"] for t in self.manifest["traits"]]
-        self.logistic = [t["name"] for t in self.manifest["traits"] if t["model"] == "logistic"]
+        self.families: dict[str, list[str]] = {}       # score-test family -> its traits, in trait order
+        for t in self.manifest["traits"]:
+            if t["model"] != "linear":
+                self.families.setdefault(t["model"], []).append(t["name"])
+        self.logistic = self.families.get("logistic", [])
         self._variants = None
 
     @property
@@ -119,14 +125,40 @@ class Bundle:
                               "Z": z, "P": 2.0 * stats.t.sf(np.abs(z), df), "COV_RANK": info["design_rank"] - 1})
         return frame
 
+    def family_of(self, trait: str) -> str | None:
+        """The score-test family of a trait (None for a trait with the linear model only)."""
+        model = self.trait_info(trait)["model"]
+        return None if model == "linear" else model
+
+    def score_array(self, trait: str, role: str) -> np.ndarray:
+        """The score-test array of a trait: role z, p, u or info (as FAMILY_role.npy)."""
+        family = self.family_of(trait)
+        if family is None:
+            raise KeyError(f"trait {trait!r} of {self.path} has the linear model only")
+        return self.array(f"{family}_{role}")[self.families[family].index(trait)]
+
+    def score_frame(self, trait: str) -> pd.DataFrame:
+        """The score test of a trait in a score-test family: BETA = U / I, the one-step estimate on the scale of the
+        family's linear predictor, with SE 1 / sqrt(I); Z = U / sqrt(I) and P its (calibrated) P value."""
+        t = self.traits.index(trait)
+        v = self.variants
+        u = np.asarray(self.score_array(trait, "u"), dtype=np.float64)
+        info = np.asarray(self.score_array(trait, "info"), dtype=np.float64)
+        return pd.DataFrame({"CHR": v["CHR"], "POS": v["POS"], "SNP": v["SNP"], "A1": v["A1"], "A2": v["A2"],
+                             "AF1": np.asarray(self.array("af")[t], dtype=np.float64),
+                             "N": np.asarray(self.array("n")[t]), "BETA": u / info, "SE": 1.0 / np.sqrt(info),
+                             "Z": np.asarray(self.score_array(trait, "z"), dtype=np.float64),
+                             "P": np.asarray(self.score_array(trait, "p"), dtype=np.float64)})
+
     def logistic_frame(self, trait: str) -> pd.DataFrame:
         """The logistic results of a binary trait: BETA and SE are on the log odds-ratio scale (Firth where computed,
         else the one-step estimate U / I with SE 1 / sqrt(I)); Z is the score statistic and P its calibrated P value."""
-        j = self.logistic.index(trait)
+        if trait not in self.logistic:
+            raise KeyError(f"trait {trait!r} of {self.path} has no logistic model")
         t = self.traits.index(trait)
         v = self.variants
-        u = np.asarray(self.array("logistic_u")[j], dtype=np.float64)
-        info = np.asarray(self.array("logistic_info")[j], dtype=np.float64)
+        u = np.asarray(self.score_array(trait, "u"), dtype=np.float64)
+        info = np.asarray(self.score_array(trait, "info"), dtype=np.float64)
         beta = u / info
         se = 1.0 / np.sqrt(info)
         p_firth = np.full(u.size, np.nan)
@@ -142,8 +174,8 @@ class Bundle:
         return pd.DataFrame({"CHR": v["CHR"], "POS": v["POS"], "SNP": v["SNP"], "A1": v["A1"], "A2": v["A2"],
                              "AF1": np.asarray(self.array("af")[t], dtype=np.float64),
                              "N": np.asarray(self.array("n")[t]),
-                             "BETA": beta, "SE": se, "Z": np.asarray(self.array("logistic_z")[j], dtype=np.float64),
-                             "P": np.asarray(self.array("logistic_p")[j], dtype=np.float64),
+                             "BETA": beta, "SE": se, "Z": np.asarray(self.score_array(trait, "z"), dtype=np.float64),
+                             "P": np.asarray(self.score_array(trait, "p"), dtype=np.float64),
                              "FIRTH": np.where(firth, "Y", "N"), "P_FIRTH": p_firth})
 
     def firth(self) -> pd.DataFrame:
@@ -215,7 +247,12 @@ def read_like_csv(spec, **kwargs) -> pd.DataFrame | None:
 
 def write_text(bundle: Bundle, trait: str, directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    frame = bundle.logistic_frame(trait) if trait in bundle.logistic else bundle.linear_frame(trait)
+    if trait in bundle.logistic:
+        frame = bundle.logistic_frame(trait)
+    elif bundle.family_of(trait):
+        frame = bundle.score_frame(trait)
+    else:
+        frame = bundle.linear_frame(trait)
     try:
         import zstandard  # noqa: F401
         path, compression = directory / f"{trait}.tsv.zst", {"method": "zstd", "level": 3}

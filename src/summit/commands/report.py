@@ -34,10 +34,11 @@ def describe_sumstats(path: Path) -> dict:
     bundle = Bundle(path)
     manifest = bundle.manifest
     n_variants = bundle.n_variants
-    P, T = len(bundle.traits), len(bundle.logistic)
+    P = len(bundle.traits)
     checks, problems = [], []
     expected = {name: (P, n_variants) for name in ("beta", "se", "af", "n")}
-    expected.update({name: (T, n_variants) for name in ("logistic_z", "logistic_p", "logistic_u", "logistic_info")} if T else {})
+    for family, members in bundle.families.items():
+        expected.update({f"{family}_{role}": (len(members), n_variants) for role in ("z", "p", "u", "info")})
     if manifest.get("overlap"):
         expected.update({name: (P, P) for name in manifest["overlap"]["arrays"]})
     for name, shape in expected.items():
@@ -83,6 +84,7 @@ def describe_sumstats(path: Path) -> dict:
         "traits": traits,
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
+        "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
         "firth_rows": int(len(firth)),
         "overlaps": overlaps,
         "text_tables": sorted(p.name for p in text_dir.iterdir()) if text_dir.is_dir() else [],
@@ -127,6 +129,8 @@ def _print_sumstats(d: dict, out) -> None:
         lg = d["logistic"]
         print(f"binary traits: score test; {lg['spa']}; Firth below P {lg['firth_threshold']:g} ({lg['firth']}); "
               f"{d['firth_rows']} Firth fit(s)", file=out)
+    for family, count in (d.get("families") or {}).items():
+        print(f"{family} model: score test for {count} trait(s)", file=out)
     if d.get("overlaps"):
         shown = d["overlaps"][:_OVERLAPS_SHOWN]
         print(f"overlapping covariance of each trait pair, which summit fit uses for genetic correlation "

@@ -97,11 +97,9 @@ def inputs_digest(setup) -> str:
 def null_models(setup) -> list[dict]:
     """The null-model coefficients of each trait with a score test (on the intercept and standardized covariates; 0 on
     columns the trait leaves out)."""
-    if setup.null_coef is None:
-        return []
-    return [{"trait": setup.traits[t], "model": setup.designs[t].model,
-             "coefficients": [float(v) for v in setup.null_coef[j]]}
-            for j, t in enumerate(setup.log_index)]
+    return [{"trait": setup.traits[t], "model": models.family.name,
+             "coefficients": [float(v) for v in models.null_coef[j]]}
+            for models in setup.score for j, t in enumerate(models.index)]
 
 
 def part_entry(setup, k: int, n: int, first: int, stop: int) -> dict:

@@ -5,10 +5,10 @@ path (decode to float32 rows, one BLAS product for all traits) and the carrier p
 matrix over the people who carry the minor allele), then assemble every trait's statistics in float64.
 
 Linear model, per variant and trait: exact least squares with the trait's covariates, PLINK 2's rule for missing calls
-(dropped per variant), the same estimates as `plink2 --glm`. Logistic model, per binary trait: the score test from the
-null model, U = x'(y - mu), I = x'Wx - |C'x|^2, missing calls set to the mean; P values below 0.05 from the normal
-approximation are recomputed by the saddlepoint approximation; pairs with P below the Firth threshold also get
-Firth-penalized estimates with the null covariate effects held fixed.
+(dropped per variant), the same estimates as `plink2 --glm`. Score-test families (the logistic model for binary traits;
+see summit.gwas.families), per trait: the score test from the null model, U = x'(y - mu), I = x'Wx - |C'x|^2, missing
+calls set to the mean; then the family's calibration of the P values (the saddlepoint for the logistic model) and its
+refit of pairs with small P values (Firth).
 """
 from __future__ import annotations
 
@@ -16,12 +16,12 @@ from dataclasses import dataclass
 import time
 
 import numpy as np
-from scipy import linalg, stats
+from scipy import stats
 
 from .. import gwascore
+from . import families as families_mod
+from .families import Z_TRIGGER  # noqa: F401  (kept importable from here)
 from .setup import Setup
-
-Z_TRIGGER = float(stats.norm.isf(0.025))
 
 
 @dataclass
@@ -40,20 +40,30 @@ class Options:
     dense_chunk: int = 65536           # people per float32 product; partial products are summed in double
 
 
-class Outputs:
-    """Arrays the pass fills: traits x variants."""
+SCORE_DTYPES = {"z": np.float32, "p": np.float64, "u": np.float32, "info": np.float32}
 
-    def __init__(self, P: int, T: int, M: int, alloc):
+
+class Outputs:
+    """Arrays the pass fills: traits x variants. ``families``: (name, number of traits) of each score-test family;
+    its arrays are score[name][role] for the roles z, p, u and info, and its refit rows refits[name]."""
+
+    def __init__(self, P: int, M: int, alloc, families=()):
         self.beta = alloc("beta", (P, M), np.float32)
         self.se = alloc("se", (P, M), np.float32)
         self.af = alloc("af", (P, M), np.float32)
         self.n = alloc("n", (P, M), np.int32)
-        if T:
-            self.z = alloc("logistic_z", (T, M), np.float32)
-            self.p = alloc("logistic_p", (T, M), np.float64)
-            self.u = alloc("logistic_u", (T, M), np.float32)
-            self.info = alloc("logistic_info", (T, M), np.float32)
-        self.firth = []
+        self.score = {}
+        self.refits = {}
+        for name, T in families:
+            self.score[name] = {role: alloc(f"{name}_{role}", (T, M), SCORE_DTYPES[role])
+                                for role in families_mod.ARRAYS}
+            self.refits[name] = []
+
+    def flush(self) -> None:
+        for array in [self.beta, self.se, self.af, self.n] + [a for f in self.score.values() for a in f.values()]:
+            flush = getattr(array, "flush", None)
+            if flush:
+                flush()
 
 
 def _empty_vals():
@@ -76,7 +86,6 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     n, P = setup.n, setup.P
     K = setup.Z.shape[1]
     k = K - 1
-    T = setup.log_index.size
     dtype = np.float32 if opts.precision == "single" else np.float64
     W_ols = np.ascontiguousarray(np.column_stack([setup.Ytilde, setup.Cc]).astype(dtype))
     Cc_w = np.ascontiguousarray(setup.Cc.astype(dtype))
@@ -86,20 +95,24 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     G = setup.group_start.size - 1
     O = setup.O.astype(np.float64)
     OG = setup.OG.astype(np.float64)
-    if T:
-        r_cols = [T]
-        widths = [blk.shape[1] for blk in setup.C_blocks]
-        Wb = np.ascontiguousarray(np.column_stack([setup.resid] + setup.C_blocks + [setup.weight]).astype(dtype))
+    # per score-test family: the product columns [r | C | w] of its traits
+    columns = []
+    for models in setup.score:
+        T = models.T
+        widths = [blk.shape[1] for blk in models.C_blocks]
+        Wb = np.ascontiguousarray(np.column_stack([models.resid] + models.C_blocks + [models.weight]).astype(dtype))
         c_off = np.r_[T, T + np.cumsum(widths)]
         w_off = T + int(np.sum(widths))
-        Wt = np.ascontiguousarray(setup.weight.astype(dtype))
-        mu_c = np.ascontiguousarray(setup.mu)
-        y_c = np.ascontiguousarray(setup.ybin)
-        kept_mask = np.ascontiguousarray(setup.colmask[setup.log_index])
-        whole = np.array([0, n], np.int32)
-    stats_out = {"variants": 0, "dense": 0, "sparse": 0, "downdates": 0, "spa": 0, "spa_fast": 0, "spa_failed": 0,
-                 "firth": 0, "firth_failed": 0}
-    timing = {"count": 0.0, "fill": 0.0, "products": 0.0, "assemble": 0.0, "downdate": 0.0, "spa": 0.0, "firth": 0.0}
+        Wt = np.ascontiguousarray(models.weight.astype(dtype))
+        L_idx = models.index
+        columns.append((models, T, Wb, c_off, w_off, Wt, L_idx))
+    whole = np.array([0, n], np.int32)
+    # the summary and timing keys of every registered family, in a fixed order, whether or not it has traits here
+    stats_out = {"variants": 0, "dense": 0, "sparse": 0, "downdates": 0}
+    timing = {"count": 0.0, "fill": 0.0, "products": 0.0, "assemble": 0.0, "downdate": 0.0}
+    for family in families_mod.registered():
+        stats_out.update({key: 0 for key in family.counts})
+        timing.update({key: 0.0 for key in (family.calibration_timing, family.refit_timing) if key})
     M = len(setup.bim)
     first, stop = (0, M) if variants is None else (int(variants[0]), int(variants[1]))
     if not 0 <= first < stop <= M:
@@ -214,15 +227,18 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         outputs.n[:, c0:c1] = nn[lo:hi].T.astype(np.int32)
         t6 = time.perf_counter()
 
-        # ---------------------------------------------------------------- logistic model
-        if T:
-            L_idx = setup.log_index
+        # ---------------------------------------------------------------- score-test families
+        if columns and nd:
+            Xd = dense if dtype == np.float32 else dense.astype(np.float64)
+            Xsq = Xd * Xd
+        for models, T, Wb, c_off, w_off, Wt, L_idx in columns:
+            family = models.family
+            ts = time.perf_counter()
             Pb = np.zeros((b, Wb.shape[1]))
             Psq = np.zeros((b, T))
             if nd:
-                Xd = dense if dtype == np.float32 else dense.astype(np.float64)
                 Pb[dense_idx] = _product(Xd, Wb, 0, n, chunk)
-                Psq[dense_idx] = _product(Xd * Xd, Wt, 0, n, chunk)
+                Psq[dense_idx] = _product(Xsq, Wt, 0, n, chunk)
             if car_ptr[-1]:
                 out = np.zeros((b, 1, Wb.shape[1]))
                 gwascore.csr_product(car_ptr, car_idx, car_val, False, Wb, whole, out, opts.tile, opts.threads)
@@ -249,65 +265,31 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
             mac = np.minimum(s_l, 2.0 * nobs_l - s_l)
             maf_l = np.where(nobs_l > 0, s_l / np.maximum(2.0 * nobs_l, 1.0), 0.0)
             # weighted variance of x before covariate adjustment; I below it / vif means x is nearly a covariate
-            Vw = Psq - Pb[:, w_off:w_off + T] ** 2 / setup.weight_sum[None, :]
+            Vw = Psq - Pb[:, w_off:w_off + T] ** 2 / models.weight_sum[None, :]
             valid = (mac >= opts.min_mac) & (centered[:, L_idx] > 1e-8) & (I > 0) & (Vw <= opts.vif * I)
             safe_I = np.where(valid, I, 1.0)
             z = np.where(valid, U / np.sqrt(safe_I), np.nan)
             p = np.where(valid, 2.0 * stats.norm.sf(np.abs(z)), np.nan)
             t7 = time.perf_counter()
-            if opts.spa:
-                vv, jj = np.nonzero(valid & (np.abs(np.nan_to_num(z)) > Z_TRIGGER) & inside[:, None])
-                if vv.size:
-                    bx = _beta_x(setup, cx, vv, jj, K)
-                    fast = (maf_l[vv, jj] < opts.spa_fast_maf).astype(np.uint8)
-                    pv = np.empty(vv.size)
-                    gwascore.spa_batch(vv.astype(np.int32), jj.astype(np.int32), fast, dense, slot, car_ptr, car_idx,
-                                       car_val, mis_ptr, mis_idx, mean_x, setup.Z, mu_c, setup.eta, setup.sp0, bx,
-                                       np.ascontiguousarray(U[vv, jj]), np.ascontiguousarray(safe_I[vv, jj]),
-                                       setup.muZ, pv, opts.threads)
-                    failed = pv < 0
-                    p[vv[~failed], jj[~failed]] = pv[~failed]
-                    stats_out["spa"] += int(vv.size)
-                    stats_out["spa_fast"] += int(fast.sum())
-                    stats_out["spa_failed"] += int(failed.sum())
+            block = families_mod.ScoreBlock(setup, models, opts, dense, slot, car_ptr, car_idx, car_val, mis_ptr,
+                                            mis_idx, mean_x, f, maf_l, U, safe_I, cx, valid, inside, z, p, j0 - first)
+            for key, value in family.calibrate(block).items():
+                stats_out[key] = stats_out.get(key, 0) + value
             t8 = time.perf_counter()
-            if opts.firth_threshold > 0:
-                vv, jj = np.nonzero(valid & (np.nan_to_num(p, nan=1.0) < opts.firth_threshold) & inside[:, None])
-                if vv.size:
-                    if opts.firth == "exact":
-                        # all covariates refitted; started from the one-step estimate U / I
-                        start = U[vv, jj] / safe_I[vv, jj]
-                        fb = np.empty(vv.size)
-                        lrt = np.empty(vv.size)
-                        var = np.empty(vv.size)
-                        conv = np.empty(vv.size, np.uint8)
-                        gwascore.firth_exact_batch(vv.astype(np.int32), jj.astype(np.int32), dense, slot, car_ptr,
-                                                   car_idx, car_val, mis_ptr, mis_idx, mean_x, setup.Z, mu_c, y_c,
-                                                   kept_mask, setup.null_coef, np.ascontiguousarray(start), fb, lrt,
-                                                   var, conv, 100, 5.0, opts.threads)
-                    else:
-                        bx = _beta_x(setup, cx, vv, jj, K)
-                        fb = np.empty(vv.size)
-                        lrt = np.empty(vv.size)
-                        conv = np.empty(vv.size, np.uint8)
-                        gwascore.firth_batch(vv.astype(np.int32), jj.astype(np.int32), dense, slot, car_ptr,
-                                             car_idx, car_val, mis_ptr, mis_idx, mean_x, setup.Z, mu_c, setup.eta,
-                                             y_c, bx, fb, lrt, conv, 50, 5.0, opts.threads)
-                    sgn = np.where(f[vv], -1.0, 1.0)
-                    for q in range(vv.size):
-                        outputs.firth.append((j0 - first + int(vv[q]), int(jj[q]), float(sgn[q] * fb[q]),
-                                              float(lrt[q]), bool(conv[q])))
-                    stats_out["firth"] += int(vv.size)
-                    stats_out["firth_failed"] += int((conv == 0).sum())
+            for key, value in family.refit(block, outputs.refits[family.name]).items():
+                stats_out[key] = stats_out.get(key, 0) + value
             t9 = time.perf_counter()
             sgn = np.where(f, -1.0, 1.0)[:, None]
-            outputs.z[:, c0:c1] = (z * sgn)[lo:hi].T
-            outputs.p[:, c0:c1] = p[lo:hi].T
-            outputs.u[:, c0:c1] = np.where(valid, U * sgn, np.nan)[lo:hi].T
-            outputs.info[:, c0:c1] = np.where(valid, I, np.nan)[lo:hi].T
-            timing["spa"] += t8 - t7
-            timing["firth"] += t9 - t8
-            timing["products"] += t7 - t6
+            arrays = outputs.score[family.name]
+            arrays["z"][:, c0:c1] = (z * sgn)[lo:hi].T
+            arrays["p"][:, c0:c1] = p[lo:hi].T
+            arrays["u"][:, c0:c1] = np.where(valid, U * sgn, np.nan)[lo:hi].T
+            arrays["info"][:, c0:c1] = np.where(valid, I, np.nan)[lo:hi].T
+            if family.calibration_timing:
+                timing[family.calibration_timing] = timing.get(family.calibration_timing, 0.0) + t8 - t7
+            if family.refit_timing:
+                timing[family.refit_timing] = timing.get(family.refit_timing, 0.0) + t9 - t8
+            timing["products"] += t7 - ts
         timing["count"] += t1 - t0
         timing["fill"] += t2 - t1
         timing["products"] += t3 - t2
@@ -332,14 +314,3 @@ def _product(X: np.ndarray, W: np.ndarray, r0: int, r1: int, chunk: int) -> np.n
         e = min(int(r1), a + int(chunk))
         out += X[:, a:e] @ W[a:e]
     return out
-
-
-def _beta_x(setup: Setup, cx, vv, jj, K) -> np.ndarray:
-    """H_t^{-1} Z'W_t x for each pair, on all K columns (zero on columns the trait leaves out)."""
-    out = np.zeros((vv.size, K))
-    for j in np.unique(jj):
-        sel = np.flatnonzero(jj == j)
-        L = setup.L[j]
-        coef = linalg.solve_triangular(L.T, cx[j][vv[sel]].T, lower=False).T
-        out[np.ix_(sel, setup.kept[j])] = coef
-    return np.ascontiguousarray(out)
