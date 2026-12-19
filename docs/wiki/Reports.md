@@ -9,7 +9,7 @@ that `summit fit quantile --step collect` writes.
 
 | Form | Reads | Status |
 |---|---|---|
-| `summit report FILE` | a `PREFIX.sumstats` directory, a run record `OUT.run.json`, a model file `OUT.model.npz` or a fit that reads as one, polygenic-score weights from `summit pgs`, G×E LD scores of several contexts, the PREFIX of a GWAS run in parts, or the directory of a run with `--each` | validated |
+| `summit report FILE` | a `PREFIX.sumstats` directory, a run record `OUT.run.json`, a model file `OUT.model.npz` or a fit that reads as one, polygenic-score weights from `summit pgs`, G×E LD scores of several contexts, the `direction.json` of `summit epistasis --step train-direction`, the PREFIX of a GWAS run in parts, or the directory of a run with `--each` | validated |
 | `summit report FILE --function NAME=EXPR` | a model file, or a fit that reads as one | validated |
 | `summit report FILE --release-check` | any file that `summit report FILE` reads | validated |
 | `summit report quantile` | the genetic covariance matrix of the rank-based phenotypes of a trait, from `summit fit quantile --step collect` | validated |
@@ -165,9 +165,14 @@ summit report gwas/traits.sumstats --release-check --min-count 20
 
 The command exits with status 0 when nothing is flagged and 1 when something is.
 It refuses files with data on people, which are PLINK and BGEN genotype and
-sample files, score files, principal-component files, KING lists, and G×E
+sample files, score files, principal-component files, KING lists, G×E
 references written with `mode="composable"`, which store values of each person
-([Multiple environments](Multiple-environments.md#transferring-the-reference-to-the-traits-people)).
+([Multiple environments](Multiple-environments.md#transferring-the-reference-to-the-traits-people)),
+and the epistasis files with one row per person, which are the training list
+`training_samples.tsv` of a direction, `cohort-reference.npz` and
+`training-covariance.npz`. It also refuses direction files written before
+version 2, which list a hash of each training person
+([Epistasis](Epistasis.md#independently-trained-trans-scores)).
 It exits with status 2 for a file it does not read, such as a phenotype table. The check covers only the count fields of
 the files it reads, and the rules of the cohort still apply.
 

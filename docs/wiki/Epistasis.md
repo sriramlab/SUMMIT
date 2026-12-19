@@ -37,10 +37,11 @@ scale-free statistics also on UK Biobank genotypes
 ([calibration](Epistasis-scale-free.md#calibration-and-power-in-uk-biobank)).
 
 Several steps write participant-level files. These are the sample lists and
-covariate table of `make-inputs`, the `direction.json` and solver files of
-`train-direction`, and the `cohort-reference.npz` and
+covariate table of `make-inputs`, the `training_samples.tsv` list and solver
+files of `train-direction`, and the `cohort-reference.npz` and
 `training-covariance.npz` files of `prepare`. The NPZ inputs of the scale
 tests also hold one row per person. Keep these files with the genotypes. The
+`direction.json` file of `train-direction` with its `models` folder, the
 `.robust-score.npz` and `.epistasis.npz` summaries, the outputs of `fit`,
 `combine` and `followup`, and the scale-free results hold aggregate
 statistics.
@@ -237,6 +238,19 @@ interaction weights w_j are the direction of the target. The second is an
 additive score without interaction effects, used for adjustment. `prepare`
 then computes the feature H_i = X_it Σ_j w_j X_ij in the confirmation sample,
 and the fit tests its coefficient γ.
+
+`direction.json` identifies the training sample only by its number of people
+and one SHA-256 digest of its sorted FID and IID pairs, so it can be shared
+with its `models` folder. The training people are listed by FID and IID in
+`training_samples.tsv` in the same folder, which stays with the genotypes.
+When `prepare` scores a direction, it checks that no person scored is in that
+list and stops if one is. A direction trained in another cohort has no list
+next to it, and there the check is skipped; `preparation.json` records whether
+the check was made or skipped, and why. On the genotypes the direction was
+trained on, a missing list stops `prepare`. Direction files written before
+this change list a hash of each training person. They are still read, and the
+check uses those hashes, but they are participant-level and should not be
+shared.
 
 The conditional polygenic procedure models the covariance V of the
 phenotypes of all training and confirmation people. It has additive,
