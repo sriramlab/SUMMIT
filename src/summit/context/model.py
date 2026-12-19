@@ -229,6 +229,10 @@ def write_model(path: str | os.PathLike, fit: Any, *, reference: Any = None, tra
 
 # --------------------------------------------------------------------------------- fit.npz of the propagate recipe
 FIT_FILE_KEYS = ("omega", "coefficients")
+# The covariances a fit.npz may carry besides the jackknife, by added-term name (summit.core.model.ADDED_TERMS); the
+# fit's raw_crossblock_covariance, raw_person_level_covariance and raw_probe_covariance saved under these keys.
+FIT_FILE_ADDED = {"crossblock": "crossblock_covariance", "person_level": "person_level_covariance",
+                  "probe": "probe_covariance"}
 
 
 def is_fit_file(path: str | os.PathLike) -> bool:
@@ -245,7 +249,8 @@ def is_fit_file(path: str | os.PathLike) -> bool:
 
 def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] | None = None) -> Model:
     """The model of a SUMMIT-GxE ``fit.npz`` written for propagate's ``gxe:`` source (omega, coefficients,
-    loo_coefficients and optionally crossblock_covariance). The file holds no names: SNP classes are class0, class1, ...
+    loo_coefficients and optionally crossblock_covariance, person_level_covariance and probe_covariance, the fit's
+    added terms; FIT_FILE_ADDED). The file holds no names: SNP classes are class0, class1, ...
     as in the gxe: source, features f0, f1, ... unless ``basis_names`` is given, residual terms r0, r1, ...."""
     from .oracle import coefficients_to_omegas
     from .spec import ContextComponentIndex, ContextPairIndex
@@ -258,8 +263,9 @@ def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] |
         omega = np.asarray(archive["omega"], dtype=np.float64)
         coefficients = np.asarray(archive["coefficients"], dtype=np.float64)
         loo = np.asarray(archive["loo_coefficients"], dtype=np.float64)
-        cross = (np.asarray(archive["crossblock_covariance"], dtype=np.float64)
-                 if "crossblock_covariance" in archive.files else None)
+        added = {name: np.asarray(archive[key], dtype=np.float64) for name, key in FIT_FILE_ADDED.items()
+                 if key in archive.files}
+    cross = added.get("crossblock")
     if omega.ndim != 3 or omega.shape[1] != omega.shape[2]:
         raise ModelError(f"{path}: omega must be (classes, Q, Q)")
     K, Q = omega.shape[0], omega.shape[1]
@@ -272,8 +278,9 @@ def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] |
         raise ModelError(f"{path}: the stored omega does not follow SUMMIT's coefficient layout")
     if loo.ndim != 2 or loo.shape[1] != coefficients.size:
         raise ModelError(f"{path}: loo_coefficients must be (blocks, {coefficients.size})")
-    if cross is not None and cross.shape != (coefficients.size, coefficients.size):
-        raise ModelError(f"{path}: crossblock_covariance must be square over the {coefficients.size} coefficients")
+    for name, value in added.items():
+        if value.shape != (coefficients.size, coefficients.size):
+            raise ModelError(f"{path}: {FIT_FILE_ADDED[name]} must be square over the {coefficients.size} coefficients")
     features = _names(basis_names, Q, "feature")
     labels = features or [f"f{q}" for q in range(Q)]
     classes = list(index.annotation_names)
@@ -286,7 +293,7 @@ def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] |
         notes.append("the fit file has no crossblock_covariance, so standard errors leave out the between-block term")
     model = Model(parameters=_parameter_names(index, labels, classes, residual), estimate=coefficients, replicates=loo,
                   block_weights=weights, blocks=blocks, groups=_gxe_groups(index, labels, classes, residual),
-                  added={} if cross is None else {"crossblock": cross}, command="fit", keywords=list(KEYWORDS),
+                  added=added, command="fit", keywords=list(KEYWORDS),
                   status=None, classes=classes,
                   features=features or [], source={"made_from": f"SUMMIT-GxE fit file {os.fspath(path)}"},
                   notes=notes, path=os.fspath(path))

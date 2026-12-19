@@ -91,7 +91,9 @@ def source_se(reps, full, weights=None):
 
 
 def gxe_source(path):
-    """Omega (summed over annotation classes) of a SUMMIT generalized GxE fit, and its delete-one-block replicates."""
+    """Omega (summed over annotation classes) of a SUMMIT generalized GxE fit, its delete-one-block replicates, and the
+    covariances the fit adds to its jackknife (crossblock_covariance, person_level_covariance, probe_covariance)."""
+    from ..context.model import FIT_FILE_ADDED
     from ..context.oracle import coefficients_to_omegas
     from ..context.spec import ContextComponentIndex, ContextPairIndex
 
@@ -101,7 +103,7 @@ def gxe_source(path):
         omega = np.asarray(F["omega"], dtype=float)
         coef = np.asarray(F["coefficients"], dtype=float)
         loo = np.asarray(F["loo_coefficients"], dtype=float) if "loo_coefficients" in F.files else None
-        cross = np.asarray(F["crossblock_covariance"], dtype=float) if "crossblock_covariance" in F.files else None
+        stored = {name: np.asarray(F[key], dtype=float) for name, key in FIT_FILE_ADDED.items() if key in F.files}
     if omega.ndim != 3 or omega.shape[1] != omega.shape[2]:
         raise ValueError(f"{path}: omega must be (classes, Q, Q)")
     idx = ContextComponentIndex(annotation_names=tuple(f"class{k}" for k in range(omega.shape[0])),
@@ -110,14 +112,14 @@ def gxe_source(path):
     if not np.array_equal(coefficients_to_omegas(coef[:ng], idx), omega):
         raise ValueError(f"{path}: the stored omega does not follow SUMMIT's coefficient layout")
     reps = None if loo is None else np.stack([coefficients_to_omegas(c[:ng], idx) for c in loo]).sum(1)
-    directions = crossblock = None
-    if cross is not None:
-        if cross.ndim != 2 or cross.shape[0] != cross.shape[1] or cross.shape[0] < ng:
-            raise ValueError(f"{path}: crossblock_covariance must be square over the coefficients ({coef.size})")
-        crossblock = cross[:ng, :ng]
+    directions = added = None
+    if stored:
+        for name, value in stored.items():
+            if value.ndim != 2 or value.shape[0] != value.shape[1] or value.shape[0] < ng:
+                raise ValueError(f"{path}: {FIT_FILE_ADDED[name]} must be square over the coefficients ({coef.size})")
+        added = {name: value[:ng, :ng] for name, value in stored.items()}
         directions = np.stack([coefficients_to_omegas(e, idx).sum(0) for e in np.eye(ng)])
-    return Source("gxe", str(path), omega.sum(0), reps,
-                  added=None if crossblock is None else {"crossblock": crossblock}, directions=directions)
+    return Source("gxe", str(path), omega.sum(0), reps, added=added, directions=directions)
 
 
 def read_matrix(path, component="total"):

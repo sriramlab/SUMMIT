@@ -190,3 +190,27 @@ def test_model_source_adds_every_named_term(tmp_path):
     np.testing.assert_allclose(se({"crossblock": C, "probe": P}), se({"crossblock": C + P}), rtol=1e-9)
     np.testing.assert_allclose(se({"person_level": P}), se({"crossblock": P}), rtol=1e-9)
     assert np.all(se({"crossblock": C, "probe": P}) > se({"crossblock": C}))
+
+
+def test_fit_file_carries_named_added_terms(tmp_path):
+    """A fit.npz may hold the person-level and probe covariances next to the between-block one; the gxe: source and
+    the model read from the file add each, as one between-block term of their sum would."""
+    from summit.context.model import model_from_fit_file
+    from summit.propagate.predict import model_source
+
+    rng = np.random.default_rng(29)
+    fit = _fake_fit(rng)
+    p = fit.raw_coefficients.size
+    W = rng.normal(size=(p, p))
+    P = 1e-3 * W @ W.T
+    base = dict(omega=fit.raw_omegas, coefficients=fit.raw_coefficients, loo_coefficients=fit.raw_loo_coefficients)
+    np.savez(tmp_path / "named.npz", crossblock_covariance=fit.raw_crossblock_covariance, probe_covariance=P,
+             person_level_covariance=0.5 * P, **base)
+    np.savez(tmp_path / "summed.npz", crossblock_covariance=fit.raw_crossblock_covariance + 1.5 * P, **base)
+    ld = _loadings(rng, 3)
+    named = propagate(ld, gxe_source(tmp_path / "named.npz"))["G_se_source"]
+    np.testing.assert_allclose(named, propagate(ld, gxe_source(tmp_path / "summed.npz"))["G_se_source"], rtol=1e-9)
+    model = model_from_fit_file(tmp_path / "named.npz")
+    assert list(model.added) == ["crossblock", "person_level", "probe"]
+    np.testing.assert_allclose(propagate(ld, model_source(model, ["f0", "f1", "f2"]))["G_se_source"], named,
+                               rtol=1e-12)
