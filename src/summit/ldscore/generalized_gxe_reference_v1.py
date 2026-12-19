@@ -1087,9 +1087,19 @@ def compose_generalized_gxe_variant_references_v1(
         ):
             mismatches.append("genotype_affine_values")
         if mismatches:
+            hint = ""
+            if "target_precision" in mismatches:
+                # References built before FP32 became the default are FP64.
+                hint = (
+                    "; the references were built with different target "
+                    "precisions (fp32 and fp64): build the newer ones with "
+                    "--target-precision fp64 (target_precision=\"fp64\"), or "
+                    "rebuild the older ones"
+                )
             raise ValueError(
                 "incompatible generalized reference bundles: "
                 + ", ".join(sorted(set(mismatches)))
+                + hint
             )
         assert artifact.annotations is not None
         assert artifact.directional_ldscores is not None
