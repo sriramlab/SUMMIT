@@ -192,7 +192,11 @@ fit = fit_generalized_gxe_variant_model_v1(reference, trait, trait_selector="ldl
 `trait_selector` takes a trait name saved in the summary. The fit checks that
 the two files agree in the number of SNPs, the components, the residual terms,
 the annotation masses and the jackknife blocks, and it uses the blocks saved
-with the reference. It does not check that both files use the same exposures,
+with the reference. Both files sum the annotation weights of each class
+exactly, so the masses agree to the last bit for fractional weights, such as
+continuous annotations, as well as for 0/1 memberships. A reference with
+fractional weights built before this rule does not fit with a newer trait
+summary, and the fit asks for the older file to be rebuilt. It does not check that both files use the same exposures,
 fixed effects and genotype scaling, which the steps that write them must
 share. A reference can be reused for every trait measured in its people with
 the same scaling, exposures and fixed effects. For binary traits,

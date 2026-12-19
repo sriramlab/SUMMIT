@@ -106,7 +106,10 @@ note: total_h2 is the heritability; h2_cat_k is the heritability of SNP class k
 ```
 
 The effective number of blocks is 1/Σw², with w the block weights. It equals the
-number of blocks when the blocks are of equal size.
+number of blocks when the blocks are of equal size. The weights are the SNP
+counts of the blocks, as in the fits themselves; for a G×E fit they come from
+the fit's `jackknife_block_sizes`, and a fit file written before SUMMIT recorded
+them gives equal weights, with a note.
 
 ## Functions of parameters
 

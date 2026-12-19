@@ -233,7 +233,9 @@ SNP count, the same strand-ambiguous setting, and an overlap correction from
 the phenotype files. The genetic correlations recomputed from the matrix and
 its replicates must agree with SUMMIT's jackknife file (within 1e-6). The
 heritability from each self-pair must agree with the logged one (1e-4
-relative), and the recomputed jackknife SEs with SUMMIT's (1e-3 relative).
+relative), and the recomputed jackknife SEs with SUMMIT's (1e-5 relative,
+about the six digits of the log). The SEs are recomputed with SUMMIT's
+jackknife, which weights each block by its number of SNPs.
 When a test fails, `collect` writes no matrix. It renames any earlier
 `PREFIX.gmat.npz` to `PREFIX.gmat.failed_check` and exits with status 1.
 
@@ -246,7 +248,8 @@ measured matrix.
 Write G_ij for the genetic covariance of phenotypes i and j, z for the
 rank-normal phenotype and s for the spread phenotype `hz2`. Every statistic
 is a function of the matrix, and its standard error (SE) is the
-delete-one-block jackknife over the aligned replicates. `summit report
+delete-one-block jackknife over the aligned replicates, with each block
+weighted by its number of SNPs as in SUMMIT's genetic correlations. `summit report
 quantile --out PREFIX` writes one table per kind of statistic,
 `PREFIX.<kind>.tsv`, and a log.
 

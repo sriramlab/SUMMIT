@@ -52,7 +52,9 @@ estimates from the same genotype passes.
 
 SNP-block deletion removes the deleted block's SNPs from the scored SNPs and updates the retained annotation masses.
 The random-vector summaries of all reference SNPs stay fixed. This is an approximate jackknife. It leaves out the
-variation of the random vectors and cross-chromosome LD.
+variation of the random vectors and cross-chromosome LD. When the moments record the SNPs of each block
+(`block_variant_counts` of `ChromosomeMoments`), the jackknife weights each block by them, as the h2 and rg fits do;
+moments written without them give every block the same weight.
 
 ## Transferring a shared reference to a trait
 

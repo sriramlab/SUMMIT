@@ -394,7 +394,7 @@ annotation class. The direct-effect heritability is `h2_direct`. Its standard er
 contiguous SNP blocks (`--nblocks`). A jackknife over groups of families would count the products of pairs of families
 twice and overstate this standard error. `h2_population` is the population heritability of the same siblings. The
 standard errors of the population heritability, the difference and the ratio come from a jackknife over 200 groups of
-whole extended families. This jackknife may overstate them in the same way, and that has not been checked. The difference combines assortative mating, effects of parental genotypes and population structure, and
+whole extended families, each group weighted by its number of people. This jackknife may overstate them in the same way, and that has not been checked. The difference combines assortative mating, effects of parental genotypes and population structure, and
 does not separate them. Sibling effects make the estimate target the variance of direct minus sibling effects, as in
 sibling GWAS.
 
