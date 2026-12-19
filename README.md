@@ -151,5 +151,10 @@ Sankararaman, S. (2026). Genome-wide LD scores enable robust heritability and ge
 correlation estimation from summary statistics across genetic ancestries. *bioRxiv*,
 2026.10.20.760508. [Preprint](https://doi.org/10.64898/2026.10.20.760508).
 
-Both references are in [CITATION.cff](CITATION.cff). GitHub's "Cite this
+For the joint G×E model of several exposures (SUMMIT-GxE), cite
+
+Jeong, M., & Sankararaman, S. Joint estimation of gene-by-context covariance across
+many exposures in biobanks. Under preparation.
+
+The first two references are in [CITATION.cff](CITATION.cff). GitHub's "Cite this
 repository" button formats the first as APA or BibTeX.

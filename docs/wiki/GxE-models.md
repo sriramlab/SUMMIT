@@ -266,6 +266,10 @@ describes both scalings.
 
 ## SUMMIT-GxE: many exposures
 
+The model of this section is described in Jeong, M. and Sankararaman, S.,
+*Joint estimation of gene-by-context covariance across many exposures in
+biobanks* (under preparation).
+
 SUMMIT-GxE fits K contexts at once, called exposures in this section, and
 lets the additive and exposure-specific effects of a SNP covary. For
 exposures with standardized values `c = (c_1, ..., c_K)` and basis

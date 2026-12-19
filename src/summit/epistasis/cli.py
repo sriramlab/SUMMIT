@@ -635,7 +635,12 @@ def main(argv=None):
                 ),
                 score_cache=prespecified_scores,
             )
-            residual_model = job.get("residual_model", "iid")
+            # Variance-component jobs default to a residual variance in the squared target genotype, which spans
+            # the diagonal of the interaction kernel: the interaction is then identified from products of different
+            # people only, which residual variance that depends on the target cannot bias. Score jobs (inference)
+            # and group or pair manifests keep iid, the only model they take.
+            residual_model = job.get("residual_model", "modifier_squares"
+                                     if "components" in job and "inference" not in job else "iid")
             if structure_names:
                 from .nuisance import varying_main_effects
                 target_column = 1 + (0 if job_cov is None else job_cov.shape[1]) + local.index(job["trans_target"])
@@ -672,6 +677,7 @@ def main(argv=None):
                 raise ValueError(
                     "group and pair manifests currently require iid residual"
                 )
+            design["definitions"]["residual_model"] = residual_model
             if residual_model == "modifier_squares":
                 if "components" not in job:
                     raise ValueError(

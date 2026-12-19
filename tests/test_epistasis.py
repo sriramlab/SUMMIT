@@ -339,11 +339,13 @@ def test_cli_manifest_native_preparation_and_inference(tmp_path):
     summary_path = tmp_path/"prepared/v0.epistasis.npz"
     assert json.loads((tmp_path/"prepared/preparation.json").read_text())["shared_target_source_passes"]==1
     summary = load_summary(summary_path)
-    assert summary.component_names == ("additive:all", "epi", "residual")
+    # variance-component jobs default to a residual variance in the squared target genotype
+    assert summary.component_names == ("additive:all", "epi", "residual_square:epi", "residual")
+    assert summary.metadata["definitions"]["residual_model"] == "modifier_squares"
     assert main(["epistasis", "fit", str(summary_path), "--out", str(tmp_path/"fit.json")]) == 0
     result = json.loads((tmp_path/"fit.json").read_text())
     assert len(result["fits"]) == 2
-    assert all(f["rank"] == 3 for f in result["fits"])
+    assert all(f["rank"] == 4 for f in result["fits"])
     group = load_summary(tmp_path/"prepared/groups.epistasis.npz")
     assert group.component_names[-4:] == ("cross", "within", "remainder", "residual")
     assert group.metadata["reference_probe_axis"] == "deterministic_sample_identity"

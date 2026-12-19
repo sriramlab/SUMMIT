@@ -329,16 +329,15 @@ A moment fit estimates it jointly with additive and residual kernels. The
 target is excluded from its background.
 
 In a preparation job, replace `pairs` and `inference` with a `components`
-list, define the background as an annotation, and set the residual model
-([below](#residual-model)).
+list and define the background as an annotation. The residual model is
+described [below](#residual-model).
 
 ```json
 "annotations": {"region": {"rs1": 1.0, "rs2": 1.0, "rs3": 0.5}},
 "jobs": [{
   "id": "interaction",
   "additive_annotations": ["all"],
-  "components": [{"name": "interaction", "target": "rsTarget", "background": "region"}],
-  "residual_model": "modifier_squares"
+  "components": [{"name": "interaction", "target": "rsTarget", "background": "region"}]
 }]
 ```
 
@@ -363,18 +362,29 @@ examples.
 
 ### Residual model
 
-Set `"residual_model": "modifier_squares"` in every `components` job, as in
-the example. It adds a residual variance proportional to x_i², the squared
-target genotype of each component, which the fit reports as
-`residual_square:<component>`. The default, `"iid"`, assumes that the
-residual variance is the same for every genotype of the target. Its moment
-equations include the products x_i² y_i² of each person. A target that
-changes the phenotypic variance then inflates the interaction coefficient
-under `iid`, even without any interaction. Such a target is a variance QTL,
-and the measurement scale alone can produce one. Use `iid` only when the
-target is known to leave the residual variance unchanged on the analyzed
-scale. `robust_mean` jobs take no residual model, because HC3 allows unequal
-residual variances.
+A `components` job has two residual models. The default,
+`"modifier_squares"`, gives person i the residual variance ψ_0 + ψ_1 x_i²,
+where x_i is the target genotype of the component, and the fit reports ψ_1
+as `residual_square:<component>`. With `"iid"` every person has the same
+residual variance. A summary records the model in
+`definitions.residual_model`, and its component names show it as well.
+
+The reason for the default is the diagonal of the interaction kernel. The
+entry K_ii of a person with themselves is close to x_i², because the
+background genotypes enter it through an average of their squares. Under
+`iid`, the moment fit therefore counts the squared phenotypes y_i² of people
+with large x_i² as evidence of interaction. A residual variance that changes
+with the target genotype raises the same squares, with no interaction at
+all. Such a target is a variance QTL, and the measurement scale alone can
+produce one. Under `modifier_squares` the two residual terms nearly span the
+diagonal of K. The interaction coefficient is then estimated almost entirely
+from the products y_i y_k of different people. Residuals of different people
+are independent, so a residual variance that depends on the target, in any
+form, adds nothing to these products. The diagonal no longer informs the
+interaction, which raises its standard error by a few percent. The same
+reasoning is why SUMMIT fits N×E together with G×E
+([G×E models](GxE-models.md)), with the context in place of the target
+genotype.
 
 Simulations with 2,000 people, 200 SNPs and 400 replicates per setting
 compared the two models at the one-sided 5% level. Without interaction, a
@@ -384,7 +394,11 @@ deviation of its genotype gave false positives in 67% of replicates with
 were 100% and 3%. Without any variance effect, both models gave 3%. With an
 interaction variance of 0.02, about 2% of the phenotypic variance,
 `modifier_squares` had a 5% larger standard error and detected the
-interaction in 49% of replicates, against 52% with `iid`. The statistics of
+interaction in 49% of replicates, against 52% with `iid`. Use `iid` only when
+the target is known to leave the residual variance unchanged on the analyzed
+scale. Score jobs take no residual model. `robust_mean` allows unequal
+residual variances through its HC3 covariance, and `linear_exact` assumes one
+residual variance for its exact tests. The statistics of
 [Scale-free epistasis](Epistasis-scale-free.md) use no terms of the same
 person and are not affected by variance effects.
 
