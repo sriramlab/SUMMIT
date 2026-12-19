@@ -4,23 +4,19 @@ from __future__ import annotations
 import sys
 
 
-OVERVIEW = """usage: summit COMMAND [KEYWORD ...] [options]
+def overview() -> str:
+    """The text of summit --help, from the declared commands and keywords."""
+    from .commands import registry
 
-commands:
-  sumstats    GWAS summary statistics from genotypes and phenotypes
-  ldscore     LD scores from genotypes (reference or in-sample)
-  ldmatrix    regional LD matrices
-  fit         heritability, genetic correlation and the models named by the keywords
-  propagate   genetic covariance implied for derived phenotypes
-  pgs         polygenic-score weights and scores
-  epistasis   tests of gene-by-gene interaction
-  report      a readable description and check of a SUMMIT output
-
-keywords (after the command): gxe, nxe, quantile, binary, relatives, direct, ancestry, admixed
-
-summit COMMAND --help lists the keywords, steps and options of a command; summit --version prints the version.
-summit --help-flags lists the options of the previous, flag-based form (summit --h2, summit --rg, ...), which still
-works."""
+    lines = ["usage: summit COMMAND [KEYWORD ...] [options]", "", "commands:"]
+    lines += [f"  {c.name:<11} {c.summary}" for c in registry.commands().values()]
+    lines += ["", f"keywords (after the command): {', '.join(registry.keywords())}", "",
+              "summit COMMAND --help lists the keywords, steps and options of a command; summit --version prints the "
+              "version.",
+              "summit --help-flags lists the options of the previous, flag-based form (summit --h2, summit --rg, ...), "
+              "which still",
+              "works."]
+    return "\n".join(lines)
 
 
 def main(argv=None):
@@ -30,24 +26,15 @@ def main(argv=None):
         print(f"summit {__version__}")
         return 0
     if tokens in ([], ["-h"], ["--help"]):
-        print(OVERVIEW)
+        print(overview())
         return 0
     if tokens[:1] == ["--help-flags"]:
         tokens = ["--help"]          # the options of the previous, flag-based form
-    if tokens[:1] == ["sumstats"]:
-        from .commands.sumstats import main as sumstats_main
-        return sumstats_main(tokens[1:])
-    if tokens[:1] == ["report"]:
-        from .commands.report import main as report_main
-        return report_main(tokens[1:])
-    if tokens[:1] in (["ldscore"], ["ldmatrix"], ["fit"]):
-        from .commands.translate import main as translate_main
-        return translate_main(tokens[0], tokens[1:])
-    if tokens[:1] in (["propagate"], ["pgs"], ["epistasis"]):
-        from .commands.translate import is_legacy
-        if not is_legacy(tokens[0], tokens[1:]):
-            from .commands.translate import main as translate_main
-            return translate_main(tokens[0], tokens[1:])
+    if tokens and not tokens[0].startswith("-"):
+        from .commands import registry
+        command = registry.commands().get(tokens[0])
+        if command is not None and not command.is_legacy(tokens[1:]):
+            return command.run(tokens[1:])
     if tokens[:1] == ["pcgc-cross"]:
         from .pcgc.cross_gxe_cli import main as cross_main
         return cross_main(tokens[1:])

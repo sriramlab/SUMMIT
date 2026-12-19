@@ -163,9 +163,9 @@ def _print_run_record(path: Path) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    from ..core import cli as core_cli
+    from . import registry
 
-    if argv and argv[0] in core_cli.KEYWORDS:
+    if argv and argv[0] in registry.keywords():
         from .translate import main as translate_main
         return translate_main("report", argv)
     args = build_parser().parse_args(argv)

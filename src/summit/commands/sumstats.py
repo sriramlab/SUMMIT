@@ -7,6 +7,7 @@ import sys
 from typing import Sequence
 
 from ..core import cli as core_cli
+from . import registry
 from ..core.genotype import GenotypeError
 from ..core.tables import TableError
 from ..gwas.null import SeparationError
@@ -139,7 +140,7 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
     (summit sumstats quantile runs it on the rank functions)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
-        words, _ = core_cli.split_keywords(argv)
+        words, _ = registry.split_keywords(argv)
     except core_cli.CommandError:
         words = []
     if any(w != "binary" for w in words):
@@ -150,9 +151,9 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
         return 0
     parser = build_parser()
     try:
-        keywords, args = core_cli.parse(parser, "sumstats", argv)
+        keywords, args = registry.parse(parser, "sumstats", argv)
         unknown = [w for w in keywords if w != "binary"]
-        state, note = core_cli.status("sumstats", keywords)
+        state, note = registry.status("sumstats", keywords)
         if state == core_cli.REFUSED or unknown:
             raise core_cli.CommandError(
                 f"summit sumstats {' '.join(keywords)}: not available yet from genotypes; this version computes "

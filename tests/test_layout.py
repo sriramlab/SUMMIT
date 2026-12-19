@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 from summit.core import cli as core_cli
-from summit.commands import translate
+from summit.commands import registry, translate
 from summit.entrypoint import main
 from summit.gwas.bundle import Bundle
 
@@ -184,9 +184,9 @@ def test_status_refusals_and_option_errors(tmp_path, capsys):
     assert "--geno not used by this step" in capsys.readouterr().err
     assert main(["fit", "--sumstats", "a", "--ldscores", "b", "--trait", "x", "--out", out]) == 2
     assert "used only when summit fit starts from --geno" in capsys.readouterr().err
-    assert core_cli.status("ldscore", ("admixed",))[0] == core_cli.EXPERIMENTAL
+    assert registry.status("ldscore", ("admixed",))[0] == core_cli.EXPERIMENTAL
     for (command, keywords), steps in translate.ROUTES.items():
-        assert core_cli.status(command, keywords)[0] != core_cli.REFUSED, (command, keywords)
+        assert registry.status(command, keywords)[0] != core_cli.REFUSED, (command, keywords)
         for step in steps.values():
             assert step.makes
 

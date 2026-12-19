@@ -67,6 +67,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--dry-run` | print the steps, the equivalent older command lines, the inputs with their sizes and the status, and run nothing |
 | `--dump-spec FILE` | write every option of the run to a TOML file |
 | `--spec FILE` | read options from such a file; options on the command line take precedence |
+| `--each TABLE`, `--part K/N`, `--merge` | run the step once per row of a table, in parts on a cluster ([Many units](#many-units)) |
 
 A command passes the options it does not list to the step that does the work,
 unchanged. For example, `summit ldscore --geno ref --ld-wind-kb 1000 --out ld/ref`
@@ -86,6 +87,48 @@ summit fit --sumstats gwas/traits.sumstats --ldscores ld/small --matrix \
   --out fits/traits --dump-spec fit.toml --dry-run
 summit fit --spec fit.toml --out fits/traits2
 ```
+
+## Many units
+
+`--each TABLE` runs one step once for each row of a table, for example one G×E
+fit per trait or one heritability per subgroup. Each row is called a unit. The
+table is tab-separated, and its first line names the columns: `unit`, then
+options of the step such as `trait`, `sumstats`, `context` or `pheno`. Each row
+runs the step with its values in place of those on the command line, and an
+empty cell keeps the command line's value. `--out` is then a directory, and
+unit `u` writes under `OUT/u`.
+
+```bash
+printf "unit\tsumstats\nldl\tgwas/lipids.sumstats:ldl\nhdl\tgwas/lipids.sumstats:hdl\n" > units.tsv
+summit fit --each units.tsv --ldscores ld/ref --out fits/h2
+```
+
+A unit that fails does not stop the others. SUMMIT lists the failed units at
+the end, and `OUT/units.json` records the status of every unit. Running the same
+command again skips the units that finished with the same options and runs the
+rest, so after a problem is fixed only the failed units run. A finished unit is
+not reused when the options have changed since it ran; remove its files or add
+`--overwrite`. When every unit has finished, the result tables of the units are
+collected into one table beside the directory, with `unit` as its first column
+(`fits/h2.results.tsv` here, and `OUT.gxe.results.tsv` for `summit fit gxe`).
+
+On a cluster, `--part K/N` runs rows K, K+N, K+2N, and so on, so that N array
+tasks share the units. After the tasks finish, `--merge` with the same table and
+`--out` checks that every unit has finished and collects the results. With
+array indices 1 to 20:
+
+```bash
+summit fit gxe --each units.tsv --ldscores ref/cohort --out fits/gxe --part $SLURM_ARRAY_TASK_ID/20
+summit fit gxe --each units.tsv --out fits/gxe --merge
+```
+
+Each part writes its own files, so on one machine the N parts can also run as N
+processes at the same time.
+
+Some steps already handle many units in one pass, and are faster that way.
+`summit sumstats` computes every trait of the phenotype table together, and
+`summit fit --matrix` fits every pair of traits. `--each` is for steps that take
+one unit at a time.
 
 ## Defaults
 
