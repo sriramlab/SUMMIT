@@ -3,8 +3,8 @@ name: SUMMIT portability
 # Builds and runs SUMMIT's native modules on other CPUs, operating systems,
 # compilers and BLAS libraries, and checks that a reference built on one
 # platform gives the same fits when the trait statistics come from another.
-# GitHub retired the macos-13 runner; macos-15-intel is the x86_64 macOS
-# runner and macos-14 the oldest Apple-silicon one.
+# GitHub retired the macos-13 and macos-14 runners; macos-15-intel is the
+# x86_64 macOS runner and macos-15 the Apple-silicon one.
 
 on:
   push:
@@ -87,7 +87,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-14, macos-15-intel]
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -190,13 +190,16 @@ jobs:
           start = text.index("  - openblas>=0.3.31")
           extra = {"mkl": "  - mkl-devel\n"}.get(blas, "")
           text = text[:start] + f"  - libblas=*=*{blas}\n  - libcblas=*=*{blas}\n  - liblapack=*=*{blas}\n" + extra
-          Path(os.environ["RUNNER_TEMP"], "env.yml").write_text(text)
+          # setup-miniconda reads environment-file relative to the workspace.
+          Path(".github/summit-ci-environment.yml").write_text(text)
           PY
       - uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5
         with:
           activate-environment: summit
-          environment-file: ${{ runner.temp }}/env.yml
+          environment-file: .github/summit-ci-environment.yml
           auto-activate-base: false
+      - name: Restore a clean source tree for build provenance
+        run: rm .github/summit-ci-environment.yml && test -z "$(git status --porcelain)"
       - name: Build against ${{ matrix.vendor }}
         env:
           CMAKE_ARGS: -DBLA_VENDOR=${{ matrix.vendor }}

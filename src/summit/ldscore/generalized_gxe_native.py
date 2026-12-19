@@ -23,6 +23,10 @@ from summit.ldscore.generalized_gxe_variant import (
     context_product_families,
 )
 
+# Agreement required between supplied and exact annotation masses: rounding of another summation order
+# (a few units in the last place over millions of SNPs), far below any real mismatch of annotations.
+_MASS_RELATIVE_TOLERANCE = 1e-12
+
 
 Array = np.ndarray
 
@@ -206,9 +210,13 @@ class GeneralizedGxENativeBEDExecutor:
             raise ValueError("native scientific inputs must be finite")
         if np.any(annotation_value < 0.0) or np.any(masses <= 0.0):
             raise ValueError("annotations must be nonnegative with positive masses")
+        # Masses are the correctly rounded column sums (summit.context.masses), so that a reference and a trait
+        # summary carry the same bits. Callers that summed the weights another way (pairwise, long double, which is
+        # plain double on some platforms) differ only in the last bits: such masses are replaced by the exact ones.
         observed_masses = annotation_masses_of(annotation_value)
-        if not np.array_equal(masses, observed_masses):
+        if not np.allclose(masses, observed_masses, rtol=_MASS_RELATIVE_TOLERANCE, atol=0.0):
             raise ValueError("annotation masses do not match annotations")
+        masses = observed_masses
         pair_index = ContextPairIndex(q)
         component_index = ContextComponentIndex(names, pair_index)
         pairs = tuple((entry.q, entry.r) for entry in pair_index.entries)

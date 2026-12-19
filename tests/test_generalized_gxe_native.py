@@ -17,6 +17,7 @@ from generalized_gxe_variant_ldscore_oracle import (
     exact_same_person_matrix,
     orthonormalize,
 )
+from summit.context.masses import annotation_masses as exact_annotation_masses
 from summit.ldscore.generalized_gxe_native import (
     GeneralizedGxENativeBEDExecutor,
     generalized_gxe_performance_ledger_from_native,
@@ -179,7 +180,7 @@ def _reference(
         fixed_effect_basis=fixed,
         annotations=annotations,
         annotation_names=names,
-        annotation_masses=np.sum(annotations, axis=0, dtype=np.float64),
+        annotation_masses=exact_annotation_masses(annotations),
         probe_spec=probe_spec,
         work_plan=plan,
         nn_operator=NumpyNNOperator(),
@@ -221,6 +222,7 @@ def _native(
     qualification_fault_injection=None,
     show_progress: bool = False,
     progress_stream=None,
+    masses: np.ndarray | None = None,
 ):
     from summit import gxeldcore
 
@@ -245,14 +247,8 @@ def _native(
             annotation_names=tuple(
                 f"annotation_{index}" for index in range(annotations.shape[1])
             ),
-            annotation_masses=np.asarray(
-                [
-                    np.cumsum(
-                        annotations[:, index], dtype=np.longdouble
-                    )[-1]
-                    for index in range(annotations.shape[1])
-                ],
-                dtype=np.float64,
+            annotation_masses=(
+                exact_annotation_masses(annotations) if masses is None else masses
             ),
             probe_spec=probe_spec,
             work_plan=plan,
@@ -859,15 +855,7 @@ def test_descriptor_mutation_before_run_fails_without_publication(
             fixed_effect_basis=fixed,
             annotations=annotations,
             annotation_names=("annotation_0",),
-            annotation_masses=np.asarray(
-                [
-                    np.cumsum(
-                        annotations[:, index], dtype=np.longdouble
-                    )[-1]
-                    for index in range(annotations.shape[1])
-                ],
-                dtype=np.float64,
-            ),
+            annotation_masses=exact_annotation_masses(annotations),
             probe_spec=probe_spec,
             work_plan=plan,
             probe_tile_width=3,
@@ -926,15 +914,7 @@ def test_algebraic_checksum_fault_fails_before_publication(
             fixed_effect_basis=fixed,
             annotations=annotations,
             annotation_names=("annotation_0",),
-            annotation_masses=np.asarray(
-                [
-                    np.cumsum(
-                        annotations[:, index], dtype=np.longdouble
-                    )[-1]
-                    for index in range(annotations.shape[1])
-                ],
-                dtype=np.float64,
-            ),
+            annotation_masses=exact_annotation_masses(annotations),
             probe_spec=probe_spec,
             work_plan=plan,
             probe_tile_width=3,
@@ -1027,7 +1007,7 @@ def test_native_result_adapts_directly_to_compact_closed_artifact(
         basis_names=("intercept",),
         fixed_effect_rank=fixed.shape[1],
         annotation_names=("annotation_0",),
-        annotation_masses=np.sum(annotations, axis=0),
+        annotation_masses=exact_annotation_masses(annotations),
         variant_block_ids=block_ids,
         block_labels=("block_0", "block_1", "block_2"),
         residual_component_names=("identity",),
@@ -1121,3 +1101,46 @@ def test_mean_imputed_genotypes_are_scaled_over_all_rows(tmp_path, backend):
     assert not np.allclose(result.affine_inverse_scale[missing], np.sqrt((nobs[missing] - 1) / m2[missing]),
                            rtol=1e-3, atol=0.0)
     assert dict(result.telemetry)["packed_backend_used"] is (backend == "packed")
+
+
+def test_masses_summed_another_way_are_replaced_by_the_exact_ones(
+    tmp_path: Path,
+) -> None:
+    """A caller's masses that differ from the exact sums by rounding (another summation order, or a long double that
+    is plain double on arm64) are accepted and replaced by the exact sums; a real mismatch is refused."""
+    (
+        prefix,
+        genotype,
+        basis,
+        fixed,
+        annotations,
+        _block_ids,
+        probe_spec,
+    ) = _fixture(tmp_path, q_count=2, annotation_count=2, seed=6553)
+    annotations = annotations * 0.3 + 0.1  # fractional weights: sums depend on the order of the additions
+    plan = _plan(
+        genotype,
+        basis,
+        annotations,
+        variant_width=4,
+        probe_width=3,
+        threads=1,
+    )
+    exact = exact_annotation_masses(annotations)
+    nearby = exact * (1.0 + 4.0 * np.finfo(np.float64).eps)
+    assert not np.array_equal(nearby, exact)
+    common = dict(
+        prefix=prefix,
+        basis=basis,
+        fixed=fixed,
+        annotations=annotations,
+        probe_spec=probe_spec,
+        plan=plan,
+        probe_width=3,
+        backend="dense",
+        threads=1,
+    )
+    _, result = _native(**common, masses=nearby)
+    assert np.array_equal(np.asarray(result.annotation_masses), exact)
+    with pytest.raises(ValueError, match="annotation masses do not match annotations"):
+        _native(**common, masses=exact * (1.0 + 1e-6))
