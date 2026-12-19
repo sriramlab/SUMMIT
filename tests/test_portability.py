@@ -133,3 +133,12 @@ def test_annotation_masses_are_exact_sums() -> None:
     weights = np.column_stack((np.full(10, 0.1), np.linspace(0.1, 1.0, 10)))
     design = AnnotationDesign(weights=weights, names=("a", "b"), variant_identity="v")
     assert design.masses.tolist() == [math.fsum(weights[:, 0].tolist()), math.fsum(weights[:, 1].tolist())]
+
+
+def test_undetectable_blas_runtime_is_refused_with_a_reason(monkeypatch) -> None:
+    import pytest
+    from summit.ldscore import gwe_ldscore
+
+    monkeypatch.setattr(gwe_ldscore, "threadpool_info", lambda: [])
+    with pytest.raises(RuntimeError, match="no BLAS runtime that threadpoolctl can identify"):
+        gwe_ldscore._validate_native_blas_runtime({"blas_vendor": "Generic"})

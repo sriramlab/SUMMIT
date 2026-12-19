@@ -339,6 +339,13 @@ def _validate_native_blas_runtime(build_info: Mapping) -> dict[str, str | int]:
             "process_blas_runtimes": len(unique),
             "threading_layer": threading_layer,
         }
+    if not unique:
+        raise RuntimeError(
+            "The direct GxE backend found no BLAS runtime that threadpoolctl can "
+            "identify (a reference BLAS, for example), so it cannot verify that "
+            "SUMMIT and NumPy share one BLAS. Build SUMMIT against OpenBLAS, MKL "
+            "or BLIS, the BLAS of NumPy (conda-forge is the simplest route)."
+        )
     if len(unique) != 1:
         descriptions = sorted(
             f"{api or 'unknown'} {version or 'unknown'} at {path or 'unknown'}"
