@@ -16,6 +16,7 @@ from summit.context.crossblock_signal import (
     derived_variance,
     resolve_standard_errors,
 )
+from summit.context.person_level import constant_residual_columns
 from summit.context.oracle import coefficients_to_omegas
 from summit.context.spec import (
     ContextComponentIndex,
@@ -253,6 +254,13 @@ def test_chromosome_models_reproduce_the_manual_jackknife_and_add_the_correction
     centered = loo - loo.mean(axis=0)
     np.testing.assert_allclose(fits["full"].jackknife_covariance,
                                (len(loo) - 1) / len(loo) * centered.T @ centered, rtol=1e-9, atol=1e-14)
+    # N×E rows have no standard error here (no person-level term in this route); every other kept row has one.
+    nxe = c + np.flatnonzero(~constant_residual_columns(full.traces[c:], full.matrix[c:, c:], study[0].residual_rank))
+    assert len(nxe) > 0
+    for name in models:
+        se, keep = fits[name].standard_errors, fits[name].keep
+        assert np.all(np.isnan(se[nxe])) and np.all(np.isfinite(se[np.setdiff1d(keep, nxe)]))
+        assert fits[name].uncertainty["person_level"]["status"] == "not_available_in_chromosome_route"
     for name in models:
         assert fits[name].uncertainty["crossblock_status"] == "applied"
         assert plain[name].uncertainty["crossblock_status"] == "not_requested"

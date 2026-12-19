@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 import numpy as np
 
+from summit.context import person_level as _person_level
 from summit.context.fit import ContextNormalEquations
 from summit.core.jackknife import delete_one_covariance, unequal
 from summit.context.masses import annotation_masses, group_annotation_masses
@@ -548,9 +549,11 @@ class ChromosomeModelFit:
     Coefficient vectors and covariances are on the full coefficient axis
     (genetic components first, then residual components); entries outside
     ``keep`` are zero. ``covariance`` is ``jackknife_covariance +
-    crossblock_covariance`` and ``standard_errors`` its square-root diagonal.
-    ``uncertainty`` records how it was formed
-    (summit.context.crossblock_signal).
+    crossblock_covariance`` and ``standard_errors`` its square-root diagonal,
+    except the N×E (non-constant residual) rows, which are NaN: this route has
+    no person-level term (summit.context.person_level), and the SNP-block
+    jackknife alone understates them. ``uncertainty`` records how it was
+    formed (summit.context.crossblock_signal).
     """
     name: str
     keep: np.ndarray
@@ -638,7 +641,9 @@ def fit_transferred_chromosome_models(
     covariance (summit.context.crossblock_signal) to the jackknife; it needs
     the study's context second and fourth moments and the reference's raw
     intercept same-person entries, both of which the composition-corrected
-    transport already uses. ``"jackknife"`` keeps the jackknife alone. The
+    transport already uses. ``"jackknife"`` keeps the jackknife alone. N×E
+    standard errors are left NaN (no person-level term here; the variant
+    route, run_trait_batch, forms it). The
     moment covariance C is evaluated once, at the estimate of a model that
     keeps every genetic component when there is one (otherwise at each
     model's own estimate), so that the models of one trait share it and
@@ -684,6 +689,9 @@ def fit_transferred_chromosome_models(
             raise ValueError(f'model {name}: keep must be unique coefficient indices')
         keeps[name] = keep
     general = next((name for name, keep in keeps.items() if np.all(np.isin(np.arange(c), keep))), None)
+    # N×E rows: the jackknife holds their moments fixed and this route has no person-level term.
+    nxe_rows = c + np.flatnonzero(~_person_level.constant_residual_columns(
+        full.traces[c:], full.matrix[c:, c:], study[0].residual_rank))
     out = {}
     for name in sorted(keeps, key=lambda n: n != general):
         keep = keeps[name]
@@ -716,15 +724,19 @@ def fit_transferred_chromosome_models(
             added[np.ix_(keep, keep)] = added_covariance_from_moments(
                 full.matrix, moment, c, inputs.block_count, keep=keep)
         covariance = jackknife + added
+        standard_errors = np.sqrt(np.maximum(np.diag(covariance), 0.0))
+        standard_errors[np.intersect1d(nxe_rows, keep)] = np.nan
+        uncertainty = uncertainty_record(requested, status, diagnostics)
+        uncertainty['person_level'] = _person_level.record('off', 'not_available_in_chromosome_route')
         out[name] = ChromosomeModelFit(
             name=str(name), keep=keep, component_index=components, coefficients=point,
             loo_coefficients=loo, jackknife_covariance=jackknife, crossblock_covariance=added,
-            covariance=covariance, standard_errors=np.sqrt(np.maximum(np.diag(covariance), 0.0)),
+            covariance=covariance, standard_errors=standard_errors,
             omegas=coefficients_to_omegas(point[:c], components), normal_matrix=full.matrix,
             normal_rhs=full.rhs, annotation_masses=full.annotation_masses, block_ids=blocks,
             same_person_transport=getattr(full, 'same_person_transport', None),
             different_person_transport=getattr(full, 'different_person_transport', None),
-            uncertainty=uncertainty_record(requested, status, diagnostics), crossblock_inputs=inputs,
+            uncertainty=uncertainty, crossblock_inputs=inputs,
             crossblock_moment_covariance=moment, block_sizes=sizes)
     return {name: out[name] for name in keeps}
 

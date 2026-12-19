@@ -27,8 +27,9 @@ def _fit_gxe(ctx: Context) -> list[Call]:
         hint = f"; prefixes found: {', '.join(found[:6])}" if found else ""
         raise core_cli.CommandError(f"--sumstats {prefix}: missing {', '.join(absent)}{hint}")
     tokens = ["--gxe-fit", ref] + [t for flag, path in files.items() for t in (flag, path)]
-    tokens += tokens_for(ctx, ["njack", "write_model", "out", "quiet", "overwrite"],
-                          dict(FLAG, njack="--njack", write_model="--write-model", overwrite="--gxe-overwrite"))
+    tokens += tokens_for(ctx, ["njack", "nxe_se", "write_model", "out", "quiet", "overwrite"],
+                          dict(FLAG, njack="--njack", nxe_se="--gxe-nxe-se", write_model="--write-model",
+                               overwrite="--gxe-overwrite"))
     return [Call(tokens + ctx.extra)]
 
 
@@ -74,9 +75,9 @@ def _sumstats_gxe(ctx: Context) -> list[Call]:
     population = "--gxe-population-reference" in ctx.extra
     if population and len(traits) > 1:
         raise core_cli.CommandError("--gxe-population-reference scores one trait per run; give one --trait")
-    names = ["geno", "contexts", "covar", "pheno", "trait", "threads", "memory_gib", "quiet"]
+    names = ["geno", "contexts", "covar", "pheno", "trait", "nxe_se", "threads", "memory_gib", "quiet"]
     mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno",
-                   trait="--gxe-pheno-col" if population else "--gxe-pheno-cols")
+                   trait="--gxe-pheno-col" if population else "--gxe-pheno-cols", nxe_se="--gxe-nxe-se")
     calls = []
     for context in contexts:
         out = a.out if context is None or len(contexts) == 1 else f"{a.out}.{context}"
@@ -103,15 +104,16 @@ route("ldscore", "gxe", {
 route("sumstats", "gxe", {
     "": Step((), "additive and interaction statistics of each trait and context, and the moments the fit needs "
                  "(OUT.TRAIT.gxe.gwas.tsv.gz, .gxe.gwis.tsv.gz, .gxe.moments.json)",
-             {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "threads",
-                                "memory_gib", "quiet")},
+             {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "nxe_se",
+                                "threads", "memory_gib", "quiet")},
              ("ldscores", "geno", "contexts", "pheno", "out"), build=_sumstats_gxe, older="--gxe-score-reference",
              replaces=False)},
       status=VALIDATED, note="additive and interaction statistics for one context per model")
 route("fit", "gxe", {
     "": Step((), "the variance of genetic effects across contexts and of the context-dependent noise "
                  "(OUT.gxe.results.tsv, OUT.gxe.fit.json, and OUT.model.npz with --write-model)",
-             {n: None for n in ("ldscores", "context", "sumstats", "njack", "write_model", "quiet", "overwrite")},
+             {n: None for n in ("ldscores", "context", "sumstats", "njack", "nxe_se", "write_model", "quiet",
+                                "overwrite")},
              ("out",),
              build=_fit_gxe, older="--gxe-fit", results=("{out}.gxe.results.tsv",))},
       status=VALIDATED, note="G×E and context-dependent noise for one context")
