@@ -12,11 +12,13 @@ import numpy as np
 DESCRIPTION = """\
 Describe a SUMMIT output and check that it is complete: what made it, from which inputs, with which options, and
 per trait the number of people and of variants with statistics. This version reads the PREFIX.sumstats directories
-written by summit sumstats.
+written by summit sumstats. Given the PREFIX of a GWAS run in parts (summit sumstats --part K/N --out PREFIX), it lists
+which parts are done, failed and missing.
 
 examples:
   summit report out/gwas.sumstats
   summit report out/gwas.sumstats --json
+  summit report out/gwas
 """
 
 
@@ -163,6 +165,26 @@ def _other_engine(path: Path) -> list[str] | None:
     return None
 
 
+def _print_parts(prefix: str) -> int | None:
+    """Which parts of a split GWAS (summit sumstats --part K/N --out PREFIX) are done; None when PREFIX has none."""
+    from ..gwas import parts as parts_mod
+
+    states = parts_mod.completeness(prefix)
+    if not states:
+        return None
+    complete = True
+    for n, state in states.items():
+        print(f"{prefix}: parts of summit sumstats --part K/{n}")
+        for word in ["done"] + sorted(w for w in state if w not in ("done", "missing")) + ["missing"]:
+            ks = state.get(word, [])
+            shown = ", ".join(str(k) for k in ks[:20]) + (" ..." if len(ks) > 20 else "")
+            print(f"  {word:<14} {len(ks):>5}{'  K = ' + shown if ks else ''}")
+        complete = complete and len(state.get("done", [])) == n
+    if complete and len(states) == 1:
+        print(f"every part is done; join them with summit sumstats --merge --out {prefix}")
+    return 0 if complete and len(states) == 1 else 1
+
+
 def _print_run_record(path: Path) -> int:
     record = json.loads(path.read_text())
     keys = ("command", "keywords", "step", "status", "status_note", "summit_version", "created", "seconds",
@@ -191,6 +213,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not is_bundle(path):
         if path.name.endswith(".run.json") and path.is_file():
             return _print_run_record(path)
+        if not path.exists():
+            parts = _print_parts(args.path)
+            if parts is not None:
+                return parts
         engine = _other_engine(path)
         if engine is not None:
             from .translate import run_engine

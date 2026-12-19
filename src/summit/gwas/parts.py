@@ -120,6 +120,21 @@ def _run_status(path: Path) -> str | None:
         return "unreadable"
 
 
+def completeness(out: str | os.PathLike) -> dict[int, dict[str, list[int]]]:
+    """For each split of OUT into N parts (with at least one part written), the K of each state: done, failed (the run
+    record says so), missing (no output; a part still running is missing until it ends), or "no run record"."""
+    states: dict[int, dict[str, list[int]]] = {}
+    for n, by_k in sorted(find_parts(out).items()):
+        state = states.setdefault(n, {})
+        for k in range(1, n + 1):
+            if k in by_k:
+                word = _run_status(by_k[k]) or "no run record"
+            else:
+                word = "failed" if _run_status(Path(part_prefix(out, k, n) + ".sumstats")) == "failed" else "missing"
+            state.setdefault(word, []).append(k)
+    return states
+
+
 def _first_difference(a, b, where: str = "") -> str | None:
     """Where two JSON values first differ (a dotted path), or None."""
     if isinstance(a, dict) and isinstance(b, dict):

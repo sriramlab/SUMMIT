@@ -159,6 +159,9 @@ def test_merge_refuses_missing_and_inconsistent_parts(small, tmp_path):
     shutil.rmtree(tmp_path / "a" / "s.part-2-of-3.sumstats")
     with pytest.raises(PartError, match=r"1 of 3 parts of s are missing \(K = 2\)"):
         merge_parts(out, quiet=True)
+    record = tmp_path / "a" / "s.part-2-of-3.run.json"
+    record.write_text(json.dumps({**json.loads(record.read_text()), "status": "failed"}))
+    assert parts_mod.completeness(out) == {3: {"done": [1, 3], "failed": [2]}}
     # a part with other options
     _run(small, out, part=(2, 3), binary=True, options=Options(firth_threshold=1e-3))
     with pytest.raises(PartError, match="differ in logistic.firth_threshold"):
@@ -215,8 +218,16 @@ def test_command_part_and_merge(small, tmp_path, capsys):
     assert main(["sumstats", "binary", *args, "--part", "2/3", "--dry-run"]) == 0
     text = capsys.readouterr().out
     assert "part        2 of 3: variants 33 to 64 of 96" in text and "c.part-2-of-3.sumstats/" in text
-    for k in (1, 2, 3):
+    for k in (1, 3):
         assert main(["sumstats", "binary", *args, "--part", f"{k}/3"]) == 0
+    capsys.readouterr()
+    assert main(["report", str(tmp_path / "c")]) == 1
+    text = capsys.readouterr().out
+    assert "parts of summit sumstats --part K/3" in text and "K = 1, 3" in text and "missing" in text
+    assert main(["sumstats", "binary", *args, "--part", "2/3"]) == 0
+    capsys.readouterr()
+    assert main(["report", str(tmp_path / "c")]) == 0
+    assert "every part is done; join them with summit sumstats --merge" in capsys.readouterr().out
     assert not (tmp_path / "c.part-1-of-3.sumstats" / "text").exists()     # text tables only with --text
     assert main(["sumstats", "--merge", "--out", str(tmp_path / "c"), "--dry-run"]) == 0
     assert "split into 3: 3 part(s) present" in capsys.readouterr().out
