@@ -731,7 +731,9 @@ def read_env_and_cov(
         n_missing_pheno_ids = int((merged["_merge"] != "both").sum())
         if n_missing_pheno_ids:
             raise ValueError(
-                f"{n_missing_pheno_ids} .fam samples not found in phenotype file (FID/IID mismatch)."
+                f"{n_missing_pheno_ids} people of the genotype files (.fam) have no row in the phenotype file. "
+                "The phenotype file needs a row for every person of the genotype files, with NA for people whose "
+                "trait was not measured; check FID and IID if every person should have a value."
             )
         merged.drop(columns=["_merge"], inplace=True)
 

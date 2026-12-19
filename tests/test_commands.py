@@ -124,3 +124,18 @@ def test_help_shows_common_options_and_help_all_the_rest(capsys):
     assert "--geno" in short and "--block" not in short and "--help-all" in short
     assert main(["sumstats", "--help-all"]) == 0
     assert "--block" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv, section, option", [
+    (["fit", "gxe"], "GxE preparation and fitting:", "--gxe-max-condition"),
+    (["fit"], "Genetic correlation and overlap:", "--pheno-rg-cov"),
+    (["ldscore"], "LD reference estimation:", "--ld-wind-kb"),
+    (["fit", "binary"], "Binary liability regression:", "--binary-prevalence"),
+])
+def test_help_all_lists_the_options_of_flag_form_steps(argv, section, option, capsys):
+    assert main([*argv, "--help-all"]) == 0
+    text = capsys.readouterr().out
+    further = text.split("--- further options of the default step", 1)[1]
+    assert section in further and option in further
+    assert "commands:" not in further          # not the overview of summit --help
+    assert "summit --help-flags lists every option" in further

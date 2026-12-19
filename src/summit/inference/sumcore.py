@@ -688,7 +688,8 @@ class Sumcore:
             n_overlap = info.get("n_overlap", None)
             if n_overlap is None:
                 if self.log is not None:
-                    self.log._log("SCORE normal-equation dump skipped: it needs the overlap N from --pheno-rg.")
+                    self.log._log("SCORE normal-equation dump skipped: it needs the number of people measured for both "
+                                  "traits, from --pheno-rg or from the overlap stored by summit sumstats.")
             else:
                 eq_path = f"{self.out}.rg.scoreeq.json"
                 try:

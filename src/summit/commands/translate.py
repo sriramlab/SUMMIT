@@ -87,8 +87,8 @@ OPTION_HELP = {
     "matrix": dict(action="store_true",
                    help="genetic correlation of every pair of traits: several --sumstats inputs, or one summit "
                         "sumstats output with several traits (--trait picks some); OUT is then a directory"),
-    "njack": dict(type=_njack, metavar="N|chr", help="jackknife blocks (default 200), or chr for one block per "
-                                                     "chromosome"),
+    "njack": dict(type=_njack, metavar="N|chr", help="jackknife blocks (default 200; chr for summit fit gxe), or "
+                                                     "chr for one block per chromosome"),
     "seed": dict(type=int, help="random seed"),
     "block_size": dict(type=int, metavar="N", help="variants per genotype block"),
 }
@@ -941,6 +941,68 @@ def plan(ctx: Context, calls: list[Call], state: str, note: str) -> list[str]:
     return lines
 
 
+# Sections of the flag-form help (summit --help-flags) that hold the further options of the steps run through it
+_FLAG_SECTIONS = {
+    "--h2, --rg": ("Inputs", "Output", "HE/LDSC regression", "Standard errors", "Genetic correlation and overlap",
+                   "Batched heritability", "Randomization and computation", "Memory budgets"),
+    "--geno": ("Inputs", "Output", "LD reference estimation", "Randomization and computation", "Memory budgets",
+               "Advanced runtime controls"),
+    "--geno --env": ("Inputs", "Output", "GxE preparation and fitting", "Randomization and computation",
+                     "Memory budgets", "Advanced runtime controls"),
+    "--gxe-fit": ("Inputs", "Output", "GxE preparation and fitting", "Standard errors"),
+    "--binary-method pcgc": ("Inputs", "Output", "Binary liability regression", "Standard errors",
+                             "Randomization and computation", "Memory budgets"),
+}
+_FLAG_SECTIONS["--geno --relative-pairs"] = _FLAG_SECTIONS["--geno"]
+_FLAG_SECTIONS["--gxe-score-reference"] = _FLAG_SECTIONS["--geno --env"]
+
+
+def _flag_help_sections() -> dict[str, str]:
+    """The flag-form help split into its titled sections (title -> text)."""
+    import contextlib
+    import io
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        run_engine(["--help-flags"])
+    sections: dict[str, list[str]] = {}
+    title = None
+    for line in buffer.getvalue().splitlines():
+        if line and not line[0].isspace():     # a section title, or the text before the first and after the last
+            title = line[:-1] if line.endswith(":") and not line.startswith("usage") else None
+            if title is not None:
+                sections[title] = []
+        elif title is not None:
+            sections[title].append(line)
+    return {t: "\n".join(lines).rstrip() for t, lines in sections.items()}
+
+
+def _print_further_options(steps: dict[str, Step]) -> None:
+    """For --help-all: the options each step passes unchanged to the program that runs it."""
+    shown = set()
+    flag_help = None
+    for name, step in steps.items():
+        key = step.engine or step.older
+        if key in shown:
+            continue
+        shown.add(key)
+        label = "--step " + name if name else "the default step"
+        engine = " ".join(step.engine) if step.engine else step.older
+        print(f"\n--- further options of {label} (those of summit {engine}, the previous form):", flush=True)
+        if step.engine:
+            run_engine([*step.engine, "--help"])
+            continue
+        if flag_help is None:
+            flag_help = _flag_help_sections()
+        titles = _FLAG_SECTIONS.get(step.older)
+        if titles is None:
+            print("summit --help-flags lists them.")
+            continue
+        for title in titles:
+            if title in flag_help:
+                print(f"\n{title}:\n{flag_help[title]}")
+        print("\nsummit --help-flags lists every option of the previous form.", flush=True)
+
+
 def run_engine(tokens: Sequence[str]) -> int:
     """Run an engine command line in this process; returns its exit status."""
     from ..entrypoint import main as entry
@@ -993,15 +1055,7 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
         parser = build_parser(command, keywords, show_all="--help-all" in rest)
         if "--help-all" in rest:
             parser.print_help()
-            shown = set()
-            for name, step in _routes(command, keywords).items():
-                if step.engine in shown:
-                    continue
-                shown.add(step.engine)
-                engine = " ".join(step.engine) if step.engine else step.older
-                print(f"\n--- further options of {'--step ' + name if name else 'the default step'} "
-                      f"(those of summit {engine}, the previous form):", flush=True)
-                run_engine([*step.engine, "--help"])
+            _print_further_options(_routes(command, keywords))
             return 0
         args, extra = _parse(parser, command, keywords, rest)
         step_name, step = _select_step(command, keywords, args)

@@ -146,8 +146,9 @@ class RGResultWriter:
         n_overlap = info.get("n_overlap", None)
         if n_overlap is None:
             raise ValueError(
-                "Full SCORE normal-equation dump requires known overlap N; "
-                "run rg with --pheno-rg (and optionally --pheno-rg-cov)."
+                "Full SCORE normal-equation dump requires the number of people measured for both traits; "
+                "give --pheno-rg (and optionally --pheno-rg-cov), or summary statistics from one summit sumstats run, "
+                "which store it."
             )
 
         if np.ndim(fit.prepared.overlap_scale) != 0 and np.any(
