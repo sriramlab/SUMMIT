@@ -22,6 +22,7 @@ import psutil
 from scipy.optimize import minimize
 
 from .oracle import (
+    DELETED_GRAM_NORMALIZATION_LABEL,
     DIFFERENT_PERSON_TRANSPORTS,
     SAME_PERSON_TRANSPORTS,
     SymmetricRankDiagnostics,
@@ -1255,6 +1256,11 @@ def fit_context_model(
             "full_reference_same_person_reused": True,
             **balance,
             "covariance": "equal_group_delete_one_joint_coefficients",
+            "deleted_gram_normalization": (
+                DELETED_GRAM_NORMALIZATION_LABEL
+                if normalization == "full_source"
+                else "retained_masses_both_sides_v1"
+            ),
         },
         "psd_projection": {
             "requested": bool(project_psd),

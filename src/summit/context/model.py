@@ -91,7 +91,8 @@ def _fit_parts(fit: Any) -> dict:
             labels=compatibility.get("group_sequence"), n_snps=compatibility.get("variant_count"), n=None,
             normal=dict(normal_matrix=fit.normal_matrix, normal_rhs=fit.normal_rhs, traces=fit.traces),
             method=uncertainty.get("method"), jackknife=manifest.get("jackknife_method"),
-            transport={k: manifest.get(k) for k in ("same_person_transport", "different_person_transport")},
+            transport={k: manifest.get(k) for k in ("same_person_transport", "different_person_transport",
+                                                    "deleted_gram_normalization")},
             notes=notes)
     if hasattr(fit, "loo_coefficients") and hasattr(fit, "jackknife_groups"):
         manifest = fit.manifest
@@ -103,8 +104,10 @@ def _fit_parts(fit: Any) -> dict:
             labels=list(fit.jackknife_groups), n_snps=dims.get("n_variants"), n=dims.get("n_samples"),
             normal=dict(normal_matrix=fit.equations.matrix, normal_rhs=fit.equations.rhs, traces=fit.equations.traces),
             method="snp_block_jackknife", jackknife=manifest.get("approximate_loo", {}).get("method"),
-            transport={k: manifest.get("assembly", {}).get(k)
-                       for k in ("same_person_transport", "different_person_transport")},
+            transport={**{k: manifest.get("assembly", {}).get(k)
+                          for k in ("same_person_transport", "different_person_transport")},
+                       "deleted_gram_normalization": manifest.get("approximate_loo", {}).get(
+                           "deleted_gram_normalization")},
             notes=["fit_context_model adds no between-block term; standard errors are the jackknife alone"])
     raise ModelError("fit must be a SUMMIT-GxE fit (from fit_generalized_gxe_variant_model_v1 or fit_context_model)")
 
