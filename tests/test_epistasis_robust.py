@@ -799,6 +799,12 @@ def test_independent_direction_training_and_confirmation_cli(tmp_path):
     )
     (tmp_path / "test.json").write_text(json.dumps(spec))
     main(["prepare", str(tmp_path / "test.json"), "--out", str(tmp_path / "prepared")])
+    # The preparation records that the people scored were checked against the training list.
+    report = json.loads((tmp_path / "prepared/preparation.json").read_text())["frozen_score_report"]
+    assert report["training_separation"]["trained/direction.json"]["status"] == "checked"
+    # The saved cohort reference aligns people by per-person tokens: participant-level.
+    with np.load(tmp_path / "prepared/confirmation.cohort-reference.npz") as archive:
+        assert json.loads(str(archive["manifest"]))["content"] == "participant-level"
     main(
         [
             "fit",

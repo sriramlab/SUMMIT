@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.stats import chi2,ncx2
 
-from summit.epistasis.directions import sample_tokens
+from summit.epistasis.directions import training_separation
 from summit.prediction._validation import digest
 from summit.prediction.artifacts import load_prediction_models
 from summit.prediction.cli import _rows,_aligned_table
@@ -72,15 +72,15 @@ def run(a):
         root=path.parent/d['models']
         if root not in cache:cache[root]=load_prediction_models(root)
         identity=d.get('additive_model_identity',d['model_identity'])
-        models.append(next(m for m in cache[root] if m.identity==identity));frozen.append(d)
+        models.append(next(m for m in cache[root] if m.identity==identity));frozen.append((path,d))
     write_json(a.out/'design.json',dict(parent=str(a.input.resolve()),setting=a.setting,
         scheduled_models=a.models,selection='first models in scheduled order; no phenotype selection',
         change='add background-only additive prediction and its declared structure-covariate slopes to the existing finite confirmation mean',
         diagnostic_only=True,known_mean_role='post-fit leakage and information diagnostics only'))
     with FileGenotypeSource(work/spec['genotypes']['geno'],genome_build='GRCh37') as source:
         rows=_rows(source,work/spec['samples']);samples=[source.samples[i] for i in rows]
-        if any(set(sample_tokens(samples))&set(d['training_samples']) for d in frozen):
-            raise ValueError('partition scoring overlaps direction training')
+        for path,d in frozen:
+            training_separation(d,path,source,samples)   # refuses overlap with the training people
         if source.identity!=meta['source_identity']:
             raise ValueError('reference genotype source changed')
         values,ledger=score_partition(source,rows,models,set(meta['background_variants']),threads=a.num_threads,

@@ -158,6 +158,9 @@ def test_public_conditional_batch_reference_fit_and_new_trait(tmp_path, monkeypa
     main(['prepare',str(tmp_path/'prepare.json'),'--out',str(tmp_path/'prepared'),'--exact',*controls])
     result=json.loads((tmp_path/'prepared/preparation.json').read_text())
     assert len(result['summaries'])==2 and not result['reference_reused']
+    assert result['training_separation']['status']=='checked' and 'note' not in result['training_separation']
+    batch_direction=json.loads((tmp_path/'trained/direction.0.json').read_text())
+    assert 'training_samples' not in batch_direction and batch_direction['training_sample_count']==n0
     assert not result['training_covariance_reused']
     assert 'polygenic_setup' not in result['genotype_traversals']['confirmation']['traversals']
     weighted_spec=json.loads(json.dumps(spec))

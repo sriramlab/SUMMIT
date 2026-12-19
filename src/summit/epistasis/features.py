@@ -16,6 +16,7 @@ from summit.context.spec import (
     owned_readonly_array,
     freeze_context_mapping,
 )
+from summit.core.io import PARTICIPANT_LEVEL
 from summit.prediction.genotype import RawBlockStream, StandardizedBlock
 from summit.ldscore.generalized_gxe_variant import (
     generate_global_variant_probes,
@@ -755,6 +756,9 @@ def write_feature_reference(reference, path):
         metadata=reference.metadata,
         digests={k: array_sha256(v) for k, v in arrays.items()},
         data_class="cohort_side_genotype_derived_reference",
+        # One row per person, aligned by cohort_sample_tokens: it stays with the data
+        # (summit report refuses *cohort-reference.npz by name in a release check).
+        content=PARTICIPANT_LEVEL,
     )
     return _publish_bundle(path, manifest, arrays)
 
