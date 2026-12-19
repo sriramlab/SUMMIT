@@ -51,6 +51,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--method NAME` | estimator of `summit fit binary`, `pcgc` (default), `liability`, `pcgc-inverse`, `pcgc-basis` or `pcgc-ld` ([PCGC methods](PCGC-methods.md)) |
 | `--matrix` | in `summit fit`, h² of each trait and rg of every pair ([`summit fit`](Heritability-and-genetic-correlation.md#many-traits)) |
 | `--njack N` | number of jackknife blocks (default 200; `chr` for `summit fit gxe`), or `chr` for one block per chromosome |
+| `--nxe-se auto\|on\|off` | person-level term of the standard errors of N×E in `summit sumstats gxe` and `summit fit gxe` (default `auto`); `off` skips the two weighted copies of each trait and leaves the N×E standard errors blank ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
 | `--seed N` | random seed |
 | `--block-size N` | variants per genotype block |
 

@@ -195,11 +195,21 @@ equals their `proportion`. The N×E kernel has a different trace, and its two
 columns differ.
 
 Standard errors come from a jackknife that deletes one chromosome at a time by
-default, with the reference LD scores held fixed. `--njack N` uses N contiguous
-SNP blocks instead. The one-context model has no G–G×E covariance, and its
-standard errors use the jackknife alone, without the between-block term that
-SUMMIT-GxE adds
+default, with the reference LD scores held fixed and each chromosome weighted
+by its number of SNPs. `--njack N` uses N contiguous SNP blocks instead. A
+jackknife over SNPs does not see the variation that comes from the people
+themselves, which is most of the variance of the N×E coefficient and part of
+that of the residual variance and of G. The fit adds a person-level term for it
+([Methods](Methods.md#person-level-variance)). `summit sumstats gxe` prepares
+the term by scoring two weighted copies of each trait in the same pass over the
+genotypes (`--nxe-se`, default `auto`). This adds little time for a few traits
+and up to about half the run time for hundreds of traits in a biobank, where
+`--nxe-se off` skips it. Without the term, the N×E row has no standard error or
+P value, and the fit says why. The one-context model has no G–G×E covariance,
+and its standard errors leave out the between-block term that SUMMIT-GxE adds
 ([Outputs and standard errors](Multiple-environments.md#outputs-and-standard-errors)).
+Fits made before these changes had standard errors that were too large for G
+and G×E with the chromosome jackknife and too small for N×E.
 A fit whose normal equations are rank deficient, or have a condition number
 above `--gxe-max-condition` (default 1e12), stops with an error. Each run fits
 one trait and reads only the saved reference and trait files. Every command

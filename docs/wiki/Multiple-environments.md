@@ -236,8 +236,10 @@ solved, without the optional positive-semidefinite projection.
 | Coefficients with one jackknife block deleted | `fit.raw_loo_coefficients`, one row per block |
 | Standard errors | `fit.raw_standard_errors`; jackknife alone in `fit.raw_jackknife_standard_errors` |
 | Covariance of the between-block term | `fit.raw_crossblock_covariance` |
-| How the standard errors were formed | `fit.manifest["uncertainty"]` |
-| Standard errors from the random vectors | `fit.raw_probe_standard_errors`; details in `fit.manifest["probe_noise"]` |
+| Covariance of the person-level term | `fit.raw_person_level_covariance` |
+| Covariance from the random vectors | `fit.raw_probe_covariance` |
+| How the standard errors were formed | `fit.manifest["uncertainty"]`, with one record per added term and their names in `added_terms` |
+| Standard errors from the random vectors alone | `fit.raw_probe_standard_errors`; details in `fit.manifest["probe_noise"]` |
 | How the reference was built | `fit.manifest["reference_build"]`: precision, random vectors, seed |
 
 Standard errors use a delete-one jackknife over the reference's SNP blocks,
@@ -254,14 +256,28 @@ the exposures in the trait's people. `run_trait_batch` records them, and a
 trait summary without them falls back to the jackknife with a
 `CrossBlockSignalUnavailableWarning`.
 
+The jackknife deletes SNPs, so it also misses the variation that comes from
+the people themselves. This is most of the variance of the N×E (residual
+exposure-by-exposure) coefficients and part of that of the residual variance,
+the intercept-by-exposure residual terms and h². The fit adds a person-level
+term computed from three small sums per trait that `run_trait_batch` stores
+([Methods](Methods.md#person-level-variance)). It costs under 1% of the trait
+pass. `person_level="auto"` (the default) adds it when the trait summary has
+the sums, `"on"` requires them and `"off"` leaves the term out. Without it, the
+N×E coefficients have no standard error or P value, and the fit warns. Trait
+statistics computed inside the reference step (the fused route) do not have the
+sums.
+
 The reference uses the same random vectors in every jackknife replicate, so
-the jackknife does not see the error that the random vectors add. When the
-reference saved the numerators of each random vector, the fit estimates that
-error by deleting one random vector at a time
-([Methods](Methods.md#generalized-per-snp-reference-ld-scores)) and reports it
-in `fit.raw_probe_standard_errors`. It is not added to the standard errors.
-When it exceeds 10% of the variance of a G×E coefficient, the fit says so with
-a `ProbeNoiseWarning`; a reference with more random vectors reduces it. The
+the jackknife also misses the error that the random vectors add. When the
+reference saved the numerators of each random vector, the default, the fit
+estimates that error by deleting one random vector at a time
+([Methods](Methods.md#random-vector-variance)) and adds it to the covariance
+(`probe_covariance="auto"`; `"on"` requires the numerators and `"off"` gives
+the standard errors of earlier versions). A reference without the numerators
+leaves the standard errors as before, and the fit records that. When this
+error exceeds 10% of the variance of a G×E coefficient, the fit says so with a
+`ProbeNoiseWarning`; a reference with more random vectors reduces it. The
 error is largest for exposures with heavy tails, and the reference step warns
 (`HeavyTailedContextWarning`) when a standardized exposure φ has E[φ⁴] above 5.
 
@@ -299,8 +315,11 @@ for name, f in [("a_1", amplification(1)), ("S_11", heterogeneity(1)),
     print(name, result["estimate"], result["standard_error"])
 ```
 
-`derived_variance` also returns the jackknife and between-block parts of the
-variance, as `jackknife_variance` and `crossblock_variance`. A fit saved for
+`derived_variance` takes the added terms as one matrix or as a mapping from
+names to matrices, for example `{"crossblock": fit.raw_crossblock_covariance,
+"person_level": fit.raw_person_level_covariance, "probe":
+fit.raw_probe_covariance}`, and returns the jackknife part as
+`jackknife_variance` and each added part in `added_variances`. A fit saved for
 [`summit propagate`](Propagate.md#example) keeps the between-block term when
 `fit.raw_crossblock_covariance` is saved with it as `crossblock_covariance`.
 

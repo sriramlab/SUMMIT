@@ -60,8 +60,10 @@ participant-level. `summit report OUT.run.json` prints it.
 ## Model files
 
 A model file `OUT.model.npz` holds the estimates of one fit, its delete-one-block
-jackknife replicates, the weight of each block and, when the fit has one, the
-covariance between blocks that the fit adds to its jackknife. It names every
+jackknife replicates, the weight of each block and, by name, the covariance
+terms that the fit adds to its jackknife, such as the between-block,
+person-level and random-vector terms of a G×E fit. Files with added terms
+other than the between-block one use schema 2; SUMMIT reads both schemas. It names every
 parameter and arranges some of them in groups, such as the matrix Ω of a G×E
 fit. It holds counts of people and no value of any person. `summit fit gxe
 --write-model` writes one for a G×E fit
@@ -136,9 +138,12 @@ h2_log = log(total_h2); jackknife blocks: one fit
 
 The function is computed on the estimates and again on every jackknife
 replicate, and its variance is the delete-one jackknife over the model's blocks,
-weighted by block size. When the model holds a between-block covariance C, the
-variance also includes gᵀCg, where g is the gradient of the function in the
-model's parameters. The P value and the interval use Student t with one degree
+weighted by block size. When the model holds added covariance terms C, such as
+the between-block, person-level and random-vector terms of a G×E fit, the
+variance also includes gᵀCg for each of them, where g is the gradient of the
+function in the model's parameters. The model lists them under `also added to
+the jackknife`, and its standard errors are then labelled `se (jackknife +
+added)`. The P value and the interval use Student t with one degree
 of freedom fewer than the effective number of blocks.
 
 `--model LABEL=PATH` adds a further model, whose parameters an expression names

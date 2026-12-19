@@ -551,6 +551,54 @@ alone. `summit fit relatives --long-range-se` adds a related term for h²
 and binary G×E PCGC adds one when `--binary-crossblock-blocks` is given at
 preparation ([Generalized G×E PCGC](Generalized-GxE-PCGC.md)).
 
+### Person-level variance
+
+Write a moment of the fit as `b_k = y' M_k y`, with y the projected and
+normalized phenotype, and split it into its same-person and different-person
+parts, `b_k = Σ_i m_k(i) y_i² + Σ_{i≠j} M_k(i,j) y_i y_j`. The residual moments,
+including N×E, have only the first part. The covariance of two moments then has
+a same-person part, a cross term between the same-person part of one and the
+different-person part of the other, and a part from pairs of people. The SNP-block
+jackknife estimates the last, because deleting SNPs changes it, and the
+between-block term adds the products across blocks. The first two depend on
+the people, not the SNPs, and the jackknife holds them fixed, so they are
+missing. For N×E they are most of the variance, and a jackknife standard error
+is about 0.6 of the true one.
+
+The person-level term estimates them with a sandwich. Let f collect the
+residual basis and a constant, let ε be the residual of y² regressed on f, and
+let `A_c y` be the phenotype smoothed by the kernel of genetic component c,
+which the trait pass forms by projecting its per-SNP scores back onto the
+people. The trait pass stores `S_ff = Σ_i f_i f_iᵀ ε_i²`, `Y_fc = Σ_i f_i ε_i y_i
+(A_c y)_i` and `W_fh = Σ_i f_i ε_i d_h(i) y_i²`, where d_h is residual basis
+column h. The fit projects the kernel diagonals onto the residual basis,
+`γ = A_hh⁻¹ A_hc` from blocks of its normal matrix A, forms `X = 2Y − 2Wγ`, and
+maps these sums to the moments with `L = [γᵀ; I; e]`:
+`S = L S_ff Lᵀ + L X Eᵀ + E Xᵀ Lᵀ`. With `J = [A⁻¹, −θ/r]`, where the last column
+accounts for the normalization `yᵀy = r`, the term is `J S Jᵀ`. The cross term
+is negative for h² and the intercept-by-exposure residual terms, so their
+standard errors can fall when the term is added. The one-context model forms
+`Y_fc` from the per-SNP scores of two weighted copies of the phenotype, `εy` and
+`E²εy`, instead.
+
+In simulations with up to ten basis columns, heavy-tailed noise and noise that
+depends on a variable outside the model, the ratio of the root-mean-square
+standard error to the empirical standard deviation of the N×E coefficients rose
+from 0.40–0.90 to 0.74–1.02, and that of the residual variance to 0.87–1.02. The
+G×E rows were unchanged.
+
+### Random-vector variance
+
+The reference estimates its Gram with B random vectors, and every jackknife
+replicate uses the same vectors. The fit estimates the variance they add from
+the numerators of each vector, saved with the reference, by the delete-one-vector
+jackknife of [Generalized per-SNP reference LD
+scores](#generalized-per-snp-reference-ld-scores), and adds that covariance to
+the others. Part of this variance also reaches the SNP-block jackknife, and
+adding it in full counts that part twice. In simulations this raised the
+variance by at most 2.5% with 64 vectors and 0.9% with 128, which errs on the
+safe side.
+
 ### Classic one-environment transfer
 
 The one-context model has a G kernel, the pair (0, 0), and a G×E kernel, the

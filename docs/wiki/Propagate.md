@@ -278,11 +278,13 @@ records.
 For a SUMMIT-GxE source, the jackknife alone understates the uncertainty of
 the fit, most for the amplification at high heritability
 ([Outputs and standard errors](Multiple-environments.md#outputs-and-standard-errors)).
-When the model file holds the fit's between-block term (or a `gxe:` file
-holds `crossblock_covariance`), the source part also includes it. It enters
+When the model file holds the fit's added terms, such as the between-block,
+person-level and random-vector terms (or a `gxe:` file holds
+`crossblock_covariance` or other added covariances by name), the source part
+also includes them. They enter
 by the delta method, exactly for genetic covariances and through numerical
-derivatives for genetic correlations and the quantile statistics. Without the term, the log of
-`--step predict` says that the SEs leave out this term. In a synthetic
+derivatives for genetic correlations and the quantile statistics. Without the
+between-block term, the log of `--step predict` says that the SEs leave it out. In a synthetic
 example with 1,500 people and 300 SNPs, the term raised the source part of
 the SE by 1% to 13% for the covariances and by 8% for the heritability of z.
 
