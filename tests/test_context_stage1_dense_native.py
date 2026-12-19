@@ -406,9 +406,11 @@ def test_fixed_q1_q4_native_moments_deletions_and_final_fits(filename: str) -> N
         "transferred normal system",
     )
 
+    # The frozen deletion grams and fits predate 19 December 2026 and divide
+    # both sides of a deleted Gram by the retained masses.
     for group_position, group in enumerate(native_reference.loo_group_ids):
         deleted_reference = reference_moments_after_deleting_groups(
-            native_reference, (group,)
+            native_reference, (group,), deletion_normalization="retained"
         )
         deleted_trait = trait_moments_after_deleting_groups(native_summary, (group,))
         _assert_close(
@@ -427,6 +429,7 @@ def test_fixed_q1_q4_native_moments_deletions_and_final_fits(filename: str) -> N
         native_summary,
         project_psd=False,
         context_grid=case["phi"],
+        deletion_normalization="retained",
     )
     _assert_close(fit.raw_coefficients, case["raw_coefficients"], "raw fit")
     _assert_close(fit.raw_omegas, case["raw_omegas"], "raw Omegas")
@@ -648,7 +651,12 @@ def test_each_grouped_algorithm_and_tn_placement_survives_deletion_fits() -> Non
             group_annotation_masses=result["group_annotation_masses"],
             group_variant_counts=result["group_variant_counts"],
         )
-        fit = fit_context_model(reference, native_summary, project_psd=False)
+        fit = fit_context_model(
+            reference,
+            native_summary,
+            project_psd=False,
+            deletion_normalization="retained",
+        )
         _assert_close(fit.raw_coefficients, case["raw_coefficients"], group_field)
         _assert_close(fit.raw_omegas, case["raw_omegas"], group_field)
         _assert_close(

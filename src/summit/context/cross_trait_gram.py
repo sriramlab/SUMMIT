@@ -300,9 +300,13 @@ def within_trait_equations(reference_chromosomes, study_chromosomes, *,
         rhs[:p]=h.reshape(full.rhs[:p].shape)+(b@cinv@np.asarray(residual_rhs)).reshape(full.rhs[:p].shape)
         return replace(full,matrix=matrix,rhs=rhs,annotation_masses=masses,
             deleted_groups=tuple(map(str,deleted_blocks)),transferred_genetic_gram=matrix[:p,:p],target_source=True)
+    # The legacy arm keeps the historical retained-mass deletion on both sides
+    # (fit_cross_trait restores the genetic mass afterwards); target-moment
+    # deletions above use full-mass coefficient units instead.
     common = dict(residual_gram=residual_gram, residual_rhs=residual_rhs,
         residual_traces=residual_traces, residual_names=residual_names,
-        deleted_blocks=deleted_blocks, expected_chromosomes=expected_chromosomes)
+        deleted_blocks=deleted_blocks, expected_chromosomes=expected_chromosomes,
+        deletion_normalization='retained')
     if mode == 'legacy_transport' and same_person_mode == 'scaled':
         # The historical comparison arm: an explicit, acknowledged legacy term.
         return transferred_chromosome_equations(ref, study,

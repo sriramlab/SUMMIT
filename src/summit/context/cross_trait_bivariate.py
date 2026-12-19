@@ -35,9 +35,12 @@ def baseline_reference_block_ld(chromosomes):
     for c in baseline: masses[np.searchsorted(ids,c.block_ids)]+=c.block_masses[:,0]
     rank=baseline[0].residual_rank
     def numerator(deleted=()):
+        # Raw (mass-free) retained-row numerators: undo the retained-mass
+        # normalization on both sides, so it is requested explicitly.
         e=joint_chromosome_equations(baseline,residual_gram=np.array([[rank]]),
             residual_rhs=np.zeros((1,len(baseline[0].trait_names))),
-            residual_traces=np.array([rank]),residual_names=('constant',),deleted_blocks=deleted)
+            residual_traces=np.array([rank]),residual_names=('constant',),deleted_blocks=deleted,
+            deletion_normalization='retained')
         profiled=e.matrix[0,0]-e.matrix[0,1]**2/e.matrix[1,1]
         return profiled*e.annotation_masses[0]**2/rank**2
     full=numerator()

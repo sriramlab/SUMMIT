@@ -196,13 +196,32 @@ def test_reference_group_deletion_uses_lossless_numerators_and_full_same_person(
     remaining_component_masses = _component_masses(
         remaining_masses, fixture["components"]
     )
-    expected_gram = np.sum(
+    full_component_masses = _component_masses(
+        reference.annotation_masses, fixture["components"]
+    )
+    numerator = np.sum(
         reference.gram_numerator_contributions[~deleted], axis=0, dtype=np.float64
-    ) / np.outer(remaining_component_masses, remaining_component_masses)
+    )
+    # Retained target rows against full source columns, symmetrized.
+    directed = numerator / np.outer(remaining_component_masses, full_component_masses)
+    expected_gram = 0.5 * (directed + directed.T)
     np.testing.assert_allclose(
         observed.annotation_masses, remaining_masses, rtol=0, atol=0
     )
     np.testing.assert_allclose(observed.gram, expected_gram, rtol=4e-14, atol=4e-12)
+    legacy = reference_moments_after_deleting_groups(
+        reference, deleted_groups, deletion_normalization="retained"
+    )
+    np.testing.assert_allclose(
+        legacy.gram,
+        numerator / np.outer(remaining_component_masses, remaining_component_masses),
+        rtol=4e-14,
+        atol=4e-12,
+    )
+    with pytest.raises(ValueError, match="deletion_normalization"):
+        reference_moments_after_deleting_groups(
+            reference, deleted_groups, deletion_normalization="unknown"
+        )
     np.testing.assert_array_equal(observed.same_person, reference.same_person)
     with pytest.raises(ValueError, match="Unknown approximate-LOO group"):
         reference_moments_after_deleting_groups(reference, ["not:a:group"])

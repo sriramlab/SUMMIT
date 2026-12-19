@@ -32,6 +32,8 @@ from .oracle import (
     dense_genetic_kernels,
     exact_same_person_matrix,
     kernel_gram,
+    resolve_deleted_gram_normalization,
+    retained_target_gram,
     transfer_reference_gram,
     validate_annotations,
     validate_context_fourth_moments,
@@ -772,9 +774,27 @@ def build_context_reference(
 
 
 def reference_moments_after_deleting_groups(
-    reference: ContextReference | GroupedContextReference, groups: Sequence[str]
+    reference: ContextReference | GroupedContextReference,
+    groups: Sequence[str],
+    *,
+    deletion_normalization: str | None = None,
 ) -> ReferenceMoments:
-    """Apply the declared block-local approximation and retain full D_R."""
+    """Apply the declared block-local approximation and retain full D_R.
+
+    The retained contributions are target rows against the full kernels, so
+    the deleted Gram divides its rows by the retained masses and its columns
+    by the full ones (``deletion_normalization="full_source"``, the default;
+    summit.context.oracle.retained_target_gram). ``"retained"`` divides both
+    sides by the retained masses, as before 19 December 2026.
+
+    The grouped numerators are stored symmetrized, so the target and source
+    sides of a cross-annotation entry cannot be told apart: the result is
+    exact when every component has one annotation's masses and otherwise
+    differs from the directed form by a quarter of the entry's asymmetry
+    times the difference of its two orientations' inverse masses (second
+    order in the deleted share).
+    """
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     group_set = {str(value) for value in groups}
     if not group_set:
         return reference.full_moments
@@ -802,10 +822,18 @@ def reference_moments_after_deleting_groups(
     numerator = np.sum(
         reference.gram_numerator_contributions[~deleted], axis=0, dtype=np.float64
     )
-    gram = numerator / np.outer(component_masses, component_masses)
+    if normalization == "full_source":
+        gram = retained_target_gram(
+            numerator,
+            component_masses,
+            _component_masses(reference.annotation_masses, reference.component_index),
+        )
+    else:
+        gram = numerator / np.outer(component_masses, component_masses)
+        gram = 0.5 * (gram + gram.T)
     return ReferenceMoments(
         annotation_masses=remaining_masses,
-        gram=0.5 * (gram + gram.T),
+        gram=gram,
         same_person=reference.same_person.copy(),
     )
 

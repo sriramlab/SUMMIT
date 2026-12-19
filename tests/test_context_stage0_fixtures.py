@@ -322,14 +322,37 @@ def test_active_oracle_replays_frozen_q1_to_q4(
         )
 
         for group_position, group in enumerate(reference.loo_group_ids):
+            # The frozen fixtures predate 19 December 2026 and divided both
+            # sides of a deleted Gram by the retained masses.
             deleted_reference = reference_moments_after_deleting_groups(
-                reference, (group,)
+                reference, (group,), deletion_normalization="retained"
             )
             deleted_trait = trait_moments_after_deleting_groups(summary, (group,))
             _assert_close(
                 deleted_reference.gram,
                 fixture["deletion_reference_grams"][group_position],
                 f"deleted reference Gram {group}",
+            )
+            retained_component_masses = (
+                fixture["annotation_masses"]
+                - fixture["group_annotation_masses"][group_position]
+            )[fixture["component_annotation"]]
+            legacy_gram = fixture["deletion_reference_grams"][group_position]
+            raw_numerator = legacy_gram * np.outer(
+                retained_component_masses, retained_component_masses
+            )
+            current = reference_moments_after_deleting_groups(reference, (group,))
+            _assert_close(
+                current.gram,
+                0.5
+                * raw_numerator
+                * (
+                    1.0
+                    / np.outer(retained_component_masses, fixture["component_masses"])
+                    + 1.0
+                    / np.outer(fixture["component_masses"], retained_component_masses)
+                ),
+                f"deleted reference Gram with full source masses {group}",
             )
             _assert_close(
                 deleted_reference.same_person,
@@ -389,6 +412,7 @@ def test_active_oracle_replays_frozen_q1_to_q4(
             summary,
             project_psd=False,
             context_grid=basis,
+            deletion_normalization="retained",
         )
         _assert_close(fit.raw_coefficients, fixture["raw_coefficients"], "raw fit")
         _assert_close(fit.raw_omegas, fixture["raw_omegas"], "raw Omegas")

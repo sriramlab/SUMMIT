@@ -17,6 +17,8 @@ from summit.context.oracle import context_second_moments as _context_second_mome
 from summit.context.oracle import (
     intercept_ld_scalars,
     raw_same_person_intercept,
+    resolve_deleted_gram_normalization,
+    retained_target_gram,
     validate_context_second_moments,
 )
 from summit.context.masses import matches_annotation_masses
@@ -1272,21 +1274,32 @@ def compose_generalized_gxe_variant_references_v1(
 def reference_moments_after_deleting_variant_blocks_v1(
     artifact: GeneralizedGxEVariantReferenceArtifactV1,
     blocks: Sequence[str],
+    *,
+    deletion_normalization: str | None = None,
 ) -> ReferenceMoments:
-    """Subtract fixed full-genome target rows without any genotype access."""
+    """Subtract fixed full-genome target rows without any genotype access.
+
+    The deleted Gram keeps the retained target mass on its rows and the full
+    source mass on its columns (``deletion_normalization="full_source"``, the
+    default; summit.context.oracle.DELETED_GRAM_NORMALIZATIONS).
+    ``"retained"`` reproduces fits made before 19 December 2026.
+    """
     if not isinstance(artifact, GeneralizedGxEVariantReferenceArtifactV1):
         raise ValueError("artifact must be a generalized variant-LD-score reference")
     artifact.verify()
     return _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
-        artifact, blocks
+        artifact, blocks, deletion_normalization=deletion_normalization
     )
 
 
 def _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
     artifact: GeneralizedGxEVariantReferenceArtifactV1,
     blocks: Sequence[str],
+    *,
+    deletion_normalization: str | None = None,
 ) -> ReferenceMoments:
     """Subtract target rows after an enclosing artifact verification."""
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     if isinstance(blocks, (str, bytes)):
         raise ValueError("deleted variant blocks must be a sequence")
     requested = tuple(blocks)
@@ -1313,18 +1326,29 @@ def _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
     directed = artifact.directed_numerator - np.sum(
         artifact.block_directed_numerator[indices], axis=0, dtype=np.float64
     )
-    symmetric = 0.5 * (directed + directed.T)
     component_annotations = np.fromiter(
         (entry.annotation_index for entry in artifact.component_index.entries),
         dtype=np.int64,
         count=len(artifact.component_index),
     )
     component_masses = retained_masses[component_annotations]
-    gram = (
-        float(artifact.residual_rank**2)
-        * symmetric
-        / np.outer(component_masses, component_masses)
-    )
+    if normalization == "full_source":
+        # Rows are the retained SNPs; each keeps its frozen LD score over
+        # every source SNP, the deleted block's included, so the columns keep
+        # the full mass (summit.context.oracle.retained_target_gram).
+        gram = retained_target_gram(
+            directed,
+            component_masses,
+            masses[component_annotations],
+            scale=float(artifact.residual_rank**2),
+        )
+    else:
+        symmetric = 0.5 * (directed + directed.T)
+        gram = (
+            float(artifact.residual_rank**2)
+            * symmetric
+            / np.outer(component_masses, component_masses)
+        )
     return ReferenceMoments(
         annotation_masses=retained_masses,
         gram=gram,

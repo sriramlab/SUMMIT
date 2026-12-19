@@ -240,11 +240,10 @@ def _matching_reference(
         retained_masses = masses - block_masses[block]
         retained_components = retained_masses[component_annotations]
         retained_directed = directed - block_directed[block]
-        deleted[block] = (
-            float(residual_rank**2)
-            * 0.5 * (retained_directed + retained_directed.T)
-            / np.outer(retained_components, retained_components)
+        oriented = retained_directed / np.outer(
+            retained_components, component_masses
         )
+        deleted[block] = float(residual_rank**2) * 0.5 * (oriented + oriented.T)
     arrays = {
         "directed_numerator": directed,
         "symmetric_numerator": directed.copy(),
@@ -341,6 +340,10 @@ def test_every_deleted_fit_matches_direct_frozen_row_assembly(
 ) -> None:
     reference, trait = _synthetic_pair(monkeypatch)
     result = fit_generalized_gxe_variant_model_v1(reference, trait)
+    legacy = fit_generalized_gxe_variant_model_v1(
+        reference, trait, deletion_normalization="retained"
+    )
+    np.testing.assert_array_equal(legacy.raw_coefficients, result.raw_coefficients)
     axes = reference.manifest["axes"]
     component_annotations = np.asarray(
         [entry[0] for entry in axes["components"]["table"]], dtype=np.int64
@@ -353,7 +356,14 @@ def test_every_deleted_fit_matches_direct_frozen_row_assembly(
             - reference.block_directed_numerator[index]
         )
         component_masses = retained_masses[component_annotations]
+        source_masses = full_masses[component_annotations]
+        # Retained target rows, every source column: rows keep the retained
+        # mass, columns the full mass; then the symmetric average.
+        oriented = directed / np.outer(component_masses, source_masses)
         direct_gram = (
+            float(reference.residual_rank**2) * 0.5 * (oriented + oriented.T)
+        )
+        legacy_gram = (
             float(reference.residual_rank**2)
             * 0.5 * (directed + directed.T)
             / np.outer(component_masses, component_masses)
@@ -388,11 +398,23 @@ def test_every_deleted_fit_matches_direct_frozen_row_assembly(
         equations = assemble_generalized_gxe_normal_equations_v1(
             reference, trait, deleted_blocks=(block,)
         )
+        np.testing.assert_allclose(
+            equations.reference_genetic_gram, direct_gram, rtol=1e-15, atol=0
+        )
+        old_equations = assemble_generalized_gxe_normal_equations_v1(
+            reference, trait, deleted_blocks=(block,), deletion_normalization="retained"
+        )
         np.testing.assert_array_equal(
-            equations.reference_genetic_gram, direct_gram
+            old_equations.reference_genetic_gram, legacy_gram
         )
     assert result.manifest["same_person_jackknife"] == (
         "reuse_full_same_person_v1"
+    )
+    assert result.manifest["deleted_gram_normalization"] == (
+        "retained_target_rows_full_source_columns_v2"
+    )
+    assert legacy.manifest["deleted_gram_normalization"] == (
+        "retained_masses_both_sides_v1"
     )
 
 

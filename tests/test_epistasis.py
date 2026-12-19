@@ -149,16 +149,24 @@ def test_random_reference_and_block_deletions():
     mismatched = replace(summary, metadata=dict(summary.metadata, definition_hash="different"))
     with pytest.raises(ValueError, match="definitions disagree"):
         block_jackknife(exact, mismatched, rows, blocks)
-    # Independent reconstruction of every declared frozen-source deletion.
+    legacy = block_jackknife(exact, summary, rows, blocks, deletion_normalization="retained")
+    assert result["method"].endswith("_v2") and legacy["method"].endswith("_v1")
+    # Independent reconstruction of every declared frozen-source deletion:
+    # retained target rows keep their LD over every source variant, so the
+    # rows divide by the retained masses and the columns by the full ones.
+    full_mass = study.weights.sum(axis=0)
     for label in range(4):
         keep = blocks != label
         mass = study.weights[keep].sum(axis=0)
         d = exact.directional[keep].sum(axis=0)
         t = summary.matrix.copy()
-        t[:-1, :-1] = (d+d.T)/(2*np.outer(mass, mass))
+        oriented = d/np.outer(mass, full_mass)
+        t[:-1, :-1] = (oriented+oriented.T)/2
         t[:-1, -1] = t[-1, :-1] = exact.information[keep].sum(axis=0)/mass
         q = np.r_[rows[keep, :, 0].sum(axis=0)/mass, summary.rhs[-1, 0]]
         np.testing.assert_allclose(result["coefficients"][label], np.linalg.solve(t, q), atol=1e-12)
+        t[:-1, :-1] = (d+d.T)/(2*np.outer(mass, mass))
+        np.testing.assert_allclose(legacy["coefficients"][label], np.linalg.solve(t, q), atol=1e-12)
 
 
 def test_rank_failure_negative_estimates_and_invalid_inputs():

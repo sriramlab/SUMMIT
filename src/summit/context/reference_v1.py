@@ -33,6 +33,8 @@ from ._artifact_io import (
 from .oracle import (
     context_fourth_moments,
     context_second_moments,
+    resolve_deleted_gram_normalization,
+    retained_target_gram,
     transfer_reference_gram,
     validate_context_fourth_moments,
     validate_context_second_moments,
@@ -1400,8 +1402,20 @@ class ContextualReferenceArtifactV1:
 def reference_moments_after_deleting_groups_v1(
     artifact: ContextualReferenceArtifactV1,
     groups: Sequence[str],
+    *,
+    deletion_normalization: str | None = None,
 ) -> ReferenceMoments:
-    """Apply the frozen approximate deletion in unnormalized numerator units."""
+    """Apply the frozen approximate deletion in unnormalized numerator units.
+
+    The deleted Gram divides its retained target rows by the retained masses
+    and its source columns by the full ones (``deletion_normalization=
+    "full_source"``, the default; summit.context.oracle.retained_target_gram).
+    ``"retained"`` divides both sides by the retained masses, as before 19
+    December 2026. The grouped numerators are stored symmetrized, so for a
+    cross-annotation entry the orientation is exact only to second order in
+    the deleted share (see summit.context.reference).
+    """
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     if not isinstance(artifact, ContextualReferenceArtifactV1):
         raise ValueError("artifact must be a ContextualReferenceArtifactV1.")
     artifact.verify()
@@ -1439,10 +1453,16 @@ def reference_moments_after_deleting_groups_v1(
         axis=0,
         dtype=np.float64,
     )
-    gram = numerator / np.outer(component_masses, component_masses)
+    if normalization == "full_source":
+        gram = retained_target_gram(
+            numerator, component_masses, artifact.annotation_masses[component_annotation]
+        )
+    else:
+        gram = numerator / np.outer(component_masses, component_masses)
+        gram = 0.5 * (gram + gram.T)
     return ReferenceMoments(
         annotation_masses=retained_masses,
-        gram=0.5 * (gram + gram.T),
+        gram=gram,
         same_person=artifact.same_person,
     )
 

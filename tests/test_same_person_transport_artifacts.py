@@ -245,8 +245,15 @@ def test_pre_fix_generalized_artifacts_load_and_fit_unchanged() -> None:
     np.testing.assert_allclose(
         fit.raw_coefficients, expected["generalized_raw_coefficients"], rtol=1e-12
     )
+    # The stored standard errors predate the full-source deletion
+    # normalization (19 December 2026); the legacy option reproduces them.
+    with pytest.warns(SamePersonTransportWarning):
+        legacy = fit_generalized_gxe_variant_model_v1(
+            reference, trait, deletion_normalization="retained"
+        )
+    np.testing.assert_array_equal(legacy.raw_coefficients, fit.raw_coefficients)
     np.testing.assert_allclose(
-        fit.raw_standard_errors,
+        legacy.raw_standard_errors,
         expected["generalized_raw_standard_errors"],
         rtol=1e-12,
     )
@@ -267,8 +274,12 @@ def test_pre_fix_development_artifacts_load_and_fit_unchanged() -> None:
     np.testing.assert_allclose(
         fit.raw_coefficients, expected["context_raw_coefficients"], rtol=1e-12
     )
+    # Stored before the full-source deletion normalization (19 December 2026).
+    with pytest.warns(SamePersonTransportWarning):
+        legacy = fit_context_model(reference, summary, deletion_normalization="retained")
+    np.testing.assert_array_equal(legacy.raw_coefficients, fit.raw_coefficients)
     np.testing.assert_allclose(
-        fit.standard_errors, expected["context_standard_errors"], rtol=1e-12
+        legacy.standard_errors, expected["context_standard_errors"], rtol=1e-12
     )
 
 
@@ -627,12 +638,14 @@ def test_deleted_systems_reuse_the_full_study_same_person_term() -> None:
         assert system.different_person_transport == "composition_corrected"
         moments = reference_moments_after_deleting_variant_blocks_v1(reference, deleted)
         # The different-person correction drops the deleted block's LD scalar
-        # and uses the retained masses of this deletion.
+        # and, like the deleted Gram, divides the retained target rows by this
+        # deletion's retained masses and the source columns by the full ones.
         correction = different_person_correction(
             reference.ld_scalars,
             exposure,
             masses=moments.annotation_masses,
             retained=np.asarray([label not in deleted for label in labels]),
+            source_masses=reference.annotation_masses,
         )
         np.testing.assert_array_equal(
             system.transferred_genetic_gram,

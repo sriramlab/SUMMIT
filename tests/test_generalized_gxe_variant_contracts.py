@@ -90,15 +90,13 @@ def _valid_artifact() -> tuple[dict, dict[str, np.ndarray]]:
             retained_directed + retained_directed.T
         )
         retained_masses = annotation_masses - block_masses[block]
-        retained_denominator = (
+        # Retained target rows against full source columns, symmetrized
+        # (summit.context.oracle.retained_target_gram).
+        oriented = retained_directed / (
             retained_masses[component_annotations, None]
-            * retained_masses[component_annotations][None, :]
+            * annotation_masses[component_annotations][None, :]
         )
-        deleted[block] = (
-            float(residual_rank**2)
-            * retained_symmetric
-            / retained_denominator
-        )
+        deleted[block] = float(residual_rank**2) * 0.5 * (oriented + oriented.T)
     same_seed = rng.normal(size=(component_count, component_count))
     arrays = {
         "directed_numerator": np.asarray(directed, dtype=np.float64),

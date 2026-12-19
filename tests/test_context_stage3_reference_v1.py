@@ -771,11 +771,21 @@ def test_all_single_and_selected_multiple_deletions_use_raw_units_and_full_d() -
             artifact.group_annotation_masses[deleted], axis=0
         )
         masses = retained_masses[component_annotation]
-        expected = np.sum(
-            artifact.group_gram_unnormalized_num[~deleted], axis=0
-        ) / np.outer(masses, masses)
+        full = artifact.annotation_masses[component_annotation]
+        numerator = np.sum(artifact.group_gram_unnormalized_num[~deleted], axis=0)
+        directed = numerator / np.outer(masses, full)
+        expected = 0.5 * (directed + directed.T)
         np.testing.assert_allclose(moments.gram, expected, atol=1e-13, rtol=1e-13)
         np.testing.assert_array_equal(moments.same_person, artifact.same_person)
+        legacy = reference_moments_after_deleting_groups_v1(
+            artifact, requested, deletion_normalization="retained"
+        )
+        np.testing.assert_allclose(
+            legacy.gram,
+            numerator / np.outer(masses, masses),
+            atol=1e-13,
+            rtol=1e-13,
+        )
     with pytest.raises(ValueError, match="unique"):
         reference_moments_after_deleting_groups_v1(artifact, ("g0", "g0"))
     with pytest.raises(ValueError, match="Unknown"):

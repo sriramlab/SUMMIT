@@ -136,10 +136,27 @@ def test_interval_fused_statistics_and_joint_profile(tmp_path, q, k, backend):
     np.testing.assert_allclose(equations.matrix[:c, c:], total_cross, rtol=1e-11, atol=1e-11)
     np.testing.assert_allclose(equations.rhs[:c], sum(expected_rhs)[:, 0], rtol=1e-11, atol=1e-11)
     # Target-only deletion is a linear reduction on frozen rows. Validate the
-    # global retained mass and asymmetric source/target nuisance correction.
+    # global retained mass on the target rows, the full mass on the source
+    # columns and the asymmetric source/target nuisance correction.
     deleted = joint_chromosome_equations(chunks, **kwargs, deleted_blocks=(1,))
     retained_masses = sum(x.block_masses[x.block_ids != 1].sum(axis=0) for x in chunks)
     inverse = np.repeat(1/retained_masses, p)
+    source_inverse = np.repeat(1/masses, p)
+    profiled = np.zeros((c, c)); target_total = np.zeros((c, 3)); source_total = np.zeros((c, 3))
+    for x in chunks:
+        take = x.block_ids != 1
+        d = x.block_directed[take].sum(axis=0)*(x.residual_rank**2)*np.outer(inverse, source_inverse)
+        bt = x.block_genetic_residual[take].sum(axis=0)*inverse[:, None]
+        bs = x.block_genetic_residual.sum(axis=0)*source_inverse[:, None]
+        value = d-bt@np.linalg.solve(rg, bs.T)
+        profiled += (value+value.T)/2
+        target_total += bt; source_total += bs
+    across = target_total@np.linalg.solve(rg, (source_total-target_total).T)
+    actual = deleted.matrix[:c, :c]-deleted.matrix[:c, c:]@np.linalg.solve(rg, deleted.matrix[c:, :c])
+    np.testing.assert_allclose(actual, profiled+(across+across.T)/2, rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(deleted.matrix[:c, c:], target_total, rtol=1e-12, atol=1e-12)
+    # The legacy normalization divides both sides by the retained masses.
+    legacy = joint_chromosome_equations(chunks, **kwargs, deleted_blocks=(1,), deletion_normalization='retained')
     profiled = np.zeros((c, c))
     for x in chunks:
         take = x.block_ids != 1
@@ -148,16 +165,21 @@ def test_interval_fused_statistics_and_joint_profile(tmp_path, q, k, backend):
         bs = x.block_genetic_residual.sum(axis=0)*inverse[:, None]
         value = d-bt@np.linalg.solve(rg, bs.T)
         profiled += (value+value.T)/2
-    actual = deleted.matrix[:c, :c]-deleted.matrix[:c, c:]@np.linalg.solve(rg, deleted.matrix[c:, :c])
+    actual = legacy.matrix[:c, :c]-legacy.matrix[:c, c:]@np.linalg.solve(rg, legacy.matrix[c:, :c])
     np.testing.assert_allclose(actual, profiled, rtol=1e-11, atol=1e-11)
+    np.testing.assert_array_equal(legacy.matrix[:, c:], deleted.matrix[:, c:])
+    np.testing.assert_array_equal(legacy.rhs, deleted.rhs)
     # A normalized kernel transformation is an independent oracle for combining
     # unnormalized per-block moments, both before and after deleting target rows.
+    # After a deletion the rows and columns carry different masses, so the
+    # single-transform identity holds for the legacy (retained-mass) systems.
     for weights in (np.ones((k, 1)), np.column_stack([np.ones(k), np.arange(1, k+1)])):
         names = tuple(f'combined_{i}' for i in range(weights.shape[1]))
         combined = [combine_chromosome_annotations(x, weights, names) for x in chunks]
         for deletion in ((), (1,)):
-            original = joint_chromosome_equations(chunks, **kwargs, deleted_blocks=deletion)
-            merged = joint_chromosome_equations(combined, **kwargs, deleted_blocks=deletion)
+            options = dict(deleted_blocks=deletion, deletion_normalization='retained' if deletion else None)
+            original = joint_chromosome_equations(chunks, **kwargs, **options)
+            merged = joint_chromosome_equations(combined, **kwargs, **options)
             new_mass = original.annotation_masses@weights
             normalized = original.annotation_masses[:, None]*weights/new_mass[None, :]
             transform = np.zeros((c+3, len(new_mass)*p+3))

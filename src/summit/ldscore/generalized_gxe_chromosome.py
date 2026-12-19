@@ -22,7 +22,8 @@ from summit.context import person_level as _person_level
 from summit.context.fit import ContextNormalEquations
 from summit.core.jackknife import delete_one_covariance, unequal
 from summit.context.masses import annotation_masses, group_annotation_masses
-from summit.context.oracle import intercept_ld_scalars
+from summit.context.oracle import (
+    DELETED_GRAM_NORMALIZATION_LABEL, intercept_ld_scalars, resolve_deleted_gram_normalization)
 from summit.context.spec import ContextComponentIndex, ContextPairIndex, owned_readonly_array
 from summit.context.spec import array_sha256, canonical_json, canonical_sha256
 from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeResult
@@ -236,7 +237,7 @@ def combine_chromosome_annotations(chunk, weights, annotation_names):
 
 def joint_chromosome_equations(
     chromosomes, *, residual_gram, residual_rhs, residual_traces, residual_names,
-    trait=0, deleted_blocks=(), expected_chromosomes=None,
+    trait=0, deleted_blocks=(), expected_chromosomes=None, deletion_normalization=None,
 ) -> ContextNormalEquations:
     """One genome-wide solve; residual moments are counted exactly once.
 
@@ -245,9 +246,17 @@ common residual Gram. The genetic information is sum_c(T_c-B_c C^-1 B_c'),
 and the RHS is sum_c(g_c-B_c C^-1 r). A full system is reconstructed with
 one common residual coefficient vector. No cross-chromosome LD is evaluated.
 
-With deletions, the target B_c uses retained SNP rows and the source B_c stays
-frozen, matching target-only LD-row deletion. Both annotation denominators
-use the global retained masses, as in the existing variant-row jackknife.
+With deletions, the target T_c and B_c use retained SNP rows and the source
+side stays frozen, matching target-only LD-row deletion: the genetic Gram is
+sum_c(T_c[ret, all] - B_c[ret] C^-1 B_c[all]') + B[ret] C^-1 B[all]',
+symmetrized. Target rows are normalized by the genome-wide retained masses
+and source columns by the full ones (``deletion_normalization="full_source"``,
+the default), so a replicate estimates the same genome-wide kernels as the
+full fit. ``"retained"`` divides both sides by the retained masses, as fits
+before 19 December 2026 did; it overstates the deleted Gram by about
+M/m_retained (summit.context.oracle.DELETED_GRAM_NORMALIZATIONS). The
+genetic/residual cross block, the traces and the RHS are target moments and
+keep the retained masses either way.
 The residual basis must start with the constant-one column for trace recovery.
 """
     chunks = tuple(chromosomes)
@@ -290,21 +299,34 @@ The residual basis must start with the constant-one column for trace recovery.
     masses = sum((x.block_masses[take].sum(axis=0) for x, take in zip(chunks, keep)))
     if np.any(masses <= 0):
         raise ValueError("deletion leaves an annotation with zero genome-wide mass")
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     components = ContextComponentIndex(first.annotation_names, ContextPairIndex(first.num_basis))
     c = len(components); p = len(components.pair_index)
     inverse = np.repeat(1/masses, p)
+    # Source (column) side: full masses for target-row deletions; the same
+    # array as the rows when nothing is deleted, so a full system is unchanged.
+    if normalization == "full_source" and deleted:
+        full_masses = sum(x.block_masses.sum(axis=0) for x in chunks)
+        source_inverse = np.repeat(1/full_masses, p)
+    else:
+        source_inverse = inverse
     information = np.zeros((c, c)); genetic_rhs = np.zeros((c, len(first.trait_names)))
-    total_cross = np.zeros((c, h))
+    total_cross = np.zeros((c, h)); total_source = np.zeros((c, h))
     for chunk, take in zip(chunks, keep):
         directed = chunk.block_directed[take].sum(axis=0)
-        within = directed*(first.residual_rank**2)*inverse[:, None]*inverse[None, :]
+        within = directed*(first.residual_rank**2)*inverse[:, None]*source_inverse[None, :]
         target = chunk.block_genetic_residual[take].sum(axis=0)*inverse[:, None]
-        source = chunk.block_genetic_residual.sum(axis=0)*inverse[:, None]
+        source = chunk.block_genetic_residual.sum(axis=0)*source_inverse[:, None]
         profiled = within-target@np.linalg.solve(gram, source.T)
         information += (profiled+profiled.T)/2
         total_cross += target
+        total_source += source
         genetic_rhs += chunk.block_genetic_rhs[take].sum(axis=0)*inverse[:, None]
-    genetic_gram = information+total_cross@np.linalg.solve(gram, total_cross.T)
+    if source_inverse is inverse:
+        genetic_gram = information+total_cross@np.linalg.solve(gram, total_cross.T)
+    else:
+        across = total_cross@np.linalg.solve(gram, total_source.T)
+        genetic_gram = information+(across+across.T)/2
     matrix = np.block([[genetic_gram, total_cross], [total_cross.T, gram]])
     return ContextNormalEquations(
         matrix=(matrix+matrix.T)/2, rhs=np.r_[genetic_rhs[:, trait], rrhs[:, trait]],
@@ -324,7 +346,7 @@ def transferred_chromosome_equations(
     study_rows=None, reference_fourth_moments=None,
     study_fourth_moments=None, reference_second_moments=None,
     study_second_moments=None, reference_same_person_intercepts=None,
-    different_person_transport=None,
+    different_person_transport=None, deletion_normalization=None,
 ):
     """Transfer one shared chromosome reference to one trait's exact moments.
 
@@ -336,9 +358,11 @@ def transferred_chromosome_equations(
       intercept same-person entries (``reference_same_person_intercepts``, a
       mapping chromosome -> K x K, or the chunks' ``same_person_intercept``)
       and both cohorts' context second and fourth moments are given. ``L`` sums
-      the retained blocks' raw LD scalars (ChromosomeMoments.ld_scalars) over
-      the retained annotation masses of this deletion, the masses that
-      normalize the deleted T_R; ``F`` is distinct_pair_exposure(M, G).
+      the retained blocks' raw LD scalars (ChromosomeMoments.ld_scalars),
+      normalized as the deleted T_R is: this deletion's retained annotation
+      masses on the target rows, the full masses on the source columns
+      (``deletion_normalization``, see :func:`joint_chromosome_equations`);
+      ``F`` is distinct_pair_exposure(M, G).
     - else "scaled_legacy" (s O_R only), with a DifferentPersonTransportWarning
       when the sizes differ unless requested explicitly.
 
@@ -380,8 +404,9 @@ def transferred_chromosome_equations(
                 or not np.array_equal(chunk.block_ids, other.block_ids)
                 or not np.array_equal(chunk.block_masses, other.block_masses)):
             raise ValueError('reference and study variant block designs differ')
+    normalization = resolve_deleted_gram_normalization(deletion_normalization)
     options = dict(residual_names=residual_names, deleted_blocks=deleted_blocks,
-                   expected_chromosomes=expected_chromosomes)
+                   expected_chromosomes=expected_chromosomes, deletion_normalization=normalization)
     reference = joint_chromosome_equations(ref,
         residual_gram=reference_residual_gram, residual_traces=reference_residual_traces,
         residual_rhs=np.zeros((len(residual_names), len(ref[0].trait_names))), **options)
@@ -423,8 +448,11 @@ def transferred_chromosome_equations(
         deleted = tuple(deleted_blocks)
         scalars = np.concatenate([x.ld_scalars(lookup[x.chromosome]) for x in ref])
         keep = np.concatenate([~np.isin(x.block_ids, deleted) for x in ref])
+        source = (sum(x.block_masses.sum(axis=0) for x in ref)
+                  if normalization == "full_source" and deleted else None)
         correction = different_person_correction(
-            scalars, exposure, masses=reference.annotation_masses, retained=keep)
+            scalars, exposure, masses=reference.annotation_masses, retained=keep,
+            source_masses=source)
     transferred = transfer_reference_gram(reference.reference_genetic_gram,
         reference_same_person, reference_n=reference.reference_n, study_n=target.study_n,
         study_same_person=study_same, different_person_correction=correction)
@@ -644,7 +672,11 @@ def fit_transferred_chromosome_models(
     transport already uses. ``"jackknife"`` keeps the jackknife alone. N×E
     standard errors are left NaN (no person-level term here; the variant
     route, run_trait_batch, forms it), and the probe covariance is not
-    added (``uncertainty["probe"]``). The
+    added (``uncertainty["probe"]``). Each deleted system keeps the retained
+    target masses on its rows and the full source masses on its columns
+    (``deletion_normalization="full_source"`` in ``options``, the default;
+    ``"retained"`` reproduces fits made before 19 December 2026), recorded in
+    ``uncertainty["deletion_normalization"]``. The
     moment covariance C is evaluated once, at the estimate of a model that
     keeps every genetic component when there is one (otherwise at each
     model's own estimate), so that the models of one trait share it and
@@ -658,6 +690,8 @@ def fit_transferred_chromosome_models(
     from summit.context.fit import solve_context_normal_equations
     from summit.context.oracle import coefficients_to_omegas
     requested = resolve_standard_errors(standard_errors)
+    normalization = resolve_deleted_gram_normalization(options.get('deletion_normalization'))
+    options = {**options, 'deletion_normalization': normalization}
     ref = tuple(reference_chromosomes)
     study = tuple(study_chromosomes)
     if transport is not None:
@@ -733,6 +767,8 @@ def fit_transferred_chromosome_models(
         uncertainty['probe'] = {'requested': 'off', 'status': 'not_available_in_chromosome_route', 'method': None,
                                 'probe_count': None}
         uncertainty['added_terms'] = ['crossblock'] if status == 'applied' else []
+        uncertainty['deletion_normalization'] = (DELETED_GRAM_NORMALIZATION_LABEL if normalization == 'full_source'
+                                                 else 'retained_masses_both_sides_v1')
         out[name] = ChromosomeModelFit(
             name=str(name), keep=keep, component_index=components, coefficients=point,
             loo_coefficients=loo, jackknife_covariance=jackknife, crossblock_covariance=added,

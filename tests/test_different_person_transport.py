@@ -208,15 +208,19 @@ def test_deletions_drop_blocks_and_use_retained_masses(deleted) -> None:
         reference, study, deleted_blocks=deleted, **options,
         different_person_transport="scaled_legacy", **moments,
     )
-    # Convention: drop the deleted blocks' raw LD scalars and divide their sum
-    # by the retained annotation masses, which normalize the deleted T_R.
+    # Convention: drop the deleted blocks' raw LD scalars; their sum holds the
+    # retained target rows against every source SNP, so it is divided by the
+    # retained masses on the rows and the full masses on the columns, as the
+    # deleted T_R is, then symmetrized.
     retained = sum(x.block_masses[~np.isin(x.block_ids, deleted)].sum(axis=0) for x in reference)
+    full = sum(x.block_masses.sum(axis=0) for x in reference)
     scalars = sum(
         x.ld_scalars(transport.same_person_intercepts[x.chromosome])[
             ~np.isin(x.block_ids, deleted)
         ].sum(axis=0)
         for x in reference
-    ) / np.outer(retained, retained)
+    ) / np.outer(retained, full)
+    scalars = 0.5 * (scalars + scalars.T)
     n, ns = reference[0].n_samples, len(rows)
     s = ns * (ns - 1) / (n * (n - 1))
     exposure = distinct_pair_exposure(
@@ -230,7 +234,17 @@ def test_deletions_drop_blocks_and_use_retained_masses(deleted) -> None:
         corrected.matrix[:c, :c] - legacy.matrix[:c, :c],
         0.5 * (expected + expected.T), rtol=1e-11, atol=1e-12,
     )
-    # The research path's legacy deletions restore retained masses the same way.
+    # The research path's legacy deletions keep retained masses on both sides
+    # (fit_cross_trait restores the deleted mass afterwards), as this assembly
+    # did before 19 December 2026.
+    old_corrected, old_legacy = (
+        transferred_chromosome_equations(
+            reference, study, deleted_blocks=deleted, **options,
+            different_person_transport=transport_mode,
+            deletion_normalization="retained", **moments,
+        )
+        for transport_mode in ("composition_corrected", "scaled_legacy")
+    )
     research = {
         mode: within_trait_equations(
             reference, study, reference_diagonals=diagonals, phi=phi, rows=rows,
@@ -241,7 +255,7 @@ def test_deletions_drop_blocks_and_use_retained_masses(deleted) -> None:
         for mode in ("factorized_plus_residual", "legacy_transport")
     }
     np.testing.assert_allclose(
-        corrected.matrix[:c, :c] - legacy.matrix[:c, :c],
+        old_corrected.matrix[:c, :c] - old_legacy.matrix[:c, :c],
         research["factorized_plus_residual"].matrix[:c, :c]
         - research["legacy_transport"].matrix[:c, :c],
         rtol=1e-10, atol=1e-11,
@@ -436,8 +450,14 @@ def test_main_era_artifacts_keep_their_fits_and_lack_only_second_moments() -> No
     trait = load_generalized_gxe_trait_summary(root / "main_trait.generalized-gxe-trait-summary-v1.npz")
     assert reference.context_fourth_moments is not None and reference.context_second_moments is None
     assert trait.context_fourth_moments is not None and trait.context_second_moments is None
+    # The stored standard errors predate 19 December 2026 (retained masses on
+    # both sides of each deleted Gram); the point estimates do not depend on it.
     with pytest.warns(DifferentPersonTransportWarning):
-        fit = fit_generalized_gxe_variant_model_v1(reference, trait)
+        fit = fit_generalized_gxe_variant_model_v1(
+            reference, trait, deletion_normalization="retained")
+    with pytest.warns(DifferentPersonTransportWarning):
+        current = fit_generalized_gxe_variant_model_v1(reference, trait)
+    np.testing.assert_array_equal(current.raw_coefficients, fit.raw_coefficients)
     assert fit.manifest["same_person_transport"] == expected["generalized_same_person_transport"]
     assert fit.manifest["different_person_transport"] == "scaled_legacy"
     np.testing.assert_allclose(fit.raw_coefficients, expected["generalized_raw_coefficients"], rtol=1e-12)
@@ -447,7 +467,11 @@ def test_main_era_artifacts_keep_their_fits_and_lack_only_second_moments() -> No
     context_summary = load_context_trait_summary(root / "main_context.context-trait.json")
     assert context_reference.context_second_moments is None
     with pytest.warns(DifferentPersonTransportWarning):
-        context_fit = fit_context_model(context_reference, context_summary)
+        context_fit = fit_context_model(
+            context_reference, context_summary, deletion_normalization="retained")
+    with pytest.warns(DifferentPersonTransportWarning):
+        context_current = fit_context_model(context_reference, context_summary)
+    np.testing.assert_array_equal(context_current.raw_coefficients, context_fit.raw_coefficients)
     assert context_fit.manifest["assembly"]["same_person_transport"] == (
         expected["context_same_person_transport"])
     assert context_fit.manifest["assembly"]["different_person_transport"] == "scaled_legacy"

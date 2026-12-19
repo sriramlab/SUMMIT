@@ -108,7 +108,10 @@ def test_legacy_within_trait_is_bit_exact_full_and_deleted():
         residual_gram=np.diag([ns-2.,float(ns)]),residual_rhs=np.ones((2,1)),
         residual_traces=np.array([ns-2.,0.]),residual_names=('one','context'))
     for deleted in ((),(1,),(0,3)):
-        expected=transferred_chromosome_equations(ref,study,deleted_blocks=deleted,**options)
+        # The legacy arm keeps the pre-19-December-2026 deleted normalization
+        # (fit_cross_trait restores the deleted genetic mass afterwards).
+        expected=transferred_chromosome_equations(ref,study,deleted_blocks=deleted,
+            deletion_normalization='retained',**options)
         got=within_trait_equations(ref,study,reference_diagonals=None,phi=None,rows=None,
             mode='legacy_transport',same_person_mode='scaled',deleted_blocks=deleted,deletion_method='legacy',**options)
         for name in ('matrix','rhs','reference_genetic_gram','transferred_genetic_gram'):

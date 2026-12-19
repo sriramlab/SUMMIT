@@ -198,11 +198,16 @@ def test_fit_v1_composition_correction_and_its_label(
     )
     scalars, labels = development_reference_ld_scalars(reference)
     retained_masses = np.asarray([4.0])
+    full_masses = np.asarray(reference.annotation_masses, dtype=np.float64)
+    assert full_masses[0] > retained_masses[0]
+    # Retained target rows over the retained mass, source columns over the
+    # full mass, for the Gram and its different-person correction alike.
     correction = different_person_correction(
         scalars, exposure, masses=retained_masses,
         retained=np.asarray([label != "g1" for label in labels]),
+        source_masses=full_masses,
     )
-    deleted_gram = (20.0 + 28.0) / 16.0
+    deleted_gram = (20.0 + 28.0) / (4.0 * full_masses[0])
     np.testing.assert_allclose(
         equations.transferred_genetic_gram,
         transfer_reference_gram(
