@@ -34,6 +34,8 @@ from summit.ldscore.generalized_gxe_variant import (
     DEFAULT_TARGET_PRECISION,
     GeneralizedGxEPlanInputs,
     context_product_families,
+    default_target_precision,
+    native_fp32_target_available,
     plan_generalized_gxe_variant_work,
 )
 from test_generalized_gxe_native import _native
@@ -42,6 +44,13 @@ from test_generalized_gxe_symmetric_target import (
     _protected_case,
     _square_relative,
     _structured_fixture,
+)
+
+# Native builds without the FP32 target product (not OpenBLAS, or without the
+# GEMM integrity checks) plan FP64 by default and skip the FP32 runs.
+needs_fp32 = pytest.mark.skipif(
+    not native_fp32_target_available(),
+    reason="the native build has no FP32 target product",
 )
 
 WORKFLOW_PATH = (
@@ -112,6 +121,7 @@ FP32_CASES = (
 )
 
 
+@needs_fp32
 @pytest.mark.parametrize(
     ("q", "k", "basis_kind", "annotation_kind", "rank", "n", "m", "probes",
      "block", "tile", "chunk"),
@@ -161,6 +171,7 @@ def test_fp32_target_matches_fp64_with_the_same_probes(
     assert info["target_precision"] == "fp32"
 
 
+@needs_fp32
 def test_fp32_protected_products_share_one_prepared_operand(
     tmp_path: Path,
 ) -> None:
@@ -299,6 +310,7 @@ def _construct(
     )
 
 
+@needs_fp32
 @pytest.mark.parametrize(
     ("phase", "delta", "message"),
     (
@@ -337,6 +349,7 @@ def test_fp32_faults_stop_the_run_before_publication(
             os.close(descriptor)
 
 
+@needs_fp32
 @pytest.mark.parametrize("protected", (False, True))
 def test_fp32_checksum_repairs_a_corrupted_sgemm_output(
     tmp_path: Path, protected: bool,
@@ -368,6 +381,7 @@ def test_fp32_checksum_repairs_a_corrupted_sgemm_output(
     ) <= 2e-5
 
 
+@needs_fp32
 def test_fp32_needs_the_dense_backend_and_the_vendor_fault_needs_fp32(
     tmp_path: Path,
 ) -> None:
@@ -473,6 +487,7 @@ def _workflow_fit(wf, data, *, probes, seed, threads=1, **reference_options):
     return reference, fit
 
 
+@needs_fp32
 def test_reference_build_record_round_trips_to_inspect_report_and_fit(
     tmp_path: Path, capsys,
 ) -> None:
@@ -563,6 +578,7 @@ def test_legacy_reference_reports_fp64_dense_without_a_record() -> None:
     assert build["probe_count"] == manifest["randomization"]["probe_count"]
 
 
+@needs_fp32
 def test_probe_noise_diagnostic_matches_monte_carlo_over_probe_seeds(
     tmp_path: Path,
 ) -> None:
@@ -624,8 +640,23 @@ def test_context_fourth_moment_warning() -> None:
         context_fourth_moment_diagnostics(basis[:, :2], ("intercept", "normal"))
 
 
-def test_cli_plan_selects_the_fp32_target(capsys) -> None:
+def test_native_build_description_agrees_on_the_fp32_target() -> None:
+    from summit import gxeldcore
+
+    precisions = gxeldcore.build_info()["generalized_target_precisions"]
+    assert "fp64" in precisions
+    assert ("fp32" in precisions) == native_fp32_target_available()
+    expected = "fp32" if "fp32" in precisions else "fp64"
+    assert default_target_precision() == expected
+    assert default_target_precision("ordered") == "fp64"
+
+
+def test_cli_plan_selects_the_fp32_target(capsys, monkeypatch) -> None:
+    import summit.ldscore.generalized_gxe_variant as variant_module
     from summit.ldscore.generalized_gxe_variant_cli import main
+
+    # Planner logic of a native build with the FP32 target product.
+    monkeypatch.setattr(variant_module, "native_fp32_target_available", lambda: True)
 
     arguments = [
         "plan", "--samples", "20000", "--variants", "1000", "--basis", "3",

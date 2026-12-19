@@ -71,7 +71,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--target-precision", choices=("fp32", "fp64"), default=None,
         help=("Arithmetic of the pass-2 target product: 'fp32' with FP64 "
               "accumulation across person chunks (default for the symmetric "
-              "layout) or 'fp64' (the only choice for the ordered layout)."),
+              "layout when the native build has it, which needs OpenBLAS) or "
+              "'fp64' (the only choice for the ordered layout)."),
     )
     plan.add_argument(
         "--target-person-chunk", type=int,

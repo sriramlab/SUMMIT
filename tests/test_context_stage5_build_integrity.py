@@ -68,6 +68,8 @@ _APPROVED_VENDOR_ENTRIES = Counter(
         ): 1,
         ("src/native/gxeldcore.cpp", "dgemm_nn_raw", "cblas_dgemm"): 1,
         ("src/native/gxeldcore.cpp", "dgemm_tn_raw", "cblas_dgemm"): 1,
+        # Generalized GxE FP32 target product; checksummed by its caller.
+        ("src/native/gxeldcore.cpp", "sgemm_tn_raw", "cblas_sgemm"): 1,
         (
             "src/native/gxeldcore.cpp",
             "execute_private_blis_gemm",

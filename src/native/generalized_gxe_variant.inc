@@ -319,10 +319,7 @@ void generalized_sgemm_tn_fixed_vendor(
     require_vendor_entry_outside_openmp(omp);
     const std::lock_guard<std::mutex> lock(fixed_vendor_gemm_call_mutex());
     (void)configure_fixed_vendor_threads_unlocked(requested_threads);
-    cblas_sgemm(
-        CblasColMajor, CblasTrans, CblasNoTrans,
-        m, n, k, 1.0f, a, lda, b, ldb, 0.0f, c, ldc
-    );
+    sgemm_tn_raw(m, n, k, a, lda, b, ldb, c, ldc);
 }
 #endif
 
@@ -811,7 +808,8 @@ public:
             if (!kGeneralizedFp32TargetAvailable) {
                 throw std::runtime_error(
                     "The FP32 target product requires the OpenBLAS build "
-                    "with GEMM integrity checks"
+                    "with GEMM integrity checks; plan with "
+                    "target_precision='fp64' for this build"
                 );
             }
             if (!dense_blas_hybrid_) {

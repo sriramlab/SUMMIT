@@ -449,7 +449,8 @@ def run_reference(
     The pass-2 target product runs in FP32 with FP64 accumulation over
     chunks of ``target_person_chunk`` people (default
     DEFAULT_FP32_TARGET_PERSON_CHUNK) unless ``target_precision="fp64"``;
-    None means the planner's DEFAULT_TARGET_PRECISION ("fp32").
+    None means the planner's default_target_precision(): "fp32" when the
+    native build has the FP32 product (OpenBLAS), "fp64" otherwise.
     ``probe_column_diagnostic`` stores the per-probe-column numerators that
     the fit's probe-noise diagnostic needs.
     """

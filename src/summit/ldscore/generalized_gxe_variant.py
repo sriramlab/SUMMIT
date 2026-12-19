@@ -61,7 +61,9 @@ TARGET_PRECISIONS = ("fp64", "fp32")
 # Arithmetic of the native (symmetric-layout) target product when none is
 # requested. FP32 moved fitted values by at most ~1e-7 of their SE in the
 # same-probe check (checks/gxe_fp32_20261219); "fp64" stays available. The
-# ordered layout of the Python reference executors is FP64 only.
+# ordered layout of the Python reference executors is FP64 only, and a native
+# build without the FP32 product (not OpenBLAS, or no GEMM integrity checks)
+# defaults to FP64 (default_target_precision).
 DEFAULT_TARGET_PRECISION = "fp32"
 # People per SGEMM call of the FP32 target product; the chunk products are
 # accumulated in FP64, so the FP32 error of an entry is that of one
@@ -74,6 +76,32 @@ DEFAULT_FP32_TARGET_PERSON_CHUNK = 16384
 # Variants per fixed partition of the probe-column diagnostic's partial sums
 # (kGeneralizedProbePartitionVariants of the native context).
 PROBE_DIAGNOSTIC_PARTITION_VARIANTS = 256
+
+
+def native_fp32_target_available() -> bool:
+    """Whether the installed native module has the FP32 target product.
+
+    Read from the CMake-generated build description, which imports without
+    loading the native module; a source tree without a build reports False.
+    """
+    try:
+        from summit._native_build_config import (
+            GENERALIZED_GXE_FP32_TARGET_AVAILABLE,
+        )
+    except ImportError:
+        return False
+    return bool(GENERALIZED_GXE_FP32_TARGET_AVAILABLE)
+
+
+def default_target_precision(target_layout: str = "symmetric") -> str:
+    """Target precision used when none is requested.
+
+    DEFAULT_TARGET_PRECISION for the symmetric layout when the native build
+    has the FP32 product, and "fp64" otherwise.
+    """
+    if target_layout == "symmetric" and native_fp32_target_available():
+        return DEFAULT_TARGET_PRECISION
+    return "fp64"
 _COLORED_PROBES_NOT_BUILT = (
     "probe_design='colored' is not built: on real LD it was little better "
     "than dense B=64 for the G x E terms and loses the per-probe-column "
@@ -342,8 +370,9 @@ class GeneralizedGxEPlanInputs:
     # symmetric layout's target product runs in FP32 with FP64 accumulation
     # across person chunks of target_person_chunk people (default
     # DEFAULT_FP32_TARGET_PERSON_CHUNK) or in FP64. None resolves to
-    # DEFAULT_TARGET_PRECISION for the symmetric layout and to "fp64" for
-    # the ordered layout.
+    # default_target_precision(target_layout): DEFAULT_TARGET_PRECISION for
+    # the symmetric layout of a native build with the FP32 product, "fp64"
+    # otherwise.
     probe_design: str = "dense"
     target_precision: str | None = None
     target_person_chunk: int | None = None
@@ -425,9 +454,7 @@ class GeneralizedGxEPlanInputs:
             object.__setattr__(
                 self,
                 "target_precision",
-                DEFAULT_TARGET_PRECISION
-                if self.target_layout == "symmetric"
-                else "fp64",
+                default_target_precision(self.target_layout),
             )
         if self.target_precision not in TARGET_PRECISIONS:
             raise NotImplementedError(

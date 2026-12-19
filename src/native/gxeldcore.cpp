@@ -3400,6 +3400,17 @@ void dgemm_tn_raw(int m, int n, int k,
                 m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
+// The single-precision vendor entry of the generalized GxE FP32 target
+// product (C = A^T B); its caller holds the fixed-vendor lock and checks the
+// output against an FP64 checksum.
+void sgemm_tn_raw(int m, int n, int k,
+                  const float* a, int lda,
+                  const float* b, int ldb,
+                  float* c, int ldc) {
+    cblas_sgemm(CblasColMajor, CblasTrans, CblasNoTrans,
+                m, n, k, 1.0f, a, lda, b, ldb, 0.0f, c, ldc);
+}
+
 const char* cblas_transpose_name(CBLAS_TRANSPOSE transpose) {
     if (transpose == CblasNoTrans) return "N";
     if (transpose == CblasTrans) return "T";
@@ -16277,6 +16288,14 @@ NB_MODULE(gxeldcore, module) {
         result["platform"] = "linux";
         result["protected_pair_input_mode"] = "mprotect_read_only";
         result["gemm_integrity_enabled"] = bool(GWLDCORE_GEMM_INTEGRITY_ENABLED);
+        {
+            nb::list precisions;
+            precisions.append("fp64");
+            if (kGeneralizedFp32TargetAvailable) {
+                precisions.append("fp32");
+            }
+            result["generalized_target_precisions"] = precisions;
+        }
         result["gemm_checksum_enabled"] = bool(GWLDCORE_GEMM_CHECKSUM_ENABLED);
 #if defined(GWLDCORE_GEMM_INTEGRITY)
         result["gemm_integrity_minimum_vendor_flops"] =

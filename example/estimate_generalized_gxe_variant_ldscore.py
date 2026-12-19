@@ -112,8 +112,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--omit-directional-panel", action="store_true")
     parser.add_argument(
-        "--target-precision", choices=("fp32", "fp64"), default="fp32",
-        help="arithmetic of the pass-2 target product (default fp32)",
+        "--target-precision", choices=("fp32", "fp64"),
+        help=("arithmetic of the pass-2 target product (default fp32 when "
+              "the native build has it, fp64 otherwise)"),
     )
     return parser
 
@@ -287,7 +288,8 @@ def main() -> int:
         "normal_matrix_condition": condition,
         "dense_oracle_fixture_version": "generalized_gxe_dense_oracle_v1",
         "backend_fixed_probe_maximum_error": (
-            1.0e-6 if args.target_precision == "fp32" else 3.0e-13
+            1.0e-6 if work_plan.tiling["target_precision"] == "fp32"
+            else 3.0e-13
         ),
     }
     artifact = build_generalized_gxe_variant_reference_from_native_v1(

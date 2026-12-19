@@ -31,6 +31,7 @@ from summit.ldscore.generalized_gxe_variant import (
     context_product_families,
     plan_generalized_gxe_variant_work,
 )
+import summit.ldscore.generalized_gxe_variant as variant_module
 from test_generalized_gxe_native import _native, _reference
 
 
@@ -464,7 +465,11 @@ def test_context_product_families() -> None:
     assert sorted(np.diag(family)) == [0, 1, 2, 3]
 
 
-def test_planner_decouples_tiles_and_aims_at_wide_target_products() -> None:
+def test_planner_decouples_tiles_and_aims_at_wide_target_products(
+    monkeypatch,
+) -> None:
+    # Planner logic of a native build with the FP32 target product.
+    monkeypatch.setattr(variant_module, "native_fp32_target_available", lambda: True)
     base = dict(
         num_samples=338_000, num_variants=450_000, num_basis=10,
         num_annotations=4, num_probes=128,
@@ -532,6 +537,11 @@ def test_planner_decouples_tiles_and_aims_at_wide_target_products() -> None:
         **base, probe_column_diagnostic=True,
     ))
     assert diagnostic.memory["probe_directed_numerators"] == 8 * 128 * 220 * 220
+    # A native build without the FP32 product defaults to FP64.
+    monkeypatch.setattr(variant_module, "native_fp32_target_available", lambda: False)
+    without = GeneralizedGxEPlanInputs(**base)
+    assert without.target_precision == "fp64"
+    assert GeneralizedGxEPlanInputs(**base, target_precision="fp32").target_precision == "fp32"
 
 
 @pytest.mark.parametrize("backend", ("dense", "packed"))

@@ -73,7 +73,8 @@ def _plan(args: argparse.Namespace):
             component_diagonal_sample_tile_width=getattr(
                 args, "sample_tile_width", 1024
             ),
-            # FP32 by default; the packed backend runs FP64 only.
+            # The planner's default (FP32 with an OpenBLAS build); the packed
+            # backend runs FP64 only.
             target_precision=(
                 args.target_precision
                 if args.target_precision is not None
@@ -360,7 +361,8 @@ def _add_dimensions(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--memory-gib", type=_positive, default=128)
     parser.add_argument(
         "--target-precision", choices=("fp32", "fp64"),
-        help="target product arithmetic (default fp32; fp64 with --backend packed)",
+        help=("target product arithmetic (default: the planner's, fp32 with "
+              "an OpenBLAS build; fp64 with --backend packed)"),
     )
     parser.add_argument("--target-person-chunk", type=_positive)
 
