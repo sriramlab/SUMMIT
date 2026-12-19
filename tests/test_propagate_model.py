@@ -165,3 +165,28 @@ def test_command_line_gives_the_same_files(tmp_path):
             np.testing.assert_array_equal(a[key], b[key])
     log = (tmp_path / "p" / "new.log").read_text()
     assert "with the model's between-block term" in log
+
+
+def test_model_source_adds_every_named_term(tmp_path):
+    """The person-level and probe covariances of a model add to the SEs like its between-block term: a model holding
+    C (between-block) and P (probe) gives the SEs of one whose between-block term is C + P."""
+    from summit.context.model import write_model
+    from summit.core.model import read_model
+    from summit.propagate.predict import model_source
+
+    rng = np.random.default_rng(23)
+    fit = _fake_fit(rng)
+    model = read_model(write_model(tmp_path / "fit", fit, basis_names=["intercept", "age", "bmi"]))
+    p = model.n_parameters
+    W = rng.normal(size=(p, p))
+    C, P = model.crossblock, 1e-3 * W @ W.T
+    features = ["intercept", "age", "bmi"]
+    ld = _loadings(rng, 3)
+
+    def se(added):
+        model.added = added
+        return propagate(ld, model_source(model.validate(), features))["G_se_source"]
+
+    np.testing.assert_allclose(se({"crossblock": C, "probe": P}), se({"crossblock": C + P}), rtol=1e-9)
+    np.testing.assert_allclose(se({"person_level": P}), se({"crossblock": P}), rtol=1e-9)
+    assert np.all(se({"crossblock": C, "probe": P}) > se({"crossblock": C}))

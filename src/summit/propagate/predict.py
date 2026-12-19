@@ -64,13 +64,19 @@ class Source:
     omega: np.ndarray
     replicates: np.ndarray | None = None
     names: list | None = None
-    # gxe sources: the between-block covariance of the genetic coefficients (ng x ng) and, for each coefficient, the
-    # change of Omega (summed over classes) per unit change of that coefficient (ng x Q x Q)
-    crossblock: np.ndarray | None = None
+    # gxe sources: the covariances the fit adds to its jackknife over the genetic coefficients (ng x ng each), by name
+    # (summit.core.model.ADDED_TERMS: crossblock, person_level, probe), and, for each coefficient, the change of Omega
+    # (summed over classes) per unit change of that coefficient (ng x Q x Q)
+    added: dict | None = None
     directions: np.ndarray | None = None
     # the weight (or SNP count) of each jackknife block of model and rg sources (None: equal weights, jack_se)
     weights: np.ndarray | None = None
     origin: str = ""
+
+    @property
+    def crossblock(self) -> np.ndarray | None:
+        """The between-block covariance, or None."""
+        return None if self.added is None else self.added.get("crossblock")
 
 
 def source_se(reps, full, weights=None):
@@ -110,7 +116,8 @@ def gxe_source(path):
             raise ValueError(f"{path}: crossblock_covariance must be square over the coefficients ({coef.size})")
         crossblock = cross[:ng, :ng]
         directions = np.stack([coefficients_to_omegas(e, idx).sum(0) for e in np.eye(ng)])
-    return Source("gxe", str(path), omega.sum(0), reps, crossblock=crossblock, directions=directions)
+    return Source("gxe", str(path), omega.sum(0), reps,
+                  added=None if crossblock is None else {"crossblock": crossblock}, directions=directions)
 
 
 def read_matrix(path, component="total"):
@@ -201,9 +208,8 @@ def model_source(model, features, names=None, component="total"):
         omega, reps = omega[np.ix_(ix, ix)], reps[:, ix][:, :, ix]
     if not np.all(np.isfinite(omega)):
         raise ValueError(f"{path}: the genetic covariance has entries that are not finite parameters of the model")
-    crossblock = directions = None
-    added = model.added_covariance()            # between-block plus person-level, whichever the model holds
-    if added is not None:
+    added_terms = directions = None
+    if model.added:                             # every covariance the model adds to its jackknife, by name
         counts = np.zeros((model.n_parameters,) + group.shape)
         for position in np.ndindex(*group.shape):
             for k in group.terms(position):
@@ -211,11 +217,12 @@ def model_source(model, features, names=None, component="total"):
         counts = counts[(slice(None),) + np.ix_(ix, ix)]
         used = np.flatnonzero(np.any(counts != 0, axis=(1, 2)))
         if np.array_equal(used, np.arange(used.size)):     # leading block (the genetic coefficients of a G×E fit),
-            crossblock = added[: used.size, : used.size]       # read as gxe: reads it, to the last digit
+            added_terms = {n: v[: used.size, : used.size]     # read as gxe: reads it, to the last digit
+                           for n, v in model.added.items()}
         else:
-            crossblock = added[np.ix_(used, used)]
+            added_terms = {n: v[np.ix_(used, used)] for n, v in model.added.items()}
         directions = counts[used]
-    return Source("gxe" if gxe else "rg", str(path), omega, reps, names, crossblock=crossblock, directions=directions,
+    return Source("gxe" if gxe else "rg", str(path), omega, reps, names, added=added_terms, directions=directions,
                   weights=np.asarray(model.block_weights, dtype=float), origin="model")
 
 
@@ -287,15 +294,22 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
     G = predict(L, Om, sd)
     Gs = None if source.replicates is None else predict(L, source.replicates, sd)
     Gg = predict_groups(Lg, Om, sd)
-    # Between-block term of a gxe source: the change of G per unit change of each genetic coefficient (G is linear in
-    # Omega), with steps of a small fraction of each coefficient's between-block SD for the nonlinear quantities.
+    # Added terms of a gxe source (between-block, person-level, probe): the change of G per unit change of each genetic
+    # coefficient (G is linear in Omega), with steps of a small fraction of each coefficient's largest added SD for the
+    # nonlinear quantities; each term adds g' C g.
     dG = steps = None
-    if source.crossblock is not None and np.any(np.diag(source.crossblock) > 0):
-        dG = predict(L, source.directions, sd)
-        steps = 1e-4 * np.sqrt(np.maximum(np.diag(source.crossblock), 0.0))
+    terms = {n: np.asarray(v, dtype=float) for n, v in (source.added or {}).items()}
+    if terms:
+        # the between-block term is positive semidefinite (its diagonal, as before); the person-level term may have
+        # negative or zero diagonal entries with nonzero cross terms, so its largest entry in each row sets the step
+        scale = np.max(np.stack([np.maximum(np.diag(v), 0.0) if n == "crossblock" else np.max(np.abs(v), axis=1)
+                                 for n, v in terms.items()]), axis=0)
+        if np.any(scale > 0):
+            dG = predict(L, source.directions, sd)
+            steps = 1e-4 * np.sqrt(scale)
 
     def between_block_variance(fun):
-        """Delta-method variance of each quantity of ``fun`` under the between-block covariance (zeros without it)."""
+        """Delta-method variance of each quantity of ``fun`` under the added covariances (zeros without them)."""
         base = fun(G)
         if dG is None:
             return {k: np.zeros_like(np.asarray(v, dtype=float)) for k, v in base.items()}
@@ -308,8 +322,8 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
             up, down = fun(G + h * dG[k]), fun(G - h * dG[k])
             for key in grads:
                 grads[key].append((np.asarray(up[key], dtype=float) - np.asarray(down[key], dtype=float)) / (2 * h))
-        return {key: np.einsum("k...,kl,l...->...", np.stack(g), source.crossblock, np.stack(g))
-                for key, g in grads.items()}
+        total = sum(terms.values())
+        return {key: np.einsum("k...,kl,l...->...", np.stack(g), total, np.stack(g)) for key, g in grads.items()}
 
     se_jk = np.zeros_like(G) if Gs is None else source_se(Gs, G, source.weights)
     var_cb = between_block_variance(lambda M: {"gcov": M})["gcov"]

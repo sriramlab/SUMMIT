@@ -442,7 +442,7 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
         block_weights=weights, blocks=blocks, groups=groups, extra=extra, command="fit", keywords=["gxe"],
         status=_route_status("fit", ("gxe",)), traits=[trait] if trait else [], sample=sample, counts=counts,
         source={"made_from": made_from, "solve_method": str(getattr(fit, "solve_method", ""))},
-        notes=notes, person=person)
+        notes=notes, added={} if person is None else {"person_level": person})
     return model.validate()
 
 

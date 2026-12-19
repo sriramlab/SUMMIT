@@ -268,7 +268,7 @@ def test_gxe_fit_write_model_adds_a_file_and_changes_nothing_else(tmp_path, monk
                          + payload["proportion_standard_errors"]])
     given = np.isfinite(reported)       # blank where jackknife plus person-level variance is negative (41 people)
     np.testing.assert_allclose(se[given], reported[given], rtol=1e-12)
-    assert m.person is not None and payload["person_level"]["status"] == "applied"
+    assert list(m.added) == ["person_level"] and payload["person_level"]["status"] == "applied"
     assert m.parameters[:k] == ["G_L2_0", "GxE_L2_0", "NxE", "residual"]
     assert m.traits == ["Y1"] and m.counts["people in the fit of Y1"] == 41 and m.keywords == ["gxe"]
     assert m.blocks["labels"] == payload["jackknife_block_labels"]

@@ -41,9 +41,11 @@ from summit.ldscore.generalized_gxe_reference_v1 import (
     _reference_moments_after_deleting_variant_blocks_prevalidated_v1,
 )
 from summit.ldscore.generalized_gxe_probe_noise import (
+    PROBE_COVARIANCE_METHOD,
     PROBE_NOISE_NOTE_SHARE,
     ProbeNoiseWarning,
     probe_noise_diagnostic,
+    resolve_probe_covariance,
 )
 from summit.ldscore.generalized_gxe_variant import (
     GENERALIZED_GXE_VARIANT_REFERENCE_KIND,
@@ -53,6 +55,10 @@ from summit.ldscore.generalized_gxe_trait_summary import (
     GeneralizedGxETraitSummary,
 )
 
+
+PROBE_COVARIANCE_UNAVAILABLE_NOTE = (
+    "the reference has no per-probe-column numerators, so the standard errors leave out the variance its random "
+    "probe vectors add; rebuild the reference with them (the default for the symmetric layout) to include it")
 
 GENERALIZED_GXE_VARIANT_FIT_KIND = "summit.generalized_gxe.variant_ldscore_fit"
 
@@ -707,6 +713,10 @@ class GeneralizedGxEVariantFitResultV1:
     # numerators (None when the reference does not carry them); details,
     # including the note, are in manifest["probe_noise"].
     raw_probe_standard_errors: np.ndarray | None = None
+    # Probe covariance of the coefficients (the delete-one-probe jackknife,
+    # summit.ldscore.generalized_gxe_probe_noise), zeros when not applied;
+    # part of ``raw_covariance``.
+    raw_probe_covariance: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.component_index, ContextComponentIndex):
@@ -717,10 +727,13 @@ class GeneralizedGxEVariantFitResultV1:
         if self.raw_person_level_covariance is None:
             object.__setattr__(self, "raw_person_level_covariance",
                                np.zeros_like(self.raw_jackknife_covariance))
+        if self.raw_probe_covariance is None:
+            object.__setattr__(self, "raw_probe_covariance",
+                               np.zeros_like(self.raw_jackknife_covariance))
         if self.raw_covariance is None:
             object.__setattr__(self, "raw_covariance", np.asarray(
                 self.raw_jackknife_covariance) + np.asarray(self.raw_crossblock_covariance)
-                + np.asarray(self.raw_person_level_covariance))
+                + np.asarray(self.raw_person_level_covariance) + np.asarray(self.raw_probe_covariance))
         if self.raw_jackknife_standard_errors is None:
             object.__setattr__(self, "raw_jackknife_standard_errors", np.sqrt(
                 np.maximum(np.diag(np.asarray(self.raw_jackknife_covariance)), 0.0)))
@@ -747,6 +760,7 @@ class GeneralizedGxEVariantFitResultV1:
             "raw_covariance",
             "raw_jackknife_standard_errors",
             "raw_person_level_covariance",
+            "raw_probe_covariance",
         ):
             object.__setattr__(
                 self, name, owned_readonly_array(getattr(self, name))
@@ -777,6 +791,7 @@ def fit_generalized_gxe_variant_model_v1(
     different_person_transport: str | None = None,
     standard_errors: str | None = None,
     person_level: str | bool | None = None,
+    probe_covariance: str | bool | None = None,
 ) -> GeneralizedGxEVariantFitResultV1:
     """Run the existing raw symmetric solve and compact every-block jackknife.
 
@@ -811,9 +826,25 @@ def fit_generalized_gxe_variant_model_v1(
     :class:`ProbeNoiseWarning`) when a G x E coefficient's share exceeds 10 %.
     The reference's build record (probe design, B, seed, target precision)
     is carried into ``manifest["reference_build"]``.
+
+    ``probe_covariance`` adds that probe covariance (the variance the random
+    vectors add) to the standard errors: ``"auto"`` (the default) when the
+    reference carries the per-probe numerators, ``"on"`` to require them,
+    ``"off"`` to leave it out, as fits made before it was added did (the
+    diagnostic and its note are still reported). A reference without them
+    leaves the SEs unchanged and says so in ``manifest["uncertainty"]["probe"]``.
+
+    ``raw_covariance`` is the sum of ``raw_jackknife_covariance`` and the
+    added terms ``raw_crossblock_covariance``, ``raw_person_level_covariance``
+    and ``raw_probe_covariance`` (zeros where not applied);
+    ``manifest["uncertainty"]`` records each and lists the applied ones in
+    ``added_terms``. They are different sources: products of SNP effects
+    across blocks, person-level sampling of the N×E moments, and the random
+    probe vectors of the reference.
     """
     requested_standard_errors = _crossblock.resolve_standard_errors(standard_errors)
     requested_person_level = _person_level.resolve(person_level)
+    requested_probe = resolve_probe_covariance(probe_covariance)
     compatibility = validate_generalized_gxe_trait_compatibility_v1(
         reference, trait
     )
@@ -903,29 +934,29 @@ def fit_generalized_gxe_variant_model_v1(
         person, person_diagnostics = _person_level.covariance(
             equations.matrix, raw, trait.residual_rank, c, s_ff, y_fc, w_fh)
         person_status = "applied"
-    total_covariance = covariance + added + person
-    total_variance = np.diag(total_covariance)
-    standard_errors = np.sqrt(np.maximum(total_variance, 0.0))
-    if person_status == "applied":
-        negative = total_variance < 0.0
-        standard_errors[negative] = np.nan
-        person_diagnostics["negative_variances"] = int(np.count_nonzero(negative))
-    else:
-        nxe_rows = c + np.flatnonzero(~_person_level.constant_residual_columns(
-            trait.residual_traces, trait.residual_gram, trait.residual_rank))
-        standard_errors[nxe_rows] = np.nan
-        if person_status == "not_available":
-            warnings.warn(
-                "Person-level term not applied (the trait summary has no person-level "
-                "aggregates); " + _person_level.NOTE + ". Rerun the trait pass with "
-                "person_level=True for them.",
-                _person_level.PersonLevelUnavailableWarning, stacklevel=2)
-    uncertainty = _crossblock.uncertainty_record(
-        requested_standard_errors, crossblock_status, crossblock_diagnostics)
-    uncertainty["person_level"] = _person_level.record(
-        requested_person_level, person_status, person_diagnostics)
-    if person_status == "applied":
-        uncertainty["covariance"] += " + raw_person_level_covariance"
+    if person_status == "not_available":
+        warnings.warn(
+            "Person-level term not applied (the trait summary has no person-level "
+            "aggregates); " + _person_level.NOTE + ". Rerun the trait pass with "
+            "person_level=True for them.",
+            _person_level.PersonLevelUnavailableWarning, stacklevel=2)
+
+    def _standard_errors(total: np.ndarray) -> tuple[np.ndarray, int]:
+        variance = np.diag(total)
+        values = np.sqrt(np.maximum(variance, 0.0))
+        negative = 0
+        if person_status == "applied":
+            below = variance < 0.0
+            values[below] = np.nan
+            negative = int(np.count_nonzero(below))
+        else:
+            nxe_rows = c + np.flatnonzero(~_person_level.constant_residual_columns(
+                trait.residual_traces, trait.residual_gram, trait.residual_rank))
+            values[nxe_rows] = np.nan
+        return values, negative
+
+    standard_errors, negative = _standard_errors(covariance + added + person)
+    probe = np.zeros_like(covariance)
     probe_noise: dict[str, Any] | None = None
     probe_standard_errors = None
     if reference.probe_directed_numerator is not None:
@@ -947,7 +978,7 @@ def fit_generalized_gxe_variant_model_v1(
             (entry.q, entry.r)
             for entry in reference.component_index.pair_index.entries
         ]
-        probe_noise = probe_noise_diagnostic(
+        probe_noise, probe_covariance_matrix = probe_noise_diagnostic(
             probe_directed_numerator=reference.probe_directed_numerator,
             directed_numerator=reference.directed_numerator,
             normal_matrix=equations.matrix,
@@ -965,19 +996,57 @@ def fit_generalized_gxe_variant_model_v1(
             jackknife_standard_errors=jackknife_standard_errors,
             standard_errors=standard_errors,
             note_share=PROBE_NOISE_NOTE_SHARE,
+            return_covariance=True,
+            included=requested_probe != "off",
         )
         probe_standard_errors = np.asarray(
             probe_noise["probe_standard_errors"], dtype=np.float64
         )
         if probe_noise["note"] is not None:
             warnings.warn(probe_noise["note"], ProbeNoiseWarning, stacklevel=2)
+        if requested_probe == "off":
+            probe_status = "not_requested"
+        else:
+            # The SEs include the probe variance; the shares above are of the variance without it.
+            probe = probe_covariance_matrix
+            probe_status = "applied"
+        probe_noise["added_to_standard_errors"] = probe_status == "applied"
     else:
+        if requested_probe == "on":
+            raise ValueError(
+                "probe_covariance='on' needs a reference with per-probe-column numerators; build "
+                "it with them (the default for the symmetric layout)")
+        probe_status = "not_requested" if requested_probe == "off" else "not_available"
         probe_noise = {
             "schema": "summit.generalized_gxe.probe_noise.v1",
             "available": False,
             "reason": "reference has no per-probe-column numerators",
             "note": None,
         }
+    total_covariance = covariance + added + person + probe
+    if probe_status == "applied":
+        standard_errors, negative = _standard_errors(total_covariance)
+    if person_status == "applied":
+        person_diagnostics["negative_variances"] = negative
+    uncertainty = _crossblock.uncertainty_record(
+        requested_standard_errors, crossblock_status, crossblock_diagnostics)
+    uncertainty["person_level"] = _person_level.record(
+        requested_person_level, person_status, person_diagnostics)
+    if person_status == "applied":
+        uncertainty["covariance"] += " + raw_person_level_covariance"
+    uncertainty["probe"] = {
+        "requested": requested_probe, "status": probe_status,
+        "method": PROBE_COVARIANCE_METHOD if probe_status == "applied" else None,
+        "probe_count": (None if reference.probe_directed_numerator is None
+                        else int(np.shape(reference.probe_directed_numerator)[0])),
+    }
+    if probe_status == "not_available":
+        uncertainty["probe"]["note"] = PROBE_COVARIANCE_UNAVAILABLE_NOTE
+    if probe_status == "applied":
+        uncertainty["covariance"] += " + raw_probe_covariance"
+    uncertainty["added_terms"] = [name for name, applied in (
+        ("crossblock", crossblock_status == "applied"), ("person_level", person_status == "applied"),
+        ("probe", probe_status == "applied")) if applied]
     manifest = {
         "kind": GENERALIZED_GXE_VARIANT_FIT_KIND,
         "schema_version": 1,
@@ -1037,4 +1106,5 @@ def fit_generalized_gxe_variant_model_v1(
         raw_jackknife_standard_errors=jackknife_standard_errors,
         raw_person_level_covariance=person,
         raw_probe_standard_errors=probe_standard_errors,
+        raw_probe_covariance=probe,
     )

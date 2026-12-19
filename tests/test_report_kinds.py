@@ -25,7 +25,7 @@ def _model(path, *, seed=1, counts=None, snp_axis=None, crossblock=False):
               replicates=estimate + 0.01 * rng.normal(size=(B, 4)), block_weights=w, blocks=blocks,
               groups={"omega": matrix_group(["intercept", "age"], np.array([[1, 2], [2, 3]]), axis_name="feature",
                                             role=GENETIC_COVARIANCE, component="total")},
-              crossblock=1e-5 * np.eye(4) if crossblock else None, keywords=["gxe"], status="experimental",
+              added={"crossblock": 1e-5 * np.eye(4)} if crossblock else {}, keywords=["gxe"], status="experimental",
               traits=["ldl"], counts=counts or {})
     return write_model(path, m)
 

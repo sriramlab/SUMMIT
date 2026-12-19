@@ -11,7 +11,7 @@ from summit.core.functions import ExpressionError, compile_function, evaluate, p
 from summit.core.model import GENETIC_COVARIANCE, Group, Model, block_definition, matrix_group
 
 
-def _model(seed=1, B=30, snp_axis=None, crossblock=None, sizes=None, path=None):
+def _model(seed=1, B=30, snp_axis=None, crossblock=None, sizes=None, path=None, added=None):
     rng = np.random.default_rng(seed)
     names = ["h2", "o_ii", "o_ia", "o_aa"]
     estimate = np.array([0.3, 0.2, 0.05, 0.1])
@@ -21,7 +21,8 @@ def _model(seed=1, B=30, snp_axis=None, crossblock=None, sizes=None, path=None):
     groups = {"omega": matrix_group(["intercept", "age"], np.array([[1, 2], [2, 3]]), axis_name="feature",
                                     role=GENETIC_COVARIANCE, component="total")}
     return Model(parameters=names, estimate=estimate, replicates=replicates, block_weights=weights, blocks=blocks,
-                 groups=groups, crossblock=crossblock, path=path).validate()
+                 groups=groups, added=dict(added or {}, **({} if crossblock is None else {"crossblock": crossblock})),
+                 path=path).validate()
 
 
 def _run(text, models, labels=(None,), names=("fit",)):
@@ -103,6 +104,33 @@ def test_between_block_term_by_the_delta_method():
     dv = derived_variance(lambda t: t[3] / t[1], equal.estimate, equal.replicates, C)
     assert r["se"] == pytest.approx(dv["standard_error"], rel=1e-7)
     assert r["se_jackknife"] ** 2 == pytest.approx(dv["jackknife_variance"], rel=1e-12)
+
+
+def test_named_added_terms_by_the_delta_method():
+    rng = np.random.default_rng(6)
+    W, V = rng.normal(size=(4, 4)), rng.normal(size=(4, 4))
+    C, P = 1e-4 * W @ W.T, 2e-4 * V @ V.T
+    m = _model(crossblock=C, added={"probe": P}, sizes=np.ones(30))
+    r = _run("omega[1, 1] / omega[0, 0]", [m])
+    th = m.estimate
+    g = np.array([0.0, -th[3] / th[1] ** 2, 0.0, 1.0 / th[1]])
+    assert r["se_between_block"] == pytest.approx(np.sqrt(g @ C @ g), rel=1e-6)    # the between-block part only
+    assert r["se"] ** 2 == pytest.approx(r["se_jackknife"] ** 2 + g @ (C + P) @ g, rel=1e-6)
+    assert "added terms of fit included" in r["note"]
+    # derived_variance takes the same terms by name
+    from summit.context.crossblock_signal import derived_variance
+    dv = derived_variance(lambda t: t[3] / t[1], m.estimate, m.replicates, {"crossblock": C, "probe": P})
+    assert r["se"] == pytest.approx(dv["standard_error"], rel=1e-7)
+    assert dv["crossblock_variance"] == pytest.approx(g @ C @ g, rel=1e-6)
+    assert dv["added_variances"]["probe"] == pytest.approx(g @ P @ g, rel=1e-6)
+    assert dv["added_variance"] == pytest.approx(g @ (C + P) @ g, rel=1e-6)
+    single = derived_variance(lambda t: t[3] / t[1], m.estimate, m.replicates, C)
+    assert list(single["added_variances"]) == ["crossblock"]
+    # a person-level term alone: no between-block part
+    pl = _model(added={"person_level": P})
+    r = _run("omega[1, 1] / omega[0, 0]", [pl])
+    assert r["se_between_block"] == 0.0 and r["se"] ** 2 == pytest.approx(r["se_jackknife"] ** 2 + g @ P @ g,
+                                                                          rel=1e-6)
 
 
 def test_models_on_the_same_blocks_pair_their_replicates():

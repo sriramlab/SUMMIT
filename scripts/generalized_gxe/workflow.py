@@ -692,11 +692,13 @@ def full_fits(
     trait: GeneralizedGxETraitSummary,
     *,
     study_rows: Sequence[int] | np.ndarray | None = None,
+    **fit_options: Any,
 ) -> tuple[GeneralizedGxEVariantFitResultV1, ...]:
-    """Fit every trait; ``study_rows`` index the trait's people in the reference."""
+    """Fit every trait; ``study_rows`` index the trait's people in the reference. ``fit_options`` go to
+    fit_generalized_gxe_variant_model_v1 (standard_errors, person_level, probe_covariance, ...)."""
     return tuple(
         fit_generalized_gxe_variant_model_v1(
-            reference, trait, trait_selector=index, study_rows=study_rows
+            reference, trait, trait_selector=index, study_rows=study_rows, **fit_options
         )
         for index in range(trait.n_traits)
     )
@@ -838,4 +840,15 @@ def fit_record(fit: GeneralizedGxEVariantFitResultV1) -> dict[str, Any]:
         ),
         "probe_noise_note": fit.manifest.get("probe_noise", {}).get("note"),
         "reference_build": dict(fit.manifest.get("reference_build", {})),
+        # The covariances added to the jackknife, by name (the standard errors include each).
+        "added_covariances": {
+            name: np.asarray(getattr(fit, field)).tolist()
+            for name, field in (
+                ("crossblock", "raw_crossblock_covariance"),
+                ("person_level", "raw_person_level_covariance"),
+                ("probe", "raw_probe_covariance"),
+            )
+            if name in fit.manifest.get("uncertainty", {}).get("added_terms", ())
+        },
+        "uncertainty": fit.manifest.get("uncertainty", {}),
     }

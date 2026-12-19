@@ -256,7 +256,7 @@ def test_model_file_carries_the_person_level_term(monkeypatch, tmp_path) -> None
     with_moments = _with_moments(trait, np.random.default_rng(5))
     fit = fit_generalized_gxe_variant_model_v1(reference, with_moments, standard_errors="jackknife")
     model = gxe_model(fit, reference=reference, trait=with_moments)
-    np.testing.assert_array_equal(model.person, fit.raw_person_level_covariance)
+    np.testing.assert_array_equal(model.added["person_level"], fit.raw_person_level_covariance)
     path = write_model(tmp_path / "fit", model)
     back = read_model(path)
     assert back.header["schema"] == 2
@@ -264,5 +264,6 @@ def test_model_file_carries_the_person_level_term(monkeypatch, tmp_path) -> None
     with pytest.warns(PersonLevelUnavailableWarning):
         plain = fit_generalized_gxe_variant_model_v1(reference, trait, standard_errors="jackknife")
     plain_model = gxe_model(plain, reference=reference, trait=trait)
-    assert plain_model.person is None and any("person-level term was not applied" in x for x in plain_model.notes)
+    assert "person_level" not in plain_model.added
+    assert any("person-level term was not applied" in x for x in plain_model.notes)
     assert read_model(write_model(tmp_path / "plain", plain_model)).header["schema"] == 1

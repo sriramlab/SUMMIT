@@ -50,6 +50,9 @@ from summit.context.oracle import (
 REFERENCE_BUILD_SCHEMA = "summit.generalized_gxe.reference_build.v1"
 PROBE_NOISE_SCHEMA = "summit.generalized_gxe.probe_noise.v1"
 PROBE_NOISE_NOTE_SHARE = 0.10
+PROBE_COVARIANCE_CHOICES = ("auto", "on", "off")
+PROBE_COVARIANCE_METHOD = "delete_one_probe_column_jackknife_v1"
+
 CONTEXT_FOURTH_MOMENT_WARNING = 5.0
 # Recorded for references written before the build record existed: they all
 # used dense Rademacher probes and the FP64 target product.
@@ -255,6 +258,21 @@ def _transferred_genetic_gram(
     )
 
 
+def resolve_probe_covariance(value: object) -> str:
+    """Validate a ``probe_covariance`` choice of the SUMMIT-GxE fit (None selects "auto").
+
+    "auto" adds the probe covariance when the reference carries its per-probe numerators, "on" requires them, "off"
+    leaves it out (for comparison with fits made before it was added; the diagnostic is still reported).
+    """
+    if value is None:
+        return "auto"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if not isinstance(value, str) or value not in PROBE_COVARIANCE_CHOICES:
+        raise ValueError(f"probe_covariance must be one of {PROBE_COVARIANCE_CHOICES}")
+    return value
+
+
 def probe_noise_diagnostic(
     *,
     probe_directed_numerator: np.ndarray,
@@ -274,13 +292,20 @@ def probe_noise_diagnostic(
     jackknife_standard_errors: np.ndarray,
     standard_errors: np.ndarray,
     note_share: float = PROBE_NOISE_NOTE_SHARE,
-) -> dict[str, Any]:
+    return_covariance: bool = False,
+    included: bool = False,
+) -> dict[str, Any] | tuple[dict[str, Any], np.ndarray]:
     """Probe SD of every fitted coefficient from the per-column numerators.
 
     ``pair_labels`` are the context pairs (q, r) of the genetic components in
     order; a G x E coefficient is a genetic component whose pair is not
     (0, 0).  Returns the manifest record; its ``note`` is None unless some G x
-    E coefficient's probe variance exceeds ``note_share`` of ``SE^2``.
+    E coefficient's probe variance exceeds ``note_share`` of ``SE^2``. With
+    ``return_covariance`` also the probe covariance of the coefficients (the
+    delete-one-probe jackknife, (C + H) square), which the fit adds to its
+    standard errors. ``included`` says the fit's standard errors include it,
+    which changes only the wording of the note; the shares are always of the
+    variance without it (``standard_errors``).
     """
     columns = np.asarray(probe_directed_numerator, dtype=np.float64)
     directed = np.asarray(directed_numerator, dtype=np.float64)
@@ -353,7 +378,14 @@ def probe_noise_diagnostic(
         for index in np.flatnonzero(gxe & np.isfinite(share) & (share > note_share))
     ]
     note = None
-    if flagged:
+    if flagged and included:
+        note = (
+            f"probe noise exceeds {100.0 * note_share:g}% of the sampling "
+            f"variance for {len(flagged)} G x E coefficient(s) (largest "
+            f"{100.0 * maximum_gxe_share:.1f}%); the standard errors include "
+            "it, and a reference with a larger B would narrow them."
+        )
+    elif flagged:
         note = (
             f"probe noise exceeds {100.0 * note_share:g}% of the sampling "
             f"variance for {len(flagged)} G x E coefficient(s) (largest "
@@ -361,9 +393,9 @@ def probe_noise_diagnostic(
             "of it. Rebuild the reference with a larger B, or add the probe "
             "variance to these SEs."
         )
-    return {
+    record = {
         "schema": PROBE_NOISE_SCHEMA,
-        "method": "delete_one_probe_column_jackknife_v1",
+        "method": PROBE_COVARIANCE_METHOD,
         "probe_count": int(probes),
         "degrees_of_freedom": int(probes - 1),
         "note_share": float(note_share),
@@ -381,3 +413,6 @@ def probe_noise_diagnostic(
         "linearization_mean_shift_max": float(np.max(np.abs(mean_shift))),
         "note": note,
     }
+    if return_covariance:
+        return record, 0.5 * (covariance + covariance.T)
+    return record
