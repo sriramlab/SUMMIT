@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from summit.context.spec import canonical_json
+from summit.context.masses import annotation_masses
 from summit.ldscore.generalized_gxe_native import (
     GeneralizedGxENativeBEDExecutor,
     generalized_gxe_performance_ledger_from_native,
@@ -217,15 +218,9 @@ def main() -> int:
             fixed_effect_basis=fixed,
             annotations=annotations,
             annotation_names=("all_variants",),
-            annotation_masses=np.asarray(
-                [
-                    np.cumsum(
-                        annotations[:, index], dtype=np.longdouble
-                    )[-1]
-                    for index in range(annotations.shape[1])
-                ],
-                dtype=np.float64,
-            ),
+            # Exact (fsum) masses: the executor requires exactly these values,
+            # and a long-double sum differs between x86, arm64 and aarch64.
+            annotation_masses=annotation_masses(annotations),
             probe_spec=probe_spec,
             work_plan=work_plan,
             probe_tile_width=int(work_plan.tiling["probe_tile_width"]),

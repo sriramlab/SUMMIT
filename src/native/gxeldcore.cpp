@@ -30,6 +30,10 @@
   #include <sys/stat.h>
   #include <unistd.h>
 #endif
+// Older macOS SDKs name anonymous mappings MAP_ANON only.
+#if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
+  #define MAP_ANONYMOUS MAP_ANON
+#endif
 #if defined(__linux__)
   #include <sys/syscall.h>
   #include <sched.h>
@@ -16170,6 +16174,7 @@ void protected_rank_update_nn(
 #include "contextual_streamed_reference_v1.inc"
 
 NB_MODULE(gxeldcore, module) {
+    summit_require_lp64_blas_runtime();
     module.doc() = "Bounded double-precision native context with guarded, observable GxE GEMMs";
     module.attr("__version__") = "1.7";
     bind_prediction(module);
@@ -16285,7 +16290,11 @@ NB_MODULE(gxeldcore, module) {
             "cmake_global_configuration_plus_summit_target_options_v1";
         result["openmp_enabled"] = bool(GWLDCORE_OPENMP_ENABLED);
         result["native_optimization_enabled"] = bool(GWLDCORE_NATIVE_OPT);
+#if defined(__APPLE__)
+        result["platform"] = "darwin";
+#else
         result["platform"] = "linux";
+#endif
         result["protected_pair_input_mode"] = "mprotect_read_only";
         result["gemm_integrity_enabled"] = bool(GWLDCORE_GEMM_INTEGRITY_ENABLED);
         {

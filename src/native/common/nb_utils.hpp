@@ -1,5 +1,11 @@
 #pragma once
 
+// The native code tests values with std::isfinite/std::isnan; fast or
+// finite-only math lets the compiler assume these tests are always true.
+#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
+#error "SUMMIT's native modules need IEEE NaN/Inf semantics: build without -ffast-math or -ffinite-math-only (Intel icx/icpx: -fp-model=precise)"
+#endif
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>

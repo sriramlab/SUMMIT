@@ -1012,6 +1012,33 @@ def build_generalized_gxe_variant_reference_from_native_v1(
     )
 
 
+def _person_sums_agree(left: Any, right: Any, n_samples: int) -> bool:
+    """Whether two Gram matrices ``S = X'X`` summed over the same ``n_samples``
+    rows agree up to floating-point summation order.
+
+    Any order of summing ``n`` products gives ``|fl(S_ij) - S_ij| <= gamma_n
+    sum_k |x_ki x_kj| <= gamma_n sqrt(S_ii S_jj)`` with ``gamma_n = n u / (1 -
+    n u)`` (Cauchy-Schwarz), so two computations differ by at most twice that.
+    A different sample set or basis moves the sums by far more (order 1/n).
+    """
+    a = np.asarray(left, dtype=np.float64)
+    b = np.asarray(right, dtype=np.float64)
+    if a.shape != b.shape or a.ndim != 2 or a.shape[0] != a.shape[1]:
+        return False
+    if np.array_equal(a, b):
+        return True
+    if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
+        return False
+    unit = float(np.finfo(np.float64).eps) / 2.0
+    terms = float(max(int(n_samples), 1)) + 2.0  # the sum plus the symmetrization
+    if terms * unit >= 0.5:
+        return False
+    gamma = terms * unit / (1.0 - terms * unit)
+    diagonal = np.maximum(np.abs(np.diagonal(a)), np.abs(np.diagonal(b)))
+    bound = 2.0 * gamma * np.sqrt(np.outer(diagonal, diagonal)) * (1.0 + 4.0 * gamma)
+    return bool(np.all(np.abs(a - b) <= bound))
+
+
 def compose_generalized_gxe_variant_references_v1(
     selections: Sequence[
         tuple[GeneralizedGxEVariantReferenceArtifactV1, Sequence[str]]
@@ -1089,12 +1116,17 @@ def compose_generalized_gxe_variant_references_v1(
         if mismatches:
             hint = ""
             if "target_precision" in mismatches:
-                # References built before FP32 became the default are FP64.
+                # References built before FP32 became the default are FP64,
+                # and so are those from builds without the FP32 product (any
+                # BLAS but OpenBLAS with the GEMM checks, e.g. MKL).
                 hint = (
                     "; the references were built with different target "
                     "precisions (fp32 and fp64): build the newer ones with "
                     "--target-precision fp64 (target_precision=\"fp64\"), or "
-                    "rebuild the older ones"
+                    "rebuild the older ones. Builds without the single-"
+                    "precision product (a BLAS other than OpenBLAS) always "
+                    "use fp64, so references meant to be composed across "
+                    "machines should all use fp64"
                 )
             raise ValueError(
                 "incompatible generalized reference bundles: "
@@ -1195,10 +1227,16 @@ def compose_generalized_gxe_variant_references_v1(
     # The fourth moments depend only on the shared samples and basis.  They
     # are kept when every source carries them; a source without them (an
     # older artifact) leaves the composition without them.
+    # Each source computed them with its own BLAS (another library, CPU or
+    # thread count gives other last bits), so they must agree to within the
+    # rounding bound of a sum over the shared samples, not bit for bit.
     for name in ("context_fourth_moments", "context_second_moments"):
         values = [getattr(artifact, name) for artifact, _ in selections]
         if all(value is not None for value in values):
-            if any(not np.array_equal(value, values[0]) for value in values):
+            if any(
+                not _person_sums_agree(value, values[0], first.n_samples)
+                for value in values
+            ):
                 raise ValueError(
                     f"incompatible generalized reference bundles: {name}"
                 )

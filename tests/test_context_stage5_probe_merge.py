@@ -775,5 +775,8 @@ def test_cmake_sanitizer_contract_is_explicit_and_preserves_normal_release() -> 
     assert "gwldcore_apply_sanitizer(gwldcore_core)" in source
     assert "gwldcore_apply_sanitizer(${target_name})" in source
     assert "set(GWLDCORE_ENABLE_NATIVE_OPT OFF CACHE BOOL" in source
-    assert "target_compile_options(gwldcore_core PRIVATE -O3)" in source
-    assert "target_compile_options(${target_name} PRIVATE -O3)" in source
+    assert "target_compile_options(gwldcore_core PRIVATE -O3 ${GWLDCORE_FP_CONTRACT_FLAG})" in source
+    assert "target_compile_options(${target_name} PRIVATE -O3 ${GWLDCORE_FP_CONTRACT_FLAG})" in source
+    assert 'set(GWLDCORE_FP_CONTRACT_FLAG "-ffp-contract=off")' in source
+    assert ('option(GWLDCORE_ENABLE_NATIVE_OPT "Enable -march=native / architecture-specific local tuning" OFF)'
+            in source)

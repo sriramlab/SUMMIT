@@ -170,8 +170,10 @@ def test_native_blas_safety_mode_and_fixed_configuration():
         # detection because it does not provide private immutable ownership.
         assert checksum is True
         assert gxeldcore.configure_blas_threads(2) == 2
-        with pytest.raises(RuntimeError, match="differ"):
-            gxeldcore.configure_blas_threads(1)
+        # Only OpenBLAS has a process-wide thread count that the build fixes once.
+        if info["blas_vendor"] == "OpenBLAS":
+            with pytest.raises(RuntimeError, match="differ"):
+                gxeldcore.configure_blas_threads(1)
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,245 @@
+name: SUMMIT portability
+
+# Builds and runs SUMMIT's native modules on other CPUs, operating systems,
+# compilers and BLAS libraries, and checks that a reference built on one
+# platform gives the same fits when the trait statistics come from another.
+# GitHub retired the macos-13 runner; macos-15-intel is the x86_64 macOS
+# runner and macos-14 the oldest Apple-silicon one.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  PYTHONFAULTHANDLER: "1"
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+
+jobs:
+  linux-reference:
+    # Portable build on Linux x86_64: no AVX-512 or FMA in the generic native
+    # code, results on a baseline (Nehalem) CPU, and a reference for the macOS jobs.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5
+        with:
+          activate-environment: summit
+          environment-file: environment.yml
+          auto-activate-base: false
+      - name: Build (default, portable) against the environment OpenBLAS
+        run: python -m pip install . --no-deps -v
+      - name: Check the build is portable
+        run: |
+          python - <<'PY'
+          from summit import gxeldcore
+          b = gxeldcore.build_info()
+          print({k: b[k] for k in ("compiler_id", "compiler_version", "blas_vendor", "architecture_tuning", "compiler_flags", "platform")})
+          assert b["architecture_tuning"] == "portable", b["architecture_tuning"]
+          assert "-ffp-contract=off" in b["compiler_flags"], b["compiler_flags"]
+          assert "-march=native" not in b["compiler_flags"]
+          PY
+          site=$(python -c "import summit, os; print(os.path.dirname(summit.__file__))")
+          for so in "$site"/*.so; do
+            zmm=$(objdump -d "$so" | grep -c zmm || true)
+            fma=$(objdump -d "$so" | grep -cE 'vfmadd|vfmsub|vfnmadd' || true)
+            echo "$(basename "$so") zmm=$zmm fma=$fma"
+            test "$zmm" -eq 0
+            # gwascore has an AVX2+FMA kernel behind a run-time CPU check.
+            case "$(basename "$so")" in gwascore*) ;; *) test "$fma" -eq 0 ;; esac
+          done
+      - name: Prepare synthetic inputs
+        run: |
+          mkdir -p "$RUNNER_TEMP/xm"
+          cp example/prepare_example_inputs.py "$RUNNER_TEMP/xm/"
+          cd "$RUNNER_TEMP/xm" && python prepare_example_inputs.py
+          ls "$RUNNER_TEMP/xm/out/synthetic"
+      - name: Reference, trait statistics and fits on Linux
+        run: |
+          D="$RUNNER_TEMP/xm/out/synthetic"; O="$RUNNER_TEMP/xm/linux"; mkdir -p "$O"
+          summit ldscore gxe --geno "$D/small" --contexts "$D/small.env" --covar "$D/small.cov" --annot "$D/small.annot" \
+            --nvecs 100 --block-size 256 --seed 1 --threads 2 --gxe-native-backend direct --rand-dist rademacher --out "$O/ref"
+          summit sumstats gxe --ldscores "$O/ref" --geno "$D/small" --contexts "$D/small.env" --covar "$D/small.cov" \
+            --pheno "$D/traits.tsv" --threads 2 --out "$O/scores"
+          for t in trait_a trait_b; do
+            summit fit gxe --ldscores "$O/ref" --sumstats "$O/scores.$t" --njack 20 --out "$O/$t"
+          done
+      - name: Same reference on a baseline x86-64 CPU (qemu Nehalem)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+          D="$RUNNER_TEMP/xm/out/synthetic"; O="$RUNNER_TEMP/xm/nehalem"; mkdir -p "$O"
+          timeout 3000 qemu-x86_64 -cpu Nehalem "$(command -v python)" -m summit ldscore gxe --geno "$D/small" \
+            --contexts "$D/small.env" --covar "$D/small.cov" --annot "$D/small.annot" --nvecs 100 --block-size 256 \
+            --seed 1 --threads 2 --gxe-native-backend direct --rand-dist rademacher --out "$O/ref"
+          python .github/scripts/compare_results.py "$RUNNER_TEMP/xm/linux" "$O" --rtol 1e-9 --files 'ref.*.ldscore.gz'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-reference
+          path: ${{ runner.temp }}/xm
+          retention-days: 3
+
+  macos:
+    needs: linux-reference
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-14, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5
+        with:
+          activate-environment: summit
+          environment-file: environment.yml
+          auto-activate-base: false
+      - name: Install the OpenMP runtime for AppleClang
+        run: conda install -y -c conda-forge llvm-openmp
+      - name: Build all native modules
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "3"
+        run: python -m pip install -e . --no-deps -v
+      - name: Check the build
+        run: |
+          python - <<'PY'
+          import platform
+          from summit import gxeldcore, gwldcore, winldcore, gwascore
+          b = gxeldcore.build_info()
+          print(platform.machine(), {k: b[k] for k in ("compiler_id", "compiler_version", "blas_vendor", "architecture_tuning", "compiler_flags", "platform", "openmp_enabled")})
+          assert b["platform"] == "darwin" and b["architecture_tuning"] == "portable"
+          PY
+      - name: Native and portability tests
+        run: >-
+          python -X faulthandler -m pytest -q
+          tests/test_portability.py
+          tests/test_core.py
+          tests/test_commands.py
+          tests/test_pinned_genotype.py
+          tests/test_gxe_native_core.py
+          tests/test_gxe_multi_environment.py
+          tests/test_generalized_gxe_native.py
+          tests/test_generalized_gxe_composition.py
+          tests/test_generalized_gxe_reference_v1.py
+          tests/test_generalized_gxe_fit_v1.py
+          tests/test_prediction_core.py
+          tests/test_prediction_packed.py
+          tests/test_memory_budget.py
+          tests/test_gwas.py
+          tests/test_pcgc*.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-reference
+          path: ${{ runner.temp }}/xm
+      - name: Linux reference with macOS trait statistics and fits
+        run: |
+          X="$RUNNER_TEMP/xm"; D="$X/out/synthetic"; O="$X/macos_on_linux_ref"; mkdir -p "$O"
+          summit sumstats gxe --ldscores "$X/linux/ref" --geno "$D/small" --contexts "$D/small.env" --covar "$D/small.cov" \
+            --pheno "$D/traits.tsv" --threads 2 --out "$O/scores"
+          for t in trait_a trait_b; do
+            summit fit gxe --ldscores "$X/linux/ref" --sumstats "$O/scores.$t" --njack 20 --out "$O/$t"
+          done
+          python .github/scripts/compare_results.py "$X/linux" "$O" --rtol 1e-8 --files 'trait_*.gxe.results.tsv'
+      - name: macOS reference against the Linux reference
+        run: |
+          X="$RUNNER_TEMP/xm"; D="$X/out/synthetic"; O="$X/macos"; mkdir -p "$O"
+          summit ldscore gxe --geno "$D/small" --contexts "$D/small.env" --covar "$D/small.cov" --annot "$D/small.annot" \
+            --nvecs 100 --block-size 256 --seed 1 --threads 2 --gxe-native-backend direct --rand-dist rademacher --out "$O/ref"
+          python .github/scripts/compare_results.py "$X/linux" "$O" --rtol 1e-9 --files 'ref.*.ldscore.gz'
+
+  linux-blas:
+    # The same source against each LP64 BLAS that FindBLAS can select.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - blas: openblas
+            vendor: OpenBLAS
+            tests: tests/test_core.py tests/test_gxe_native_core.py tests/test_generalized_gxe_native.py
+          - blas: mkl
+            vendor: Intel10_64_dyn
+            tests: tests/test_core.py tests/test_gxe_native_core.py tests/test_generalized_gxe_native.py
+          - blas: blis
+            vendor: FLAME
+            tests: tests/test_core.py tests/test_layout.py tests/test_gxe_native_core.py tests/test_generalized_gxe_native.py
+          # The reference BLAS is not visible to threadpoolctl, so the direct G×E backend refuses it. test_core is left
+          # out: of two identical covariates, its pivoted QR keeps the second (the other BLAS keep the first).
+          - blas: netlib
+            vendor: Generic
+            tests: ""
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Environment with ${{ matrix.blas }}
+        env:
+          BLAS: ${{ matrix.blas }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          blas = os.environ["BLAS"]
+          text = Path("environment.yml").read_text()
+          start = text.index("  - openblas>=0.3.31")
+          extra = {"mkl": "  - mkl-devel\n"}.get(blas, "")
+          text = text[:start] + f"  - libblas=*=*{blas}\n  - libcblas=*=*{blas}\n  - liblapack=*=*{blas}\n" + extra
+          Path(os.environ["RUNNER_TEMP"], "env.yml").write_text(text)
+          PY
+      - uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5
+        with:
+          activate-environment: summit
+          environment-file: ${{ runner.temp }}/env.yml
+          auto-activate-base: false
+      - name: Build against ${{ matrix.vendor }}
+        env:
+          CMAKE_ARGS: -DBLA_VENDOR=${{ matrix.vendor }}
+        run: python -m pip install -e . --no-deps -v
+      - name: Import every module and run the tests
+        run: |
+          python -c "from summit import gxeldcore, gwldcore, winldcore, gwascore; b = gxeldcore.build_info(); print(b['blas_vendor'], b['gemm_checksum_enabled'])"
+          python -X faulthandler -m pytest -q tests/test_portability.py tests/test_gwas.py ${{ matrix.tests }}
+
+  linux-sanitizers:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@8ee1f361103df19b6f8c8655fd3967a8ecb162d5
+        with:
+          activate-environment: summit
+          environment-file: environment.yml
+          auto-activate-base: false
+      - name: Build with AddressSanitizer and UndefinedBehaviorSanitizer
+        env:
+          CMAKE_ARGS: -DBLA_VENDOR=OpenBLAS -DGWLDCORE_ENABLE_ASAN_UBSAN=ON
+        run: python -m pip install -e . --no-deps -v
+      - name: Native tests under the sanitizers
+        run: |
+          export LD_PRELOAD="$(g++ -print-file-name=libasan.so) $(g++ -print-file-name=libubsan.so)"
+          export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+          python -m pytest -q -p no:faulthandler tests/test_gxe_native_core.py tests/test_generalized_gxe_native.py \
+            tests/test_pinned_genotype.py tests/test_gwas.py
+
+  pip-plain:
+    # A plain pip installation: PyPI wheels and the distribution's OpenBLAS.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libopenblas-dev
+          python -m pip install -e . pytest -v
+      - name: Tests that do not need one shared BLAS runtime
+        run: python -X faulthandler -m pytest -q tests/test_portability.py tests/test_core.py tests/test_commands.py tests/test_gwas.py

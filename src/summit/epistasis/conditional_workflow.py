@@ -9,6 +9,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import resource
+import sys
 import time
 from zipfile import ZipFile
 
@@ -292,6 +293,6 @@ def prepare_conditional(path, output, *, threads=1, block_size=512,
             recycled_ranks=fitted['recycled_ranks'],
             genotype_traversals=dict(training=asdict(training.stream.ledger),confirmation=asdict(complete.stream.ledger)),
             scoring=score_report,seconds=time.perf_counter()-start,cpu_seconds=time.process_time()-cpu,
-            peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024)
+            peak_rss_bytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*(1 if sys.platform=="darwin" else 1024))
         _write_json(finished,record)
         return record
