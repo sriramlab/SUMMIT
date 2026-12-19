@@ -195,8 +195,13 @@ For polygenic-score weights, `summit report WEIGHTS` prints the description that
 [`summit pgs`](Polygenic-scores.md) records with the weights. For G×E LD scores of
 several contexts ([Multiple environments](Multiple-environments.md)), a file named
 `NAME.generalized-gxe-variant-ldscore-v1.npz`, `summit report REF` prints its
-dimensions and the record of its computation as JSON. `summit report gxe REF`
-gives the same output.
+dimensions and the record of its computation as JSON, including
+`reference_build` (the precision of its largest product, the block of people,
+the number of random vectors, their seed and the checksum record), whether it
+saved the numerators of each random vector
+(`probe_noise_diagnostic_available`) and the fourth moments of the
+standardized exposures (`context_fourth_moments_standardized`).
+`summit report gxe REF` gives the same output.
 
 ## Cross-quantile tests
 

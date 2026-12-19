@@ -105,6 +105,10 @@ context definition.
 | `--memory-gib` | memory budget in GiB for the random-vector panels | chosen from free memory |
 | `--dtype` | storage precision of the random-vector panels, `float32` or `float64` | `float32` |
 
+`--dtype` sets how this one-context reference stores its random-vector panels.
+It is separate from the target precision of the SUMMIT-GxE reference of several
+contexts ([Multiple environments](Multiple-environments.md#running-summit-gxe)).
+
 For a full cohort, the reference step below uses 1,024 Rademacher vectors and
 a 16 GiB memory budget.
 
