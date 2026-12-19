@@ -16290,7 +16290,11 @@ NB_MODULE(gxeldcore, module) {
             "cmake_global_configuration_plus_summit_target_options_v1";
         result["openmp_enabled"] = bool(GWLDCORE_OPENMP_ENABLED);
         result["native_optimization_enabled"] = bool(GWLDCORE_NATIVE_OPT);
+#if defined(__APPLE__)
+        result["platform"] = "darwin";
+#else
         result["platform"] = "linux";
+#endif
         result["protected_pair_input_mode"] = "mprotect_read_only";
         result["gemm_integrity_enabled"] = bool(GWLDCORE_GEMM_INTEGRITY_ENABLED);
         {

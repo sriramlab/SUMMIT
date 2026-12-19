@@ -94,3 +94,42 @@ def test_build_refuses_ilp64_blas_and_defaults_to_portable_code() -> None:
     for module in ("gwldcore.cpp", "winldcore.cpp", "gxeldcore.cpp"):
         assert "summit_require_lp64_blas_runtime();" in (ROOT / "src" / "native" / module).read_text(encoding="utf-8")
     assert "if (WIN32)" in cmake
+
+
+def test_build_links_cblas_from_the_runtime_environment_and_refuses_fast_math() -> None:
+    cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    utils = (ROOT / "src" / "native" / "common" / "nb_utils.hpp").read_text(encoding="utf-8")
+    assert 'list(PREPEND CMAKE_PREFIX_PATH "$ENV{CONDA_PREFIX}")' in cmake
+    assert "check_cxx_source_compiles(\"${_summit_cblas_probe}\" SUMMIT_BLAS_HAS_CBLAS)" in cmake
+    assert "find_library(SUMMIT_CBLAS_LIBRARY NAMES cblas" in cmake
+    assert 'string(APPEND CMAKE_CXX_FLAGS " -fp-model=precise")' in cmake
+    assert "#if defined(__FAST_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)" in utils
+
+
+def test_shared_blis_runtime_matches_the_flame_build(monkeypatch) -> None:
+    from summit.ldscore import gwe_ldscore
+
+    monkeypatch.setattr(gwe_ldscore, "threadpool_info", lambda: [
+        {"user_api": "blas", "internal_api": "blis", "version": "2.0", "filepath": "/x/libblis.so.4",
+         "num_threads": 1, "threading_layer": "pthreads"}])
+    record = gwe_ldscore._validate_native_blas_runtime({"blas_vendor": "FLAME"})
+    assert record["internal_api"] == "blis"
+
+
+def test_table_numbers_are_writable(tmp_path) -> None:
+    from summit.core.tables import read_table
+
+    path = tmp_path / "covar.tsv"
+    path.write_text("FID IID x\n1 1 -9\n2 2 0.5\n3 3 NA\n", encoding="utf-8")
+    table = read_table(path, label="covariates")
+    values = np.asarray(table.values)
+    assert values.shape == (3, 1)
+    assert np.isnan(values[0, 0]) and values[1, 0] == 0.5 and np.isnan(values[2, 0])
+
+
+def test_annotation_masses_are_exact_sums() -> None:
+    from summit.prediction.annotations import AnnotationDesign
+
+    weights = np.column_stack((np.full(10, 0.1), np.linspace(0.1, 1.0, 10)))
+    design = AnnotationDesign(weights=weights, names=("a", "b"), variant_identity="v")
+    assert design.masses.tolist() == [math.fsum(weights[:, 0].tolist()), math.fsum(weights[:, 1].tolist())]

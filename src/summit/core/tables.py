@@ -98,7 +98,8 @@ def _parse_numeric(series: pd.Series, missing: frozenset[str]) -> tuple[np.ndarr
     """Numbers of a text column with missing entries as NaN, and the count of entries that are neither."""
     # fields of a whitespace-delimited file carry no surrounding whitespace, so no stripping is needed
     is_missing = series.isin(missing).to_numpy()
-    numbers = pd.to_numeric(series.where(~is_missing), errors="coerce").to_numpy(dtype=np.float64)
+    # copy=True: pandas 3 (copy-on-write) returns a read-only view, and callers write into this array
+    numbers = pd.to_numeric(series.where(~is_missing), errors="coerce").to_numpy(dtype=np.float64, copy=True)
     bad = np.isnan(numbers) & ~is_missing
     # Spellings of NaN that pandas parses are only missing when listed; anything else unparsed is text.
     return numbers, int(bad.sum())

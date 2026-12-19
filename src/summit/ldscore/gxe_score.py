@@ -762,11 +762,16 @@ def _score_one_genotype_pass_native(
     feature_nxe_w: np.ndarray | None,
 ) -> dict[str, Any]:
     initial_build_info = dict(native_module.build_info())
-    native_threads = (
-        int(num_threads)
-        if num_threads is not None
-        else int(initial_build_info["blas_runtime_threads"])
-    )
+    if num_threads is not None:
+        native_threads = int(num_threads)
+    elif "blas_runtime_threads" in initial_build_info:
+        native_threads = int(initial_build_info["blas_runtime_threads"])
+    else:
+        # Builds on MKL, a shared BLIS or a reference BLAS report no thread
+        # count; use the process runtime's (threadpoolctl) value.
+        native_threads = max(1, int(
+            _validate_native_blas_runtime(initial_build_info)["num_threads"]
+        ))
     configured_threads = int(native_module.configure_blas_threads(native_threads))
     if configured_threads != native_threads:
         raise RuntimeError("The native GxE scorer configured an unexpected thread count.")

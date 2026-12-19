@@ -212,6 +212,14 @@ if (APPLE AND BLA_VENDOR STREQUAL "OpenBLAS")
 endif()
 
 set(BLA_STATIC OFF CACHE BOOL "" FORCE)
+# The modules carry an RPATH to $CONDA_PREFIX/lib (below), so the BLAS they link
+# must come from the same environment: a system libblas.so found first at link
+# time would be replaced at run time by the environment's libblas.so.3, which
+# may be a different BLAS.
+set(_summit_saved_prefix_path "${CMAKE_PREFIX_PATH}")
+if (DEFINED ENV{CONDA_PREFIX} AND IS_DIRECTORY "$ENV{CONDA_PREFIX}/lib")
+  list(PREPEND CMAKE_PREFIX_PATH "$ENV{CONDA_PREFIX}")
+endif()
 find_package(BLAS)
 
 # Manual OpenBLAS wiring if FindBLAS failed and vendor is OpenBLAS
@@ -238,13 +246,21 @@ if (NOT BLAS_FOUND AND BLA_VENDOR STREQUAL "OpenBLAS")
     endif()
     message(STATUS "Manually wired OpenBLAS: ${OPENBLAS_LIB}")
   else()
-    message(FATAL_ERROR "OpenBLAS not found. Please install it (e.g. 'conda install openblas').")
+    message(FATAL_ERROR
+      "OpenBLAS not found. Install it (conda install -c conda-forge openblas; "
+      "apt install libopenblas-dev; dnf install openblas-devel; brew install "
+      "openblas), or build against another 32-bit-integer BLAS with "
+      "CMAKE_ARGS=\"-DBLA_VENDOR=Intel10_64_dyn\" (MKL), \"-DBLA_VENDOR=FLAME\" "
+      "(BLIS) or \"-DBLA_VENDOR=Generic\" (reference BLAS with CBLAS).")
   endif()
 endif()
+set(CMAKE_PREFIX_PATH "${_summit_saved_prefix_path}")
 
 if (NOT BLAS_FOUND)
   message(FATAL_ERROR
-    "BLAS not found (BLA_VENDOR=${BLA_VENDOR}). Try setting -DBLA_VENDOR=OpenBLAS or installing MKL/OpenBLAS.")
+    "BLAS not found (BLA_VENDOR=${BLA_VENDOR}). Install OpenBLAS, MKL, BLIS or a "
+    "reference BLAS with CBLAS, or choose one with -DBLA_VENDOR=OpenBLAS, "
+    "Intel10_64_dyn, FLAME or Generic (for pip: CMAKE_ARGS=\"-DBLA_VENDOR=...\").")
 endif()
 foreach(_summit_blas_library IN LISTS BLAS_LIBRARIES)
   get_filename_component(_summit_blas_name "${_summit_blas_library}" NAME)
@@ -255,6 +271,48 @@ foreach(_summit_blas_library IN LISTS BLAS_LIBRARIES)
       "build; SUMMIT needs the 32-bit-integer (LP64) interface.")
   endif()
 endforeach()
+
+# The native code calls the C interface (cblas_*). Reference BLAS packages
+# (conda-forge's netlib libblas, Fedora/RHEL's blas) keep it in a separate
+# libcblas; without it the modules still link, because shared modules may have
+# undefined symbols, and then fail at import with "undefined symbol: cblas_dgemm".
+if (NOT BLA_VENDOR MATCHES "^Intel" AND
+    NOT (APPLE AND BLA_VENDOR MATCHES "^(Apple|Generic)$"))
+  include(CheckCXXSourceCompiles)
+  set(_summit_cblas_probe
+    "extern \"C\" void cblas_dgemm(); int main() { cblas_dgemm(); return 0; }")
+  set(CMAKE_REQUIRED_QUIET ON)
+  set(CMAKE_REQUIRED_LIBRARIES ${BLAS_LIBRARIES})
+  check_cxx_source_compiles("${_summit_cblas_probe}" SUMMIT_BLAS_HAS_CBLAS)
+  if (NOT SUMMIT_BLAS_HAS_CBLAS)
+    set(_summit_cblas_hints "$ENV{CONDA_PREFIX}/lib")
+    foreach(_summit_blas_library IN LISTS BLAS_LIBRARIES)
+      if (IS_ABSOLUTE "${_summit_blas_library}")
+        get_filename_component(_summit_blas_dir "${_summit_blas_library}" DIRECTORY)
+        list(PREPEND _summit_cblas_hints "${_summit_blas_dir}")
+      endif()
+    endforeach()
+    find_library(SUMMIT_CBLAS_LIBRARY NAMES cblas HINTS ${_summit_cblas_hints})
+    if (SUMMIT_CBLAS_LIBRARY)
+      set(CMAKE_REQUIRED_LIBRARIES "${SUMMIT_CBLAS_LIBRARY}" ${BLAS_LIBRARIES})
+      check_cxx_source_compiles("${_summit_cblas_probe}" SUMMIT_BLAS_HAS_CBLAS_WITH_LIBCBLAS)
+    endif()
+    if (NOT SUMMIT_CBLAS_LIBRARY OR NOT SUMMIT_BLAS_HAS_CBLAS_WITH_LIBCBLAS)
+      message(FATAL_ERROR
+        "The BLAS ${BLAS_LIBRARIES} has no C interface (cblas_dgemm) and no "
+        "usable libcblas was found. Install the CBLAS package (conda-forge "
+        "libcblas, Debian libblas-dev, Fedora blas-devel) or use OpenBLAS, MKL or BLIS.")
+    endif()
+    message(STATUS "CBLAS from ${SUMMIT_CBLAS_LIBRARY}")
+    list(PREPEND BLAS_LIBRARIES "${SUMMIT_CBLAS_LIBRARY}")
+    if (TARGET BLAS::BLAS)
+      set_property(TARGET BLAS::BLAS APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES "${SUMMIT_CBLAS_LIBRARY}")
+    endif()
+  endif()
+  unset(CMAKE_REQUIRED_LIBRARIES)
+  unset(CMAKE_REQUIRED_QUIET)
+endif()
 
 # MKL's CBLAS header lives in MKLROOT/include (oneAPI) or the conda prefix
 # (mkl-devel); compilers do not search either by default.
@@ -585,6 +643,13 @@ option(GWLDCORE_ENABLE_NATIVE_OPT "Enable -march=native / architecture-specific 
 set(GWLDCORE_FP_CONTRACT_FLAG "")
 if (NOT MSVC)
   set(GWLDCORE_FP_CONTRACT_FLAG "-ffp-contract=off")
+endif()
+# Intel's icx/icpx default to -fp-model=fast, which assumes that no value is NaN
+# or infinite and so may delete the native finiteness checks. Ask for IEEE
+# semantics; nb_utils.hpp refuses any build with fast or finite-only math.
+if (CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM" AND
+    NOT CMAKE_CXX_FLAGS MATCHES "fp-model")
+  string(APPEND CMAKE_CXX_FLAGS " -fp-model=precise")
 endif()
 option(GWLDCORE_ENABLE_ASAN_UBSAN
   "Build all native targets with AddressSanitizer and UndefinedBehaviorSanitizer"

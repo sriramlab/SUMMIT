@@ -7,6 +7,7 @@ total covariance includes contributions from every annotation on its variants.
 """
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import numpy as np
 
@@ -59,7 +60,8 @@ class AnnotationDesign:
                 or len(set(names)) != len(names) or any(not isinstance(x, str) or not x for x in names)
                 or np.any(weights < 0) or not isinstance(self.variant_identity, str) or not self.variant_identity):
             raise ValueError('invalid annotation weights, names or variant identity')
-        masses = np.asarray(np.sum(weights, axis=0, dtype=np.longdouble), dtype=float)
+        # fsum is exact on every platform; long double is 80-bit on x86, 64-bit on Apple arm64, 128-bit on aarch64 Linux
+        masses = np.array([math.fsum(column) for column in weights.T], dtype=float)
         if np.any(masses <= 0) or not np.isfinite(masses).all():
             raise ValueError('each annotation must have finite positive genome-wide mass')
         masses = _sealed(masses)

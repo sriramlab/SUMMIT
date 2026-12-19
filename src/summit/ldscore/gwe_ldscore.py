@@ -347,7 +347,10 @@ def _validate_native_blas_runtime(build_info: Mapping) -> dict[str, str | int]:
         raise RuntimeError(
             "The direct GxE backend requires exactly one process-wide BLAS runtime; "
             f"observed {len(unique)}: {descriptions}. Install NumPy and SUMMIT "
-            "against the same BLAS before running native GxE traces."
+            "against the same BLAS before running native GxE traces. NumPy and "
+            "SciPy wheels from PyPI each carry their own OpenBLAS, so install "
+            "SUMMIT, NumPy and SciPy from conda-forge, where they share one "
+            "BLAS."
         )
     record = next(iter(unique.values()))
     record["isolation"] = "process_shared"
@@ -362,6 +365,8 @@ def _validate_native_blas_runtime(build_info: Mapping) -> dict[str, str | int]:
             "intel10_64_dyn": "mkl",
             "mkl": "mkl",
             "blis": "blis",
+            # CMake's FindBLAS names the BLIS vendor FLAME.
+            "flame": "blis",
         }
         expected_api = aliases.get(expected_vendor, expected_vendor)
         if expected_api != observed_vendor:
@@ -1844,8 +1849,26 @@ class GenomewideEnvLDScore:
                 sid_index = np.arange(
                     blk_start, blk_end, dtype=np.intp
                 )
+                # bed-reader 1.1 renamed open_bed.filepath to .location and
+                # gave the file reader a second positional (cloud options)
+                # argument, which local files ignore.
+                location = getattr(self.G, "location", None)
+                if location is None:
+                    location = self.G.filepath
+                reader_parameters = [
+                    name.strip() for name in str(
+                        getattr(read_f64, "__text_signature__", None) or "()"
+                    ).strip("()").split(",")
+                ]
+                cloud_argument = (
+                    (dict(getattr(self.G, "cloud_options", None) or {}),)
+                    if len(reader_parameters) > 1
+                    and reader_parameters[1] != "iid_count"
+                    else ()
+                )
                 read_f64(
-                    str(self.G.filepath),
+                    str(location),
+                    *cloud_argument,
                     iid_count=int(self.G.iid_count),
                     sid_count=int(self.G.sid_count),
                     is_a1_counted=bool(self.G.count_A1),
