@@ -216,10 +216,17 @@ def test_symmetric_target_matches_ordered_reference_on_structured_data(
         assert _square_relative(
             getattr(observed, name), getattr(expected, name)
         ) <= 1e-11, name
-    exact = exact_component_kernel_diagonal(genotype, basis, fixed, annotations)
     assert _per_row_relative(
-        observed.component_kernel_diagonal, exact
+        observed.component_kernel_diagonal, expected.component_kernel_diagonal
     ) <= 1e-11
+    if k * q * (q + 1) // 2 * n * n <= 2 * 10**6:
+        # The dense oracle forms every n x n component kernel.
+        exact = exact_component_kernel_diagonal(
+            genotype, basis, fixed, annotations
+        )
+        assert _per_row_relative(
+            observed.component_kernel_diagonal, exact
+        ) <= 1e-11
     telemetry = dict(observed.telemetry)
     # Exposures follow the PCs and the fixed effects contain them, yet the
     # rank-R correction cancels little of the family product.

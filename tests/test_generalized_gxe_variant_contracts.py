@@ -379,8 +379,11 @@ def test_constrained_memory_reduces_tiles_without_adding_passes() -> None:
     plan = plan_generalized_gxe_variant_work(inputs)
     assert plan.peak_resident_bytes <= inputs.memory_limit_bytes
     assert plan.tiling["rhs_precomputed"] is False
-    assert plan.tiling["variant_block_width"] == 2048
-    assert plan.tiling["rhs_tile_columns"] == 126
+    # The target GEMM keeps at least 512 columns (57 probes x 9 ordered
+    # families); the genotype block narrows to 1024 variants first.
+    assert plan.tiling["variant_block_width"] == 1024
+    assert plan.tiling["rhs_tile_columns"] == 513
+    assert plan.tiling["source_probe_tile_width"] == 57
     assert plan.tiling["rhs_tile_columns"] % inputs.num_basis**2 == 0
     assert plan.tiling["rhs_tile_columns"] < plan.tiling["total_rhs_columns"]
     assert plan.descriptor["planned_complete_passes"] == 2
