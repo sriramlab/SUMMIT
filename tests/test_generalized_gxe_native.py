@@ -422,7 +422,7 @@ def test_native_singleton_annotation_fast_path_matches_reference(
     assert dict(executor.info())["singleton_annotation_rows"] is True
     telemetry = dict(observed.telemetry)
     assert telemetry["component_annotation_reduction"] == (
-        "single_nonzero_annotation_fused_pair_reduction_ordered_v1"
+        "single_nonzero_annotation_grouped_vector_pair_reduction_v2"
     )
 
 
@@ -577,10 +577,11 @@ def test_precomputed_rhs_matches_tiled_without_extra_genotype_visits(
         )
     telemetry = dict(precomputed.telemetry)
     assert telemetry["rhs_precomputed"] is True
+    # Symmetric layout: one column per distinct context product phi_a*phi_c.
     assert telemetry["rhs_precomputed_columns"] == (
         annotations.shape[1]
         * probe_spec.probe_count
-        * basis.shape[1] ** 2
+        * basis.shape[1] * (basis.shape[1] + 1) // 2
     )
     assert telemetry["rhs_precomputed_bytes"] == (
         genotype.shape[0] * telemetry["rhs_precomputed_columns"] * 8
