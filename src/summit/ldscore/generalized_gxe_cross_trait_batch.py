@@ -152,7 +152,11 @@ class CrossTraitBatch:
         if int(max_cached_pair_sums)!=max_cached_pair_sums or max_cached_pair_sums<0:
             raise ValueError('cached pair-sum budget must be a nonnegative integer')
         self.residual_workers=int(residual_workers)
-        self.residual_cpus=tuple(sorted(os.sched_getaffinity(0) if residual_cpus is None else residual_cpus))
+        if residual_cpus is None:
+            # macOS has no CPU affinity API; every CPU is then allowed.
+            residual_cpus=(os.sched_getaffinity(0) if hasattr(os,'sched_getaffinity')
+                           else range(os.cpu_count() or 1))
+        self.residual_cpus=tuple(sorted(residual_cpus))
         if (self.residual_workers<1 or self.residual_workers>len(self.residual_cpus)
                 or len(set(self.residual_cpus))!=len(self.residual_cpus)):
             raise ValueError('residual workers require distinct reserved CPU IDs')
@@ -338,8 +342,9 @@ class CrossTraitBatch:
             next_cpu=count()
             def initialize_worker():
                 cpu=self.residual_cpus[next(next_cpu)]
-                os.sched_setaffinity(0,{cpu})
-                if os.sched_getaffinity(0)!={cpu}:raise RuntimeError('residual worker affinity differs')
+                if hasattr(os,'sched_setaffinity'):  # absent on macOS: the workers stay unpinned
+                    os.sched_setaffinity(0,{cpu})
+                    if os.sched_getaffinity(0)!={cpu}:raise RuntimeError('residual worker affinity differs')
                 self.residual_worker_affinity[cpu]=[cpu]
             self._executor=ThreadPoolExecutor(max_workers=self.residual_workers,
                 initializer=initialize_worker,thread_name_prefix='summit-cross-residual')

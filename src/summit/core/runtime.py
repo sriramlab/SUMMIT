@@ -71,8 +71,13 @@ def _available_bytes() -> int | None:
                 if line.startswith("MemAvailable:"):
                     return int(line.split()[1]) * 1024
     except OSError:
+        pass
+    # macOS and other systems without /proc: psutil reads the same quantity.
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:  # pragma: no cover - psutil missing or unsupported
         return None
-    return None
 
 
 def memory_budget(requested_gib: float | None = None) -> int:
