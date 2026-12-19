@@ -11,6 +11,7 @@ from generalized_gxe_variant_ldscore_oracle import (
     exact_same_person_matrix,
     orthonormalize,
 )
+from summit.context.masses import annotation_masses
 from summit.context.oracle import transfer_reference_gram
 from summit.ldscore.generalized_gxe_fit_v1 import (
     assemble_generalized_gxe_normal_equations_v1,
@@ -110,7 +111,8 @@ def _run_reference(
         )
     )
     operator = ArraySequentialGenotypeOperator(genotype)
-    masses = np.sum(annotations, axis=0, dtype=np.float64)
+    # the exact masses every trait summary computes (summit.context.masses), as the reference workflow uses
+    masses = annotation_masses(annotations)
     pass1 = GeneralizedGxEPass1Executor(
         genotype_operator=operator,
         basis=basis,

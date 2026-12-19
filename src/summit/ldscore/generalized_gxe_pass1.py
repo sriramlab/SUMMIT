@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from summit.context.masses import matches_annotation_masses
 from summit.context.spec import (
     ContextComponentIndex,
     ContextPairIndex,
@@ -511,12 +512,11 @@ class GeneralizedGxEPass1Executor:
         pair_index = ContextPairIndex(basis_array.shape[1])
         component_index = ContextComponentIndex(names, pair_index)
         masses = np.asarray(annotation_masses, dtype=np.float64)
-        observed_masses = np.sum(weights, axis=0, dtype=np.float64)
         if (
             masses.shape != (weights.shape[1],)
             or not np.all(np.isfinite(masses))
             or np.any(masses <= 0.0)
-            or not np.allclose(masses, observed_masses, rtol=2.0e-15, atol=0.0)
+            or not matches_annotation_masses(masses, weights, relative=2.0e-15)
         ):
             raise ValueError(
                 "annotation masses must be positive and match full annotations"

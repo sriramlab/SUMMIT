@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence, TextIO
 
 import numpy as np
 
+from summit.context.masses import annotation_masses as annotation_masses_of
 from summit.context.spec import (
     ContextComponentIndex,
     ContextPairIndex,
@@ -201,15 +202,7 @@ class GeneralizedGxENativeBEDExecutor:
             raise ValueError("native scientific inputs must be finite")
         if np.any(annotation_value < 0.0) or np.any(masses <= 0.0):
             raise ValueError("annotations must be nonnegative with positive masses")
-        observed_masses = np.asarray(
-            [
-                np.cumsum(
-                    annotation_value[:, index], dtype=np.longdouble
-                )[-1]
-                for index in range(k)
-            ],
-            dtype=np.float64,
-        )
+        observed_masses = annotation_masses_of(annotation_value)
         if not np.array_equal(masses, observed_masses):
             raise ValueError("annotation masses do not match annotations")
         pair_index = ContextPairIndex(q)

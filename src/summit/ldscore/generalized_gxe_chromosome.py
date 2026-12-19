@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from summit.context.fit import ContextNormalEquations
+from summit.context.masses import annotation_masses, group_annotation_masses
 from summit.context.oracle import intercept_ld_scalars
 from summit.context.spec import ContextComponentIndex, ContextPairIndex, owned_readonly_array
 from summit.context.spec import array_sha256, canonical_json, canonical_sha256
@@ -149,19 +150,19 @@ embedded here on the shared genome-wide component axis. No source is rebuilt.
             or active.dtype.kind not in 'iu' or np.any(np.diff(active) <= 0)
             or not np.array_equal(active, np.flatnonzero(a.sum(axis=0) > 0))):
         raise ValueError("invalid annotations, active columns or contiguous block order")
-    local_masses = np.asarray([np.sum(a[:, j], dtype=np.longdouble) for j in active], dtype=float)
+    local_masses = annotation_masses(a[:, active])
     np.testing.assert_allclose(local_masses, result.annotation_masses, rtol=1e-13)
     if result.directional_ldscores.shape != (m, p, len(active)*p) or len(trait_names) != t:
         raise ValueError("native component or trait axes disagree")
     labels, starts = np.unique(groups, return_index=True)
     stops = np.r_[starts[1:], m]
     b, c, h = len(labels), k*p, result.trait_residual_information.shape[2]
-    masses = np.zeros((b, k)); directed = np.zeros((b, c, c))
+    # Exact per-block sums rounded once: a reference chunk and a study chunk agree bit for bit.
+    masses = group_annotation_masses(a, np.searchsorted(labels, groups), b); directed = np.zeros((b, c, c))
     rhs = np.zeros((b, c, t)); cross = np.zeros((b, c, h))
     columns = (active[:, None]*p+np.arange(p)).ravel()
     for block, (lo, hi) in enumerate(zip(starts, stops)):
         weights = a[lo:hi]
-        masses[block] = weights.sum(axis=0)
         # Directional rows already include both orientations for off-diagonal
         # covariance components, and are normalized by residual_rank**2 only.
         reduced = (weights.T @ result.directional_ldscores[lo:hi].reshape(hi-lo, -1)).reshape(c, -1)

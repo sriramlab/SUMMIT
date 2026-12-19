@@ -9,6 +9,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from summit.context.masses import matches_annotation_masses
 from summit.context.spec import (
     ContextComponentIndex,
     ContextPairIndex,
@@ -278,9 +279,9 @@ class GeneralizedGxEPass2Executor:
             raise RuntimeError("pass-1 pair table identity changed")
         if component_table != pass1_result.component_table:
             raise RuntimeError("pass-1 component table identity changed")
-        masses = np.sum(weights, axis=0, dtype=np.float64)
-        if not np.array_equal(masses, pass1_result.annotation_masses):
+        if not matches_annotation_masses(pass1_result.annotation_masses, weights):
             raise RuntimeError("pass-1 annotation masses changed")
+        masses = np.asarray(pass1_result.annotation_masses, dtype=np.float64)
         residual_rank = n - fixed.shape[1]
         if residual_rank < 1:
             raise ValueError("fixed effects leave no residual rank")

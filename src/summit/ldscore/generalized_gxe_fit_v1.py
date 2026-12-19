@@ -19,6 +19,7 @@ from summit.context.fit_v1 import (
     assemble_contextual_normal_equations_from_moments_v1,
 )
 from summit.context import crossblock_signal as _crossblock
+from summit.context.masses import LEGACY_MASSES_MESSAGE, differ_only_in_rounding
 from summit.context.oracle import (
     coefficients_to_omegas,
     different_person_correction,
@@ -412,6 +413,12 @@ def validate_generalized_gxe_trait_compatibility_v1(
         mismatches.append("group_annotation_masses")
     if not np.array_equal(reference.group_variant_counts, trait.group_variant_counts):
         mismatches.append("group_variant_counts")
+    if mismatches and set(mismatches) <= {"annotation_masses", "group_annotation_masses"} and all(
+        np.array_equal(left, right) or differ_only_in_rounding(left, right)
+        for left, right in ((reference.annotation_masses, trait.annotation_masses),
+                            (reference.block_annotation_mass, trait.group_annotation_masses))
+    ):
+        raise ValueError(LEGACY_MASSES_MESSAGE)
     if mismatches:
         raise ValueError(
             "Generalized variant-LD-score reference/trait compatibility mismatch: "

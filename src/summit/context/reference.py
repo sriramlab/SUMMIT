@@ -20,6 +20,8 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import psutil
 
+from .masses import annotation_masses as exact_annotation_masses
+from .masses import group_annotation_masses as exact_group_annotation_masses
 from .oracle import (
     ProjectorResult,
     _finite_float64,
@@ -423,7 +425,7 @@ def _same_person_ustatistic_with_diagnostics(
     b_count = variant_probes.shape[1]
     if b_count < 2:
         raise ValueError("Same-person U-statistic requires at least two probes.")
-    annotation_masses = np.sum(annotations, axis=0, dtype=np.float64)
+    annotation_masses = exact_annotation_masses(annotations)
     p_count = len(components)
     probe_sums = np.zeros((p_count, features.shape[1]), dtype=np.float64)
     same_probe = np.zeros((p_count, p_count), dtype=np.float64)
@@ -535,10 +537,9 @@ def build_context_reference(
     contribution_group_indices = (
         group_indices if contribution_storage == "loo_grouped" else None
     )
-    group_annotation_masses = np.zeros(
-        (len(group_labels), weights.shape[1]), dtype=np.float64
+    group_annotation_masses = exact_group_annotation_masses(
+        weights, group_indices, len(group_labels)
     )
-    np.add.at(group_annotation_masses, group_indices, weights)
     tile = _positive_integer("probe_tile_size", probe_tile_size)
     if gram_method not in {"exact", "hutchinson"}:
         raise ValueError("gram_method must be 'exact' or 'hutchinson'.")
