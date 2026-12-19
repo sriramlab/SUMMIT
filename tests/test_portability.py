@@ -99,6 +99,9 @@ def test_build_refuses_ilp64_blas_and_defaults_to_portable_code() -> None:
     assert cmake[missing:].split("endif()")[0].count("FATAL_ERROR") == 1
     # icpx 2026.2 crashes on genotype.cpp under -fiopenmp
     assert 'set(OpenMP_CXX_FLAGS "-fopenmp" CACHE STRING' in cmake
+    # an icpx build imports without the oneAPI environment
+    assert "target_link_options(${target_name} PRIVATE -static-intel)" in cmake
+    assert 'APPEND PROPERTY INSTALL_RPATH "${SUMMIT_INTEL_RUNTIME_DIR}"' in cmake
 
 
 def test_build_links_cblas_from_the_runtime_environment_and_refuses_fast_math() -> None:

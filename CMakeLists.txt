@@ -836,6 +836,18 @@ if (OpenMP_CXX_FOUND)
   target_link_libraries(gwldcore_core PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
+if (CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM" AND UNIX)
+  get_filename_component(_summit_icx_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  find_library(SUMMIT_INTEL_IMF_LIBRARY NAMES imf
+    PATHS ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES} "${_summit_icx_bin}/../lib"
+    NO_DEFAULT_PATH)
+  if (SUMMIT_INTEL_IMF_LIBRARY)
+    get_filename_component(SUMMIT_INTEL_RUNTIME_DIR "${SUMMIT_INTEL_IMF_LIBRARY}" DIRECTORY)
+    get_filename_component(SUMMIT_INTEL_RUNTIME_DIR "${SUMMIT_INTEL_RUNTIME_DIR}" REALPATH)
+    message(STATUS "Intel compiler runtime (libimf) in the module RPATH: ${SUMMIT_INTEL_RUNTIME_DIR}")
+  endif()
+endif()
+
 function(gwldcore_configure_module target_name)
   target_compile_features(${target_name} PRIVATE cxx_std_17)
   target_include_directories(${target_name} PRIVATE ${SUMMIT_NATIVE_COMMON_DIR})
@@ -940,6 +952,18 @@ function(gwldcore_configure_module target_name)
   # A BLAS or OpenMP outside the system directories (oneAPI MKL from an HPC
   # module, Homebrew) stays findable after the module is unloaded.
   set_target_properties(${target_name} PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+  # icpx links its own math and runtime libraries (libimf, libsvml, libirng,
+  # libintlc) from the compiler directory, which is on the library path only
+  # while the oneAPI environment is loaded. -static-intel links all but libimf
+  # statically (icpx 2026.2 keeps libimf shared in a shared object), so the
+  # compiler's library directory also goes into the RPATH.
+  if (CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM" AND UNIX)
+    target_link_options(${target_name} PRIVATE -static-intel)
+    if (SUMMIT_INTEL_RUNTIME_DIR)
+      set_property(TARGET ${target_name} APPEND PROPERTY BUILD_RPATH "${SUMMIT_INTEL_RUNTIME_DIR}")
+      set_property(TARGET ${target_name} APPEND PROPERTY INSTALL_RPATH "${SUMMIT_INTEL_RUNTIME_DIR}")
+    endif()
+  endif()
 endfunction()
 
 # =====================================================================================
