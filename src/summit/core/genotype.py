@@ -71,7 +71,7 @@ def canonical_chromosome(values) -> np.ndarray:
     labels = pd.Series(values, dtype="string").str.strip().str.replace(r"^(?i:chr)", "", regex=True).str.upper()
     if labels.isna().any() or (labels == "").any():
         raise GenotypeError("chromosome labels must not be empty")
-    numeric = pd.to_numeric(labels, errors="coerce")
+    numeric = pd.to_numeric(labels.astype(object), errors="coerce")     # float64 with NaN for X, Y, MT, ...
     out = labels.astype(str).to_numpy(dtype=object)
     integer = numeric.notna().to_numpy() & (numeric.fillna(0.5) % 1 == 0).to_numpy()
     out[integer] = numeric[integer].astype(np.int64).astype(str).to_numpy()

@@ -7,68 +7,12 @@ import pandas as pd
 from .. import utils
 
 from .moments import resolve_cov_rank, effective_n_scale, derived_wald_z
+# the allele rules live with the variant identity in summit.core.variants; these names stay for existing callers
+from ..core.variants import encode_alleles as encode_dna_alleles, harmonize_allele_codes  # noqa: F401
 
 
 _CHI2_MEDIAN_1DF = 0.454936423119572
 
-
-def encode_dna_alleles(alleles) -> np.ndarray:
-    """Encode A/C/G/T as 0/1/2/3 and all other labels as -1."""
-    a = np.asarray(alleles, dtype=str)
-    out = np.full(a.shape, -1, dtype=np.int8)
-    out[(a == "A") | (a == "a")] = 0
-    out[(a == "C") | (a == "c")] = 1
-    out[(a == "G") | (a == "g")] = 2
-    out[(a == "T") | (a == "t")] = 3
-    return out
-
-
-def harmonize_allele_codes(
-    ref_a1,
-    ref_a2,
-    other_a1,
-    other_a2,
-    *,
-    drop_ambiguous: bool = True,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return compatible and effect-sign-flip masks for encoded alleles.
-
-    Exact label matches take precedence over strand-complement interpretations.
-    This only matters when the caller explicitly retains strand-ambiguous A/T or
-    C/G SNPs; their strand cannot be inferred from allele labels alone.
-    """
-    a1r = np.asarray(ref_a1, dtype=np.int8)
-    a2r = np.asarray(ref_a2, dtype=np.int8)
-    a1 = np.asarray(other_a1, dtype=np.int8)
-    a2 = np.asarray(other_a2, dtype=np.int8)
-    if not (a1r.shape == a2r.shape == a1.shape == a2.shape):
-        raise ValueError("Allele-code arrays must have the same shape.")
-
-    valid = (
-        (a1r >= 0) & (a2r >= 0) & (a1 >= 0) & (a2 >= 0)
-        & (a1r != a2r) & (a1 != a2)
-    )
-    ambiguous = (
-        ((a1r == 0) & (a2r == 3))
-        | ((a1r == 3) & (a2r == 0))
-        | ((a1r == 1) & (a2r == 2))
-        | ((a1r == 2) & (a2r == 1))
-    )
-
-    comp_a1 = 3 - a1
-    comp_a2 = 3 - a2
-    direct = (a1r == a1) & (a2r == a2)
-    swapped = (a1r == a2) & (a2r == a1)
-    strand = (a1r == comp_a1) & (a2r == comp_a2)
-    swapped_strand = (a1r == comp_a2) & (a2r == comp_a1)
-    keep = valid & (direct | swapped | strand | swapped_strand)
-    if drop_ambiguous:
-        keep &= ~ambiguous
-
-    # For retained ambiguous variants, prefer the literal allele labels:
-    # direct A1/A2 is unflipped and literal A1/A2 swapping is flipped.
-    flip = keep & (swapped | (swapped_strand & ~direct))
-    return keep, flip
 
 def _chisq_action(chisq_action) -> str:
     """What to do with SNPs above the chi^2 threshold: 'drop' them or keep them ('none')."""
