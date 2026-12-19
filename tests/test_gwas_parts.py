@@ -95,6 +95,18 @@ def test_merged_parts_equal_one_run(data, tmp_path, case):
     assert record["status"] == "done" and record["variants_sha256"] == m["variants_sha256"]
 
 
+def test_straddling_block_calibrates_every_pair(tmp_path):
+    """Saddlepoint and Firth pairs on both sides of a part boundary inside one block: each part calibrates and refits
+    all of them together, as the unsplit run does (the bits of the batched triangular solves depend on the pairs)."""
+    d = H.synthetic(tmp_path, n=601, m=150)
+    d["tmp"] = tmp_path
+    kw = dict(binary=True, options=Options(block=32, firth_threshold=0.05))
+    whole = _run(d, tmp_path / "whole", **kw)
+    for k in (1, 2):
+        _run(d, tmp_path / "split", part=(k, 2), **kw)
+    _assert_same_bundle(whole, merge_parts(tmp_path / "split", quiet=True))
+
+
 def test_part_names_manifest_and_report(data, tmp_path, capsys):
     path = _run(data, tmp_path / "g", part=(3, 10), binary=True, options=Options(firth_threshold=0))
     assert path.name == "g.part-03-of-10.sumstats"

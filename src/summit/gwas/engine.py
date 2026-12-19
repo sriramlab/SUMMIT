@@ -77,8 +77,9 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
 
     Blocks stay where a run over every variant puts them (multiples of opts.block from the first variant), and a block
     that straddles the range is computed whole, so each variant gets the same arithmetic, bit for bit, as in that run
-    (BLAS results depend on which rows share a product). Counts, saddlepoint P values and Firth fits cover the range
-    only; output column 0 and Firth variant index 0 are the first variant of the range.
+    (BLAS and LAPACK results depend on which rows share a product or a solve; families calibrate and refit every pair of
+    such a block for the same reason). Counts and Firth rows cover the range only; output column 0 and Firth variant
+    index 0 are the first variant of the range.
     """
     from ..core.genotype import BedFile
 

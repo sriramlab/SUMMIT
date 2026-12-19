@@ -63,7 +63,11 @@ class ScoreModels:
 
 @dataclass
 class ScoreBlock:
-    """What a family's calibration and refit see for one block of variants (rows) and its traits (columns)."""
+    """What a family's calibration and refit see for one block of variants (rows) and its traits (columns).
+
+    A block can straddle the range being computed (a part of the variants). Calibrate and refit every candidate pair of
+    the block, so that batched steps (the triangular solves of beta_x) see the same pairs as in a run over every
+    variant and give the same bits; count and keep only the pairs whose rows are ``inside``."""
     setup: object
     models: ScoreModels
     opts: object
@@ -253,7 +257,7 @@ class Logistic(Family):
         opts = block.opts
         if not opts.spa:
             return {}
-        vv, jj = np.nonzero(block.valid & (np.abs(np.nan_to_num(block.z)) > Z_TRIGGER) & block.inside[:, None])
+        vv, jj = np.nonzero(block.valid & (np.abs(np.nan_to_num(block.z)) > Z_TRIGGER))
         if not vv.size:
             return {}
         m, setup = block.models, block.setup
@@ -266,14 +270,14 @@ class Logistic(Family):
                            np.ascontiguousarray(block.I[vv, jj]), m.meanZ, pv, opts.threads)
         failed = pv < 0
         block.p[vv[~failed], jj[~failed]] = pv[~failed]
-        return {"spa": int(vv.size), "spa_fast": int(fast.sum()), "spa_failed": int(failed.sum())}
+        inside = block.inside[vv]
+        return {"spa": int(inside.sum()), "spa_fast": int(fast[inside].sum()), "spa_failed": int(failed[inside].sum())}
 
     def refit(self, block, rows):
         opts = block.opts
         if not opts.firth_threshold > 0:
             return {}
-        vv, jj = np.nonzero(block.valid & (np.nan_to_num(block.p, nan=1.0) < opts.firth_threshold)
-                            & block.inside[:, None])
+        vv, jj = np.nonzero(block.valid & (np.nan_to_num(block.p, nan=1.0) < opts.firth_threshold))
         if not vv.size:
             return {}
         m, setup = block.models, block.setup
@@ -295,9 +299,10 @@ class Logistic(Family):
             conv = np.empty(vv.size, np.uint8)
             gwascore.firth_batch(*args, m.extra["eta"], m.extra["y"], bx, fb, lrt, conv, 50, 5.0, opts.threads)
         sgn = np.where(block.flip[vv], -1.0, 1.0)
-        for q in range(vv.size):
+        inside = block.inside[vv]
+        for q in np.flatnonzero(inside):
             rows.append((block.offset + int(vv[q]), int(jj[q]), float(sgn[q] * fb[q]), float(lrt[q]), bool(conv[q])))
-        return {"firth": int(vv.size), "firth_failed": int((conv == 0).sum())}
+        return {"firth": int(inside.sum()), "firth_failed": int((conv[inside] == 0).sum())}
 
     def describe(self, opts):
         return {**super().describe(opts),
