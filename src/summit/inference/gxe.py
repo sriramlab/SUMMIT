@@ -32,7 +32,9 @@ _SCHEMA_VERSION = 4
 _FIT_BATCH_KIND = "summit.gxe.fit_batch"
 _FIT_BATCH_SCHEMA_VERSION = 1
 _FIT_BATCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
-_POSTHOC_JACKKNIFE_METHOD = "frozen_full_genome_variant_ldscore_delete_block_v1"
+# v2 (19 December 2026): a deleted system normalizes the column side of its genetic Gram by the full annotation
+# masses (its rows are the retained SNPs, its columns every SNP), so each replicate estimates the full-genome kernels.
+_POSTHOC_JACKKNIFE_METHOD = "frozen_full_genome_variant_ldscore_delete_block_v2"
 # Standard errors: delete-one jackknife with each block weighted by its SNP count (jackknife_block_sizes).
 _JACKKNIFE_WEIGHTS = "snp_count"
 _MATCHED_REFERENCE_MODE = "matched"
@@ -400,11 +402,15 @@ def classic_different_individual_correction(
     *,
     masses: np.ndarray,
     retained: np.ndarray | None = None,
+    column_masses: np.ndarray | None = None,
 ) -> np.ndarray:
     """``kron(F_S - s F_R, L)`` with ``L = sum_retained ell_b / (m m')``.
 
     ``masses`` normalize the (possibly deleted) reference Gram; ``retained``
-    is a boolean block mask (all blocks when None).
+    is a boolean block mask (all blocks when None).  ``column_masses`` (the
+    full masses) normalize the column side of a deleted Gram, whose rows are
+    the retained SNPs and whose columns are all SNPs: ``L`` is then averaged
+    over the two orientations, ``ell (1/(m M') + 1/(M m')) / 2``.
     """
     scalars = _as_float_array("LD scalars", ld_scalars, ndim=3)
     difference = _as_float_array("exposure difference", exposure_difference, ndim=2)
@@ -412,7 +418,13 @@ def classic_different_individual_correction(
     _require_shape("exposure difference", difference, (2, 2))
     if retained is not None:
         scalars = scalars[np.asarray(retained, dtype=bool)]
-    total = np.sum(scalars, axis=0, dtype=np.float64) / np.outer(normalizing, normalizing)
+    summed = np.sum(scalars, axis=0, dtype=np.float64)
+    if column_masses is None:
+        total = summed / np.outer(normalizing, normalizing)
+    else:
+        columns = _as_float_array("column masses", column_masses, ndim=1)
+        _require_shape("column masses", columns, normalizing.shape)
+        total = summed * 0.5 * (1.0 / np.outer(normalizing, columns) + 1.0 / np.outer(columns, normalizing))
     return np.kron(difference, total)
 
 
@@ -1237,6 +1249,14 @@ def _prepare_reference_sufficient_statistics(
             left: int,
             source: int,
         ) -> float:
+            # Rows are the retained SNPs of annotation `left`; each row's LD
+            # score runs over every SNP of annotation `source`, the deleted
+            # block's included, so the source side keeps the full mass. A
+            # replicate then estimates the same genome-wide kernels as the
+            # full fit (the deleted SNPs leave the equations, not the model).
+            # Dividing by the retained source mass instead overstated the
+            # genetic Gram by about M/m_retained and moved a share of G into
+            # the residual, and of G×E into N×E, in proportion to the block.
             cross_sum = (
                 panel_full[forward][left, source]
                 - panel_block[forward][block_id, left, source]
@@ -1245,7 +1265,7 @@ def _prepare_reference_sufficient_statistics(
                 r
                 * r
                 * cross_sum
-                / (remain[block_id, left] * remain[block_id, source])
+                / (remain[block_id, left] * masses[source])
             )
 
         for block_id in range(nblock):
@@ -1378,7 +1398,8 @@ def _equations_from_prepared_scores(
     reference's and the study's ``environment_moments`` when both exist
     (:func:`_classic_transport_plan`).  Deleted systems reuse the full study
     same-individual products; their correction drops the deleted block's LD
-    scalar and uses that deletion's retained annotation masses.
+    scalar and, like the deleted Gram, normalizes retained rows by the
+    retained annotation masses and columns by the full ones.
     """
     annot = prepared.annotations
     m, k = annot.shape
@@ -1462,6 +1483,7 @@ def _equations_from_prepared_scores(
                 plan["exposure_difference"],
                 masses=retained_masses,
                 retained=retained,
+                column_masses=None if retained is None else prepared.annotation_masses,
             )
         return {
             "study_same_individual_products": plan["study_same"],
