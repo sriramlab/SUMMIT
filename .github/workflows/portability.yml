@@ -188,8 +188,12 @@ jobs:
           blas = os.environ["BLAS"]
           text = Path("environment.yml").read_text()
           start = text.index("  - openblas>=0.3.31")
-          extra = {"mkl": "  - mkl-devel\n"}.get(blas, "")
-          text = text[:start] + f"  - libblas=*=*{blas}\n  - libcblas=*=*{blas}\n  - liblapack=*=*{blas}\n" + extra
+          # conda-forge builds no LAPACK on BLIS; its BLIS libblas goes with the reference LAPACK.
+          lapack = "netlib" if blas == "blis" else blas
+          # libblas=*=*X brings only X's runtime library. The build also needs X's development package: the
+          # headers, and for FindBLAS the unversioned library (libopenblas.so is in openblas, not libopenblas).
+          extra = {"openblas": "  - openblas>=0.3.31\n", "mkl": "  - mkl-devel\n", "blis": "  - blis\n"}.get(blas, "")
+          text = text[:start] + f"  - libblas=*=*{blas}\n  - libcblas=*=*{blas}\n  - liblapack=*=*{lapack}\n" + extra
           # setup-miniconda reads environment-file relative to the workspace.
           Path(".github/summit-ci-environment.yml").write_text(text)
           PY
