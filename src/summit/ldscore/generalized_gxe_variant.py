@@ -376,9 +376,10 @@ class GeneralizedGxEPlanInputs:
     probe_design: str = "dense"
     target_precision: str | None = None
     target_person_chunk: int | None = None
-    # Keep each probe column's directed numerator (B x C x C) for the
-    # probe-noise diagnostic of the fit.
-    probe_column_diagnostic: bool = False
+    # Keep each probe column's directed numerator (B x C x C, summed over the
+    # SNPs, so its size does not grow with M) for the fit's probe variance.
+    # None resolves to True for the symmetric layout, the only one that has it.
+    probe_column_diagnostic: bool | None = None
 
     def __post_init__(self) -> None:
         for name in (
@@ -466,6 +467,12 @@ class GeneralizedGxEPlanInputs:
             if self.target_precision != "fp32":
                 raise ValueError("target_person_chunk applies to the FP32 target product")
             _require_positive_int("target_person_chunk", self.target_person_chunk)
+        if self.probe_column_diagnostic is None:
+            object.__setattr__(
+                self,
+                "probe_column_diagnostic",
+                self.target_layout == "symmetric",
+            )
         if not isinstance(self.probe_column_diagnostic, bool):
             raise ValueError("probe_column_diagnostic must be boolean")
         if self.probe_column_diagnostic and self.target_layout != "symmetric":

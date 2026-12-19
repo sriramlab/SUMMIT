@@ -80,9 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
               f"{DEFAULT_FP32_TARGET_PERSON_CHUNK}."),
     )
     plan.add_argument(
-        "--probe-column-diagnostic", action="store_true",
-        help=("Budget the per-probe-column numerators (B x C x C) used by "
-              "the fit's probe-noise diagnostic."),
+        "--probe-column-diagnostic", action=argparse.BooleanOptionalAction,
+        default=None,
+        help=("Budget the per-probe-column numerators (B x C x C, summed over "
+              "SNPs) from which the fit estimates the variance the random "
+              "vectors add; on by default for the symmetric layout."),
     )
     plan.add_argument(
         "--rhs-policy", choices=("auto", "precompute", "tiled"), default="auto"
