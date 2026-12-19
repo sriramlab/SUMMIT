@@ -349,7 +349,9 @@ class GeneralizedGxENativeBEDExecutor:
             fault_column = fault["column"]
             fault_delta = fault["delta"]
             if (
-                fault_phase not in {"pass1_nn", "pass2_tn", "pass2_tn_left"}
+                fault_phase not in {
+                    "pass1_nn", "pass2_tn", "pass2_tn_left", "pass2_correction_nn"
+                }
                 or isinstance(fault_row, bool)
                 or not isinstance(fault_row, int)
                 or fault_row < 0

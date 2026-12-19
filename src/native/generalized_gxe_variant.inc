@@ -206,7 +206,8 @@ public:
         if ((qualification_fault_phase_ != "none" &&
              qualification_fault_phase_ != "pass1_nn" &&
              qualification_fault_phase_ != "pass2_tn" &&
-             qualification_fault_phase_ != "pass2_tn_left") ||
+             qualification_fault_phase_ != "pass2_tn_left" &&
+             qualification_fault_phase_ != "pass2_correction_nn") ||
             (fault_enabled && (!dense_blas_hybrid_ ||
                 qualification_fault_row_ < 0 ||
                 qualification_fault_column_ < 0 ||
@@ -993,7 +994,10 @@ private:
         const double* right,
         int columns,
         const double* output,
-        int call_index
+        int call_index,
+        const char* fault_phase = "pass1_nn",
+        const char* failure_message =
+            "Generalized pass-1 algebraic checksum detected corrupted output"
     );
     void audit_tn_product(
         const double* left,
@@ -1114,6 +1118,7 @@ private:
     long double symmetric_magnitude_squared_ = 0.0L;
     long double symmetric_result_squared_ = 0.0L;
     int64_t left_operand_verifications_ = 0;
+    int64_t target_correction_calls_ = 0;
     int64_t prepared_left_operands_ = 0;
     double correction_wall_seconds_ = 0.0;
     double correction_cpu_seconds_ = 0.0;
@@ -1459,7 +1464,9 @@ void GeneralizedGxELDScoreDirectContext::audit_nn_product(
     const double* right,
     int columns,
     const double* output,
-    int call_index
+    int call_index,
+    const char* fault_phase,
+    const char* failure_message
 ) {
     const bool protected_checksum = gemm_requires_integrity_checks(
         rows, columns, reduction
@@ -1469,7 +1476,7 @@ void GeneralizedGxELDScoreDirectContext::audit_nn_product(
         ++integrity_audit_count_;
     }
     const bool qualification_fault_pending =
-        qualification_fault_phase_ == "pass1_nn" &&
+        qualification_fault_phase_ == fault_phase &&
         !qualification_fault_injected_;
     if (protected_checksum && !qualification_fault_pending) return;
     if (call_index % 64 != 0 && !qualification_fault_pending) return;
@@ -1543,9 +1550,7 @@ void GeneralizedGxELDScoreDirectContext::audit_nn_product(
             if (!std::isfinite(static_cast<double>(observed)) ||
                 std::abs(expected - observed) > tolerance) {
                 ++integrity_failures_;
-                throw std::runtime_error(
-                    "Generalized pass-1 algebraic checksum detected corrupted output"
-                );
+                throw std::runtime_error(failure_message);
             }
         }
     }
@@ -4323,6 +4328,24 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                             &correction_resolution
                         );
                         record_integrity_resolution(correction_resolution);
+                        // The correction replaces the U Z term that the
+                        // ordered layout carried inside the audited target
+                        // product, so it is audited under the same policy:
+                        // protected checksums when large, an independent
+                        // algebraic check on every 64th small call.
+                        audit_nn_product(
+                            fixed_projection, feature_rows, fixed_rank_,
+                            fixed_source, correction_columns,
+                            correction.data()
+                                + static_cast<size_t>(local_annotation)
+                                    * per_annotation,
+                            static_cast<int>(
+                                target_correction_calls_++ % 64
+                            ),
+                            "pass2_correction_nn",
+                            "Generalized pass-2 target correction algebraic "
+                            "checksum detected corrupted output"
+                        );
                     }
                     const double correction_wall_seconds =
                         generalized_elapsed_seconds(correction_wall);

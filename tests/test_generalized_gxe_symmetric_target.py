@@ -307,10 +307,13 @@ def test_protected_target_products_use_one_prepared_operand_per_block(
     ) <= 1e-11
 
 
+@pytest.mark.parametrize("phase", ("pass2_tn_left", "pass2_correction_nn"))
 @pytest.mark.parametrize("protected", (False, True))
 def test_left_operand_change_between_products_fails_before_publication(
-    tmp_path: Path, protected: bool,
+    tmp_path: Path, protected: bool, phase: str,
 ) -> None:
+    """A changed decoded block, or a corrupted rank-R target correction,
+    stops the run before any result of the block is published."""
     from summit import gxeldcore
 
     if protected:
@@ -367,7 +370,7 @@ def test_left_operand_change_between_products_fails_before_publication(
             same_person_sample_tile_width=64,
             threads=configured if configured > 0 else 1,
             qualification_fault_injection={
-                "phase": "pass2_tn_left",
+                "phase": phase,
                 "row": 5,
                 "column": 7,
                 "delta": 0.25,
@@ -375,7 +378,11 @@ def test_left_operand_change_between_products_fails_before_publication(
         )
         with pytest.raises(
             RuntimeError,
-            match="changed during its target products|checksum|integrity",
+            match=(
+                "changed during its target products"
+                if phase == "pass2_tn_left"
+                else "target correction algebraic checksum"
+            ),
         ):
             executor.execute()
         info = dict(executor.info())
@@ -487,3 +494,84 @@ def test_planner_decouples_tiles_and_aims_at_wide_target_products() -> None:
     for name, value in (("probe_design", "colored"), ("target_precision", "fp32")):
         with pytest.raises(NotImplementedError):
             GeneralizedGxEPlanInputs(**{**base, name: value})
+
+
+@pytest.mark.parametrize("backend", ("dense", "packed"))
+def test_fused_trait_statistics_with_grouped_single_annotation_rows(
+    tmp_path: Path, backend: str,
+) -> None:
+    """Grouping variants by annotation must not permute per-variant outputs."""
+    from summit.ldscore.generalized_gxe_trait_summary import (
+        generalized_gxe_per_variant_trait_statistics,
+    )
+
+    prefix, genotype, basis, fixed, annotations, probe_spec = (
+        _structured_fixture(
+            tmp_path, n=400, m=60, q=3, k=3, basis_kind="continuous",
+            annotation_kind="disjoint", rank=5, probes=8, seed=7701,
+        )
+    )
+    rng = np.random.default_rng(11)
+    phenotype = rng.normal(size=(genotype.shape[0], 2))
+    residual = np.column_stack(
+        [np.ones(genotype.shape[0]), basis[:, 1], basis[:, 1] ** 2]
+    )
+    full = generalized_gxe_per_variant_trait_statistics(
+        genotype=genotype, basis=basis, fixed_basis=fixed,
+        phenotypes=phenotype, residual_basis=residual,
+    )
+    plan = plan_generalized_gxe_variant_work(
+        GeneralizedGxEPlanInputs(
+            num_samples=genotype.shape[0], num_variants=genotype.shape[1],
+            num_basis=3, num_annotations=3, num_probes=8,
+            memory_limit_bytes=512 * 1024**2, genotype_format="bed",
+            fixed_effect_rank=fixed.shape[1], threads=1,
+            preferred_variant_block_width=25,
+            preferred_target_probe_tile_width=4,
+            component_diagonal_sample_tile_width=64,
+            num_traits=2, num_residual_components=3,
+            target_layout="symmetric",
+        )
+    )
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    descriptors = {
+        suffix: os.open(str(prefix) + suffix, flags)
+        for suffix in (".bed", ".bim", ".fam")
+    }
+    from summit import gxeldcore
+
+    build = gxeldcore.build_info()
+    threads = (
+        int(build["blas_runtime_threads"])
+        if build.get("blas_runtime_environment_immutable", False)
+        else max(1, int(gxeldcore.configured_blas_threads()))
+    )
+    try:
+        executor = GeneralizedGxENativeBEDExecutor(
+            stable_descriptors=descriptors, row_selection=None, ddof=1,
+            basis=basis, fixed_effect_basis=fixed, annotations=annotations,
+            annotation_names=("a0", "a1", "a2"),
+            annotation_masses=np.asarray(
+                [
+                    np.cumsum(annotations[:, index], dtype=np.longdouble)[-1]
+                    for index in range(3)
+                ],
+                dtype=np.float64,
+            ),
+            probe_spec=probe_spec, work_plan=plan, threads=threads,
+            backend=backend, phenotypes=full.normalized_phenotypes,
+            residual_basis=residual, same_person_sample_tile_width=64,
+            publish_component_kernel_diagonal=True,
+        )
+        result = executor.execute()
+    finally:
+        for descriptor in descriptors.values():
+            os.close(descriptor)
+    assert dict(executor.info())["singleton_annotation_rows"] is True
+    np.testing.assert_allclose(
+        result.trait_scores, full.scores, rtol=1e-11, atol=1e-11
+    )
+    np.testing.assert_allclose(
+        result.trait_residual_information, full.residual_information,
+        rtol=1e-11, atol=1e-11,
+    )
