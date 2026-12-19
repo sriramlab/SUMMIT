@@ -64,10 +64,18 @@ def _fit_parts(fit: Any) -> dict:
             notes.append(f"the fit's between-block term was not applied ({uncertainty.get('crossblock_status')}); "
                          "standard errors are the jackknife alone, which understates the variance of G-GxE "
                          "covariances (amplification)")
+        person_record = uncertainty.get("person_level") or {}
+        person_applied = person_record.get("status") == "applied"
+        if person_record and not person_applied:
+            notes.append(f"the fit's person-level term was not applied ({person_record.get('status')}); the "
+                         "jackknife alone understates the variance of the context-dependent residual (N×E) terms, "
+                         "so their standard errors here are too small; form the person-level aggregates in the "
+                         "trait pass (run_trait_batch person_level=True) and refit for valid ones")
         return dict(
             made_from="SUMMIT-GxE fit (fit_generalized_gxe_variant_model_v1)",
             coefficients=fit.raw_coefficients, loo=fit.raw_loo_coefficients,
             crossblock=np.asarray(fit.raw_crossblock_covariance) if applied else None,
+            person=np.asarray(fit.raw_person_level_covariance) if person_applied else None,
             index=fit.component_index, trait=str(fit.selected_trait_id), residual_names=None,
             labels=compatibility.get("group_sequence"), n_snps=compatibility.get("variant_count"), n=None,
             normal=dict(normal_matrix=fit.normal_matrix, normal_rhs=fit.normal_rhs, traces=fit.traces),
@@ -79,7 +87,7 @@ def _fit_parts(fit: Any) -> dict:
         dims = manifest.get("dimensions", {})
         return dict(
             made_from="SUMMIT-GxE fit in memory (fit_context_model)",
-            coefficients=fit.raw_coefficients, loo=fit.loo_coefficients, crossblock=None,
+            coefficients=fit.raw_coefficients, loo=fit.loo_coefficients, crossblock=None, person=None,
             index=fit.component_index, trait=None, residual_names=list(fit.residual_names),
             labels=list(fit.jackknife_groups), n_snps=dims.get("n_variants"), n=dims.get("n_samples"),
             normal=dict(normal_matrix=fit.equations.matrix, normal_rhs=fit.equations.rhs, traces=fit.equations.traces),
@@ -184,7 +192,8 @@ def gxe_model(fit: Any, *, reference: Any = None, trait: Any = None, basis_names
     model = Model(
         parameters=_parameter_names(index, features, classes, residual), estimate=coefficients, replicates=loo,
         block_weights=weights, blocks=blocks, groups=_gxe_groups(index, features, classes, residual),
-        crossblock=parts["crossblock"], extra=extra, command="fit", keywords=list(KEYWORDS), status=status,
+        crossblock=parts["crossblock"], person=parts["person"], extra=extra, command="fit", keywords=list(KEYWORDS),
+        status=status,
         traits=[trait_name] if trait_name else [], features=features if named_features else [], classes=classes,
         sample=sample, counts=counts,
         source={"made_from": parts["made_from"], "uncertainty": parts["method"], "jackknife": parts["jackknife"],

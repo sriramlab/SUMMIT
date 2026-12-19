@@ -24,7 +24,11 @@ The file is one .npz holding the arrays and the header, a JSON object stored as 
 - arrays: the shape of every array.
 
 Arrays: ``estimate`` (p), ``replicates`` (B, p), ``block_weights`` (B, summing to one), optionally ``crossblock``
-(p, p) and extra named arrays ``extra_NAME`` (for example the normal equations of the fit).
+(p, p), optionally ``person`` (p, p) and extra named arrays ``extra_NAME`` (for example the normal equations of the
+fit). ``person`` is the person-level covariance of a G×E fit (``summit.context.person_level``): the same-person
+variance of the N×E (residual) moments and its covariance with the genetic moments, which the SNP-block jackknife
+misses. Like ``crossblock`` it is added to the jackknife covariance. A file with ``person`` is schema 2; a file
+without it is written as schema 1, which schema-2 readers also read.
 
 Two models whose block fingerprints and weights agree used the same blocks of the same SNP axis, so their replicates
 pair block by block (``pairable``).
@@ -45,7 +49,8 @@ from .io import SHAREABLE, atomic_path, dumps_json, loads_json, make_header
 from .jackknife import JackknifeResult, delete_one
 
 KIND = "model"
-SCHEMA = 1
+SCHEMA = 2                  # the newest schema read and written
+SCHEMA_WITHOUT_PERSON = 1   # what a model without a person-level covariance is written as
 SUFFIX = ".model.npz"
 GENETIC_COVARIANCE = "genetic covariance"
 WEIGHT_RULES = ("sizes", "equal")
@@ -280,6 +285,7 @@ class Model:
     notes: list = field(default_factory=list)
     header: dict = field(default_factory=dict)      # the header as read from a file (empty for a new model)
     path: str | None = None
+    person: np.ndarray | None = None                # person-level covariance added to the jackknife (schema 2)
 
     @property
     def n_parameters(self) -> int:
@@ -305,10 +311,18 @@ class Model:
         """Size-weighted delete-one jackknife of every parameter (core.jackknife)."""
         return delete_one(self.estimate, self.replicates, self.block_weights)
 
+    def added_covariance(self) -> np.ndarray | None:
+        """The covariance the fit adds to its jackknife: between-block plus person-level, None when it has neither."""
+        parts = [x for x in (self.crossblock, self.person) if x is not None]
+        if not parts:
+            return None
+        return parts[0] if len(parts) == 1 else parts[0] + parts[1]
+
     def covariance(self) -> np.ndarray:
-        """Jackknife covariance plus the between-block covariance when the model has one."""
+        """Jackknife covariance plus the between-block and person-level covariances when the model has them."""
         cov = self.jackknife().covariance
-        return cov if self.crossblock is None else cov + self.crossblock
+        added = self.added_covariance()
+        return cov if added is None else cov + added
 
     def standard_errors(self) -> np.ndarray:
         return np.sqrt(np.clip(np.diag(self.covariance()), 0.0, None))
@@ -353,13 +367,17 @@ class Model:
         w = self.block_weights
         if not np.all(np.isfinite(w)) or np.any(w < 0) or np.count_nonzero(w) < 2 or abs(w.sum() - 1.0) > 1e-9:
             raise ModelError("block weights must be finite, not negative, sum to one and weigh at least two blocks")
-        if self.crossblock is not None:
-            self.crossblock = _float_array("crossblock", self.crossblock, (p, p))
-            if not np.all(np.isfinite(self.crossblock)):
-                raise ModelError("the between-block covariance must be finite")
-            scale = max(1.0, float(np.max(np.abs(self.crossblock))))
-            if np.max(np.abs(self.crossblock - self.crossblock.T)) > 1e-10 * scale:
-                raise ModelError("the between-block covariance must be symmetric")
+        for label, what in (("crossblock", "between-block"), ("person", "person-level")):
+            value = getattr(self, label)
+            if value is None:
+                continue
+            value = _float_array(label, value, (p, p))
+            if not np.all(np.isfinite(value)):
+                raise ModelError(f"the {what} covariance must be finite")
+            scale = max(1.0, float(np.max(np.abs(value))))
+            if np.max(np.abs(value - value.T)) > 1e-10 * scale:
+                raise ModelError(f"the {what} covariance must be symmetric")
+            setattr(self, label, value)
         if not isinstance(self.groups, dict):
             raise ModelError("groups must map names to groups")
         for name, group in self.groups.items():
@@ -444,9 +462,12 @@ def write_model(path: str | os.PathLike, model: Model, *, overwrite: bool = Fals
     arrays = {"estimate": model.estimate, "replicates": model.replicates, "block_weights": model.block_weights}
     if model.crossblock is not None:
         arrays["crossblock"] = model.crossblock
+    if model.person is not None:
+        arrays["person"] = model.person
     for name, value in model.extra.items():
         arrays[EXTRA_PREFIX + name] = np.asarray(value)
-    header = make_header(KIND, SCHEMA, command=model.command, content=SHAREABLE, keywords=list(model.keywords),
+    schema = SCHEMA if model.person is not None else SCHEMA_WITHOUT_PERSON
+    header = make_header(KIND, schema, command=model.command, content=SHAREABLE, keywords=list(model.keywords),
                          status=model.status, parameters=list(model.parameters),
                          groups={name: g.to_json() for name, g in model.groups.items()}, traits=list(model.traits),
                          features=list(model.features), classes=list(model.classes), sample=model.sample,
@@ -503,7 +524,7 @@ def read_model(path: str | os.PathLike) -> Model:
         if kind != KIND:
             raise ModelError(f"{path}: a SUMMIT {kind or 'unknown'} file, not a model file")
         schema = header.get("schema")
-        if schema != SCHEMA:
+        if schema not in (SCHEMA_WITHOUT_PERSON, SCHEMA) or isinstance(schema, bool):
             if isinstance(schema, int) and schema > SCHEMA:
                 raise ModelError(f"{path}: model schema {schema} is newer than this SUMMIT reads ({SCHEMA}); "
                                  "update SUMMIT")
@@ -523,8 +544,8 @@ def read_model(path: str | os.PathLike) -> Model:
             raise ModelError(f"{path}: arrays do not match the header"
                              + (f"; not listed: {', '.join(extra)}" if extra else "")
                              + (f"; missing: {', '.join(absent)}" if absent else ""))
-        unknown = sorted(n for n in shapes if n not in ("estimate", "replicates", "block_weights", "crossblock")
-                         and not n.startswith(EXTRA_PREFIX))
+        known = ("estimate", "replicates", "block_weights", "crossblock") + (("person",) if schema >= 2 else ())
+        unknown = sorted(n for n in shapes if n not in known and not n.startswith(EXTRA_PREFIX))
         if unknown or not {"estimate", "replicates", "block_weights"} <= set(shapes):
             raise ModelError(f"{path}: header.arrays must list estimate, replicates and block_weights"
                              + (f"; unknown arrays {', '.join(unknown)}" if unknown else ""))
@@ -546,8 +567,9 @@ def read_model(path: str | os.PathLike) -> Model:
             extra={name[len(EXTRA_PREFIX):]: value for name, value in arrays.items() if name.startswith(EXTRA_PREFIX)},
             command=header["command"], keywords=header["keywords"], status=header["status"], traits=header["traits"],
             features=header["features"], classes=header["classes"], sample=header["sample"], counts=header["counts"],
-            source=header["source"], notes=header["notes"], header=header, path=str(path))
-        for label in ("estimate", "replicates", "block_weights", "crossblock"):
+            source=header["source"], notes=header["notes"], header=header, path=str(path),
+            person=arrays.get("person"))
+        for label in ("estimate", "replicates", "block_weights", "crossblock", "person"):
             value = arrays.get(label)
             if value is not None and value.dtype != np.float64:
                 raise ModelError(f"{label} must be float64, not {value.dtype}")
@@ -583,7 +605,7 @@ def describe(model: Model, *, path: str | None = None, read_as: str | None = Non
     if sizes is not None:
         blocks["sizes_min"], blocks["sizes_max"] = float(min(sizes)), float(max(sizes))
     blocks.pop("labels")
-    return {
+    described = {
         "path": path or model.path,
         "kind": "model",
         "read_as": read_as,
@@ -609,6 +631,9 @@ def describe(model: Model, *, path: str | None = None, read_as: str | None = Non
         "checks": checks,
         "problems": problems,
     }
+    if model.person is not None:
+        described["person"] = True
+    return described
 
 
 def _num(x: float) -> float | None:
@@ -654,6 +679,8 @@ def show(d: dict, out: TextIO) -> int:
                                                   f"{b['fingerprint'][:16]}" if b.get("fingerprint") else
                                                   "never (the SNP axis of the blocks is not recorded)"), file=out)
     print("between-block covariance: " + ("yes, added to the jackknife" if d["crossblock"] else "none"), file=out)
+    if d.get("person"):
+        print("person-level covariance: yes, added to the jackknife (the N×E moments it holds fixed)", file=out)
     if d["groups"]:
         print("groups (use as NAME[label, ...] in --function):", file=out)
         for g in d["groups"]:
@@ -666,6 +693,8 @@ def show(d: dict, out: TextIO) -> int:
                                            for n, shape in d["extra"].items()), file=out)
     params = d["parameters"]
     se_label = "se (jackknife + between-block)" if d["crossblock"] else "se (jackknife)"
+    if d.get("person"):
+        se_label = "se (jackknife + added)"
     print(f"parameters: {len(params)}", file=out)
     print(f"  {'name':<32} {'estimate':>12} {se_label:>14}", file=out)
     for row in params[:_SHOWN_PARAMETERS]:

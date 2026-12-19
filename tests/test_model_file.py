@@ -97,7 +97,8 @@ def _rewrite(path, tmp_path, change_header=None, arrays=None, name="bad.model.np
 
 
 @pytest.mark.parametrize("change, arrays, message", [
-    (lambda h: h.update(schema=2), None, "newer than this SUMMIT reads"),
+    (lambda h: h.update(schema=3), None, "newer than this SUMMIT reads"),
+    (None, lambda d: d.update(person=np.eye(8)), "not listed: person"),
     (lambda h: h.update(content="participant-level"), None, "aggregate statistics only"),
     (lambda h: h.update(summit_file="sumstats"), None, "not a model file"),
     (lambda h: h.pop("blocks"), None, "lacks blocks"),
@@ -166,3 +167,25 @@ def test_describe_and_show(tmp_path, capsys):
     assert "made by summit" in text and "summit fit gxe nxe" in text and "status: experimental" in text
     assert "between-block covariance: yes" in text and "omega" in text and "note: a note" in text
     assert zipfile.is_zipfile(path)
+
+
+def test_person_level_covariance_is_schema_2_and_adds(tmp_path):
+    m = _model()
+    m.person = 1e-3 * np.eye(m.n_parameters)
+    path = write_model(tmp_path / "fit", m)
+    with np.load(path, allow_pickle=False) as archive:
+        assert "person" in archive.files and json.loads(str(archive["header"].item()))["schema"] == 2
+    r = read_model(path)
+    np.testing.assert_array_equal(r.person, m.person)
+    np.testing.assert_allclose(r.covariance(), r.jackknife().covariance + m.crossblock + m.person, rtol=1e-13)
+    # an older (schema 1) header listing a person array is refused
+    bad = _rewrite(path, tmp_path, lambda h: h.update(schema=1))
+    with pytest.raises(ModelError, match="unknown arrays person"):
+        read_model(bad)
+    d = describe(r)
+    assert d["person"]
+    import io
+    out = io.StringIO()
+    show(d, out)
+    assert "person-level covariance: yes" in out.getvalue()
+    assert "person" not in describe(read_model(write_model(tmp_path / "plain", _model())))

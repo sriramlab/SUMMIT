@@ -604,8 +604,15 @@ def run_trait_batch(
     row_selection: Sequence[int] | np.ndarray | None = None,
     output: Path | None = None,
     variant_block_width: int = 256,
+    person_level: bool = True,
 ) -> tuple[GeneralizedGxETraitSummary, Path | None, Mapping[str, Any]]:
-    """Compute per-SNP study summaries in one BED traversal."""
+    """Compute per-SNP study summaries in one BED traversal.
+
+    ``person_level`` (default) also forms the person-level aggregates that give
+    the N×E (residual) coefficients their standard errors, in the same
+    traversal (summit.context.person_level); without them the fit leaves the
+    N×E standard errors out.
+    """
     reference = reference_run.artifact
     native_reference = reference_run.native_result
     n = basis.shape[0]
@@ -643,6 +650,7 @@ def run_trait_batch(
             phenotypes=phenotypes,
             residual_basis=residual_basis,
             variant_block_width=variant_block_width,
+            person_level_annotations=annotations if person_level else None,
         )
     )
     trait = aggregate_generalized_gxe_trait_statistics(

@@ -19,6 +19,7 @@ from summit.context.fit_v1 import (
     assemble_contextual_normal_equations_from_moments_v1,
 )
 from summit.context import crossblock_signal as _crossblock
+from summit.context import person_level as _person_level
 from summit.context.oracle import (
     coefficients_to_omegas,
     different_person_correction,
@@ -679,10 +680,16 @@ class GeneralizedGxEVariantFitResultV1:
     raw_solve_null_space: np.ndarray
     # Between-block signal covariance added to the jackknife (zeros when not
     # applied), their sum, and the jackknife-only standard errors.
-    # ``raw_standard_errors`` are the square roots of ``raw_covariance``.
+    # ``raw_standard_errors`` are the square roots of ``raw_covariance``,
+    # except the N×E rows, which are NaN when the person-level term was not
+    # applied (the jackknife holds their moments fixed).
     raw_crossblock_covariance: np.ndarray | None = None
     raw_covariance: np.ndarray | None = None
     raw_jackknife_standard_errors: np.ndarray | None = None
+    # Person-level (same-person and cross) covariance of the coefficients
+    # (summit.context.person_level), zeros when not applied; part of
+    # ``raw_covariance``.
+    raw_person_level_covariance: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.component_index, ContextComponentIndex):
@@ -690,9 +697,13 @@ class GeneralizedGxEVariantFitResultV1:
         if self.raw_crossblock_covariance is None:
             object.__setattr__(self, "raw_crossblock_covariance",
                                np.zeros_like(self.raw_jackknife_covariance))
+        if self.raw_person_level_covariance is None:
+            object.__setattr__(self, "raw_person_level_covariance",
+                               np.zeros_like(self.raw_jackknife_covariance))
         if self.raw_covariance is None:
             object.__setattr__(self, "raw_covariance", np.asarray(
-                self.raw_jackknife_covariance) + np.asarray(self.raw_crossblock_covariance))
+                self.raw_jackknife_covariance) + np.asarray(self.raw_crossblock_covariance)
+                + np.asarray(self.raw_person_level_covariance))
         if self.raw_jackknife_standard_errors is None:
             object.__setattr__(self, "raw_jackknife_standard_errors", np.sqrt(
                 np.maximum(np.diag(np.asarray(self.raw_jackknife_covariance)), 0.0)))
@@ -718,6 +729,7 @@ class GeneralizedGxEVariantFitResultV1:
             "raw_crossblock_covariance",
             "raw_covariance",
             "raw_jackknife_standard_errors",
+            "raw_person_level_covariance",
         ):
             object.__setattr__(
                 self, name, owned_readonly_array(getattr(self, name))
@@ -741,6 +753,7 @@ def fit_generalized_gxe_variant_model_v1(
     same_person_transport: str | None = None,
     different_person_transport: str | None = None,
     standard_errors: str | None = None,
+    person_level: str | bool | None = None,
 ) -> GeneralizedGxEVariantFitResultV1:
     """Run the existing raw symmetric solve and compact every-block jackknife.
 
@@ -757,8 +770,19 @@ def fit_generalized_gxe_variant_model_v1(
     ``"jackknife"`` keeps the SNP-block jackknife alone. A trait summary
     without context moments falls back to the jackknife with a
     :class:`~summit.context.crossblock_signal.CrossBlockSignalUnavailableWarning`.
+
+    ``person_level`` adds the person-level covariance of the moments
+    (:mod:`summit.context.person_level`), which the SNP-block jackknife misses
+    because it holds the N×E (residual) moments fixed: ``"auto"`` (the
+    default) when the trait summary carries its aggregates (``run_trait_batch``
+    forms them), ``"on"`` to require it, ``"off"`` to leave it out. Without
+    it the N×E rows (residual terms other than a constant) get no standard
+    error (NaN), with a
+    :class:`~summit.context.person_level.PersonLevelUnavailableWarning` when
+    it was not asked to be left out.
     """
     requested_standard_errors = _crossblock.resolve_standard_errors(standard_errors)
+    requested_person_level = _person_level.resolve(person_level)
     compatibility = validate_generalized_gxe_trait_compatibility_v1(
         reference, trait
     )
@@ -833,8 +857,46 @@ def fit_generalized_gxe_variant_model_v1(
         added, crossblock_diagnostics = _crossblock.crossblock_signal_covariance(
             equations.matrix, raw, reference.component_index, inputs)
         crossblock_status = "applied"
-    total_covariance = covariance + added
-    standard_errors = np.sqrt(np.maximum(np.diag(total_covariance), 0.0))
+    person = np.zeros_like(covariance)
+    person_diagnostics = None
+    if requested_person_level == "off":
+        person_status = "not_requested"
+    elif trait.person_level is None:
+        if requested_person_level == "on":
+            raise ValueError(
+                "person_level='on' needs a trait summary with person-level aggregates; "
+                "form them in the trait pass (run_trait_batch with person_level=True)")
+        person_status = "not_available"
+    else:
+        s_ff, y_fc, w_fh = trait.person_level.trait(trait_index)
+        person, person_diagnostics = _person_level.covariance(
+            equations.matrix, raw, trait.residual_rank, c, s_ff, y_fc, w_fh)
+        person_status = "applied"
+    total_covariance = covariance + added + person
+    total_variance = np.diag(total_covariance)
+    standard_errors = np.sqrt(np.maximum(total_variance, 0.0))
+    if person_status == "applied":
+        negative = total_variance < 0.0
+        standard_errors[negative] = np.nan
+        person_diagnostics["negative_variances"] = int(np.count_nonzero(negative))
+    else:
+        nxe_rows = c + np.flatnonzero(~_person_level.constant_residual_columns(
+            trait.residual_traces, trait.residual_gram, trait.residual_rank))
+        standard_errors[nxe_rows] = np.nan
+        if person_status == "not_available":
+            import warnings
+
+            warnings.warn(
+                "Person-level term not applied (the trait summary has no person-level "
+                "aggregates); " + _person_level.NOTE + ". Rerun the trait pass with "
+                "person_level=True for them.",
+                _person_level.PersonLevelUnavailableWarning, stacklevel=2)
+    uncertainty = _crossblock.uncertainty_record(
+        requested_standard_errors, crossblock_status, crossblock_diagnostics)
+    uncertainty["person_level"] = _person_level.record(
+        requested_person_level, person_status, person_diagnostics)
+    if person_status == "applied":
+        uncertainty["covariance"] += " + raw_person_level_covariance"
     manifest = {
         "kind": GENERALIZED_GXE_VARIANT_FIT_KIND,
         "schema_version": 1,
@@ -847,8 +909,7 @@ def fit_generalized_gxe_variant_model_v1(
         "same_person_transport": equations.same_person_transport,
         "different_person_transport": equations.different_person_transport,
         "different_person_jackknife": "drop_deleted_block_ld_scalars_retained_masses_v1",
-        "uncertainty": _crossblock.uncertainty_record(
-            requested_standard_errors, crossblock_status, crossblock_diagnostics),
+        "uncertainty": uncertainty,
         "summary_only_fit": True,
         "per_variant_panel_accessed": False,
         "compatibility": dict(compatibility),
@@ -891,4 +952,5 @@ def fit_generalized_gxe_variant_model_v1(
         raw_crossblock_covariance=added,
         raw_covariance=total_covariance,
         raw_jackknife_standard_errors=jackknife_standard_errors,
+        raw_person_level_covariance=person,
     )

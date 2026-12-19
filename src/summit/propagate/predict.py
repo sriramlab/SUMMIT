@@ -188,7 +188,8 @@ def model_source(model, features, names=None, component="total"):
     if not np.all(np.isfinite(omega)):
         raise ValueError(f"{path}: the genetic covariance has entries that are not finite parameters of the model")
     crossblock = directions = None
-    if model.crossblock is not None:
+    added = model.added_covariance()            # between-block plus person-level, whichever the model holds
+    if added is not None:
         counts = np.zeros((model.n_parameters,) + group.shape)
         for position in np.ndindex(*group.shape):
             for k in group.terms(position):
@@ -196,9 +197,9 @@ def model_source(model, features, names=None, component="total"):
         counts = counts[(slice(None),) + np.ix_(ix, ix)]
         used = np.flatnonzero(np.any(counts != 0, axis=(1, 2)))
         if np.array_equal(used, np.arange(used.size)):     # leading block (the genetic coefficients of a G×E fit),
-            crossblock = model.crossblock[: used.size, : used.size]       # read as gxe: reads it, to the last digit
+            crossblock = added[: used.size, : used.size]       # read as gxe: reads it, to the last digit
         else:
-            crossblock = model.crossblock[np.ix_(used, used)]
+            crossblock = added[np.ix_(used, used)]
         directions = counts[used]
     return Source("gxe" if gxe else "rg", str(path), omega, reps, names, crossblock=crossblock, directions=directions,
                   weights=np.asarray(model.block_weights, dtype=float), origin="model")

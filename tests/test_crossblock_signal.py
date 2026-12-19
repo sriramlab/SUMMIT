@@ -184,6 +184,18 @@ def _with_context_moments(trait, rng):
                    context_fourth_moments=context_fourth_moments(phi))
 
 
+def _rows_with_se(fit, trait):
+    """Every row but the N×E rows, whose SEs are left out (NaN) without the person-level term."""
+    from summit.context.person_level import constant_residual_columns
+
+    c = len(fit.component_index)
+    nxe = c + np.flatnonzero(~constant_residual_columns(trait.residual_traces, trait.residual_gram,
+                                                        trait.residual_rank))
+    assert nxe.size
+    assert np.all(np.isnan(fit.raw_standard_errors[nxe]))
+    return np.setdiff1d(np.arange(fit.raw_standard_errors.size), nxe)
+
+
 def test_variant_fit_adds_crossblock_covariance_by_default(monkeypatch) -> None:
     reference, trait = _synthetic_pair(monkeypatch)
     trait = _with_context_moments(trait, np.random.default_rng(11))
@@ -194,7 +206,8 @@ def test_variant_fit_adds_crossblock_covariance_by_default(monkeypatch) -> None:
     np.testing.assert_array_equal(corrected.raw_coefficients, jackknife.raw_coefficients)
     np.testing.assert_array_equal(corrected.raw_jackknife_covariance, jackknife.raw_jackknife_covariance)
     np.testing.assert_array_equal(jackknife.raw_crossblock_covariance, 0.0)
-    np.testing.assert_array_equal(jackknife.raw_standard_errors, jackknife.raw_jackknife_standard_errors)
+    rows = _rows_with_se(jackknife, trait)
+    np.testing.assert_array_equal(jackknife.raw_standard_errors[rows], jackknife.raw_jackknife_standard_errors[rows])
     inputs = CrossBlockSignalInputs(
         block_traces=block_traces_from_ld_scalars(reference.ld_scalars, reference.annotation_masses, trait.n_samples),
         study_n=trait.n_samples, study_second_moments=trait.context_second_moments,
@@ -203,7 +216,9 @@ def test_variant_fit_adds_crossblock_covariance_by_default(monkeypatch) -> None:
                                             reference.component_index, inputs)
     np.testing.assert_allclose(corrected.raw_crossblock_covariance, added, rtol=1e-13, atol=1e-300)
     np.testing.assert_allclose(corrected.raw_covariance, corrected.raw_jackknife_covariance + added, rtol=1e-13)
-    np.testing.assert_allclose(corrected.raw_standard_errors, np.sqrt(np.diag(corrected.raw_covariance)), rtol=1e-13)
+    rows = _rows_with_se(corrected, trait)
+    np.testing.assert_allclose(corrected.raw_standard_errors[rows], np.sqrt(np.diag(corrected.raw_covariance))[rows],
+                               rtol=1e-13)
 
 
 def test_variant_fit_without_context_moments_falls_back_with_warning(monkeypatch) -> None:
@@ -211,7 +226,8 @@ def test_variant_fit_without_context_moments_falls_back_with_warning(monkeypatch
     with pytest.warns(CrossBlockSignalUnavailableWarning):
         fit = fit_generalized_gxe_variant_model_v1(reference, trait)
     assert fit.manifest["uncertainty"]["crossblock_status"] == "not_applied_missing_study_context_moments"
-    np.testing.assert_array_equal(fit.raw_standard_errors, fit.raw_jackknife_standard_errors)
+    rows = _rows_with_se(fit, trait)
+    np.testing.assert_array_equal(fit.raw_standard_errors[rows], fit.raw_jackknife_standard_errors[rows])
 
 
 def test_chromosome_models_reproduce_the_manual_jackknife_and_add_the_correction() -> None:

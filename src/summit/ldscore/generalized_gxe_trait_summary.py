@@ -8,7 +8,7 @@ backends; it does not materialize an N-by-N projector.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -24,7 +24,9 @@ from summit.context.oracle import (
     validate_context_fourth_moments,
     validate_context_second_moments,
 )
-from summit.context.spec import ContextComponentIndex, ContextPairIndex
+from summit.context import person_level as _person_level
+from summit.context.person_level import PersonLevelMoments
+from summit.context.spec import ContextComponentIndex, ContextPairIndex, array_sha256
 from summit.context.trait_v1 import ContextualTraitMomentsV1
 
 
@@ -46,6 +48,40 @@ def _fourth_moments(value: object, pair_count: int) -> np.ndarray:
     return validate_context_fourth_moments(value, pair_count)
 
 
+def _person_level_weights(value: object, variant_count: int) -> np.ndarray:
+    """Annotation weights (M x K) of the person-level term: those of the fit."""
+    weights = _finite_matrix("person_level_annotations", value)
+    if (
+        weights.shape[0] != variant_count
+        or weights.shape[1] < 1
+        or np.any(weights < 0.0)
+        or np.any(np.sum(weights, axis=0) <= 0.0)
+    ):
+        raise ValueError(
+            "person_level_annotations must be non-negative M by K weights with positive masses"
+        )
+    return np.ascontiguousarray(weights)
+
+
+def _person_level_moments(
+    y: np.ndarray,
+    phi: np.ndarray,
+    residual: np.ndarray,
+    backprojected: np.ndarray,
+    weights: np.ndarray,
+) -> tuple[PersonLevelMoments, str]:
+    """Person-level aggregates from the back-projected scores (n x K x Q x T)."""
+    components = ContextComponentIndex(
+        tuple(f"annotation_{k}" for k in range(weights.shape[1])),
+        ContextPairIndex(phi.shape[1]),
+    )
+    functions, eps, s_ff, w_fh = _person_level.diagonal_aggregates(y, residual)
+    y_fc = _person_level.backprojected_products(
+        y, eps, functions, phi, backprojected, np.sum(weights, axis=0), components
+    )
+    return PersonLevelMoments(s_ff, y_fc, w_fh), array_sha256(weights)
+
+
 @dataclass(frozen=True)
 class GeneralizedGxEPerVariantTraitStatistics:
     """Per-SNP score, information, and heteroskedastic information rows."""
@@ -63,8 +99,21 @@ class GeneralizedGxEPerVariantTraitStatistics:
     context_fourth_moments: np.ndarray | None = None
     # Study context second moments M_S (Q x Q) over the same people.
     context_second_moments: np.ndarray | None = None
+    # Person-level aggregates of the N×E standard errors (summit.context.person_level)
+    # for the annotation weights whose SHA-256 is person_level_annotations; None when
+    # the pass did not form them.
+    person_level: PersonLevelMoments | None = None
+    person_level_annotations: str | None = None
 
     def __post_init__(self) -> None:
+        if (self.person_level is None) != (self.person_level_annotations is None):
+            raise ValueError("person-level moments need the digest of their annotations")
+        if self.person_level is not None and (
+            not isinstance(self.person_level, PersonLevelMoments)
+            or self.person_level.n_traits != self.scores.shape[2]
+            or self.person_level.n_functions != self.residual_information.shape[2] + 1
+        ):
+            raise ValueError("person-level moments do not match the trait and residual axes")
         for name in (
             "scores",
             "information",
@@ -187,9 +236,16 @@ class GeneralizedGxETraitSummary:
     # Study context second moments M_S (Q x Q), for the different-person
     # composition correction.  None (older summaries) means not available.
     context_second_moments: np.ndarray | None = None
+    # Person-level aggregates of the N×E standard errors, one set per trait
+    # (summit.context.person_level), and the SHA-256 of the annotation weights
+    # they were formed with.  None means not formed.
+    person_level: PersonLevelMoments | None = None
+    person_level_annotations: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "group_ids", tuple(self.group_ids))
+        if (self.person_level is None) != (self.person_level_annotations is None):
+            raise ValueError("person-level moments need the digest of their annotations")
         object.__setattr__(self, "trait_ids", tuple(self.trait_ids))
         object.__setattr__(self, "residual_names", tuple(self.residual_names))
         if not isinstance(self.component_index, ContextComponentIndex):
@@ -287,6 +343,13 @@ class GeneralizedGxETraitSummary:
             atol=1.0e-13,
         ):
             raise ValueError("group masses do not reconstruct annotation masses")
+        if self.person_level is not None and (
+            not isinstance(self.person_level, PersonLevelMoments)
+            or self.person_level.n_traits != l
+            or self.person_level.n_functions != h + 1
+            or self.person_level.n_components != c
+        ):
+            raise ValueError("person-level moments do not match the trait summary axes")
         if self.per_variant is not None and (
             self.per_variant.n_variants != self.n_variants
             or self.per_variant.n_basis
@@ -344,12 +407,15 @@ def generalized_gxe_per_variant_trait_statistics(
     fixed_basis: object,
     phenotypes: object,
     residual_basis: object,
+    person_level_annotations: object | None = None,
 ) -> GeneralizedGxEPerVariantTraitStatistics:
     """Compute exact per-SNP statistics through low-rank cross-products.
 
     This is algebraically identical to explicitly constructing
     ``F_q = (I-UU.T) diag(phi_q) G``, but it never constructs the projector or
-    a projected N-by-M feature panel.
+    a projected N-by-M feature panel.  With ``person_level_annotations`` (the
+    M by K annotation weights of the fit) it also forms the person-level
+    aggregates of the N×E standard errors (``summit.context.person_level``).
     """
     g = _finite_matrix("genotype", genotype)
     phi = _finite_matrix("basis", basis)
@@ -384,6 +450,19 @@ def generalized_gxe_per_variant_trait_statistics(
         n, q_count * y.shape[1]
     )
     scores = (g.T @ packed_score_weights).reshape(m, q_count, y.shape[1])
+    person = digest = None
+    if person_level_annotations is not None:
+        weights = _person_level_weights(person_level_annotations, m)
+        backprojected = g @ (
+            weights[:, :, None, None] * scores[:, None, :, :]
+        ).reshape(m, -1)
+        person, digest = _person_level_moments(
+            y,
+            phi,
+            d,
+            backprojected.reshape(n, weights.shape[1], q_count, y.shape[1]),
+            weights,
+        )
 
     fixed_cross = [g.T @ (phi[:, q, None] * u) for q in range(q_count)]
     squared = g * g
@@ -448,6 +527,8 @@ def generalized_gxe_per_variant_trait_statistics(
         residual_rank=residual_rank,
         context_fourth_moments=context_fourth_moments(phi),
         context_second_moments=context_second_moments(phi),
+        person_level=person,
+        person_level_annotations=digest,
     )
 
 
@@ -532,6 +613,14 @@ def aggregate_generalized_gxe_trait_statistics(
     component_masses = np.asarray(
         [masses[value.annotation_index] for value in components.entries]
     )
+    # The person-level aggregates hold for the annotation weights of the pass
+    # that formed them; another panel drops them (its fits leave N×E SEs out).
+    person = None
+    if (
+        statistics.person_level is not None
+        and statistics.person_level_annotations == array_sha256(np.ascontiguousarray(weights))
+    ):
+        person = statistics.person_level
     return GeneralizedGxETraitSummary(
         n_samples=int(n_samples),
         n_variants=statistics.n_variants,
@@ -565,6 +654,8 @@ def aggregate_generalized_gxe_trait_statistics(
             if context_second_moments is None
             else context_second_moments
         ),
+        person_level=person,
+        person_level_annotations=None if person is None else statistics.person_level_annotations,
     )
 
 
@@ -585,8 +676,17 @@ def reaggregate_generalized_gxe_trait_summary(
             "trait summary lacks per-variant statistics required for "
             "annotation reaggregation"
         )
+    statistics = summary.per_variant
+    if statistics.person_level is None and summary.person_level is not None:
+        # A loaded summary keeps its person-level aggregates on the summary;
+        # they carry over when the new panel has the same annotation weights.
+        statistics = replace(
+            statistics,
+            person_level=summary.person_level,
+            person_level_annotations=summary.person_level_annotations,
+        )
     return aggregate_generalized_gxe_trait_statistics(
-        summary.per_variant,
+        statistics,
         annotations=annotations,
         annotation_names=annotation_names,
         variant_group_ids=variant_group_ids,
@@ -648,14 +748,21 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
     residual_basis: object,
     variant_block_width: int = 256,
     span_relative_tolerance: float | None = None,
+    person_level_annotations: object | None = None,
 ) -> tuple[GeneralizedGxEPerVariantTraitStatistics, dict[str, object]]:
     """Compute exact study statistics in one direct BED traversal.
 
     The implementation decodes existing PLINK1 hardcalls with ``pgenlib``;
     PLINK1 BED is a valid PGEN input.  It computes all per-SNP scores and
     projected information terms from linear ``G @ W`` and squared-genotype
-    ``(G**2) @ V`` products.  It has no jackknife or annotation input; the
-    completed per-SNP rows are reduced for inference afterward.
+    ``(G**2) @ V`` products.  It has no jackknife input; the completed per-SNP
+    rows are reduced for inference afterward.
+
+    ``person_level_annotations`` (the M by K annotation weights of the fit)
+    adds the person-level aggregates of the N×E standard errors
+    (``summit.context.person_level``) in the same traversal: each decoded
+    block also back-projects its scores, ``w += G_block (a_k z_q)``, one more
+    product of the block with ``K Q T`` columns.
     """
     try:
         import pgenlib
@@ -805,6 +912,18 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
         (m_count, len(pair_index), h_count), dtype=np.float64
     )
 
+    person_weights = None
+    backprojected = None
+    if person_level_annotations is not None:
+        from scipy.linalg import blas as _blas
+
+        person_weights = _person_level_weights(person_level_annotations, m_count)
+        backprojected = np.zeros(
+            (n_count, person_weights.shape[1] * q_count * l_count),
+            dtype=np.float64,
+            order="F",
+        )
+
     genotype_buffer = np.empty((block_width, n_count), dtype=np.int8)
     timings = {
         "decode_seconds": 0.0,
@@ -813,6 +932,8 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
         "squared_product_seconds": 0.0,
         "assembly_seconds": 0.0,
     }
+    if person_weights is not None:
+        timings["person_level_seconds"] = 0.0
     missing_calls = 0
     started_all = time.perf_counter()
     with pgenlib.PgenReader(
@@ -855,6 +976,23 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
                 optimize=True,
             )
 
+            if person_weights is not None:
+                # Back-project this block's scores before the block is squared.
+                tick = time.perf_counter()
+                weighted = np.asfortranarray(
+                    (
+                        person_weights[start:stop, :, None, None]
+                        * block_scores[:, None, :, :]
+                    ).reshape(width, -1)
+                )
+                updated = _blas.dgemm(
+                    1.0, genotype.T, weighted, beta=1.0, c=backprojected,
+                    overwrite_c=True,
+                )
+                if not np.shares_memory(updated, backprojected):
+                    raise RuntimeError("back-projection product was not accumulated in place")
+                timings["person_level_seconds"] += time.perf_counter() - tick
+
             tick = time.perf_counter()
             np.square(genotype, out=genotype)
             compressed_square = genotype @ square_basis
@@ -895,6 +1033,18 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
             residual_information[start:stop] = block_residual_information
             timings["assembly_seconds"] += time.perf_counter() - tick
 
+    person = digest = None
+    if person_weights is not None:
+        tick = time.perf_counter()
+        person, digest = _person_level_moments(
+            y,
+            phi,
+            residual,
+            backprojected.reshape(n_count, person_weights.shape[1], q_count, l_count),
+            person_weights,
+        )
+        del backprojected
+        timings["person_level_seconds"] += time.perf_counter() - tick
     per_variant = GeneralizedGxEPerVariantTraitStatistics(
         scores=scores,
         information=information,
@@ -906,6 +1056,8 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
         residual_rank=residual_rank,
         context_fourth_moments=context_fourth_moments(phi),
         context_second_moments=context_second_moments(phi),
+        person_level=person,
+        person_level_annotations=digest,
     )
     report: dict[str, object] = {
         "backend": "pgenlib_direct_bed_linear_and_squared_v1",
@@ -921,6 +1073,8 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
         "wall_seconds": time.perf_counter() - started_all,
         **timings,
     }
+    if person_weights is not None:
+        report["person_level_columns"] = person_weights.shape[1] * q_count * l_count
     return per_variant, report
 
 
@@ -955,6 +1109,11 @@ def write_generalized_gxe_trait_summary(
         "context_fourth_moments_included": summary.context_fourth_moments is not None,
         "context_second_moments_included": summary.context_second_moments is not None,
     }
+    if summary.person_level is not None:
+        # Declared only when present, so summaries without the person-level
+        # aggregates keep the earlier metadata exactly.
+        metadata["person_level_method"] = summary.person_level.method
+        metadata["person_level_annotations_sha256"] = summary.person_level_annotations
     arrays = {
         "metadata_json": np.asarray(
             json.dumps(metadata, sort_keys=True, separators=(",", ":"))
@@ -976,6 +1135,14 @@ def write_generalized_gxe_trait_summary(
         arrays["context_fourth_moments"] = summary.context_fourth_moments
     if summary.context_second_moments is not None:
         arrays["context_second_moments"] = summary.context_second_moments
+    if summary.person_level is not None:
+        arrays.update(
+            {
+                "person_level_s_ff": summary.person_level.s_ff,
+                "person_level_y_fc": summary.person_level.y_fc,
+                "person_level_w_fh": summary.person_level.w_fh,
+            }
+        )
     if summary.per_variant is not None:
         arrays.update(
             {
@@ -1094,7 +1261,29 @@ def load_generalized_gxe_trait_summary(
         second_moments = (
             np.asarray(archive["context_second_moments"]) if second_included else None
         )
+        person_names = ("person_level_s_ff", "person_level_y_fc", "person_level_w_fh")
+        person_method = metadata.get("person_level_method")
+        person_present = set(person_names).intersection(archive.files)
+        if (person_method is None) != (not person_present) or (
+            person_present and person_present != set(person_names)
+        ):
+            raise ValueError(
+                "generalized trait summary person-level declaration is invalid"
+            )
+        person_arrays = (
+            {name: np.asarray(archive[name]) for name in person_names}
+            if person_present
+            else None
+        )
     try:
+        person_level = None
+        if person_arrays is not None:
+            person_level = PersonLevelMoments(
+                s_ff=person_arrays["person_level_s_ff"],
+                y_fc=person_arrays["person_level_y_fc"],
+                w_fh=person_arrays["person_level_w_fh"],
+                method=str(person_method),
+            )
         pair_index = ContextPairIndex(int(metadata["basis_count"]))
         component_index = ContextComponentIndex(
             tuple(str(value) for value in metadata["annotation_names"]),
@@ -1129,6 +1318,12 @@ def load_generalized_gxe_trait_summary(
             per_variant=per_variant,
             context_fourth_moments=fourth_moments,
             context_second_moments=second_moments,
+            person_level=person_level,
+            person_level_annotations=(
+                None
+                if person_level is None
+                else str(metadata["person_level_annotations_sha256"])
+            ),
             **arrays,
         )
     except (KeyError, TypeError, ValueError) as exc:

@@ -277,7 +277,7 @@ def evaluate(function: Function, models: Sequence[Model], names: Sequence[str], 
     var_cb = 0.0
     with_cb = []
     for m in function.models:
-        cross = models[m].crossblock
+        cross = models[m].added_covariance()
         if cross is None:
             continue
         ix = np.array([k for k in function.parameters[m] if cross[k, k] > 0], dtype=np.int64)
@@ -286,7 +286,7 @@ def evaluate(function: Function, models: Sequence[Model], names: Sequence[str], 
         steps = 1e-4 * np.sqrt(np.diag(cross)[ix])
         g = _gradient(function, models, m, ix, steps)
         var_cb += float(g @ cross[np.ix_(ix, ix)] @ g)
-        with_cb.append(names[m])
+        with_cb.append(names[m] + (" (and its person-level term)" if models[m].person is not None else ""))
     var_jk = float(np.sum(var_parts))
     se_jk = float(np.sqrt(var_jk)) if var_jk >= 0 else float("nan")
     se_cb = float(np.sqrt(var_cb)) if var_cb >= 0 else float("nan")
