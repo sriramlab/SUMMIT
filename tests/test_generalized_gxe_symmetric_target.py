@@ -11,6 +11,8 @@ the planner's decoupled tiles and the block-level integrity verification.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import os
 from pathlib import Path
 
@@ -540,8 +542,18 @@ def test_planner_decouples_tiles_and_aims_at_wide_target_products(
     # A native build without the FP32 product defaults to FP64.
     monkeypatch.setattr(variant_module, "native_fp32_target_available", lambda: False)
     without = GeneralizedGxEPlanInputs(**base)
-    assert without.target_precision == "fp64"
-    assert GeneralizedGxEPlanInputs(**base, target_precision="fp32").target_precision == "fp32"
+    assert without.effective_target_precision == "fp64"
+    assert GeneralizedGxEPlanInputs(**base, target_precision="fp32").effective_target_precision == "fp32"
+    monkeypatch.undo()
+    # Defaults stay requests: a copy with the ordered layout resolves them again
+    # (FP64, no per-probe numerators) instead of refusing them.
+    default = GeneralizedGxEPlanInputs(**base)
+    assert default.effective_probe_column_diagnostic
+    ordered = replace(default, target_layout="ordered")
+    assert ordered.effective_target_precision == "fp64"
+    assert not ordered.effective_probe_column_diagnostic
+    with pytest.raises(ValueError, match="symmetric layout"):
+        replace(default, target_layout="ordered", probe_column_diagnostic=True)
 
 
 @pytest.mark.parametrize("backend", ("dense", "packed"))

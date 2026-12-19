@@ -381,6 +381,21 @@ class GeneralizedGxEPlanInputs:
     # None resolves to True for the symmetric layout, the only one that has it.
     probe_column_diagnostic: bool | None = None
 
+    @property
+    def effective_target_precision(self) -> str:
+        """The target precision used: the request, or the layout's default."""
+        if self.target_precision is None:
+            return default_target_precision(self.target_layout)
+        return self.target_precision
+
+    @property
+    def effective_probe_column_diagnostic(self) -> bool:
+        """Whether the per-probe numerators are kept: the request, or True for
+        the symmetric layout, the only one that has them."""
+        if self.probe_column_diagnostic is None:
+            return self.target_layout == "symmetric"
+        return bool(self.probe_column_diagnostic)
+
     def __post_init__(self) -> None:
         for name in (
             "num_samples",
@@ -451,30 +466,25 @@ class GeneralizedGxEPlanInputs:
             raise NotImplementedError(
                 "only the dense Rademacher probe design is implemented"
             )
-        if self.target_precision is None:
-            object.__setattr__(
-                self,
-                "target_precision",
-                default_target_precision(self.target_layout),
-            )
-        if self.target_precision not in TARGET_PRECISIONS:
+        # target_precision and probe_column_diagnostic keep the request (None:
+        # the default); effective_target_precision and
+        # effective_probe_column_diagnostic resolve it, so that
+        # dataclasses.replace(..., target_layout=...) resolves it again.
+        precision = self.effective_target_precision
+        if precision not in TARGET_PRECISIONS:
             raise NotImplementedError(
                 "target_precision must be 'fp64' or 'fp32'"
             )
-        if self.target_precision == "fp32" and self.target_layout != "symmetric":
+        if precision == "fp32" and self.target_layout != "symmetric":
             raise ValueError("the FP32 target product needs the symmetric layout")
         if self.target_person_chunk is not None:
-            if self.target_precision != "fp32":
+            if precision != "fp32":
                 raise ValueError("target_person_chunk applies to the FP32 target product")
             _require_positive_int("target_person_chunk", self.target_person_chunk)
-        if self.probe_column_diagnostic is None:
-            object.__setattr__(
-                self,
-                "probe_column_diagnostic",
-                self.target_layout == "symmetric",
-            )
-        if not isinstance(self.probe_column_diagnostic, bool):
-            raise ValueError("probe_column_diagnostic must be boolean")
+        if self.probe_column_diagnostic is not None and not isinstance(
+            self.probe_column_diagnostic, bool
+        ):
+            raise ValueError("probe_column_diagnostic must be boolean or None")
         if self.probe_column_diagnostic and self.target_layout != "symmetric":
             raise ValueError("the probe-column diagnostic needs the symmetric layout")
         if self.rhs_policy not in {"auto", "precompute", "tiled"}:
@@ -711,7 +721,7 @@ def _memory_candidate(
                 target_annotation_batch_width,
             )
         )
-        if inputs.target_precision == "fp32":
+        if inputs.effective_target_precision == "fp32":
             # FP32 right-hand sides (precomputed panel or tile and its
             # snapshot), an FP32 copy of the decoded block, one FP32 chunk
             # output, and the extra left-operand checksum vectors.
@@ -755,7 +765,7 @@ def _memory_candidate(
         memory["component_diagonal_annotation_columns"] = _checked_product(
             "component diagonal annotation column bytes", 8, k, v
         )
-    if inputs.probe_column_diagnostic:
+    if inputs.effective_probe_column_diagnostic:
         # B per-probe C x C numerators, and per target tile the
         # annotation-weighted per-probe Gram cell sums of every fixed
         # partition of PROBE_DIAGNOSTIC_PARTITION_VARIANTS variants
@@ -1185,7 +1195,7 @@ def plan_generalized_gxe_variant_work(
             "target_family_count": families,
             "target_gemm_columns": rhs_width * target_annotation_batch_width,
             "probe_design": inputs.probe_design,
-            "target_precision": inputs.target_precision,
+            "target_precision": inputs.effective_target_precision,
             "target_person_chunk": (
                 min(
                     n,
@@ -1193,10 +1203,10 @@ def plan_generalized_gxe_variant_work(
                     if inputs.target_person_chunk is not None
                     else DEFAULT_FP32_TARGET_PERSON_CHUNK,
                 )
-                if inputs.target_precision == "fp32"
+                if inputs.effective_target_precision == "fp32"
                 else None
             ),
-            "probe_column_diagnostic": inputs.probe_column_diagnostic,
+            "probe_column_diagnostic": inputs.effective_probe_column_diagnostic,
         },
         descriptor={
             "format": inputs.genotype_format,
