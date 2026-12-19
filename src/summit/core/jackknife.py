@@ -128,6 +128,64 @@ def delete_one(full: np.ndarray, replicates: np.ndarray, sizes: np.ndarray) -> J
     return JackknifeResult(full, covariance, int(valid.sum()), n_eff)
 
 
+def delete_one_se(full: np.ndarray, replicates: np.ndarray, sizes: np.ndarray) -> np.ndarray:
+    """Standard errors of ``delete_one``, element by element, for replicates of any shape.
+
+    ``replicates`` is (B, ...), ``full`` the full-data estimate of shape (...), ``sizes`` (B,) the SNPs of each block.
+    Blocks of size zero are left out; a non-finite replicate makes its element's SE non-finite (``delete_one`` instead
+    leaves out the whole block). With equal sizes this is sqrt((B - 1) / B * sum_b (theta_b - mean)^2).
+    """
+    reps = np.asarray(replicates, dtype=np.float64)
+    full = np.asarray(full, dtype=np.float64)
+    sizes = np.asarray(sizes, dtype=np.float64).ravel()
+    if reps.ndim < 1 or reps.shape[0] != sizes.size or full.shape != reps.shape[1:]:
+        raise ValueError(f"replicates must be (blocks, ...) = ({sizes.size}, ...) and the full estimate (...)")
+    keep = sizes > 0
+    if keep.sum() < 2 or not np.all(np.isfinite(sizes)):
+        return np.full(full.shape, np.nan)
+    reps, m = reps[keep], sizes[keep]
+    w = (m / m.sum()).reshape((-1,) + (1,) * (reps.ndim - 1))
+    pseudo = (full[None] - (1.0 - w) * reps) / w
+    center = np.sum(w * pseudo, axis=0)
+    return np.sqrt(np.sum(w * w / (1.0 - w) * (pseudo - center) ** 2, axis=0))
+
+
+def unequal(sizes) -> bool:
+    """Whether the size-weighted jackknife differs from the equal-weight one for these block sizes.
+
+    False when no sizes are given or the nonempty blocks hold the same number of SNPs up to one (an even split of n SNPs
+    into B contiguous blocks), where callers keep the equal-weight formula (B - 1) / B sum_b (theta_b - mean)^2 that the
+    weighted formula then equals up to rounding.
+    """
+    if sizes is None:
+        return False
+    sizes = np.asarray(sizes, dtype=np.float64).ravel()
+    sizes = sizes[sizes > 0]
+    return bool(sizes.size > 1 and float(sizes.max() - sizes.min()) > 1.0)
+
+
+def delete_one_covariance(full: np.ndarray, replicates: np.ndarray, sizes: np.ndarray) -> np.ndarray:
+    """Covariance of ``delete_one`` (symmetrized) over every block of positive size.
+
+    For callers whose equal-weight formula used every replicate: a non-finite replicate makes the covariance non-finite
+    instead of being left out with the weights renormalized, as ``delete_one`` does.
+    """
+    full = np.atleast_1d(np.asarray(full, dtype=np.float64)).ravel()
+    replicates = np.asarray(replicates, dtype=np.float64).reshape(len(replicates), -1)
+    sizes = np.asarray(sizes, dtype=np.float64).ravel()
+    if replicates.shape != (sizes.size, full.size):
+        raise ValueError(f"replicates must be (blocks, parameters) = ({sizes.size}, {full.size})")
+    keep = sizes > 0
+    if keep.sum() < 2 or not np.all(np.isfinite(sizes)):
+        return np.full((full.size, full.size), np.nan)
+    m = sizes[keep]
+    weight = m / m.sum()
+    pseudo = (full[None, :] - (1.0 - weight)[:, None] * replicates[keep]) / weight[:, None]
+    deviation = pseudo - weight @ pseudo
+    covariance = (deviation * (weight * weight / (1.0 - weight))[:, None]).T @ deviation
+    return 0.5 * (covariance + covariance.T)
+
+
 def delete_one_function(function: Callable[[np.ndarray], np.ndarray], full: np.ndarray, replicates: np.ndarray,
                         sizes: np.ndarray) -> JackknifeResult:
     """Jackknife of a function of the parameters, recomputed in every replicate."""
