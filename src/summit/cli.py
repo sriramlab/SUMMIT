@@ -2219,25 +2219,35 @@ def _clear_ldgroups(root):
     """Remove what an earlier --h2 over compose's LD-score groups left in ROOT (OUT.ldgroups): each group's ss directory
     of links to the summary statistics and its fit.* outputs. Every run then links and fits only its own traits (a
     link left in place would fit an earlier run's file, a trait that changed group twice, a trait no longer in --h2
-    once more). Anything else there is not --h2's and stops the run."""
+    once more). Anything else there is not --h2's and stops the run, after every group directory that is wholly --h2's
+    has been cleared: the result must not depend on the order in which the file system lists the directory (tmpfs
+    lists the newest entry first, ext4 and xfs by name hash), and a group directory that holds something else is left
+    as it is."""
     if not os.path.lexists(root):
         return
     if not os.path.isdir(root) or os.path.islink(root):
         raise ValueError(f"{root} exists and is not the directory of LD-score groups that --h2 writes; remove it or "
                          "choose another --out.")
-    for k in os.listdir(root):
+    foreign = []
+    for k in sorted(os.listdir(root)):
         kd = os.path.join(root, k)
         if not os.path.isdir(kd) or os.path.islink(kd):
-            raise ValueError(f"{kd} is not a group directory of --h2; remove it or choose another --out.")
+            foreign.append(f"{kd} is not a group directory of --h2")
+            continue
         sd = os.path.join(kd, "ss")
+        links = []
         if os.path.lexists(sd):
             if not os.path.isdir(sd) or os.path.islink(sd):
-                raise ValueError(f"{sd} is not a directory of links that --h2 made; remove it or choose another --out.")
-            for name in os.listdir(sd):
-                p = os.path.join(sd, name)
-                if not os.path.islink(p):
-                    raise ValueError(f"{p} is not a link that --h2 made; remove it or choose another --out.")
-                os.unlink(p)
+                foreign.append(f"{sd} is not a directory of links that --h2 made")
+                continue
+            links = [os.path.join(sd, name) for name in sorted(os.listdir(sd))]
+            other = [p for p in links if not os.path.islink(p)]
+            if other:
+                foreign.append(f"{other[0]} is not a link that --h2 made")
+                continue
+        for p in links:
+            os.unlink(p)
+        if os.path.lexists(sd):
             os.rmdir(sd)
         for name in os.listdir(kd):
             p = os.path.join(kd, name)
@@ -2245,6 +2255,8 @@ def _clear_ldgroups(root):
                 os.unlink(p)
         if not os.listdir(kd):
             os.rmdir(kd)
+    if foreign:
+        raise ValueError(f"{foreign[0]}; remove it or choose another --out.")
 
 
 def _remove_stale_group_outputs(out, log):
