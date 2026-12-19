@@ -384,7 +384,10 @@ def _validate_design_against_reference(
         return
     if n != int(reference.payload["n_samples"]):
         raise ValueError(
-            f"Retained phenotype sample count {n} disagrees with reference N={reference.payload['n_samples']}."
+            f"The trait is measured in {n} people, and the G×E LD scores were computed on "
+            f"{reference.payload['n_samples']}. For a trait measured in some of the reference's people, add "
+            "--gxe-population-reference (one trait per run); otherwise compute the G×E LD scores on the people "
+            "who have the trait."
         )
     if rank != int(reference.payload["fixed_effect_rank_excluding_intercept"]):
         raise ValueError("Fixed-effect numerical rank disagrees with the reference manifest.")
@@ -594,7 +597,9 @@ def _read_and_project_wide_phenotypes(
     missing_ids = int((selected["_merge"] != "both").sum())
     if missing_ids:
         raise ValueError(
-            f"Wide phenotype file is missing {missing_ids} reference-cohort FID/IID row(s)."
+            f"The phenotype file has no row for {missing_ids} people of the G×E LD scores. Give every person a row, "
+            "with NA where the trait was not measured (then score it with --gxe-population-reference), and check FID "
+            "and IID."
         )
     selected.drop(columns="_merge", inplace=True)
     for trait in traits:
@@ -602,14 +607,14 @@ def _read_and_project_wide_phenotypes(
     phenotype = selected.loc[:, list(traits)].to_numpy(dtype=np.float64)
     invalid = ~np.isfinite(phenotype)
     if np.any(invalid):
-        rows, columns = np.where(invalid)
-        examples = [
-            f"{traits[int(column)]}@row{int(row)}"
-            for row, column in zip(rows[:5], columns[:5])
-        ]
-        raise ValueError(
-            "Every selected wide trait must be complete and finite on the exact reference cohort; "
-            f"invalid values include {examples}."
+        counts = ", ".join(
+            f"{trait} in {int(n)} of {phenotype.shape[0]}"
+            for trait, n in zip(traits, invalid.sum(axis=0)) if n
+        )
+        raise ValueError(           # counts only: never the rows of people
+            f"Each trait needs a value for every person of the G×E LD scores; missing or not numeric: {counts}. "
+            "For a trait measured in some of these people, score it alone with --gxe-population-reference; "
+            "otherwise compute the G×E LD scores on the people who have every trait."
         )
 
     raw_centered = phenotype - phenotype.mean(axis=0, keepdims=True)

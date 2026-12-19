@@ -437,7 +437,7 @@ def test_cached_scoring_rejects_changed_complete_case_sample(cached_reference, t
     missing_phenotype = tmp_path / "missing-phenotype.tsv"
     phenotype.to_csv(missing_phenotype, sep="\t", index=False)
 
-    with pytest.raises(ValueError, match="sample count"):
+    with pytest.raises(ValueError, match=r"measured in \d+ people, and the G×E LD scores were computed on \d+"):
         gxe_score.score_phenotype_from_reference(
             reference_manifest=cached_reference.manifest,
             bed_path=cached_reference.genotype_prefix,
@@ -563,7 +563,7 @@ def test_wide_cached_scoring_rejects_any_missing_trait_before_decode(
 
     monkeypatch.setattr(gxe_score, "open_bed", unexpected_open_bed)
     output_directory = tmp_path / "missing-output"
-    with pytest.raises(ValueError, match="complete and finite.*reference cohort"):
+    with pytest.raises(ValueError, match=r"needs a value for every person.*Y2 in 1 of \d+"):
         gxe_score.score_phenotypes_from_reference(
             reference_manifest=cached_reference.manifest,
             bed_path=cached_reference.genotype_prefix,

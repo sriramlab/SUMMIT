@@ -329,6 +329,18 @@ def test_command_line_matches_the_api(tmp_path):
     with pytest.raises(ValueError):
         summit_main(["propagate", "predict", "--loadings", out + ".loadings.npz", "--source", "h2:0.3", "--out",
                      str(tmp_path / "p" / "bad")])
+    # the log says whether the source SEs include the fit's between-block term
+    coef = omegas_to_coefficients(Om, idx)
+    loo = np.array([omegas_to_coefficients(Om * (1 + 0.01 * k), idx) for k in range(10)])
+    for name, cross, said in (("none", None, "has no crossblock_covariance"),
+                              ("zero", np.zeros((coef.size, coef.size)), "between-block term is zero"),
+                              ("some", 1e-4 * np.eye(coef.size), "with the fit's between-block term")):
+        extra = {} if cross is None else {"crossblock_covariance": cross}
+        np.savez(tmp_path / f"fit_{name}.npz", omega=Om, coefficients=coef, loo_coefficients=loo, **extra)
+        target = tmp_path / "p" / f"cb_{name}"
+        assert summit_main(["propagate", "predict", "--loadings", out + ".loadings.npz", "--source",
+                            f"gxe:{tmp_path / f'fit_{name}.npz'}", "--out", str(target)]) == 0
+        assert said in (tmp_path / "p" / f"cb_{name}.log").read_text()
 
 
 def test_gxe_source_adds_the_between_block_term(tmp_path):

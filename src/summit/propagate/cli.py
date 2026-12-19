@@ -82,9 +82,13 @@ def _predict(args, log):
         written.append(f"{args.out}.{name}.tsv")
     reps = "no replicates" if src.replicates is None else f"{len(src.replicates)} replicates"
     if src.kind == "gxe":
-        reps += (", with the fit's between-block term" if src.crossblock is not None else
-                 "; the fit file has no crossblock_covariance, so the SEs leave out the between-block term that the "
-                 "fit adds to its jackknife")
+        if src.crossblock is None:
+            reps += ("; the fit file has no crossblock_covariance, so the SEs leave out the between-block term that "
+                     "the fit adds to its jackknife")
+        elif not np.any(np.diag(src.crossblock) > 0):
+            reps += "; the fit's between-block term is zero (a jackknife-only fit), so the SEs use the jackknife alone"
+        else:
+            reps += ", with the fit's between-block term"
     log._log(f"[propagate] source {src.kind} ({reps}); {len(res['names'])} targets"
              + (f"; compared with {args.measured}" if args.measured else ""))
     log._log("[propagate] wrote " + ", ".join(written))

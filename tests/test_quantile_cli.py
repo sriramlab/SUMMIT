@@ -65,3 +65,15 @@ def test_plan_with_a_partner(tmp_path):
     assert len(partner) == 12 and all(c[c.index("--pheno-rg-cov") + 1].endswith(f"t.cov,{tmp_path / 'x.cov'}")
                                       for c in partner if c[c.index("--rg") + 1].startswith(str(plan / "sumstats" / "t_")))
     assert all(c[c.index("--out") + 1].startswith(str(plan / "fits")) for c in cmds)
+
+
+def test_collect_names_planned_partners_left_out(tmp_path):
+    from summit.quantile.matrix import _planned_partners
+    own = phenotype_names("t")
+    plan = tmp_path / "plan"
+    (plan / "fits").mkdir(parents=True)
+    assert _planned_partners(str(plan / "fits"), own) == []          # no plan beside the fits
+    pd.DataFrame({"pheno1": own[:2] + ["x_z"], "pheno2": own[1:3] + ["t_z"]}).to_csv(plan / "pairs.tsv", sep="\t",
+                                                                                     index=False)
+    assert _planned_partners(str(plan / "fits"), own) == ["x_z"]
+    assert _planned_partners(str(plan / "fits") + "/", own + ["x_z"]) == []

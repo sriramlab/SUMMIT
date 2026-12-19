@@ -339,7 +339,8 @@ def prepare_feature_reference(
     ):
         raise ValueError("pair/feature sketch dimensions must be 4..4096")
     if additive_null and study.n > 1024:
-        raise ValueError("spectral REML null is bounded at N <= 1024")
+        raise ValueError(f"the reml_bootstrap score method fits the additive model exactly and takes at most 1,024 "
+                         f"people; this study has {study.n}. Use linear_exact or robust_mean for larger samples")
     if type(seed) is not int or seed < 0 or type(bank) is not int or bank < 0:
         raise ValueError("sketch seed and bank must be nonnegative integers")
     if main_effects not in (

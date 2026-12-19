@@ -733,7 +733,8 @@ def read_env_and_cov(
             raise ValueError(
                 f"{n_missing_pheno_ids} people of the genotype files (.fam) have no row in the phenotype file. "
                 "The phenotype file needs a row for every person of the genotype files, with NA for people whose "
-                "trait was not measured; check FID and IID if every person should have a value."
+                "trait was not measured (then add --gxe-population-reference); check FID and IID if every person "
+                "should have a value."
             )
         merged.drop(columns=["_merge"], inplace=True)
 

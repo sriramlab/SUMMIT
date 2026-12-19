@@ -477,3 +477,26 @@ def test_ranks_pooled_over_groups_create_a_spurious_dimension():
     C, Cr = _simulate("pooled")
     _, om = onefactor(SUFFIXES, C, Cr, prev=PREVALENCE)
     assert om["ind7"]["z"] > 3
+
+
+def test_pool_bounds_the_shortfall_where_t_falls_below_zero():
+    """Bootstrap draws with T <= 0 (a score with no accuracy) give shortfall 1, without a warning."""
+    import copy
+    import warnings
+    G, Gr = _synthetic()
+    res = []
+    for t, f in (("a", 1.0), ("b", 0.5), ("c", 2.0)):
+        m = GeneticCovariance(names=phenotype_names(t), comps=["total"], G=(G[:11, :11] * f)[None],
+                              Gr=(Gr[:, :11, :11] * f)[None], cov=np.eye(11), se_summit=np.ones((11, 11)),
+                              n_snps=np.array([1]))
+        res.append(copy.deepcopy(analyze(m)))
+    for row in res[2]["cutoffs"]:
+        if row["cutoff"] in TAILS4:
+            row["T_bc"] = -0.5
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rows = pool(res, groups={"a": "x", "b": "x", "c": "y"}, n_boot=400, rng=np.random.default_rng(3))
+    for r in rows:
+        if r["cutoff"] in TAILS4 and "shortfall_hi" in r:
+            assert r["shortfall_hi"] == 1.0 and r["shortfall_lo"] <= r["shortfall_hi"]
+            assert r["shortfall"] == pytest.approx(1 - np.sqrt(max(r["T"], 0.0)))

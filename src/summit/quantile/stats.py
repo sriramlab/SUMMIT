@@ -289,7 +289,8 @@ def pool(results, *, groups=None, n_boot=10000, rng=None, spread_alpha=0.05, lab
     With ``groups`` (dict trait -> group label), 95% intervals resample the groups of similar traits ``n_boot`` times with
     ``rng`` (one draw per cut-off, in the order of the cut-offs). At the four 1% and 5% extremes with T < 1:
     share_h2 = log H / log T, the share of the lost squared accuracy of a perfect score that is lower heritability, with the
-    two ordered splits (1 - H) / (1 - T) and (1 - H) T / H / (1 - T), and shortfall = 1 - sqrt(T).
+    two ordered splits (1 - H) / (1 - T) and (1 - H) T / H / (1 - T), and shortfall = 1 - sqrt(T) (1 when T <= 0, in the
+    estimate and in each bootstrap draw; the percentiles are those of T, mapped).
     Returns a list of rows, one per cut-off."""
     import pandas as pd
     from scipy.stats import norm
@@ -337,15 +338,17 @@ def pool(results, *, groups=None, n_boot=10000, rng=None, spread_alpha=0.05, lab
                 e[q + "_lo"], e[q + "_hi"] = np.percentile(B[:, j], [2.5, 97.5])
             e["n_groups"] = len(gi)
         if k in TAILS4 and est[1] < 1:
-            e["share_h2"] = np.log(est[0]) / np.log(est[1])
+            with np.errstate(invalid="ignore", divide="ignore"):
+                e["share_h2"] = np.log(est[0]) / np.log(est[1])      # NaN when T <= 0, as in the bootstrap draws
             e["share_h2_first"] = (1 - est[0]) / (1 - est[1])
             e["share_h2_last"] = (1 - est[0]) * est[1] / est[0] / (1 - est[1])
-            e["shortfall"] = 1 - np.sqrt(est[1])
+            e["shortfall"] = 1 - np.sqrt(max(est[1], 0.0))      # T at or below 0: no accuracy, shortfall 1
             if groups is not None:
                 with np.errstate(invalid="ignore", divide="ignore"):
                     b = np.log(B[:, 0]) / np.log(B[:, 1])
                 e["share_h2_lo"], e["share_h2_hi"] = np.nanpercentile(b, [2.5, 97.5])
-                e["shortfall_lo"], e["shortfall_hi"] = np.percentile(1 - np.sqrt(B[:, 1]), [2.5, 97.5])
-        e["rg_pooled"] = np.sqrt(est[1] / est[0])
+                e["shortfall_lo"], e["shortfall_hi"] = np.percentile(1 - np.sqrt(np.maximum(B[:, 1], 0.0)), [2.5, 97.5])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            e["rg_pooled"] = np.sqrt(est[1] / est[0])   # NaN when T / H < 0
         out.append({k_: (float(v) if isinstance(v, np.floating) else v) for k_, v in e.items()})
     return out

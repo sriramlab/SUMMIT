@@ -269,12 +269,35 @@ def assemble(names, pair_list, fits, *, njack=NJACK, keep_ambiguous=True):
     return m, R, checks
 
 
+def _planned_partners(fits, names):
+    """Phenotypes that the plan written beside ``fits`` (its pairs.tsv) pairs with the trait but ``names`` leaves out."""
+    import pandas as pd
+
+    plan = os.path.join(os.path.dirname(os.path.normpath(fits)), "pairs.tsv")
+    if not os.path.isfile(plan):
+        return []
+    table = pd.read_csv(plan, sep="\t", dtype=str)
+    if not {"pheno1", "pheno2"} <= set(table.columns):
+        return []
+    planned = list(dict.fromkeys(table["pheno1"].tolist() + table["pheno2"].tolist()))
+    return [n for n in planned if n not in names]
+
+
 def collect(trait, fits, out_prefix, *, partners=(), which="all", njack=NJACK, keep_ambiguous=True, log=None):
     """Assemble the matrix of a trait from its fits (``plan.pairs``) and write OUT.pairs.tsv (always) and OUT.gmat.npz (only
     when every check passes; otherwise an older OUT.gmat.npz is renamed OUT.gmat.failed_check). Returns (matrix, checks)."""
     from .plan import pairs
 
     names = phenotype_names(trait) + list(partners)
+    left_out = _planned_partners(fits, names)
+    if left_out:
+        note = (f"{trait}: the plan beside {fits} also pairs the phenotypes with {', '.join(left_out)}; give "
+                f"--partners {','.join(left_out)} to include them (they are left out of this matrix)")
+        if log is not None:
+            log("note: " + note)
+        else:
+            import warnings
+            warnings.warn(note, stacklevel=2)
     m, R, checks = assemble(names, pairs(trait, partners, which), fits, njack=njack, keep_ambiguous=keep_ambiguous)
     d = os.path.dirname(out_prefix)
     if d:
