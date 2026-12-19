@@ -351,7 +351,14 @@ class GeneralizedGxEPlanInputs:
     preferred_source_annotation_batch_width: int | None = None
     preferred_target_annotation_batch_width: int | None = None
     rhs_policy: str = "auto"
+    # Whether the run holds (and may write) the M x P x C per-SNP panel. The
+    # native executor holds it only when it is planned; without it the fit's
+    # block numerators come from num_inference_blocks group sums. The
+    # Python reference executors always need the panel.
     write_directional_panel: bool = True
+    # Jackknife blocks whose sums of the per-SNP rows (J x C x C) the native
+    # executor accumulates during pass 2; 0 accumulates none.
+    num_inference_blocks: int = 0
     output_storage_bytes: int = 8
     component_diagonal_sample_tile_width: int = 1024
     write_composable_payload: bool = False
@@ -413,7 +420,7 @@ class GeneralizedGxEPlanInputs:
         _require_positive_int(
             "fixed_effect_rank", self.fixed_effect_rank, allow_zero=True
         )
-        for name in ("num_traits", "num_residual_components"):
+        for name in ("num_traits", "num_residual_components", "num_inference_blocks"):
             _require_positive_int(name, getattr(self, name), allow_zero=True)
         if bool(self.num_traits) != bool(self.num_residual_components):
             raise ValueError("fused trait and residual counts must both be positive or zero")
@@ -495,6 +502,11 @@ class GeneralizedGxEPlanInputs:
             raise ValueError("write_directional_panel must be boolean")
         if not isinstance(self.write_composable_payload, bool):
             raise ValueError("write_composable_payload must be boolean")
+        if self.write_composable_payload and not self.write_directional_panel:
+            raise ValueError(
+                "a composable reference stores the per-SNP panel; plan with "
+                "write_directional_panel=True"
+            )
         if (
             not np.isfinite(self.headroom_fraction)
             or self.headroom_fraction < 0.0
@@ -670,10 +682,22 @@ def _memory_candidate(
         "aggregate_matrices": _checked_product(
             "aggregate matrix bytes", 8, 3, c, c
         ),
-        "directional_panel": _checked_product(
-            "directional panel bytes", 8, m, p, c
+        # The M x P x C panel is resident only when it is requested; the
+        # fit needs only its J x C x C sums within the jackknife blocks.
+        "directional_panel": (
+            _checked_product("directional panel bytes", 8, m, p, c)
+            if inputs.write_directional_panel
+            else 0
         ),
     }
+    if inputs.num_inference_blocks:
+        memory["block_directed_numerators"] = _checked_product(
+            "block directed numerator bytes",
+            8,
+            inputs.num_inference_blocks,
+            c,
+            c,
+        )
     if inputs.target_layout == "symmetric":
         # The symmetric target product reads the base sources V_k and the
         # context products phi_a*phi_c in pass 2. The projected contextual
@@ -873,6 +897,13 @@ def plan_generalized_gxe_variant_work(
         )
         if inputs.write_directional_panel
         else 0
+    )
+    output_size += _checked_product(
+        "block directed numerator output bytes",
+        8,
+        inputs.num_inference_blocks,
+        c,
+        c,
     )
     if inputs.write_composable_payload:
         output_size += _checked_product(
@@ -1155,6 +1186,8 @@ def plan_generalized_gxe_variant_work(
             "B": b,
             **({"T": inputs.num_traits, "H": inputs.num_residual_components}
                if inputs.num_traits else {}),
+            **({"J": inputs.num_inference_blocks}
+               if inputs.num_inference_blocks else {}),
         },
         work={
             "pass1_flops": pass1_flops,
@@ -1207,6 +1240,7 @@ def plan_generalized_gxe_variant_work(
                 else None
             ),
             "probe_column_diagnostic": inputs.effective_probe_column_diagnostic,
+            "directional_panel": inputs.write_directional_panel,
         },
         descriptor={
             "format": inputs.genotype_format,

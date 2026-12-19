@@ -39,7 +39,18 @@ summit reference plan --samples 300000 --variants 450000 --basis 10 \
 
 Its `work_plan` gives the expected peak memory (`peak_resident_bytes`), which
 the plan keeps within the budget, and the size of the written reference
-(`output_size_bytes`, about 44 GB in this case).
+(`output_size_bytes`). The fit uses the per-SNP directional LD scores only
+through their sums within the jackknife blocks. By default the reference step
+adds each SNP's scores to the sums of its block as it computes them and never
+holds the per-SNP scores, so the reference takes about 77 MB in this case
+(200 blocks, set with `--njack`) and the plan peaks at about 37 GB.
+`--per-variant-panel` keeps the per-SNP scores as well, about 44 GB for one
+value per SNP, pair of basis columns and component, and raises the peak to
+about 69 GB. Keep them for [composable
+references](#reusing-annotation-columns), which always store them, or when a
+later analysis reads the per-SNP scores themselves. `--omit-per-variant-panel`,
+which earlier versions needed to leave them out, is still accepted and changes
+nothing.
 
 The largest product of the reference step, of the genotypes with the random
 vectors, runs in single precision by default, over blocks of people
@@ -92,8 +103,10 @@ inputs as follows.
   assigns 200 contiguous jackknife blocks in BIM order whose sizes differ by
   at most one SNP, and the fit requires such balanced blocks. The passes over
   the genotypes compute per-SNP directional LD scores that do not depend on
-  the blocks. `run_reference` sums them within these blocks when it writes the
-  reference, and the trait step and the fit use the same blocks.
+  the blocks. `run_reference` adds them to the sums of these blocks as the
+  second pass computes them and keeps only the sums, and the trait step and
+  the fit use the same blocks. `include_directional_panel=True` also keeps
+  the per-SNP scores in the reference.
 
 ```python
 import sys
@@ -364,9 +377,12 @@ depends on the exposures.
 
 A reference written with `mode="summary"` stores sums over people only. These
 include the same-person matrix and the second and fourth moments of the
-reference's exposures. A reference written with `mode="composable"` also
-keeps the annotation columns, the per-SNP directional LD scores and one value
-per person for each component, the diagonal of its kernel. With these values
+reference's exposures. It stores the per-SNP directional LD scores only with
+`include_directional_panel=True`, and otherwise only their sums within its
+jackknife blocks, which are then fixed. A reference written with
+`mode="composable"` also keeps the annotation columns, the per-SNP directional
+LD scores and one value per person for each component, the diagonal of its
+kernel. With these values
 the fit computes the same-person part exactly for any subset of people. They
 describe individuals, and composable references belong in storage with the
 same access rules as the genotypes.
@@ -475,7 +491,9 @@ The script draws one exposure from its seed and uses the basis of the
 intercept, the exposure and its centered square. `--probes` sets the number of
 random vectors and `--njack` the number of jackknife blocks. `--threads` must
 equal the thread count set by the three environment variables. The script
-writes the reference only, with no trait statistics or fit.
+writes the reference only, with no trait statistics or fit. Like
+`run_reference`, it keeps the block sums and leaves out the per-SNP panel
+unless `--per-variant-panel` is given.
 `summit report FILE`, or `summit report gxe FILE`, prints a JSON description
 of the reference. It gives the numbers of people (`N`), SNPs (`M`), basis
 columns (`Q`), SNP classes (`K`), random vectors (`B`) and jackknife blocks

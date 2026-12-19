@@ -1058,6 +1058,8 @@ public:
         result["target_precision"] = target_fp32_ ? "fp32" : "fp64";
         result["target_person_chunk"] = target_person_chunk_;
         result["probe_column_diagnostic"] = probe_column_diagnostic_;
+        result["directional_panel_published"] = publish_directional_panel_;
+        result["variant_group_count"] = variant_group_count_;
         result["planned_complete_passes"] = 2;
         result["observed_complete_passes"] = observed_passes_;
         result["observed_variant_visits"] = observed_variant_visits_;
@@ -1133,6 +1135,63 @@ public:
         trait_residual_information_.assign(info_size, 0.0);
         trait_count_ = traits;
         trait_residual_count_ = residuals;
+    }
+
+    // Chooses what pass 2 keeps of the finished per-SNP target rows L_j
+    // (P x C each). With publish_directional_panel the whole M x P x C panel
+    // is held and published, as before. With group_count > 0 every row is
+    // also added, weighted by the SNP's annotations, to the C x C sum of its
+    // group (variant_group_ids[j] in [0, group_count)), which is all the
+    // delete-block fit needs. The groups only gather finished rows: the rows,
+    // the sources and the totals do not depend on them.
+    void configure_variant_outputs(
+        bool publish_directional_panel,
+        nb_vec1_ro<int64_t> variant_group_ids,
+        int group_count
+    ) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ != State::constructed || variant_outputs_configured_) {
+            throw std::runtime_error(
+                "Generalized variant outputs must be configured once before run"
+            );
+        }
+        if (group_count < 0) {
+            throw std::invalid_argument("Variant group count must be nonnegative");
+        }
+        const size_t ids = variant_group_ids.shape(0);
+        if ((group_count == 0 && ids != 0) ||
+            (group_count > 0 && ids != static_cast<size_t>(variants_))) {
+            throw std::invalid_argument(
+                "Variant group IDs must be empty or give one group per variant"
+            );
+        }
+        for (size_t index = 0; index < ids; ++index) {
+            const int64_t value = variant_group_ids.data()[index];
+            if (value < 0 || value >= group_count) {
+                throw std::invalid_argument("Variant group ID is out of range");
+            }
+        }
+        const size_t component_square = checked_mul(
+            static_cast<size_t>(components_), static_cast<size_t>(components_),
+            "generalized group component square"
+        );
+        const size_t group_elements = checked_mul(
+            static_cast<size_t>(group_count), component_square,
+            "generalized group directed numerators"
+        );
+        if (checked_mul(group_elements, sizeof(double),
+                        "generalized group directed bytes") >
+            max_workspace_bytes_) {
+            throw std::invalid_argument(
+                "Variant group sums exceed the workspace budget"
+            );
+        }
+        publish_directional_panel_ = publish_directional_panel;
+        variant_group_count_ = group_count;
+        variant_group_ids_.assign(
+            variant_group_ids.data(), variant_group_ids.data() + ids
+        );
+        variant_outputs_configured_ = true;
     }
 
     nb::dict run() {
@@ -1590,6 +1649,9 @@ private:
         int width, int annotation_start, int annotation_width,
         int probe_start, int probe_width, const double* probe_partials
     );
+    void accumulate_group_directed(
+        int start, int width, const double* rows, int row_columns
+    );
     void accumulate_component_kernel_diagonal(
         int start,
         int stop,
@@ -1699,6 +1761,18 @@ private:
     double probe_diagnostic_wall_seconds_ = 0.0;
     double probe_diagnostic_cpu_seconds_ = 0.0;
     double probe_directed_mean_relative_error_ = 0.0;
+    // What pass 2 keeps of the per-SNP rows (configure_variant_outputs).
+    // group_directed_ is G x C x C with row annotation*P + target pair, like
+    // directed_; each cell adds its variants' weighted values one at a time
+    // in increasing variant order, so it does not depend on the tile width
+    // or the thread count.
+    bool variant_outputs_configured_ = false;
+    bool publish_directional_panel_ = true;
+    int variant_group_count_ = 0;
+    std::vector<int64_t> variant_group_ids_;
+    std::vector<double> group_directed_;
+    double group_reduction_wall_seconds_ = 0.0;
+    double group_reduction_cpu_seconds_ = 0.0;
     State state_ = State::constructed;
     mutable std::mutex mutex_;
     std::atomic<int64_t> progress_generation_{0};
@@ -2488,17 +2562,32 @@ void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
     }
     component_kernel_diagonal_.assign(component_sample_elements, 0.0);
     same_person_.assign(component_square, 0.0);
-    directional_.assign(
-        checked_mul(
+    // The M x P x C panel is the largest output; it is allocated only when
+    // it is published. The group sums are all the fit needs.
+    if (publish_directional_panel_) {
+        directional_.assign(
             checked_mul(
-                static_cast<size_t>(variants_), static_cast<size_t>(pairs_),
+                checked_mul(
+                    static_cast<size_t>(variants_),
+                    static_cast<size_t>(pairs_),
+                    "generalized directional panel"
+                ),
+                static_cast<size_t>(components_),
                 "generalized directional panel"
             ),
-            static_cast<size_t>(components_),
-            "generalized directional panel"
-        ),
-        0.0
-    );
+            0.0
+        );
+    } else {
+        std::vector<double>().swap(directional_);
+    }
+    if (variant_group_count_ > 0) {
+        group_directed_.assign(checked_mul(
+            component_square, static_cast<size_t>(variant_group_count_),
+            "generalized group directed numerators"
+        ), 0.0);
+    } else {
+        std::vector<double>().swap(group_directed_);
+    }
     directed_.assign(component_square, 0.0);
     symmetric_.assign(component_square, 0.0);
     genetic_gram_.assign(component_square, 0.0);
@@ -4653,6 +4742,59 @@ void GeneralizedGxELDScoreDirectContext::accumulate_probe_directed(
     );
 }
 
+void GeneralizedGxELDScoreDirectContext::accumulate_group_directed(
+    int start, int width, const double* rows, int row_columns
+) {
+    // rows holds the finished target rows of variants start..start+width-1,
+    // width x (P*C) with column target_pair*C + component. Annotation k of
+    // variant j adds A_jk * L_j to rows k*P..k*P+P-1 of its group's C x C
+    // sum. Threads own disjoint column ranges and visit the variants in
+    // order, so every cell is the same sequence of roundings (one per
+    // product and one per addition) whatever the tile width and the thread
+    // count. Zero weights add nothing and are skipped.
+    const auto wall = std::chrono::steady_clock::now();
+    const double cpu = process_cpu_seconds_now();
+    constexpr int64_t kColumnChunk = 512;
+    const int64_t columns = row_columns;
+    const int64_t chunks = (columns + kColumnChunk - 1) / kColumnChunk;
+    const size_t component_square = static_cast<size_t>(components_)
+        * static_cast<size_t>(components_);
+    const size_t annotation_stride = static_cast<size_t>(columns);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+    for (int64_t chunk = 0; chunk < chunks; ++chunk) {
+        const int64_t low = chunk * kColumnChunk;
+        const int64_t high = std::min(columns, low + kColumnChunk);
+        for (int variant = 0; variant < width; ++variant) {
+            const size_t global = static_cast<size_t>(start)
+                + static_cast<size_t>(variant);
+            double* const group = group_directed_.data()
+                + static_cast<size_t>(variant_group_ids_[global])
+                    * component_square;
+            const double* const row = rows
+                + static_cast<size_t>(variant) * annotation_stride;
+            const double* const weights = annotation_values_.data()
+                + global * static_cast<size_t>(annotations_count_);
+            for (int annotation = 0; annotation < annotations_count_;
+                 ++annotation) {
+                const double weight = weights[annotation];
+                if (weight == 0.0) continue;
+                double* const destination = group
+                    + static_cast<size_t>(annotation) * annotation_stride;
+                for (int64_t column = low; column < high; ++column) {
+                    const double product = weight * row[column];
+                    destination[column] += product;
+                }
+            }
+        }
+    }
+    group_reduction_wall_seconds_ += generalized_elapsed_seconds(wall);
+    group_reduction_cpu_seconds_ += std::max(
+        0.0, process_cpu_seconds_now() - cpu
+    );
+}
+
 void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
     int width, int annotation_width, int probe_width,
     const double* cross, const double* correction, double* lsum,
@@ -5657,6 +5799,9 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             "generalized directional block offset"
         );
         int invalid_lrow = 0;
+        double* const directional_destination = publish_directional_panel_
+            ? directional_.data() + directional_block_offset
+            : nullptr;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads_) reduction(|:invalid_lrow)
 #endif
@@ -5664,13 +5809,22 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
              index < static_cast<int64_t>(lrow.size()); ++index) {
             const double value = lrow[static_cast<size_t>(index)];
             invalid_lrow |= !std::isfinite(value);
-            directional_[
-                directional_block_offset + static_cast<size_t>(index)
-            ] = value;
+            if (directional_destination != nullptr) {
+                directional_destination[index] = value;
+            }
         }
         if (invalid_lrow != 0) {
             throw std::runtime_error(
                 "Generalized directional target row is non-finite"
+            );
+        }
+        // lrow now holds the finished rows of this tile. They are copied
+        // into the panel only when it is published, and summed within the
+        // variant groups when groups are configured. A compact per-SNP
+        // summary of the rows would also be formed here, tile by tile.
+        if (variant_group_count_ > 0) {
+            accumulate_group_directed(
+                start, width, lrow.data(), directed_columns
             );
         }
         directed_block.resize(checked_mul(
@@ -5864,7 +6018,7 @@ void GeneralizedGxELDScoreDirectContext::finalize_scientific_outputs() {
     }
     for (const std::vector<double>* values : {
             &directional_, &directed_, &symmetric_, &genetic_gram_,
-            &same_person_, &component_kernel_diagonal_
+            &same_person_, &component_kernel_diagonal_, &group_directed_
          }) {
         int invalid = 0;
 #ifdef _OPENMP
@@ -5945,6 +6099,9 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     shapes["directional_ldscores"] = nb::make_tuple(
         variants_, pairs_, components_
     );
+    shapes["group_directed_numerator"] = nb::make_tuple(
+        variant_group_count_, components_, components_
+    );
     shapes["probe_directed_numerator"] = nb::make_tuple(
         probes_, components_, components_
     );
@@ -5998,6 +6155,10 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         static_cast<uint64_t>(directional_.size()), 8U,
         "generalized published directional bytes"
     );
+    const uint64_t group_directed_output_bytes = checked_mul(
+        static_cast<uint64_t>(group_directed_.size()), 8U,
+        "generalized published group directed bytes"
+    );
     const uint64_t genotype_scale_output_bytes = checked_mul(
         static_cast<uint64_t>(
             affine_mean_.size() + affine_inverse_scale_.size()
@@ -6009,7 +6170,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
             contextual_sources_.size() + same_person_.size()
             + component_kernel_diagonal_.size()
             + directional_.size() + directed_.size() + symmetric_.size()
-            + genetic_gram_.size()
+            + genetic_gram_.size() + group_directed_.size()
             + annotation_masses_.size()
             + affine_mean_.size() + affine_inverse_scale_.size()
             + trait_scores_.size() + trait_residual_information_.size()
@@ -6048,7 +6209,16 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         same_person_, static_cast<size_t>(components_),
         static_cast<size_t>(components_)
     );
-    result["directional_ldscores"] = move_vector(directional_);
+    if (publish_directional_panel_) {
+        result["directional_ldscores"] = move_vector(directional_);
+    } else {
+        result["directional_ldscores"] = nb::none();
+    }
+    if (variant_group_count_ > 0) {
+        result["group_directed_numerator"] = move_vector(group_directed_);
+    } else {
+        result["group_directed_numerator"] = nb::none();
+    }
     result["directed_numerator"] = move_matrix(
         directed_, static_cast<size_t>(components_),
         static_cast<size_t>(components_)
@@ -6119,6 +6289,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     subphase_wall["row_product_reduction"] = reduction_wall_seconds_;
     subphase_wall["directed_aggregation"] =
         directed_aggregation_wall_seconds_;
+    subphase_wall["group_reduction"] = group_reduction_wall_seconds_;
     subphase_wall["independent_audits"] = independent_audit_wall_seconds_;
     subphase_wall["source_independent_audits"] =
         source_independent_audit_wall_seconds_;
@@ -6139,6 +6310,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     subphase_cpu["row_product_reduction"] = reduction_cpu_seconds_;
     subphase_cpu["directed_aggregation"] =
         directed_aggregation_cpu_seconds_;
+    subphase_cpu["group_reduction"] = group_reduction_cpu_seconds_;
     subphase_cpu["independent_audits"] = independent_audit_cpu_seconds_;
     subphase_cpu["source_independent_audits"] =
         source_independent_audit_cpu_seconds_;
@@ -6206,6 +6378,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     resident_bytes["component_kernel_diagonal"] =
         component_diagonal_output_bytes;
     resident_bytes["directional_panel"] = directional_output_bytes;
+    resident_bytes["group_directed_numerator"] = group_directed_output_bytes;
     resident_bytes["genotype_scale_identity"] =
         genotype_scale_output_bytes;
     resident_bytes["maximum_decoded_block"] = checked_mul(
@@ -6306,6 +6479,8 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         telemetry["fp32_target"] = std::move(fp32);
     }
     telemetry["probe_column_diagnostic"] = probe_column_diagnostic_;
+    telemetry["directional_panel_published"] = publish_directional_panel_;
+    telemetry["variant_group_count"] = variant_group_count_;
     telemetry["probe_diagnostic_wall_seconds"] = probe_diagnostic_wall_seconds_;
     telemetry["probe_diagnostic_cpu_seconds"] = probe_diagnostic_cpu_seconds_;
     telemetry["probe_directed_mean_relative_error"] =
@@ -6398,6 +6573,7 @@ void GeneralizedGxELDScoreDirectContext::clear_publishable_outputs() noexcept {
     std::vector<double>().swap(component_kernel_diagonal_);
     std::vector<double>().swap(same_person_);
     std::vector<double>().swap(directional_);
+    std::vector<double>().swap(group_directed_);
     std::vector<double>().swap(directed_);
     std::vector<double>().swap(symmetric_);
     std::vector<double>().swap(genetic_gram_);

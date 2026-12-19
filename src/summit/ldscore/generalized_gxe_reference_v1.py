@@ -349,6 +349,73 @@ def reduce_generalized_gxe_reference_for_inference(
     return block_directed, block_masses, reconstruction_error
 
 
+def generalized_gxe_block_moments_from_group_sums(
+    *,
+    group_directed_numerator: np.ndarray,
+    group_ids: Sequence[int] | np.ndarray | None,
+    annotations: np.ndarray,
+    variant_block_ids: Sequence[int] | np.ndarray,
+    block_labels: Sequence[str],
+    expected_directed_numerator: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Delete-block terms from block sums that the native run accumulated.
+
+    ``group_directed_numerator`` (J x C x C) holds, for every block, the sum
+    of the annotation-weighted per-SNP rows that
+    :func:`reduce_generalized_gxe_reference_for_inference` forms from the
+    stored panel; ``group_ids`` are the blocks the run used, which must be
+    the inference blocks. The masses are the same exact per-block sums.
+    Returns the block numerators, the block masses and the largest
+    difference between the summed blocks and the full directed numerator.
+    """
+    sums = np.asarray(group_directed_numerator, dtype=np.float64)
+    weights = np.asarray(annotations, dtype=np.float64)
+    blocks = np.asarray(variant_block_ids)
+    labels = tuple(str(label) for label in block_labels)
+    full = np.asarray(expected_directed_numerator, dtype=np.float64)
+    if weights.ndim != 2 or full.ndim != 2 or full.shape[0] != full.shape[1]:
+        raise ValueError("annotations and the directed numerator must be matrices")
+    m, annotation_count = weights.shape
+    component_count = full.shape[0]
+    if blocks.shape != (m,) or blocks.dtype.kind not in "iu":
+        raise ValueError("inference block IDs must be an integer vector of length M")
+    block_ids = blocks.astype(np.int64, copy=False)
+    if (
+        len(labels) < 2
+        or len(set(labels)) != len(labels)
+        or np.any(block_ids < 0)
+        or np.any(block_ids >= len(labels))
+        or not np.array_equal(
+            np.unique(block_ids), np.arange(len(labels), dtype=np.int64)
+        )
+    ):
+        raise ValueError("inference blocks must be nonempty, contiguous, and labeled")
+    if group_ids is None or not np.array_equal(
+        np.asarray(group_ids, dtype=np.int64), block_ids
+    ):
+        raise ValueError("the native block sums used other blocks than the reference")
+    if (
+        component_count % annotation_count != 0
+        or sums.shape != (len(labels), component_count, component_count)
+    ):
+        raise ValueError("native block sums have the wrong shape")
+    if (
+        not np.all(np.isfinite(sums))
+        or not np.all(np.isfinite(full))
+        or not np.all(np.isfinite(weights))
+        or np.any(weights < 0.0)
+    ):
+        raise ValueError("block sums and annotations must be finite and nonnegative in weight")
+    # Exact per-block sums rounded once, as the trait summary computes them.
+    block_masses = group_annotation_masses(weights, block_ids, len(labels))
+    block_directed = np.array(sums, dtype=np.float64, order="C", copy=True)
+    reconstructed = np.sum(block_directed, axis=0, dtype=np.float64)
+    reconstruction_error = float(
+        np.max(np.abs(reconstructed - full), initial=0.0)
+    )
+    return block_directed, block_masses, reconstruction_error
+
+
 def _validate_reference_structure(
     manifest: Mapping[str, Any], arrays: Mapping[str, np.ndarray]
 ) -> None:
@@ -884,6 +951,12 @@ def build_generalized_gxe_variant_reference_from_native_v1(
     ``basis`` is the reference's ``N x Q`` context basis on its retained
     samples.  When supplied, its context fourth moments are published so that
     fits can form the study same-person term from aggregates.
+
+    The block numerators come from the native result's block sums when the
+    run accumulated them over the inference blocks (``variant_group_ids``),
+    and otherwise from its per-SNP panel. ``include_directional_panel`` (and
+    ``mode="composable"``) also store the panel, which the run must then
+    have kept.
     """
     if not isinstance(include_directional_panel, bool):
         raise ValueError("native artifact inclusion policy must be boolean")
@@ -903,23 +976,50 @@ def build_generalized_gxe_variant_reference_from_native_v1(
         if not hasattr(native_result, attribute):
             raise ValueError(f"native result lacks {attribute!r}")
         arrays[output_name] = np.asarray(getattr(native_result, attribute))
-    block_directed, block_masses, reconstruction_error = (
-        reduce_generalized_gxe_reference_for_inference(
-        directional_ldscores=np.asarray(native_result.directional_ldscores),
-        annotations=annotations,
-        variant_block_ids=axes["jackknife_blocks"]["variant_block_ids"],
-        block_labels=axes["jackknife_blocks"]["block_labels"],
-        expected_directed_numerator=np.asarray(
-            native_result.directed_numerator
-        ),
+    directional = getattr(native_result, "directional_ldscores", None)
+    store_panel = include_directional_panel or mode == "composable"
+    if store_panel and directional is None:
+        raise ValueError(
+            "the per-SNP panel was requested but the native run did not keep "
+            "it; run with a plan that has write_directional_panel=True"
         )
-    )
+    group_sums = getattr(native_result, "group_directed_numerator", None)
+    if group_sums is not None:
+        # The native run summed the rows within these blocks as it formed
+        # them, so the panel never had to exist.
+        block_directed, block_masses, reconstruction_error = (
+            generalized_gxe_block_moments_from_group_sums(
+                group_directed_numerator=group_sums,
+                group_ids=getattr(native_result, "variant_group_ids", None),
+                annotations=annotations,
+                variant_block_ids=axes["jackknife_blocks"]["variant_block_ids"],
+                block_labels=axes["jackknife_blocks"]["block_labels"],
+                expected_directed_numerator=np.asarray(
+                    native_result.directed_numerator
+                ),
+            )
+        )
+    elif directional is not None:
+        block_directed, block_masses, reconstruction_error = (
+            reduce_generalized_gxe_reference_for_inference(
+                directional_ldscores=np.asarray(directional),
+                annotations=annotations,
+                variant_block_ids=axes["jackknife_blocks"]["variant_block_ids"],
+                block_labels=axes["jackknife_blocks"]["block_labels"],
+                expected_directed_numerator=np.asarray(
+                    native_result.directed_numerator
+                ),
+            )
+        )
+    else:
+        raise ValueError(
+            "native result has neither block sums nor the per-SNP panel; run "
+            "it with variant_group_ids set to the jackknife blocks"
+        )
     arrays["block_directed_numerator"] = block_directed
     arrays["block_annotation_mass"] = block_masses
-    if include_directional_panel or mode == "composable":
-        arrays["directional_ldscores"] = np.asarray(
-            getattr(native_result, "directional_ldscores")
-        )
+    if store_panel:
+        arrays["directional_ldscores"] = np.asarray(directional)
     if mode == "composable":
         component_diagonal = getattr(
             native_result, "component_kernel_diagonal", None

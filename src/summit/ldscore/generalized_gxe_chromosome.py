@@ -8,7 +8,9 @@ Chromosome kernels use global annotation masses; coefficients are therefore
 genome-wide covariance contributions, not chromosome-specific estimates.
 
 The native LD construction has no deletion groups. Fixed target rows are
-reduced afterwards, and source sketches remain frozen for block deletion.
+summed within the blocks as pass 2 forms them (``variant_group_ids`` of the
+native executor), or afterwards from a stored per-SNP panel, and source
+sketches remain frozen for block deletion.
 """
 from __future__ import annotations
 
@@ -147,6 +149,9 @@ def reduce_chromosome_result(
 
 Zero-mass chromosome annotations are omitted from the native execution and
 embedded here on the shared genome-wide component axis. No source is rebuilt.
+A run with ``variant_group_ids=np.searchsorted(np.unique(block_ids),
+block_ids)`` already summed its rows within the blocks and needs no per-SNP
+panel; otherwise the panel is reduced here.
 """
     if (result.trait_scores is None or result.trait_residual_information is None
             or result.component_kernel_diagonal is None):
@@ -164,21 +169,37 @@ embedded here on the shared genome-wide component axis. No source is rebuilt.
         raise ValueError("invalid annotations, active columns or contiguous block order")
     local_masses = annotation_masses(a[:, active])
     np.testing.assert_allclose(local_masses, result.annotation_masses, rtol=1e-13)
-    if result.directional_ldscores.shape != (m, p, len(active)*p) or len(trait_names) != t:
-        raise ValueError("native component or trait axes disagree")
     labels, starts = np.unique(groups, return_index=True)
     stops = np.r_[starts[1:], m]
     b, c, h = len(labels), k*p, result.trait_residual_information.shape[2]
+    local_blocks = np.searchsorted(labels, groups)
+    active_c = len(active)*p
+    group_sums = result.group_directed_numerator
+    if len(trait_names) != t or (
+            result.directional_ldscores is not None and result.directional_ldscores.shape != (m, p, active_c)):
+        raise ValueError("native component or trait axes disagree")
+    if group_sums is not None:
+        # The native run summed the rows within these blocks as it formed them.
+        if (group_sums.shape != (b, active_c, active_c) or result.variant_group_ids is None
+                or not np.array_equal(result.variant_group_ids, local_blocks)):
+            raise ValueError("native block sums used other blocks than block_ids")
+    elif result.directional_ldscores is None:
+        raise ValueError("native result has neither block sums nor the per-SNP panel")
     # Exact per-block sums rounded once: a reference chunk and a study chunk agree bit for bit.
-    masses = group_annotation_masses(a, np.searchsorted(labels, groups), b); directed = np.zeros((b, c, c))
+    masses = group_annotation_masses(a, local_blocks, b); directed = np.zeros((b, c, c))
     rhs = np.zeros((b, c, t)); cross = np.zeros((b, c, h))
     columns = (active[:, None]*p+np.arange(p)).ravel()
     for block, (lo, hi) in enumerate(zip(starts, stops)):
         weights = a[lo:hi]
         # Directional rows already include both orientations for off-diagonal
         # covariance components, and are normalized by residual_rank**2 only.
-        reduced = (weights.T @ result.directional_ldscores[lo:hi].reshape(hi-lo, -1)).reshape(c, -1)
-        directed[block][:, columns] = reduced
+        # Inactive annotations have zero weight on this chromosome, so their
+        # rows stay zero.
+        if group_sums is not None:
+            directed[block][np.ix_(columns, columns)] = group_sums[block]
+        else:
+            reduced = (weights.T @ result.directional_ldscores[lo:hi].reshape(hi-lo, -1)).reshape(c, -1)
+            directed[block][:, columns] = reduced
         scores = result.trait_scores[lo:hi]
         for pair, (left, right) in enumerate(result.pair_table):
             factor = 1. if left == right else 2.

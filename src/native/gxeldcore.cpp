@@ -16232,6 +16232,10 @@ NB_MODULE(gxeldcore, module) {
         .def("enable_trait_statistics",
              &GeneralizedGxELDScoreDirectContext::enable_trait_statistics,
              nb::arg("phenotypes"), nb::arg("residual_basis"))
+        .def("configure_variant_outputs",
+             &GeneralizedGxELDScoreDirectContext::configure_variant_outputs,
+             nb::arg("publish_directional_panel"),
+             nb::arg("variant_group_ids"), nb::arg("group_count"))
         .def("info", &GeneralizedGxELDScoreDirectContext::info)
         .def("progress", &GeneralizedGxELDScoreDirectContext::progress)
         .def(

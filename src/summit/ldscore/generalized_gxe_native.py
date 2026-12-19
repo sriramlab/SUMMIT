@@ -44,7 +44,9 @@ def _positive_int(name: str, value: Any) -> int:
 
 @dataclass(frozen=True)
 class GeneralizedGxENativeResult:
-    directional_ldscores: Array
+    # The per-SNP panel (M x P x C), or None when the run kept only its sums
+    # within variant groups (group_directed_numerator).
+    directional_ldscores: Array | None
     directed_numerator: Array
     symmetric_numerator: Array
     genetic_gram: Array
@@ -69,6 +71,11 @@ class GeneralizedGxENativeResult:
     # probes is directed_numerator; present when the plan asked for the
     # probe-column diagnostic.
     probe_directed_numerator: Array | None = None
+    # Sums of the annotation-weighted per-SNP rows within the requested
+    # variant groups (G x C x C, the delete-block numerators of the fit) and
+    # the group of each variant (M,); None when no groups were requested.
+    group_directed_numerator: Array | None = None
+    variant_group_ids: Array | None = None
 
 
 def generalized_gxe_performance_ledger_from_native(
@@ -143,7 +150,19 @@ class GeneralizedGxENativeBEDExecutor:
         variant_start: int = 0,
         phenotypes: Array | None = None,
         residual_basis: Array | None = None,
+        publish_directional_panel: bool | None = None,
+        variant_group_ids: Sequence[int] | Array | None = None,
+        variant_group_count: int | None = None,
     ) -> None:
+        """``publish_directional_panel`` keeps the M x P x C per-SNP panel;
+        None follows the work plan (``write_directional_panel``). Without it
+        the run never holds the panel. ``variant_group_ids`` (one group in
+        ``0..variant_group_count-1`` per variant, the jackknife blocks) adds
+        every per-SNP row, weighted by its annotations, to the C x C sum of
+        its group; the plan must budget the same number of groups
+        (``num_inference_blocks``). Each cell sums its variants in order, so
+        the sums do not depend on the tile width or the thread count.
+        """
         if not isinstance(stable_descriptors, Mapping):
             raise TypeError("stable_descriptors must be a mapping")
         required = (".bed", ".bim", ".fam")
@@ -198,6 +217,41 @@ class GeneralizedGxENativeBEDExecutor:
         if (work_plan.dimensions.get("T", 0) != trait_count
                 or work_plan.dimensions.get("H", 0) != residual_count):
             raise ValueError("work plan does not cover the requested fused trait statistics")
+        plan_panel = bool(work_plan.tiling.get("directional_panel", True))
+        if publish_directional_panel is None:
+            publish_directional_panel = plan_panel
+        if not isinstance(publish_directional_panel, bool):
+            raise ValueError("publish_directional_panel must be boolean or None")
+        if publish_directional_panel and not plan_panel:
+            raise MemoryError(
+                "work plan does not admit the per-SNP directional panel; plan "
+                "with write_directional_panel=True"
+            )
+        group_ids: Array | None = None
+        group_count = 0
+        if variant_group_ids is None:
+            if variant_group_count is not None:
+                raise ValueError("variant_group_count needs variant_group_ids")
+        else:
+            raw_groups = np.asarray(variant_group_ids)
+            if raw_groups.shape != (m,) or raw_groups.dtype.kind not in "iu":
+                raise ValueError(
+                    "variant_group_ids must be an integer vector with one "
+                    "group per variant"
+                )
+            group_ids = np.array(raw_groups, dtype=np.int64, order="C", copy=True)
+            if variant_group_count is None:
+                group_count = int(group_ids.max()) + 1 if m else 0
+            else:
+                group_count = _positive_int("variant_group_count", variant_group_count)
+            if np.any(group_ids < 0) or np.any(group_ids >= group_count):
+                raise ValueError("variant_group_ids are outside 0..variant_group_count-1")
+            group_ids.setflags(write=False)
+        if int(work_plan.dimensions.get("J", 0)) != group_count:
+            raise ValueError(
+                "work plan does not budget the requested variant group sums "
+                "(num_inference_blocks must equal the number of groups)"
+            )
         names = tuple(str(name) for name in annotation_names)
         if len(names) != k or masses.shape != (k,):
             raise ValueError("annotation names or masses are mis-sized")
@@ -446,6 +500,24 @@ class GeneralizedGxENativeBEDExecutor:
         )
         if trait_count:
             self._context.enable_trait_statistics(phenotype_value, residual_value)
+        if not publish_directional_panel or group_count:
+            configure = getattr(self._context, "configure_variant_outputs", None)
+            if configure is None:
+                raise RuntimeError(
+                    "loaded native extension cannot omit the per-SNP panel or "
+                    "sum it within variant groups; rebuild the native module"
+                )
+            configure(
+                publish_directional_panel=publish_directional_panel,
+                variant_group_ids=(
+                    group_ids if group_ids is not None
+                    else np.zeros(0, dtype=np.int64)
+                ),
+                group_count=group_count,
+            )
+        self._publish_directional_panel = publish_directional_panel
+        self._variant_group_ids = group_ids
+        self._variant_group_count = group_count
         self._trait_count = trait_count
         self._residual_count = residual_count
         self._pairs = pairs
@@ -681,7 +753,24 @@ class GeneralizedGxENativeBEDExecutor:
                     "native context published an unrequested component diagonal"
                 )
             component_diagonal = None
-        directional = reshape("directional_ldscores")
+        directional: Array | None
+        if self._publish_directional_panel:
+            directional = reshape("directional_ldscores")
+        else:
+            if raw["directional_ldscores"] is not None:
+                raise RuntimeError(
+                    "native context published an unrequested directional panel"
+                )
+            directional = None
+        group_directed: Array | None = None
+        if self._variant_group_count:
+            group_directed = reshape("group_directed_numerator")
+            if not np.all(np.isfinite(group_directed)):
+                raise RuntimeError("native variant group sums are nonfinite")
+        elif raw.get("group_directed_numerator") is not None:
+            raise RuntimeError(
+                "native context published unrequested variant group sums"
+            )
         base: Array | None
         if self._retain_base_sources:
             base = reshape("base_sources")
@@ -802,4 +891,6 @@ class GeneralizedGxENativeBEDExecutor:
             trait_scores=scores,
             trait_residual_information=information,
             probe_directed_numerator=probe_directed,
+            group_directed_numerator=group_directed,
+            variant_group_ids=self._variant_group_ids,
         )

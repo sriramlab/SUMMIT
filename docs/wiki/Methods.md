@@ -342,8 +342,12 @@ SUMMIT estimates these scores with random vectors over the SNPs in two passes
 over the reference genotypes. The second pass also computes each person's
 kernel diagonal `γ_(k,t)(i)` for every component, and `D = Σ_i γ(i) γ(i)ᵀ` is
 the exact same-person part of T. The per-SNP scores do not depend on the
-jackknife blocks. When the reference is written, they are summed within the
-blocks given to it, and the fit deletes one block at a time, reusing the full
+jackknife blocks. As the second pass computes the scores of each SNP, it adds
+them, weighted by the SNP's annotations, to the sums `Γ` of its block. Each sum
+adds its SNPs in BIM order, so the result does not depend on how the genotypes
+are split into tiles or on the number of threads. The reference keeps only
+these sums unless the per-SNP scores are requested, so the run never holds the
+M × P × C scores. The fit deletes one block at a time, reusing the full
 same-person matrix. A deletion removes the block's SNPs as targets, while the
 LD scores of the SNPs that remain still count every source SNP. The deleted
 Gram therefore divides its rows by the retained annotation masses and its
