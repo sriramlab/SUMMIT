@@ -365,8 +365,10 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
     """The model of a ``summit --gxe-fit`` fit (a GxEFitResult): its coefficients (G:..., GxE:..., NxE, residual) and
     their proportions of the variance, with the jackknife replicates the fit computed.
 
-    The fit's jackknife weighs every block equally, chromosomes included, so the model does too and reproduces the
-    fit's standard errors. ``n`` is the number of people of the trait and ``reference_n`` of the reference.
+    The fit's jackknife weighs each block by its SNP count (``jackknife_block_sizes``), chromosomes included, and the
+    model takes the same weights, so its standard errors are the fit's (checked when the fit carries them). A fit
+    written before 19 December 2026 has no block sizes and weighed blocks equally; its model weighs them equally too.
+    ``n`` is the number of people of the trait and ``reference_n`` of the reference.
     """
     components = [str(c) for c in fit.component_names]
     coefficients = np.asarray(fit.coefficients, dtype=np.float64)
@@ -381,9 +383,27 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
     labels = [str(x) for x in fit.jackknife_block_labels] or None
     if labels is not None and (len(labels) != reps.shape[0] or len(set(labels)) != len(labels)):
         labels = None
-    blocks, weights = block_definition(
-        reps.shape[0], weights="equal", labels=labels, rule="chromosomes or contiguous blocks",
-        weights_source="the fit's own jackknife, which weighs blocks equally whatever their size")
+    sizes = [int(x) for x in (getattr(fit, "jackknife_block_sizes", None) or ())]
+    if sizes and len(sizes) != reps.shape[0]:
+        raise ModelError(f"the G×E fit has {len(sizes)} block sizes for {reps.shape[0]} jackknife replicates")
+    if sizes:
+        blocks, weights = block_definition(
+            reps.shape[0], weights="sizes", sizes=sizes, labels=labels, rule="chromosomes or contiguous blocks",
+            n_snps=int(sum(sizes)), weights_source="the fit's own jackknife, which weighs each block by its SNP count")
+        weighting = "weighs each block by its SNP count"
+    else:
+        blocks, weights = block_definition(
+            reps.shape[0], weights="equal", labels=labels, rule="chromosomes or contiguous blocks",
+            weights_source="the fit's own jackknife, written before block sizes were recorded, which weighed blocks "
+                           "equally whatever their size")
+        weighting = "weighed blocks equally (a fit written before block sizes were recorded)"
+    estimate = np.concatenate([coefficients, proportions])
+    reported = [getattr(fit, "coefficient_standard_errors", None), getattr(fit, "proportion_standard_errors", None)]
+    if all(r is not None for r in reported):
+        reported = np.concatenate([np.asarray(r, dtype=np.float64) for r in reported])
+        se = delete_one(estimate, reps, weights).se
+        if reported.shape != se.shape or not np.allclose(se, reported, rtol=1e-9, atol=0.0, equal_nan=True):
+            raise ModelError("the G×E fit's replicates and block weights do not reproduce its standard errors")
     counts, sample = {}, {}
     if n is not None:
         counts[f"people in the fit{' of ' + trait if trait else ''}"] = int(n)
@@ -401,12 +421,12 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
     extra = {"normal_matrix": np.asarray(fit.normal_matrix, dtype=np.float64),
              "normal_rhs": np.asarray(fit.rhs, dtype=np.float64)}
     model = Model(
-        parameters=_gxe_names(components), estimate=np.concatenate([coefficients, proportions]), replicates=reps,
+        parameters=_gxe_names(components), estimate=estimate, replicates=reps,
         block_weights=weights, blocks=blocks, groups=groups, extra=extra, command="fit", keywords=["gxe"],
         status=_route_status("fit", ("gxe",)), traits=[trait] if trait else [], sample=sample, counts=counts,
         source={"made_from": made_from, "solve_method": str(getattr(fit, "solve_method", ""))},
         notes=["parameters are the coefficients of the components and, prefixed prop_, their proportions of the "
-               "variance; the fit's jackknife weighs blocks equally, so these standard errors are the fit's"])
+               f"variance; the fit's jackknife {weighting}, and the model's standard errors are the fit's"])
     return model.validate()
 
 
@@ -439,7 +459,13 @@ def model_from_gxe_fit_json(path: str | os.PathLike) -> Model:
         component_names=payload["component_names"], coefficients=array("coefficients"),
         proportions=array("proportions"), jackknife_coefficients=array("jackknife_coefficients"),
         jackknife_proportions=array("jackknife_proportions"),
-        jackknife_block_labels=payload.get("jackknife_block_labels") or (), normal_matrix=array("normal_matrix"),
+        jackknife_block_labels=payload.get("jackknife_block_labels") or (),
+        jackknife_block_sizes=payload.get("jackknife_block_sizes") or (),
+        coefficient_standard_errors=(array("coefficient_standard_errors")
+                                     if "coefficient_standard_errors" in payload else None),
+        proportion_standard_errors=(array("proportion_standard_errors")
+                                    if "proportion_standard_errors" in payload else None),
+        normal_matrix=array("normal_matrix"),
         rhs=array("rhs"), solve_method=payload.get("solve_method", ""),
         phenotype_residual_variance_fraction=payload.get("phenotype_residual_variance_fraction"))
     try:

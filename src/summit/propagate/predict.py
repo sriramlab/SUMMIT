@@ -9,7 +9,8 @@ G = L Omega L^T / (sd sd^T). Sources:
                 added to the jackknife variance of every predicted quantity by the delta method (exact for covariances,
                 which are linear in the coefficients).
   rg:MATRIX     a genetic covariance matrix of the traits (an npz with names, G and optionally Gr, for example a
-                ``summit quantile collect`` matrix): one feature per trait
+                ``summit quantile collect`` matrix): one feature per trait; with n_snps, its replicates are weighted by
+                the SNP counts of the rg fits' blocks, as SUMMIT weighs them
   h2:VALUE      the heritability of a single trait
   model:MODEL   a SUMMIT model file (``summit.core.model``; a bare path whose header says it is a model also works): the
                 group with role ``genetic covariance`` (Omega summed over SNP classes for a SUMMIT-GxE fit, a matrix over
@@ -67,7 +68,7 @@ class Source:
     # change of Omega (summed over classes) per unit change of that coefficient (ng x Q x Q)
     crossblock: np.ndarray | None = None
     directions: np.ndarray | None = None
-    # model sources: the weight of each jackknife block (None: equal weights, the unweighted formula of jack_se)
+    # the weight (or SNP count) of each jackknife block of model and rg sources (None: equal weights, jack_se)
     weights: np.ndarray | None = None
     origin: str = ""
 
@@ -78,14 +79,9 @@ def source_se(reps, full, weights=None):
     if weights is None:
         return jack_se(reps)
     w = np.asarray(weights, dtype=float)
-    keep = w > 0
     if np.all(w == w[0]):
         return jack_se(reps)
-    reps = np.asarray(reps, dtype=float)[keep]
-    w = (w[keep] / w[keep].sum()).reshape((-1,) + (1,) * (reps.ndim - 1))
-    pseudo = (np.asarray(full, dtype=float)[None] - (1.0 - w) * reps) / w
-    center = (w * pseudo).sum(0)
-    return np.sqrt((w * w / (1.0 - w) * (pseudo - center) ** 2).sum(0))
+    return jack_se(reps, np.asarray(full, dtype=float), w)
 
 
 def gxe_source(path):
@@ -120,21 +116,39 @@ def gxe_source(path):
 def read_matrix(path, component="total"):
     """names, G (p x p) and replicates Gr (B x p x p or None) of a matrix file: keys names, G and optionally Gr, with a
     leading component axis selected by ``comps`` when present."""
+    return _read_matrix(path, component)[:3]
+
+
+def _read_matrix(path, component="total"):
+    """``read_matrix`` and the weights of the jackknife blocks: the SNP counts of the rg fits' blocks (from n_snps,
+    ``quantile.matrix.replicate_sizes``), or None (equal weights) when the file has no single SNP count or its logged
+    SEs were computed with equal weights."""
+    from ..quantile.matrix import replicate_sizes
+
     with np.load(path, allow_pickle=False) as Z:
         names = [str(x) for x in Z["names"]]
         G = np.asarray(Z["G"], dtype=float)
         Gr = np.asarray(Z["Gr"], dtype=float) if "Gr" in Z.files else None
         comps = [str(x) for x in Z["comps"]] if "comps" in Z.files else None
+        n_snps = [int(x) for x in np.atleast_1d(Z["n_snps"]) if int(x) > 0] if "n_snps" in Z.files else []
+        se_summit = np.asarray(Z["se_summit"], dtype=float) if "se_summit" in Z.files else None
+    total = (G, Gr)
     if G.ndim == 3:
         if comps is None or component not in comps:
             raise ValueError(f"{path}: no component {component!r}")
         c = comps.index(component)
+        t = comps.index("total") if "total" in comps else c
+        total = (G[t], None if Gr is None else Gr[t])
         G = G[c]
         Gr = None if Gr is None else Gr[c]
     p = len(names)
     if G.shape != (p, p) or (Gr is not None and Gr.shape[1:] != (p, p)):
         raise ValueError(f"{path}: G does not match its names")
-    return names, G, Gr
+    sizes = None
+    if Gr is not None and len(n_snps) == 1:
+        sizes = replicate_sizes(total[0], total[1], se_summit if se_summit is not None and se_summit.shape == (p, p)
+                                else None, n_snps[0])
+    return names, G, Gr, sizes
 
 
 def _select(path, names_m, G, Gr, wanted):
@@ -147,9 +161,9 @@ def _select(path, names_m, G, Gr, wanted):
 
 def matrix_source(path, names, component="total"):
     """The genetic covariance of the traits ``names`` (in the order of the loadings' features) from a matrix file."""
-    names_m, G, Gr = read_matrix(path, component)
+    names_m, G, Gr, sizes = _read_matrix(path, component)
     G, Gr = _select(path, names_m, G, Gr, list(names))
-    return Source("rg", str(path), G, Gr, list(names))
+    return Source("rg", str(path), G, Gr, list(names), weights=sizes)
 
 
 def model_source(model, features, names=None, component="total"):
@@ -299,16 +313,18 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
 
     se_jk = np.zeros_like(G) if Gs is None else source_se(Gs, G, source.weights)
     var_cb = between_block_variance(lambda M: {"gcov": M})["gcov"]
-    out = dict(names=names, G=G, G_se_source=np.sqrt(se_jk ** 2 + var_cb), G_se_groups=jack_se(Gg))
+    # people per jackknife group (random groups differ in size; older loadings files lack them: equal weights)
+    group_sizes = (getattr(ld, "counts", None) or {}).get("jackknife_group_sizes")
+    out = dict(names=names, G=G, G_se_source=np.sqrt(se_jk ** 2 + var_cb), G_se_groups=source_se(Gg, G, group_sizes))
     extra = {}
     if source.kind == "gxe":
         A, H = split_omega(Om)
         out["G_amplification"] = predict(L, A, sd)
         out["G_heterogeneity"] = predict(L, H, sd)
         extra["amplification_only"] = out["G_amplification"]
-    Gm = Gmr = None
+    Gm = Gmr = measured_sizes = None
     if measured is not None:
-        nm_m, Gm, Gmr = read_matrix(measured, component)
+        nm_m, Gm, Gmr, measured_sizes = _read_matrix(measured, component)
         Gm, Gmr = _select(measured, nm_m, Gm, Gmr, list(measured_names or names))
         out["G_measured"] = Gm
 
@@ -322,8 +338,9 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
             if dG is not None:
                 cb = between_block_variance(fun)
                 se_s = {k: np.sqrt((se_s[k] if se_s is not None else 0.0) ** 2 + cb[k]) for k in cb}
-            se_g = {k: jack_se(v) for k, v in fun(Gg).items()}
-            mse = {k: jack_se(v) for k, v in fun(Gmr).items()} if Gmr is not None else None
+            se_g = {k: source_se(v, full[k], group_sizes) for k, v in fun(Gg).items()}
+            mse = ({k: source_se(v, fun(Gm)[k], measured_sizes) for k, v in fun(Gmr).items()} if Gmr is not None
+                   else None)
         ex = {lab: fun(M) for lab, M in extra.items()}
         mfull = fun(Gm) if Gm is not None else None
         rows = []

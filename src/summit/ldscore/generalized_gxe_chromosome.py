@@ -19,6 +19,8 @@ from pathlib import Path
 import numpy as np
 
 from summit.context.fit import ContextNormalEquations
+from summit.core.jackknife import delete_one_covariance, unequal
+from summit.context.masses import annotation_masses, group_annotation_masses
 from summit.context.oracle import intercept_ld_scalars
 from summit.context.spec import ContextComponentIndex, ContextPairIndex, owned_readonly_array
 from summit.context.spec import array_sha256, canonical_json, canonical_sha256
@@ -28,7 +30,9 @@ CHROMOSOME_LD_POLICY = "within_chromosome_residual_profile_global_mass_v1"
 # Optional raw intercept-pair same-person entries of one chromosome (K x K,
 # mass-free).  With block_directed and block_masses they give the per-block
 # LD scalars of the different-person transport.  Older artifacts lack them.
-_OPTIONAL_CHROMOSOME_ARRAYS = ("same_person_intercept",)
+# block_variant_counts are the SNPs of each block, which weight the jackknife
+# over unequal blocks; older artifacts lack them and use equal weights.
+_OPTIONAL_CHROMOSOME_ARRAYS = ("same_person_intercept", "block_variant_counts")
 
 
 def write_chromosome_moments(path, moments, *, provenance):
@@ -77,6 +81,8 @@ class ChromosomeMoments:
     # This chromosome's same-person matrix at the intercept pairs, in raw
     # (mass-free) units: D_c[(a,0),(b,0)] * M_a * M_b.  K x K, person-summed.
     same_person_intercept: np.ndarray | None = None
+    # SNPs of each block on this chromosome (blocks,), or None in older artifacts.
+    block_variant_counts: np.ndarray | None = None
 
     def __post_init__(self):
         if self.chromosome not in tuple(map(str, range(1, 23))) or not self.cohort_identity:
@@ -112,6 +118,11 @@ class ChromosomeMoments:
                     or not np.allclose(value, value.T, rtol=1e-12, atol=0)):
                 raise ValueError("same_person_intercept must be a finite symmetric K x K array")
             object.__setattr__(self, 'same_person_intercept', owned_readonly_array(value))
+        if self.block_variant_counts is not None:
+            counts = np.asarray(self.block_variant_counts)
+            if counts.shape != (b,) or counts.dtype.kind not in 'iu' or np.any(counts < 1):
+                raise ValueError("block_variant_counts must be positive integers, one per block")
+            object.__setattr__(self, 'block_variant_counts', owned_readonly_array(counts, dtype=np.int64))
 
     def ld_scalars(self, same_person_intercept=None):
         """Raw per-block intercept LD scalars (blocks x K x K), or None.
@@ -149,19 +160,19 @@ embedded here on the shared genome-wide component axis. No source is rebuilt.
             or active.dtype.kind not in 'iu' or np.any(np.diff(active) <= 0)
             or not np.array_equal(active, np.flatnonzero(a.sum(axis=0) > 0))):
         raise ValueError("invalid annotations, active columns or contiguous block order")
-    local_masses = np.asarray([np.sum(a[:, j], dtype=np.longdouble) for j in active], dtype=float)
+    local_masses = annotation_masses(a[:, active])
     np.testing.assert_allclose(local_masses, result.annotation_masses, rtol=1e-13)
     if result.directional_ldscores.shape != (m, p, len(active)*p) or len(trait_names) != t:
         raise ValueError("native component or trait axes disagree")
     labels, starts = np.unique(groups, return_index=True)
     stops = np.r_[starts[1:], m]
     b, c, h = len(labels), k*p, result.trait_residual_information.shape[2]
-    masses = np.zeros((b, k)); directed = np.zeros((b, c, c))
+    # Exact per-block sums rounded once: a reference chunk and a study chunk agree bit for bit.
+    masses = group_annotation_masses(a, np.searchsorted(labels, groups), b); directed = np.zeros((b, c, c))
     rhs = np.zeros((b, c, t)); cross = np.zeros((b, c, h))
     columns = (active[:, None]*p+np.arange(p)).ravel()
     for block, (lo, hi) in enumerate(zip(starts, stops)):
         weights = a[lo:hi]
-        masses[block] = weights.sum(axis=0)
         # Directional rows already include both orientations for off-diagonal
         # covariance components, and are normalized by residual_rank**2 only.
         reduced = (weights.T @ result.directional_ldscores[lo:hi].reshape(hi-lo, -1)).reshape(c, -1)
@@ -181,7 +192,7 @@ embedded here on the shared genome-wide component axis. No source is rebuilt.
         str(chromosome), cohort_identity, tuple(annotation_names), tuple(trait_names), q,
         result.component_kernel_diagonal.shape[1],
         result.residual_rank, labels, masses, directed, rhs, cross,
-        (same_intercept+same_intercept.T)/2)
+        (same_intercept+same_intercept.T)/2, (stops - starts).astype(np.int64))
 
 
 def combine_chromosome_annotations(chunk, weights, annotation_names):
@@ -219,7 +230,7 @@ def combine_chromosome_annotations(chunk, weights, annotation_names):
         transform.T@chunk.block_directed@transform,
         transform.T@chunk.block_genetic_rhs,
         transform.T@chunk.block_genetic_residual,
-        None if intercept is None else (intercept+intercept.T)/2)
+        None if intercept is None else (intercept+intercept.T)/2, chunk.block_variant_counts)
 
 
 def joint_chromosome_equations(
@@ -562,6 +573,9 @@ class ChromosomeModelFit:
     # The between-block moment covariance C used for this fit (c x c), shared
     # by all models of one call; None when the correction was not applied.
     crossblock_moment_covariance: np.ndarray | None = None
+    # SNPs of each deleted block (blocks,), which weight the jackknife; None
+    # when the chromosome moments lack them (equal weights).
+    block_sizes: np.ndarray | None = None
 
     def derived(self, function):
         """Estimate, jackknife and between-block variance of ``function(omegas)``.
@@ -573,7 +587,17 @@ class ChromosomeModelFit:
         c = len(self.component_index)
         f = lambda theta: function(coefficients_to_omegas(theta[:c], self.component_index))
         return derived_variance(f, self.coefficients, self.loo_coefficients,
-                                self.crossblock_covariance)
+                                self.crossblock_covariance, block_sizes=self.block_sizes)
+
+
+def _block_sizes(reference, blocks):
+    """SNPs of each jackknife block summed over the reference chromosomes, or None when any chromosome lacks them."""
+    if any(x.block_variant_counts is None for x in reference):
+        return None
+    sizes = np.zeros(len(blocks), dtype=np.int64)
+    for x in reference:
+        np.add.at(sizes, np.searchsorted(blocks, x.block_ids), x.block_variant_counts)
+    return sizes
 
 
 def _chromosome_crossblock_inputs(reference, options, study_n, masses):
@@ -638,6 +662,7 @@ def fit_transferred_chromosome_models(
     elif study_rows is not None:
         options = {**options, 'study_rows': study_rows}
     blocks = np.unique(np.concatenate([x.block_ids for x in ref]))
+    sizes = _block_sizes(ref, blocks)
     systems = [transferred_chromosome_equations(ref, study, **options)]
     systems += [transferred_chromosome_equations(ref, study, **options, deleted_blocks=(int(b),))
                 for b in blocks]
@@ -670,9 +695,12 @@ def fit_transferred_chromosome_models(
             solution[keep] = solve_context_normal_equations(ns, rtol=rtol, require_full_rank=True).coefficients
             solutions.append(solution)
         point, loo = solutions[0], np.array(solutions[1:])
-        centered = loo - loo.mean(axis=0)
-        jackknife = (len(loo) - 1.0) / len(loo) * centered.T @ centered
-        jackknife = 0.5 * (jackknife + jackknife.T)
+        if unequal(sizes):
+            jackknife = delete_one_covariance(point, loo, sizes)
+        else:
+            centered = loo - loo.mean(axis=0)
+            jackknife = (len(loo) - 1.0) / len(loo) * centered.T @ centered
+            jackknife = 0.5 * (jackknife + jackknife.T)
         added = np.zeros((total, total))
         diagnostics = moment = None
         if inputs is not None:
@@ -697,7 +725,7 @@ def fit_transferred_chromosome_models(
             same_person_transport=getattr(full, 'same_person_transport', None),
             different_person_transport=getattr(full, 'different_person_transport', None),
             uncertainty=uncertainty_record(requested, status, diagnostics), crossblock_inputs=inputs,
-            crossblock_moment_covariance=moment)
+            crossblock_moment_covariance=moment, block_sizes=sizes)
     return {name: out[name] for name in keeps}
 
 
@@ -718,7 +746,12 @@ def chromosome_paired_contrast(fit_a, function_a, fit_b, function_b):
     fb = lambda theta: function_b(coefficients_to_omegas(theta[:c], comp))
     diffs = np.array([fa(x) - fb(y) for x, y in zip(fit_a.loo_coefficients, fit_b.loo_coefficients)])
     nb = len(diffs)
-    jackknife = float((nb - 1.0) / nb * np.sum((diffs - diffs.mean()) ** 2))
+    sizes = fit_a.block_sizes
+    if unequal(sizes):
+        full = fa(fit_a.coefficients) - fb(fit_b.coefficients)
+        jackknife = float(delete_one_covariance(full, diffs, sizes)[0, 0])
+    else:
+        jackknife = float((nb - 1.0) / nb * np.sum((diffs - diffs.mean()) ** 2))
     added = 0.0
     moment = fit_a.crossblock_moment_covariance
     if moment is not None and fit_b.crossblock_moment_covariance is not None:

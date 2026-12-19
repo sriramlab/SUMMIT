@@ -40,6 +40,8 @@ import warnings
 
 import numpy as np
 
+from summit.core.jackknife import delete_one_covariance, unequal
+
 from .spec import ContextComponentIndex
 
 METHOD = "snp_block_jackknife_plus_crossblock_signal_v1"
@@ -335,11 +337,15 @@ def derived_variance(
     coefficients: object,
     loo_coefficients: object,
     added_covariance: object | None,
+    *,
+    block_sizes: object | None = None,
 ) -> dict[str, float]:
     """Variance of a scalar derived quantity f(theta).
 
     The jackknife part is the delete-one-block variance of f over the stored
-    deletion coefficients (no linearization); the between-block part is
+    deletion coefficients (no linearization), weighted by the SNPs of each
+    deleted block (``block_sizes``) when the blocks are unequal (summit.core.
+    jackknife); the between-block part is
     ``grad f' A grad f`` with A the added covariance on the full coefficient
     axis (None or zeros for a jackknife-only fit).
     """
@@ -349,7 +355,12 @@ def derived_variance(
         raise ValueError("loo_coefficients must be deletions x coefficients")
     values = np.array([float(function(row)) for row in loo])
     b = values.size
-    jackknife = float((b - 1.0) / b * np.sum((values - values.mean()) ** 2))
+    if unequal(block_sizes):
+        if np.size(block_sizes) != b:
+            raise ValueError("block_sizes must give one size per deletion")
+        jackknife = float(delete_one_covariance(float(function(theta)), values, block_sizes)[0, 0])
+    else:
+        jackknife = float((b - 1.0) / b * np.sum((values - values.mean()) ** 2))
     added = 0.0
     if added_covariance is not None:
         matrix = _finite("added_covariance", added_covariance, 2)

@@ -19,6 +19,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import psutil
 
+from .masses import group_annotation_masses as exact_group_annotation_masses
 from .oracle import (
     ProjectorResult,
     _finite_float64,
@@ -428,10 +429,9 @@ def build_context_trait_summary(
     contribution_count = (
         len(group_labels) if contribution_storage == "loo_grouped" else n_variants
     )
-    group_annotation_masses = np.zeros(
-        (len(group_labels), weights.shape[1]), dtype=np.float64
+    group_annotation_masses = exact_group_annotation_masses(
+        weights, group_indices, len(group_labels)
     )
-    np.add.at(group_annotation_masses, group_indices, weights)
 
     phase_times: dict[str, float] = {}
     phase_start = time.perf_counter()

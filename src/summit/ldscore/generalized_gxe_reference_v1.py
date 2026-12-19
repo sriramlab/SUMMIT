@@ -19,6 +19,8 @@ from summit.context.oracle import (
     raw_same_person_intercept,
     validate_context_second_moments,
 )
+from summit.context.masses import matches_annotation_masses
+from summit.context.masses import group_annotation_masses
 from summit.context.reference import ReferenceMoments
 from summit.context.schema import GenotypeScalePlanV1
 from summit.context.spec import (
@@ -289,11 +291,6 @@ def reduce_generalized_gxe_reference_for_inference(
         if singleton_layout:
             block_singleton_index = singleton_index[selected]
             block_singleton_weight = singleton_weight[selected]
-            block_masses[block] = np.bincount(
-                block_singleton_index,
-                weights=block_singleton_weight,
-                minlength=annotation_count,
-            )
             reduced = np.zeros(
                 (annotation_count, pair_count * component_count),
                 dtype=np.float64,
@@ -312,9 +309,6 @@ def reduce_generalized_gxe_reference_for_inference(
                 component_count, component_count
             )
         else:
-            block_masses[block] = np.sum(
-                block_weights, axis=0, dtype=np.float64
-            )
             block_directed[block] = np.einsum(
                 "mk,mpr->kpr",
                 block_weights,
@@ -322,6 +316,8 @@ def reduce_generalized_gxe_reference_for_inference(
                 dtype=np.float64,
                 optimize=True,
             ).reshape(component_count, component_count)
+    # Exact per-block sums rounded once, as the trait summary computes them.
+    block_masses[:] = group_annotation_masses(weights, block_ids, block_count)
     reconstructed = np.sum(block_directed, axis=0, dtype=np.float64)
     if expected_directed_numerator is None:
         full = np.einsum(
@@ -448,14 +444,8 @@ def _validate_reference_structure(
     if "annotations" in arrays:
         if np.any(arrays["annotations"] < 0.0):
             raise ValueError("generalized reference annotations are negative")
-        observed_masses = np.sum(
-            arrays["annotations"], axis=0, dtype=np.float64
-        )
-        if not np.allclose(
-            observed_masses,
-            annotation_masses,
-            rtol=2.0e-15,
-            atol=0.0,
+        if not matches_annotation_masses(
+            annotation_masses, arrays["annotations"], relative=2.0e-15
         ):
             raise ValueError("stored annotations disagree with annotation masses")
     if "affine_inverse_scale" in arrays and np.any(

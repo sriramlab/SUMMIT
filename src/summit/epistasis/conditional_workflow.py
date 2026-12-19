@@ -22,7 +22,7 @@ from summit.prediction.genotype import source_from_spec
 from summit.prediction.score import ScoreInput, score_prediction
 from .conditional import conditional_mean_summary
 from .conditional_reference import prepare_conditional_reference
-from .directions import sample_tokens
+from .directions import DIRECTION_SCHEMA, same_training_set
 from .polygenic import (PolygenicKernels, estimate_components, conditional_scores_batch,
     conditional_variance_precision)
 from .robust import write_robust_scores, load_robust_scores
@@ -81,7 +81,7 @@ def _training_covariance(path, identity, training, y0, geometry):
 def _direction_record(path):
     record=json.loads(Path(path).read_text())
     if (record.get('kind')!='summit.epistasis.frozen_direction'
-            or record.get('schema_version')!=1
+            or record.get('schema_version') not in (1, DIRECTION_SCHEMA)
             or not record.get('model_identity') or not record.get('additive_model_identity')):
         raise ValueError('conditional preparation requires matched interaction and additive-null models; '
             'rerun train-direction with this version')
@@ -97,11 +97,11 @@ def _score_directions(definitions, root, source, rows, training_rows, training_s
         closed(d, ('phenotype','direction'), name='conditional direction')
         path = (root/d['direction']).resolve()
         record = _direction_record(path)
-        if (record.get('kind') != 'summit.epistasis.frozen_direction'
-                or record.get('schema_version') != 1
-                or record['training_source'] != source.identity
+        # The direction must be trained on exactly the training rows, which conditional.py keeps disjoint from
+        # the confirmation rows: by its training-set digest, or by the per-person hashes of a version 1 file.
+        if (record['training_source'] != source.identity
                 or record['training_manifest'] != training_spec
-                or record['training_samples'] != sample_tokens([source.samples[i] for i in training_rows])):
+                or not same_training_set(record, [source.samples[i] for i in training_rows])):
             raise ValueError('conditional direction training definition or sample separation changed')
         model_path = path.parent/record['models']
         if model_path not in loaded:
@@ -167,9 +167,16 @@ def prepare_conditional(path, output, *, threads=1, block_size=512,
         raise ValueError('training and confirmation phenotype units differ')
     # Reject older joint-only learners before constructing a full-marker
     # reference. Their additive component is not the declared additive-null fit.
+    legacy = []
     for definition in definitions:
         closed(definition, ('phenotype','direction'), name='conditional direction')
-        _direction_record(root/definition['direction'])
+        if _direction_record(root/definition['direction'])['schema_version'] == 1:
+            legacy.append(definition['phenotype'])
+    separation = dict(status='checked', method='confirmation rows disjoint from the training rows; each direction '
+        'trained on exactly the training rows (training-set digest)')
+    if legacy:
+        separation['note'] = (f'{len(legacy)} direction file(s) predate version 2 and carry a per-person hash of each '
+            'training person; their hashes were used here; they are participant-level and cannot be shared')
     output = Path(output)
     output.mkdir(parents=True,exist_ok=resume); output.chmod(0o700)
     start,cpu = time.perf_counter(),time.process_time()
@@ -274,6 +281,7 @@ def prepare_conditional(path, output, *, threads=1, block_size=512,
             records.append(dict(file=filename,identity=summary.metadata['preparation_identity']))
         record=dict(identity=identity,method='conditional_polygenic_mean_tangent_v1',
             status='research; full-marker statistical qualification incomplete',summaries=records,
+            training_separation=separation,
             reference=str(reference_path.resolve()),reference_reused=reference['reused'],
             training_covariance_reused=covariance_reused,
             covariance_components=theta,kernel_names=reference['metadata']['kernel_names'],

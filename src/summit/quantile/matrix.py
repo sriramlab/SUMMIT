@@ -27,11 +27,62 @@ from .plan import NJACK, fit_prefix
 _NUM = r"([-+0-9.eE]+|nan|inf|-inf)"
 
 
-def jack_se(reps):
-    """Delete-one jackknife SE over the first axis: sqrt((B - 1) / B * sum_b (theta_b - mean)^2)."""
+# The SE a rg fit prints in its log has six significant digits (relative rounding up to 5e-6), and the replicates of its
+# .rg.jack ten; a recomputed SE must match the printed one to this tolerance.
+SE_TOLERANCE = 1e-5
+
+
+def jack_se(reps, full=None, sizes=None):
+    """Delete-one jackknife SE over the first axis of ``reps``.
+
+    With ``sizes``, the SNPs of each block, it is SUMMIT's size-weighted formula around the full-data value ``full``
+    (``core.jackknife.delete_one_se``), the one the rg fits report. Without, every block weighs the same:
+    sqrt((B - 1) / B * sum_b (theta_b - mean)^2), for blocks (or groups) of equal size."""
     reps = np.asarray(reps, dtype=float)
+    if sizes is not None:
+        from ..core.jackknife import delete_one_se
+
+        if full is None:
+            raise ValueError("the size-weighted jackknife needs the full-data value")
+        return delete_one_se(full, reps, sizes)
     B = reps.shape[0]
     return np.sqrt((B - 1) / B * ((reps - reps.mean(0)) ** 2).sum(0))
+
+
+def block_sizes(n_snps, n_blocks):
+    """SNPs of each block of a rg fit on ``n_snps`` SNPs with ``--njack n_blocks``: summit cuts the fit's SNP set into
+    contiguous blocks of equal counts (``core.jackknife.Blocks.even``). None when the count is unknown or too small."""
+    from ..core.jackknife import Blocks
+
+    try:
+        n = int(n_snps)
+    except (TypeError, ValueError):
+        return None
+    return Blocks.even(n, int(n_blocks)).sizes() if n >= int(n_blocks) >= 2 else None
+
+
+def replicate_sizes(G, Gr, se_summit, n_snps):
+    """The SNPs of each jackknife block of a matrix's rg fits, as SUMMIT weighs them, or None for equal weights.
+
+    G (p x p) and Gr (B x p x p) are the total genetic covariances, se_summit (p x p or None) the SEs the rg logs
+    printed. Sizes from n_snps (``block_sizes``) unless equal weights, and not the sizes, reproduce the logged SEs of
+    the covariances (a matrix collected before SUMMIT weighted blocks by size); without logged SEs, the sizes.
+    """
+    sizes = block_sizes(n_snps, Gr.shape[0]) if n_snps else None
+    if sizes is None or se_summit is None:
+        return sizes
+    iu = np.triu_indices(G.shape[0], 1)
+    se = np.asarray(se_summit, dtype=float)[iu]
+    ok = np.isfinite(se) & (se > 0) & np.isfinite(G[iu])
+    if not ok.any():
+        return sizes
+    full, reps, se = G[iu][ok], Gr[:, iu[0], iu[1]][:, ok], se[ok]
+    for weights in (sizes, None):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            worst = np.nanmax(np.abs(jack_se(reps, full, weights) / se - 1.0))
+        if worst <= SE_TOLERANCE:
+            return weights
+    return sizes
 
 
 @dataclass
@@ -62,6 +113,17 @@ class GeneticCovariance:
     @property
     def partners(self):
         return list(self.names[len(SUFFIXES):])
+
+    @property
+    def block_sizes(self):
+        """SNPs of each jackknife block (``replicate_sizes``), or None for equal weights: when the fits used several SNP
+        sets, or the matrix's logged SEs were computed with equal weights."""
+        sets = [int(x) for x in np.atleast_1d(self.n_snps) if int(x) > 0]
+        if len(sets) != 1:
+            return None
+        G, Gr = self.component("total") if "total" in self.comps else (self.G[0], self.Gr[0])
+        se = self.se_summit if np.shape(self.se_summit) == G.shape else None
+        return replicate_sizes(G, Gr, se, sets[0])
 
     def component(self, comp="total"):
         """(G, Gr) of one component."""
@@ -181,7 +243,9 @@ def assemble(names, pair_list, fits, *, njack=NJACK, keep_ambiguous=True):
         if g.shape[1] != nc:
             raise ValueError(f"{pre}: number of components differs between pairs")
         row = parse_log(L, a, b, NB)
-        row["jack_se_gcov_recomputed"] = float(jack_se(g[:NB, -1]))
+        sizes = block_sizes(row["n_snps"], NB)          # the rg fit's own blocks, weighed by size as it does
+        row["jack_se_gcov_recomputed"] = float(jack_se(g[:NB, -1], g[NB, -1], sizes) if sizes is not None
+                                               else jack_se(g[:NB, -1]))
         row["gcov_full_jackfile"] = float(g[NB, -1])
         i, j = ix[a], ix[b]
         if a == b:
@@ -263,7 +327,7 @@ def assemble(names, pair_list, fits, *, njack=NJACK, keep_ambiguous=True):
         self_constant_fallbacks=nfb)
     checks["ok"] = bool(checks["overlap_from_phenotypes"] and checks["jackknife_blocks"] and checks["ambiguous_setting"]
                         and R["n_snps"].nunique() == 1 and (R["n_snps"] > 0).all()
-                        and maxd < 1e-6 and maxh < 1e-4 and maxse < 1e-3)
+                        and maxd < 1e-6 and maxh < 1e-4 and maxse < SE_TOLERANCE)
     m = GeneticCovariance(names=list(names), comps=comps, G=G, Gr=Gr, cov=COV, se_summit=SES,
                           n_snps=np.array(sorted(R["n_snps"].unique())))
     return m, R, checks
@@ -330,7 +394,7 @@ def matrix_model(m, *, snp_axis=None, made_from="cross-quantile genetic covarian
     Groups: ``G``, the total over the phenotypes (role genetic covariance), and ``G_<component>`` for the others. The
     block weights are the sizes of contiguous blocks of equal SNP counts when they reproduce SUMMIT's SEs of the
     covariances (as SUMMIT's jackknife weighs blocks by size), else equal weights when those do."""
-    from ..core.jackknife import Blocks, delete_one
+    from ..core.jackknife import delete_one
     from ..core.model import (GENETIC_COVARIANCE, Model, ModelError, block_definition, identifier, matrix_group,
                               unique_identifiers)
     from ..commands.registry import route_status
@@ -356,7 +420,7 @@ def matrix_model(m, *, snp_axis=None, made_from="cross-quantile genetic covarian
     estimate = np.asarray(estimate, dtype=np.float64)
     reps = np.column_stack(columns)
     snp_sets = [int(x) for x in np.atleast_1d(m.n_snps) if int(x) > 0]
-    sizes = np.diff(Blocks.even(snp_sets[0], B).bounds) if len(snp_sets) == 1 and snp_sets[0] >= B else None
+    sizes = m.block_sizes
     G = groups["G"].index[..., 0]
     check = [(G[i, j], m.se_summit[i, j]) for i in range(p) for j in range(i + 1, p)
              if G[i, j] >= 0 and np.isfinite(m.se_summit[i, j]) and m.se_summit[i, j] > 0]
@@ -374,7 +438,7 @@ def matrix_model(m, *, snp_axis=None, made_from="cross-quantile genetic covarian
         k = np.array([c[0] for c in check])
         se = delete_one(estimate[k], reps[:, k], weights).se
         worst = float(np.max(np.abs(se / np.array([c[1] for c in check]) - 1.0)))
-        if worst <= 1e-4:
+        if worst <= SE_TOLERANCE:
             chosen = block_definition(B, weights=kind, sizes=s, rule=rule, n_snps=n_snps, snp_axis=snp_axis,
                                       weights_source=f"{where}, which reproduce SUMMIT's SEs of the covariances")
             break

@@ -267,7 +267,7 @@ def fit_gxe(moments, *, block_ids=None,native=True,threads=None):
                 raise ValueError("jackknife deletion empties an annotation")
             matrix = moments.n_samples**2*(directed-dH)/np.outer(retained_mass, mass)
             replicates.append(solve(matrix, (raw_rhs-db)/retained_mass, deletion=True)[0])
-        covariance = _jackknife_covariance(np.asarray(replicates))
+        covariance = _jackknife_covariance(np.asarray(replicates), theta, sizes)
         se = np.sqrt(np.maximum(0., covariance.diagonal()))
         variance_se = float(np.sqrt(max(0., contrast@covariance@contrast)))
         from .crossblock import JACKKNIFE_STATUS, JACKKNIFE_NOTE

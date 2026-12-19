@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from ..ldscore.gwe_ldscore import _validate_gxe_annotation_names
+from ..core.jackknife import delete_one
 from .jackknife import JackknifeSpec
 
 
@@ -32,6 +33,8 @@ _FIT_BATCH_KIND = "summit.gxe.fit_batch"
 _FIT_BATCH_SCHEMA_VERSION = 1
 _FIT_BATCH_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _POSTHOC_JACKKNIFE_METHOD = "frozen_full_genome_variant_ldscore_delete_block_v1"
+# Standard errors: delete-one jackknife with each block weighted by its SNP count (jackknife_block_sizes).
+_JACKKNIFE_WEIGHTS = "snp_count"
 _MATCHED_REFERENCE_MODE = "matched"
 _POPULATION_REFERENCE_MODE = "population"
 
@@ -84,6 +87,8 @@ class GxEFitResult:
     jackknife_proportions: np.ndarray | None = None
     jackknife_block_labels: tuple[str, ...] = ()
     phenotype_residual_variance_fraction: float | None = None
+    # SNPs of the fit in each deleted block (chromosome or contiguous block), the weights of its jackknife
+    jackknife_block_sizes: tuple[int, ...] = ()
 
     def to_frame(self) -> pd.DataFrame:
         return pd.DataFrame(
@@ -2048,21 +2053,24 @@ def _fit_prepared_trait(
     proportion_replicates = np.asarray(
         [replicate.proportions for replicate in replicate_fits], dtype=np.float64
     )
-    nblock = len(deleted_equations)
-    def jackknife_se(replicates: np.ndarray) -> np.ndarray:
-        center = replicates.mean(axis=0)
-        return np.sqrt(
-            (nblock - 1.0)
-            / nblock
-            * np.sum((replicates - center) ** 2, axis=0)
-        )
+    # Size-weighted delete-one jackknife (core.jackknife.delete_one, the formula of the h2 and rg fits): a block
+    # weighs its share of the fit's SNPs, so unequal blocks such as chromosomes enter with their size. Proportions are
+    # recomputed in every replicate and take the same weights.
+    sizes = np.bincount(
+        prepared.block_values, minlength=len(prepared.block_labels)
+    ).astype(np.float64)
+    if sizes.shape != (len(deleted_equations),) or np.any(sizes <= 0.0):
+        raise RuntimeError("GxE jackknife blocks and their SNP counts disagree.")
+    coefficient_jackknife = delete_one(fit.coefficients, coefficient_replicates, sizes)
+    proportion_jackknife = delete_one(fit.proportions, proportion_replicates, sizes)
     fit = replace(
         fit,
-        coefficient_standard_errors=jackknife_se(coefficient_replicates),
-        proportion_standard_errors=jackknife_se(proportion_replicates),
+        coefficient_standard_errors=coefficient_jackknife.se,
+        proportion_standard_errors=proportion_jackknife.se,
         jackknife_coefficients=coefficient_replicates,
         jackknife_proportions=proportion_replicates,
         jackknife_block_labels=prepared.block_labels,
+        jackknife_block_sizes=tuple(int(size) for size in sizes),
     )
     return fit, equations
 
@@ -2324,6 +2332,8 @@ def write_fit(
             else None
         ),
         "jackknife_block_labels": list(fit.jackknife_block_labels),
+        "jackknife_block_sizes": list(fit.jackknife_block_sizes),
+        "jackknife_weights": _JACKKNIFE_WEIGHTS,
         "jackknife_method": _POSTHOC_JACKKNIFE_METHOD,
         "phenotype_residual_variance_fraction": fit.phenotype_residual_variance_fraction,
     }

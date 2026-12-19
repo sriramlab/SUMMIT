@@ -52,16 +52,18 @@ def liab_conv(K):
 CONV = {k: liab_conv(FRACTION[k]) for k in INDICATORS}
 
 
-def _apply(fun, G, Gr):
+def _apply(fun, G, Gr, sizes=None):
     full = np.asarray(fun(G), dtype=float)
     reps = np.array([fun(g) for g in Gr], dtype=float)
-    return full, jack_se(reps), reps
+    return full, jack_se(reps, full, sizes), reps
 
 
-def onefactor(names, G, Gr, ref="z", prev=None):
+def onefactor(names, G, Gr, ref="z", prev=None, sizes=None):
     """One-factor statistics of a matrix. names: p phenotype names (suffixes); G: p x p genetic covariance (standardized
     phenotypes, h2 on the diagonal); Gr: (B, p, p) delete-one replicates; prev: dict name -> prevalence of the indicators (for
-    the liability-scale profile). Returns (dict per phenotype, dict of omnibus tests ind7, tails4, hermite2, all10)."""
+    the liability-scale profile); sizes: SNPs of each block (the matrix's ``block_sizes``), which weigh the jackknife as the
+    rg fits do (equal weights when None). Returns (dict per phenotype, dict of omnibus tests ind7, tails4, hermite2,
+    all10)."""
     names = list(names)
     G = np.asarray(G, dtype=float)
     Gr = np.asarray(Gr, dtype=float)
@@ -77,22 +79,22 @@ def onefactor(names, G, Gr, ref="z", prev=None):
     Pfull = {}
     for i, nm in enumerate(names):
         d = {}
-        d["h2"], d["h2_se"], _ = _apply(lambda g: g[i, i], G, Gr)
+        d["h2"], d["h2_se"], _ = _apply(lambda g: g[i, i], G, Gr, sizes)
         if i == r:
             per[nm] = {k: float(v) for k, v in d.items()}
             continue
-        d["gcov_ref"], d["gcov_ref_se"], _ = _apply(lambda g: g[i, r], G, Gr)
+        d["gcov_ref"], d["gcov_ref_se"], _ = _apply(lambda g: g[i, r], G, Gr, sizes)
         d["rg_ref"], d["rg_ref_se"], _ = _apply(
-            lambda g: g[i, r] / np.sqrt(g[i, i] * g[r, r]) if g[i, i] > 0 and g[r, r] > 0 else np.nan, G, Gr)
-        d["P"], d["P_se"], reps = _apply(lambda g: g[i, i] - g[i, r] ** 2 / g[r, r], G, Gr)
+            lambda g: g[i, r] / np.sqrt(g[i, i] * g[r, r]) if g[i, i] > 0 and g[r, r] > 0 else np.nan, G, Gr, sizes)
+        d["P"], d["P_se"], reps = _apply(lambda g: g[i, i] - g[i, r] ** 2 / g[r, r], G, Gr, sizes)
         d["P_z"] = d["P"] / d["P_se"]
         d["P_jackbias_corrected"] = len(Gr) * d["P"] - (len(Gr) - 1) * reps.mean()
-        d["frac_off"], d["frac_off_se"], _ = _apply(lambda g: 1 - g[i, r] ** 2 / (g[i, i] * g[r, r]), G, Gr)
+        d["frac_off"], d["frac_off_se"], _ = _apply(lambda g: 1 - g[i, r] ** 2 / (g[i, i] * g[r, r]), G, Gr, sizes)
         if prev is not None and nm in prev:
             c = liab_conv(prev[nm])
-            d["h2_liab"], d["h2_liab_se"], _ = _apply(lambda g: c * g[i, i], G, Gr)
-            d["h2ratio"], d["h2ratio_se"], _ = _apply(lambda g: c * g[i, i] / g[r, r], G, Gr)
-            d["proj"], d["proj_se"], _ = _apply(lambda g: np.sqrt(c) * abs(g[i, r]) / g[r, r], G, Gr)
+            d["h2_liab"], d["h2_liab_se"], _ = _apply(lambda g: c * g[i, i], G, Gr, sizes)
+            d["h2ratio"], d["h2ratio_se"], _ = _apply(lambda g: c * g[i, i] / g[r, r], G, Gr, sizes)
+            d["proj"], d["proj_se"], _ = _apply(lambda g: np.sqrt(c) * abs(g[i, r]) / g[r, r], G, Gr, sizes)
         per[nm] = {k: float(v) for k, v in d.items()}
         Pse[nm] = float(d["P_se"])
         Preps[nm] = reps
@@ -106,11 +108,12 @@ def onefactor(names, G, Gr, ref="z", prev=None):
             continue
         s = sum(Pfull[m] / Pse[m] for m in mem)          # sum of Z, weights fixed at the full-data SEs
         sr = sum(Preps[m] / Pse[m] for m in mem)
-        omni[key] = dict(sumZ=float(s), se=float(jack_se(sr)), z=float(s / jack_se(sr)), k=len(mem))
+        se = float(jack_se(sr, s, sizes))
+        omni[key] = dict(sumZ=float(s), se=se, z=float(s / se), k=len(mem))
     return per, omni
 
 
-def partial_matrix(names, G, Gr, ref=("z",)):
+def partial_matrix(names, G, Gr, ref=("z",), sizes=None):
     """Genetic covariance of the other phenotypes after removing the reference set (Schur complement), with jackknife SEs.
     Returns (names of the others, P, P_se, P replicates)."""
     names = list(names)
@@ -120,17 +123,17 @@ def partial_matrix(names, G, Gr, ref=("z",)):
     def f(g):
         g = np.asarray(g, dtype=float)
         return g[np.ix_(oi, oi)] - g[np.ix_(oi, ri)] @ np.linalg.solve(g[np.ix_(ri, ri)], g[np.ix_(ri, oi)])
-    full, se, reps = _apply(f, G, Gr)
+    full, se, reps = _apply(f, G, Gr, sizes)
     return [names[i] for i in oi], full, se, reps
 
 
-def beyond(names, G, Gr, ref=("z", "hz2")):
+def beyond(names, G, Gr, ref=("z", "hz2"), sizes=None):
     """Sequential test: genetic variance of each remaining phenotype left after removing a reference set R,
     P_i|R = G_ii - g_iR G_RR^-1 g_Ri (zero if the matrix has rank len(R) and R spans it). With R = (z, hz2): signal beyond the
     genetics of the level and the spread. Meaningful only when the last reference phenotype has clear genetic variance after
     removing the earlier ones (otherwise G_RR is close to singular); check that first. Returns (dict per phenotype of P, P_se,
     P_z; omnibus over the seven indicators and the four 1% and 5% tails)."""
-    nm, P, Pse, Pr = partial_matrix(names, G, Gr, ref=tuple(ref))
+    nm, P, Pse, Pr = partial_matrix(names, G, Gr, ref=tuple(ref), sizes=sizes)
     per = {n: dict(P=float(P[i, i]), P_se=float(Pse[i, i]), P_z=float(P[i, i] / Pse[i, i])) for i, n in enumerate(nm)}
     omni = {}
     for key, members in (("ind7", INDICATORS), ("tails4", TAILS4)):
@@ -138,7 +141,8 @@ def beyond(names, G, Gr, ref=("z", "hz2")):
             ii = [nm.index(m) for m in members]
             s = sum(P[i, i] / Pse[i, i] for i in ii)
             sr = sum(Pr[:, i, i] / Pse[i, i] for i in ii)
-            omni[key] = dict(sumZ=float(s), se=float(jack_se(sr)), z=float(s / jack_se(sr)), k=len(ii))
+            se = float(jack_se(sr, s, sizes))
+            omni[key] = dict(sumZ=float(s), se=se, z=float(s / se), k=len(ii))
     return per, omni
 
 
@@ -164,10 +168,10 @@ def parts(nm, g):
     return o
 
 
-def _jk(fun, G, Gr):
+def _jk(fun, G, Gr, sizes=None):
     f = float(fun(G))
     r = np.array([fun(g) for g in Gr], dtype=float)
-    return f, float(jack_se(r))
+    return f, float(jack_se(r, f, sizes))
 
 
 def analyze(m):
@@ -180,6 +184,7 @@ def analyze(m):
     own = m.own
     part = m.partners
     nsnp = int(np.asarray(m.n_snps).reshape(-1)[0])
+    sizes = m.block_sizes                   # SNPs per block: the jackknife weighs blocks as the rg fits did
     PP, OM, ST, PA, BY = [], [], [], [], []
     o = list(range(len(own)))
     for ci, comp in enumerate(m.comps):
@@ -187,14 +192,14 @@ def analyze(m):
         Gr = m.Gr[ci]
         have = np.isfinite(G[np.ix_(o, o)]).all()
         if have:
-            per, omni = onefactor(SUFFIXES, G[np.ix_(o, o)], Gr[:, o][:, :, o], ref="z", prev=PREVALENCE)
+            per, omni = onefactor(SUFFIXES, G[np.ix_(o, o)], Gr[:, o][:, :, o], ref="z", prev=PREVALENCE, sizes=sizes)
         else:       # 'ref' pairs only: the one-factor statistics use the diagonal and the z row; other entries are unused
             Gs = G[np.ix_(o, o)].copy()
             Grs = Gr[:, o][:, :, o].copy()
             off = ~np.isfinite(Gs)
             Gs[off] = 0.0
             Grs[:, off] = 0.0
-            per, omni = onefactor(SUFFIXES, Gs, Grs, ref="z", prev=PREVALENCE)
+            per, omni = onefactor(SUFFIXES, Gs, Grs, ref="z", prev=PREVALENCE, sizes=sizes)
         for s in SUFFIXES:
             d = dict(trait=t, comp=comp, phenotype=s, n_snps=nsnp)
             d.update(per[s])
@@ -208,43 +213,43 @@ def analyze(m):
         if have and comp == "total":
             Go, Gro = G[np.ix_(o, o)], Gr[:, o][:, :, o]
             for tag, ref in (("z+hz2", ("z", "hz2")), ("z+hz2+hz3", ("z", "hz2", "hz3"))):
-                pb, ob = beyond(SUFFIXES, Go, Gro, ref=ref)
+                pb, ob = beyond(SUFFIXES, Go, Gro, ref=ref, sizes=sizes)
                 last = ref[-1]
-                lastz = per[last]["P_z"] if len(ref) == 2 else beyond(SUFFIXES, Go, Gro, ref=ref[:-1])[0][last]["P_z"]
+                lastz = per[last]["P_z"] if len(ref) == 2 else beyond(SUFFIXES, Go, Gro, ref=ref[:-1], sizes=sizes)[0][last]["P_z"]
                 for s, d in pb.items():
                     BY.append(dict(trait=t, removed=tag, phenotype=s, ref_last_z=lastz, **d))
                 for k, d in ob.items():
                     BY.append(dict(trait=t, removed=tag, phenotype="omnibus_" + k, ref_last_z=lastz, P=np.nan, P_se=np.nan,
                                    P_z=d["z"]))
-            nm, P, Pse, Pr = partial_matrix(SUFFIXES, Go, Gro, ref=("z",))
+            nm, P, Pse, Pr = partial_matrix(SUFFIXES, Go, Gro, ref=("z",), sizes=sizes)
             for a, b in STRUCT_PAIRS:
                 i, j = nm.index(a), nm.index(b)
                 r = dict(trait=t, a=a, b=b, pcov=P[i, j], pcov_se=Pse[i, j], pcov_z=P[i, j] / Pse[i, j],
                          pvar_a_z=P[i, i] / Pse[i, i], pvar_b_z=P[j, j] / Pse[j, j])
                 if P[i, i] > 0 and P[j, j] > 0 and (Pr[:, i, i] > 0).all() and (Pr[:, j, j] > 0).all():
                     r["pcor"] = P[i, j] / np.sqrt(P[i, i] * P[j, j])
-                    r["pcor_se"] = float(jack_se(Pr[:, i, j] / np.sqrt(Pr[:, i, i] * Pr[:, j, j])))
+                    r["pcor_se"] = float(jack_se(Pr[:, i, j] / np.sqrt(Pr[:, i, i] * Pr[:, j, j]), r["pcor"], sizes))
                 ST.append(r)
         iz = names.index(f"{t}_z")
         for q in part:
             iq = names.index(q)
             if not np.isfinite(G[iq, iq]):
                 continue
-            h2q, h2q_se = _jk(lambda g: g[iq, iq], G, Gr)
+            h2q, h2q_se = _jk(lambda g: g[iq, iq], G, Gr, sizes)
             rzq, rzq_se = _jk(lambda g: g[iz, iq] / np.sqrt(g[iz, iz] * g[iq, iq]) if g[iz, iz] > 0 and g[iq, iq] > 0
-                              else np.nan, G, Gr)
+                              else np.nan, G, Gr, sizes)
             for s in SUFFIXES:
                 i = names.index(f"{t}_{s}")
                 r = dict(trait=t, comp=comp, partner=q, phenotype=s, h2_partner=h2q, h2_partner_se=h2q_se,
                          rg_z_partner=rzq, rg_z_partner_se=rzq_se)
-                r["gcov"], r["gcov_se"] = _jk(lambda g: g[i, iq], G, Gr)
+                r["gcov"], r["gcov_se"] = _jk(lambda g: g[i, iq], G, Gr, sizes)
                 r["rg"], r["rg_se"] = _jk(lambda g: g[i, iq] / np.sqrt(g[i, i] * g[iq, iq]) if g[i, i] > 0 and g[iq, iq] > 0
-                                          else np.nan, G, Gr)
+                                          else np.nan, G, Gr, sizes)
                 if s != "z":
                     # D = rg(pheno, partner) - rg(pheno, z) rg(z, partner) = [G_iq - G_iz G_zq / G_zz] / sqrt(G_ii G_qq)
                     r["D"], r["D_se"] = _jk(lambda g: (g[i, iq] - g[i, iz] * g[iz, iq] / g[iz, iz]) / np.sqrt(g[i, i] * g[iq, iq])
-                                            if g[i, i] > 0 and g[iq, iq] > 0 else np.nan, G, Gr)
-                    r["Q"], r["Q_se"] = _jk(lambda g: g[i, iq] - g[i, iz] * g[iz, iq] / g[iz, iz], G, Gr)
+                                            if g[i, i] > 0 and g[iq, iq] > 0 else np.nan, G, Gr, sizes)
+                    r["Q"], r["Q_se"] = _jk(lambda g: g[i, iq] - g[i, iz] * g[iz, iq] / g[iz, iz], G, Gr, sizes)
                     r["Q_z"] = r["Q"] / r["Q_se"]
                     r["rg_pheno_z"] = per[s]["rg_ref"]
                 PA.append(r)
@@ -255,6 +260,7 @@ def analyze(m):
 def cutoffs(m):
     """Per cut-off rows of the liability-scale profile (total component) and the replicate parts for ``pool``."""
     G, Gr = m.component("total")
+    sizes = m.block_sizes
     t = m.trait
     nm = list(SUFFIXES) + m.partners
     f = parts(nm, G)
@@ -265,17 +271,20 @@ def cutoffs(m):
     rows = []
     for k in INDICATORS:
         i = nm.index(k)
-        d = dict(trait=t, cutoff=k, percentile=PERCENTILE[k], h2_z=G[z, z], h2_z_se=jack_se(Gr[:, z, z]), h2_spread=Ps,
-                 h2_spread_z=Ps / jack_se(Psr), h2_cut_z=G[i, i] / jack_se(Gr[:, i, i]))
+        d = dict(trait=t, cutoff=k, percentile=PERCENTILE[k], h2_z=G[z, z], h2_z_se=jack_se(Gr[:, z, z], G[z, z], sizes),
+                 h2_spread=Ps, h2_spread_z=Ps / jack_se(Psr, Ps, sizes),
+                 h2_cut_z=G[i, i] / jack_se(Gr[:, i, i], G[i, i], sizes))
         for q in ("H", "T", "S", "R", "rg", "proj", "qlevel", "qspread"):
             d[q] = float(f[k][q])
-            d[q + "_se"] = float(jack_se(r[k][q]))
+            d[q + "_se"] = float(jack_se(r[k][q], f[k][q], sizes))
         for q in PARTS:
             d[q + "_bc"] = float(len(Gr) * f[k][q] - (len(Gr) - 1) * np.mean(r[k][q]))
         d["shortfall"] = 1 - d["proj"]
-        d["shortfall_se"] = float(jack_se(1 - r[k]["proj"]))
+        d["shortfall_se"] = float(jack_se(1 - r[k]["proj"], 1 - f[k]["proj"], sizes))
         rows.append({k_: (float(v) if isinstance(v, (np.floating, np.ndarray)) else v) for k_, v in d.items()})
-    reps = (Gr[:, z, z], {k: np.column_stack([r[k][q] for q in PARTS]) for k in INDICATORS})
+    # for ``pool``: replicates of h2_z and of the parts, then the block sizes and the full-data values
+    reps = (Gr[:, z, z], {k: np.column_stack([r[k][q] for q in PARTS]) for k in INDICATORS}, sizes, G[z, z],
+            {k: np.array([f[k][q] for q in PARTS], dtype=float) for k in INDICATORS})
     return rows, reps
 
 
@@ -300,6 +309,10 @@ def pool(results, *, groups=None, n_boot=10000, rng=None, spread_alpha=0.05, lab
         raise ValueError("each trait may be pooled once")
     C = pd.DataFrame([row for res in results for row in res["cutoffs"]])
     REP = {res["cutoffs"][0]["trait"]: res["replicates"] for res in results}
+    # the replicates of all traits pair block by block (one SNP set); they weigh blocks by size when all share the sizes
+    sizes_of = [REP[t][2] if len(REP[t]) > 2 else None for t in ts]
+    pooled_sizes = (sizes_of[0] if all(x is not None and np.array_equal(x, sizes_of[0]) for x in sizes_of)
+                    else None)
     spread_ok = C[C.cutoff == "hi05"].set_index("trait").h2_spread_z > norm.isf(spread_alpha)
     if groups is not None:
         if rng is None:
@@ -318,12 +331,21 @@ def pool(results, *, groups=None, n_boot=10000, rng=None, spread_alpha=0.05, lab
         e = dict(set=label, n_traits=len(ts), n_with_spread=int((~no).sum()), cutoff=k, percentile=PERCENTILE[k])
         num = 0
         den = 0
+        fnum = 0
+        fden = 0
         for i_, t in enumerate(ts):
             rr = REP[t][1][k].copy()
             rr = np.column_stack([rr[:, 0], rr[:, 1], 0 * rr[:, 2], rr[:, 0] - rr[:, 1]]) if no[i_] else rr
             num = num + rr * REP[t][0][:, None]
             den = den + REP[t][0]
-        js = [float(jack_se((num / den[:, None])[:, j])) for j in range(4)]
+            if pooled_sizes is not None:
+                ff = REP[t][4][k].copy()
+                ff = np.array([ff[0], ff[1], 0.0, ff[0] - ff[1]]) if no[i_] else ff
+                fnum = fnum + ff * REP[t][3]
+                fden = fden + REP[t][3]
+        ratio = num / den[:, None]
+        js = [float(jack_se(ratio[:, j], None if pooled_sizes is None else fnum[j] / fden, pooled_sizes))
+              for j in range(4)]
         for j, q in enumerate(PARTS):
             e[q + "_jse"] = js[j]
         for j, q in enumerate(PARTS):

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from summit.context.fixed import thin_rank_revealing_fixed_effect_basis
+from summit.core.jackknife import delete_one_covariance, unequal
 from summit.context.oracle import validate_annotations, residual_moments_low_rank
 from summit.context.spec import array_sha256, canonical_sha256, owned_readonly_array, freeze_context_mapping
 from summit.ldscore.generalized_gxe_pass1 import NumpyNNOperator, ProtectedNNOperator
@@ -364,6 +365,7 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0):
     No reference sketch is recomputed; both retained masses rescale each
     symmetrized directional numerator. Invalid/empty deletions are reported.
     This comparison is not a calibrated small-region or single-pair test.
+    Unequal blocks are weighted by their variants (summit.core.jackknife).
     """
     from .summary import normal_equations
     from summit.context.fit import ContextNormalEquations, solve_context_normal_equations
@@ -406,9 +408,14 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0):
             values.append(np.full(len(summary.component_names), np.nan))
             failures.append(str(exc))
     values = np.asarray(values)
-    centered = values - values.mean(axis=0)
-    covariance = (len(values)-1)/len(values) * centered.T @ centered
+    sizes = np.bincount(np.searchsorted(labels, blocks), minlength=len(labels))
+    if unequal(sizes):
+        covariance = delete_one_covariance(solve_context_normal_equations(full).coefficients, values, sizes)
+    else:
+        centered = values - values.mean(axis=0)
+        covariance = (len(values)-1)/len(values) * centered.T @ centered
     return dict(method="frozen_full_genome_variant_ldscore_delete_block_v1",
-                block_labels=labels, coefficients=values, failures=failures, covariance=covariance,
+                block_labels=labels, block_sizes=sizes, coefficients=values, failures=failures,
+                covariance=covariance,
                 standard_errors=np.sqrt(np.diag(covariance)),
                 interpretation="genomic_block_sensitivity_not_small_set_inference")

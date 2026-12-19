@@ -31,6 +31,7 @@ from bed_reader import open_bed
 from scipy.linalg import blas
 
 from .. import utils
+from ..core.jackknife import delete_one_se, unequal
 from .moments import read_annotation_classes
 
 
@@ -181,7 +182,11 @@ def accumulate(lay, As, m, n_m, yd, observed, Wq, yp):
     return acc
 
 
-def _jackknife_se(full, delete):
+def _jackknife_se(full, delete, sizes=None):
+    """Delete-one jackknife SE; groups of unequal size (the observed people of each family group) are weighted by it
+    (summit.core.jackknife)."""
+    if unequal(sizes):
+        return float(delete_one_se(np.float64(full), np.asarray(delete, dtype=np.float64), sizes))
     G = delete.shape[0]
     return float(np.sqrt((G - 1) / G * ((delete - delete.mean(0)) ** 2).sum(0)))
 
@@ -299,9 +304,10 @@ def direct_effects(geno: str, sibships: str, annot: str, pheno: str, out: str, *
         pfull, pdel = population_fit(acc, int(observed.sum()) - Q.shape[1], n_obs_g)
         h_d, h_d_del = dfull.sum() / var_full, ddel.sum(1) / var_full
         rows.append(dict(trait=t, n_members=int(m.sum()), n_sibships=int((n_m >= 2).sum()), h2_direct=float(h_d),
-                         h2_population=float(pfull), h2_population_se=_jackknife_se(pfull, pdel),
-                         difference=float(pfull - h_d), difference_se=_jackknife_se(pfull - h_d, pdel - h_d_del),
-                         ratio=float(h_d / pfull), ratio_se=_jackknife_se(h_d / pfull, h_d_del / pdel),
+                         h2_population=float(pfull), h2_population_se=_jackknife_se(pfull, pdel, n_obs_g),
+                         difference=float(pfull - h_d),
+                         difference_se=_jackknife_se(pfull - h_d, pdel - h_d_del, n_obs_g),
+                         ratio=float(h_d / pfull), ratio_se=_jackknife_se(h_d / pfull, h_d_del / pdel, n_obs_g),
                          var_full=var_full, _gram=gram, _rhs=rhs, _classes=dfull / var_full))
         Ys.append(yd)
         log(f"[direct] {t}: direct {h_d:.3f}, population {pfull:.3f} in {int(m.sum())} siblings")

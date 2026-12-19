@@ -503,10 +503,73 @@ def _show_by_engine(d: dict, out) -> int:
     return run_engine(d["engine"])
 
 
+# ------------------------------------------------------------------------------------------------ epistasis directions
+FROZEN_DIRECTION = "summit.epistasis.frozen_direction"
+# Fields that list people one by one; a direction file holding any of them is participant-level (version 1 files
+# list a hash of each training person).
+DIRECTION_PER_PERSON_FIELDS = ("training_samples",)
+
+
+def _is_direction(path: Path) -> bool:
+    """A frozen interaction direction of summit epistasis train-direction (direction.json), by its kind near the
+    start of the file."""
+    if not (path.is_file() and path.name.endswith(".json")):
+        return False
+    with open(path, "rb") as handle:
+        return FROZEN_DIRECTION.encode() in handle.read(4096)
+
+
+def _describe_direction(path: Path) -> dict:
+    record = json.loads(path.read_text())
+    if not isinstance(record, dict) or record.get("kind") != FROZEN_DIRECTION:
+        raise ValueError("not a frozen interaction direction")
+    per_person = [k for k in DIRECTION_PER_PERSON_FIELDS if k in record]
+    n = record.get("training_sample_count")
+    if n is None and isinstance(record.get("training_samples"), list):
+        n = len(record["training_samples"])
+    models = path.parent / str(record.get("models", "models"))
+    return {"path": str(path), "kind": "frozen interaction direction", "schema_version": record.get("schema_version"),
+            "declared_content": record.get("content"), "per_person_fields": per_person, "training_people": n,
+            "training_target": record.get("training_target"), "phenotype_column": record.get("phenotype_column"),
+            "models": str(models), "training_samples_file": record.get("training_samples_file")}
+
+
+def _direction_content(d: dict) -> str:
+    if d["per_person_fields"]:
+        return PARTICIPANT_LEVEL
+    return SHAREABLE if d["declared_content"] == SHAREABLE else "undeclared"
+
+
+def _direction_counts(d: dict) -> list[Count]:
+    n = d.get("training_people")
+    return [Count("people in the training set", int(n))] if isinstance(n, int) else []
+
+
+def _show_direction(d: dict, out) -> int:
+    print(f"{d['path']}: frozen interaction direction (summit epistasis train-direction), "
+          f"version {d['schema_version']}", file=out)
+    for key, label in (("training_target", "target"), ("phenotype_column", "phenotype"),
+                       ("training_people", "training people")):
+        if d.get(key) is not None:
+            print(f"  {label:<17} {d[key]}", file=out)
+    if d["per_person_fields"]:
+        print(f"  it lists people one by one ({', '.join(d['per_person_fields'])}): participant-level; train again "
+              "to write a shareable direction", file=out)
+    else:
+        print(f"  weights           {d['models']} (check it too before sharing)", file=out)
+        if d.get("training_samples_file"):
+            print(f"  list of people    {d['training_samples_file']}, participant-level: it stays with the data",
+                  file=out)
+    return 0
+
+
 # ------------------------------------------------------------------------------------------------ people
-# Files with one row per person: named only so that a release check refuses them; never opened.
+# Files with one row per person: named only so that a release check refuses them; never opened. The last three are
+# summit epistasis outputs: the training people of a direction (plain IDs) and per-person arrays of cohort references
+# and of the conditional training covariance.
 PARTICIPANT_SUFFIXES = (".fam", ".psam", ".sample", ".bed", ".pgen", ".bgen", ".sscore", ".profile", ".eigenvec",
-                        ".king.cutoff.in.id", ".king.cutoff.out.id")
+                        ".king.cutoff.in.id", ".king.cutoff.out.id", "training_samples.tsv", "cohort-reference.npz",
+                        "training-covariance.npz")
 
 
 def _is_participant_file(path: Path) -> bool:
@@ -563,6 +626,9 @@ def _register() -> None:
                          read_as="an rg replicate dump"))
     register(_model_kind("gxe-fit", "G×E fit (OUT.gxe.fit.json)", _is_gxe_fit_json, _load_gxe_fit,
                          read_as="a G×E fit"))
+    register(Kind("epistasis-direction", "frozen interaction direction (summit epistasis train-direction, "
+                  "direction.json)", _is_direction, _describe_direction, _show_direction, content=_direction_content,
+                  counts=_direction_counts))
     register(Kind("participant", "a file with one row per person, by its name", _is_participant_file,
                   _describe_participant_file, _show_participant_file, content=_participant))
 

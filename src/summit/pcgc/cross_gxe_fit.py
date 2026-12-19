@@ -259,7 +259,7 @@ def fit_cross_gxe(moments, *, block_ids=None, memory_bytes=None, confidence=.95,
             annotation_maximum_mass_fraction=np.max(block_mass/a.sum(0),axis=0).tolist(),
             maximum_variant_fraction=float(np.bincount(ids).max()/len(ids)))
         loo=np.concatenate(deleted,axis=1)
-        snp=_jackknife_covariance(loo)
+        snp=_jackknife_covariance(loo,point,np.bincount(ids,minlength=len(labels)))
         covariance+=snp
         result.update(snp_block_covariance=snp.tolist(),jackknife_replicates=loo.tolist(),
             jackknife_labels=labels.tolist(),

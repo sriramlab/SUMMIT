@@ -25,6 +25,7 @@ from summit.context.oracle import (
     validate_context_second_moments,
 )
 from summit.context import person_level as _person_level
+from summit.context.masses import annotation_masses, group_annotation_masses
 from summit.context.person_level import PersonLevelMoments
 from summit.context.spec import ContextComponentIndex, ContextPairIndex, array_sha256
 from summit.context.trait_v1 import ContextualTraitMomentsV1
@@ -77,7 +78,7 @@ def _person_level_moments(
     )
     functions, eps, s_ff, w_fh = _person_level.diagonal_aggregates(y, residual)
     y_fc = _person_level.backprojected_products(
-        y, eps, functions, phi, backprojected, np.sum(weights, axis=0), components
+        y, eps, functions, phi, backprojected, annotation_masses(weights), components
     )
     return PersonLevelMoments(s_ff, y_fc, w_fh), array_sha256(weights)
 
@@ -584,8 +585,7 @@ def aggregate_generalized_gxe_trait_statistics(
     genetic_residual = np.zeros(
         (j_count, c_count, statistics.n_residual), dtype=np.float64
     )
-    group_masses = np.zeros((j_count, weights.shape[1]), dtype=np.float64)
-    np.add.at(group_masses, group_values, weights)
+    group_masses = group_annotation_masses(weights, group_values, j_count)
     group_counts = np.bincount(group_values, minlength=j_count)
 
     for component in components.entries:
@@ -609,7 +609,7 @@ def aggregate_generalized_gxe_trait_statistics(
             * statistics.residual_information[:, component.pair_index, :],
         )
 
-    masses = np.sum(weights, axis=0, dtype=np.float64)
+    masses = annotation_masses(weights)
     component_masses = np.asarray(
         [masses[value.annotation_index] for value in components.entries]
     )

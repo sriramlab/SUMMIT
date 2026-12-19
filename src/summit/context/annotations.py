@@ -23,6 +23,8 @@ from .fit import (
     fit_context_model,
     validate_fit_compatibility,
 )
+from .masses import annotation_masses, group_annotation_masses
+from summit.core.jackknife import delete_one_covariance, unequal
 from .oracle import coefficients_to_omegas, context_covariance_surface
 from .reference import (
     ContextReference,
@@ -274,13 +276,12 @@ def build_disjoint_annotation_partition(
             "Every retained variant must belong to exactly one annotation; "
             f"unassigned={unassigned}, multiply_assigned={multiple}."
         )
-    masses = np.sum(weights, axis=0, dtype=np.float64)
+    masses = annotation_masses(weights)
     if np.any(masses <= 0.0):
         raise ValueError("Every disjoint annotation must have positive mass.")
     groups = _groups(loo_groups, weights.shape[0])
     labels, indices, counts = _group_layout(groups)
-    group_masses = np.zeros((len(labels), len(names)), dtype=np.float64)
-    np.add.at(group_masses, indices, weights)
+    group_masses = group_annotation_masses(weights, indices, len(labels))
     balance = _balance(labels, counts, group_masses, masses)
     if require_balanced and not balance.total_groups_balanced:
         raise ValueError(
@@ -475,7 +476,7 @@ def validate_disjoint_annotation_partition(
         raise ValueError("Partition dimensions are inconsistent.")
     if tuple(manifest.get("annotation_names", ())) != partition.annotation_names:
         raise ValueError("Partition annotation order is inconsistent.")
-    recomputed_masses = np.sum(weights, axis=0, dtype=np.float64)
+    recomputed_masses = annotation_masses(weights)
     if not np.array_equal(recomputed_masses, partition.masses):
         raise ValueError("Partition annotation masses are inconsistent.")
     if manifest.get("masses") != recomputed_masses.tolist():
@@ -495,8 +496,9 @@ def validate_disjoint_annotation_partition(
         indices, partition.group_indices
     ):
         raise ValueError("Partition group layout is inconsistent.")
-    reconstructed = np.zeros_like(partition.group_annotation_masses)
-    np.add.at(reconstructed, indices, weights)
+    reconstructed = group_annotation_masses(
+        weights, indices, partition.group_annotation_masses.shape[0]
+    )
     if not np.array_equal(reconstructed, partition.group_annotation_masses):
         raise ValueError("Partition group masses do not reconstruct membership.")
     if not np.array_equal(
@@ -659,10 +661,9 @@ def group_context_reference(
     )
     np.add.at(contributions, indices, reference.gram_numerator_contributions)
     if partition is None:
-        group_masses = np.zeros(
-            (len(labels), reference.annotation_masses.size), dtype=np.float64
+        group_masses = group_annotation_masses(
+            reference.annotation_weights, indices, len(labels)
         )
-        np.add.at(group_masses, indices, reference.annotation_weights)
     else:
         validate_disjoint_annotation_partition(partition)
         if reference.manifest.get("variant_hash") != partition.manifest.get(
@@ -728,10 +729,9 @@ def group_context_trait_summary(
         return result
 
     if partition is None:
-        group_masses = np.zeros(
-            (len(labels), summary.annotation_masses.size), dtype=np.float64
+        group_masses = group_annotation_masses(
+            summary.annotation_weights, indices, len(labels)
         )
-        np.add.at(group_masses, indices, summary.annotation_weights)
     else:
         validate_disjoint_annotation_partition(partition)
         if summary.manifest.get("variant_hash") != partition.manifest.get(
@@ -916,9 +916,18 @@ def fit_annotation_context_model(
     return replace(result, manifest=manifest)
 
 
-def _jackknife_covariance(values: np.ndarray) -> np.ndarray:
+def _jackknife_covariance(
+    values: np.ndarray, full: np.ndarray | None = None, sizes: np.ndarray | None = None
+) -> np.ndarray:
+    """Delete-one jackknife covariance of the LOO values (blocks x parameters).
+
+    With the full-data estimate and the SNPs of each deleted block it is the size-weighted formula
+    (summit.core.jackknife) when the blocks are unequal; otherwise the equal-weight formula, which it then equals.
+    """
     if values.shape[0] < 2:
         raise ValueError("At least two LOO values are required.")
+    if full is not None and unequal(sizes):
+        return delete_one_covariance(full, values, sizes)
     centered = values - np.mean(values, axis=0, keepdims=True)
     result = (values.shape[0] - 1.0) / values.shape[0] * (centered.T @ centered)
     return 0.5 * (result + result.T)

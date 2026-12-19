@@ -17,6 +17,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from summit.context.fixed import thin_rank_revealing_fixed_effect_basis
+from summit.context.masses import annotation_masses
 from summit.ldscore.generalized_gxe_fit_v1 import (
     GeneralizedGxEVariantFitResultV1,
     assemble_generalized_gxe_normal_equation_batch_v1,
@@ -450,16 +451,9 @@ def run_reference(
     if fixed.shape[0] != n:
         raise ValueError("fixed basis has the wrong sample count")
     retained_samples = _normalized_row_selection(axes, n, row_selection)
-    # The native executor verifies each annotation column with a sequential
-    # long-double accumulator.  ``np.sum`` may use pairwise reduction, so use a
-    # cumulative sum per column to reproduce the native summation order.
-    masses = np.asarray(
-        [
-            np.cumsum(annotations[:, index], dtype=np.longdouble)[-1]
-            for index in range(k)
-        ],
-        dtype=np.float64,
-    )
+    # Exact column sums rounded once, the masses every trait summary computes too
+    # (the native executor accepts them within its summation-order tolerance).
+    masses = annotation_masses(annotations)
     probe_spec = GlobalVariantProbeSpec(
         root_seed=seed, probe_offset=0, probe_count=probes
     )

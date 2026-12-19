@@ -79,7 +79,9 @@ class CrossTraitMomentPlan:
     """Cached chromosome moments with paired fixed-source target deletion.
 
     Each record contains block_ids, block_masses, block_rhs[B,K,Q,Q],
-    block_genetic_residual[B,K,Q²,H], and a ChromosomeGram.
+    block_genetic_residual[B,K,Q²,H], and a ChromosomeGram, and optionally
+    block_variant_counts[B] (the SNPs of each block), which weight the
+    jackknife over unequal blocks (equal weights when any record lacks them).
     The full same-person Gram is formed AFTER summing chromosome diagonals,
     then frozen on actual overlap rows. The full-data different-person Gram
     sums chromosome contributions (no cross-chromosome LD). The default
@@ -101,6 +103,12 @@ class CrossTraitMomentPlan:
         self.meta=dict(reference_n=reference_n,n_x=n_x,n_y=n_y)
         self.masses=sum(c['block_masses'].sum(axis=0) for c in self.chromosomes)
         self.block_ids=np.unique(np.concatenate([c['block_ids'] for c in self.chromosomes]))
+        self.block_sizes=None
+        if all('block_variant_counts' in c for c in self.chromosomes):
+            self.block_sizes=np.zeros(len(self.block_ids),dtype=np.int64)
+            for c in self.chromosomes:
+                np.add.at(self.block_sizes,np.searchsorted(self.block_ids,c['block_ids']),
+                          np.asarray(c['block_variant_counts'],dtype=np.int64))
         self.rr_inverse=np.linalg.pinv(self.rr,rcond=1e-12,hermitian=True)
         p=len(self.names)*self.q*self.q
         if full_same_person is None:
@@ -242,12 +250,13 @@ def fit_cross_trait(plan, *, rtol=None, restore_mass=None):
     raw_loo=np.asarray(loo_full);retained_masses=np.asarray(retained_masses)
     loo_full=(restore_deleted_genetic_mass(raw_loo,plan.masses,retained_masses,plan.q**2)
               if restore_mass else raw_loo.copy())
-    loo=loo_full[:,:p]
-    return dict(omega_xy=point.coefficients[:p].reshape(-1,plan.q,plan.q),
+    loo=loo_full[:,:p];sizes=plan.block_sizes
+    result=dict(omega_xy=point.coefficients[:p].reshape(-1,plan.q,plan.q),
         loo_omega_xy=loo.reshape(len(loo),-1,plan.q,plan.q),
-        covariance=_jackknife_covariance(loo),block_ids=plan.block_ids,
+        covariance=_jackknife_covariance(loo,point.coefficients[:p],sizes),block_ids=plan.block_ids,
         coefficients=point.coefficients,residual_coefficients=full.residual_transform@point.coefficients[p:],
-        loo_coefficients=loo_full,coefficient_covariance=_jackknife_covariance(loo_full),
+        loo_coefficients=loo_full,
+        coefficient_covariance=_jackknife_covariance(loo_full,point.coefficients,sizes),
         raw_loo_coefficients=raw_loo,loo_annotation_masses=retained_masses,
         loo_mass_restoration=plan.masses[None]/retained_masses,
         loo_genetic_mass_restored=np.array(restore_mass),
@@ -260,6 +269,9 @@ def fit_cross_trait(plan, *, rtol=None, restore_mass=None):
         residual_rank=np.array(full.residual_rank),relative_residual=np.array(point.relative_residual),
         minimum_gram_eigenvalue=np.array(point.minimum_gram_eigenvalue),
         loo_rank=np.asarray(loo_rank),loo_condition=np.asarray(loo_condition))
+    if sizes is not None:
+        result['block_sizes']=sizes
+    return result
 
 
 def fit_cross_trait_rhs_batch(plan, chromosome_rhs, residual_rhs, *, rtol=None, restore_mass=None):
@@ -331,7 +343,8 @@ def write_cross_trait_fit(path,fit,*,provenance,within_x=None,within_y=None,
             mean_x=mean_x,mean_y=mean_y,context_covariance=context_covariance)
         uncertainty=derived_uncertainty(fit['omega_xy'],within_x['omega'],within_y['omega'],
             fit['loo_omega_xy'],within_x['loo'],within_y['loo'],mean_x=mean_x,mean_y=mean_y,
-            context_covariance=context_covariance,method=uncertainty_method)
+            context_covariance=context_covariance,method=uncertainty_method,
+            block_sizes=fit.get('block_sizes'))
         arrays.update(uncertainty)
         for name,value in point.items():
             arrays[name]=value;arrays['loo_'+name]=deleted[name]
