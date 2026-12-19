@@ -13,6 +13,7 @@ from summit.ldscore.generalized_gxe_reference_v1 import (
     load_generalized_gxe_variant_reference_v1,
 )
 from summit.ldscore.generalized_gxe_variant import (
+    DEFAULT_FP32_TARGET_PERSON_CHUNK,
     GENERALIZED_GXE_VARIANT_SCIENTIFIC_CONTRACT,
     GeneralizedGxEPlanInputs,
     plan_generalized_gxe_variant_work,
@@ -67,6 +68,23 @@ def build_parser() -> argparse.ArgumentParser:
               "layout); defaults to the upper bound Q(Q+1)/2."),
     )
     plan.add_argument(
+        "--target-precision", choices=("fp32", "fp64"), default=None,
+        help=("Arithmetic of the pass-2 target product: 'fp32' with FP64 "
+              "accumulation across person chunks (default for the symmetric "
+              "layout when the native build has it, which needs OpenBLAS) or "
+              "'fp64' (the only choice for the ordered layout)."),
+    )
+    plan.add_argument(
+        "--target-person-chunk", type=int,
+        help=("People per FP32 SGEMM call (FP32 only); defaults to "
+              f"{DEFAULT_FP32_TARGET_PERSON_CHUNK}."),
+    )
+    plan.add_argument(
+        "--probe-column-diagnostic", action="store_true",
+        help=("Budget the per-probe-column numerators (B x C x C) used by "
+              "the fit's probe-noise diagnostic."),
+    )
+    plan.add_argument(
         "--rhs-policy", choices=("auto", "precompute", "tiled"), default="auto"
     )
     plan.add_argument("--omit-per-variant-panel", action="store_true")
@@ -105,6 +123,9 @@ def _plan(args: argparse.Namespace) -> dict:
                 args.component_diagonal_sample_tile_width
             ),
             write_composable_payload=args.mode == "composable",
+            target_precision=args.target_precision,
+            target_person_chunk=args.target_person_chunk,
+            probe_column_diagnostic=args.probe_column_diagnostic,
         )
     )
     return {
@@ -147,6 +168,15 @@ def _inspect(path: Path) -> dict:
             "J": len(artifact.block_labels),
             "B": artifact.manifest["randomization"]["probe_count"],
         },
+        "reference_build": artifact.reference_build,
+        "probe_noise_diagnostic_available": (
+            artifact.probe_directed_numerator is not None
+        ),
+        "context_fourth_moments_standardized": dict(
+            artifact.manifest["diagnostics"].get(
+                "context_fourth_moments_standardized", {}
+            )
+        ) or None,
         "pass_ledger": dict(artifact.manifest["pass_ledger"]),
         "performance_ledger": dict(artifact.manifest["performance_ledger"]),
         "per_variant_panel": dict(artifact.manifest["per_variant_panel"]),

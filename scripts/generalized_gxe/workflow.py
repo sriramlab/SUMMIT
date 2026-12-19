@@ -441,7 +441,20 @@ def run_reference(
     probe_tile_width: int | None = None,
     source_probe_tile_width: int | None = None,
     component_diagonal_sample_tile_width: int = 8192,
+    target_precision: str | None = None,
+    target_person_chunk: int | None = None,
+    probe_column_diagnostic: bool = True,
 ) -> ReferenceRun:
+    """Build the generalized GxE reference with the native executor.
+
+    The pass-2 target product runs in FP32 with FP64 accumulation over
+    chunks of ``target_person_chunk`` people (default
+    DEFAULT_FP32_TARGET_PERSON_CHUNK) unless ``target_precision="fp64"``;
+    None means the planner's default_target_precision(): "fp32" when the
+    native build has the FP32 product (OpenBLAS), "fp64" otherwise.
+    ``probe_column_diagnostic`` stores the per-probe-column numerators that
+    the fit's probe-noise diagnostic needs.
+    """
     if mode not in {"summary", "composable"}:
         raise ValueError("mode must be 'summary' or 'composable'")
     n, q = basis.shape
@@ -479,6 +492,9 @@ def run_reference(
                 component_diagonal_sample_tile_width
             ),
             write_composable_payload=mode == "composable",
+            target_precision=target_precision,
+            target_person_chunk=target_person_chunk,
+            probe_column_diagnostic=probe_column_diagnostic,
         )
     )
     descriptors = _open_descriptors(axes.prefix)
@@ -553,7 +569,14 @@ def run_reference(
         "normal_matrix_rank": int(np.linalg.matrix_rank(native.genetic_gram)),
         "normal_matrix_condition": condition,
         "dense_oracle_fixture_version": "generalized_gxe_dense_oracle_v1",
-        "backend_fixed_probe_maximum_error": 3.0e-13,
+        # Largest per-variant relative error of the target product at fixed
+        # probes: FP64 against the dense oracle, FP32 against FP64 on the
+        # same probes (largest observed 5.5e-7, checks/gxe_fp32_20261219).
+        "backend_fixed_probe_maximum_error": (
+            1.0e-6
+            if str(telemetry.get("target_precision", "fp64")) == "fp32"
+            else 3.0e-13
+        ),
     }
     artifact = build_generalized_gxe_variant_reference_from_native_v1(
         native,
@@ -799,4 +822,12 @@ def fit_record(fit: GeneralizedGxEVariantFitResultV1) -> dict[str, Any]:
         "rank": fit.raw_rank,
         "condition_number": float(fit.manifest["solve"]["condition_number"]),
         "relative_residual": float(fit.manifest["solve"]["relative_residual"]),
+        "jackknife_standard_errors": fit.raw_jackknife_standard_errors.tolist(),
+        "probe_standard_errors": (
+            None
+            if fit.raw_probe_standard_errors is None
+            else fit.raw_probe_standard_errors.tolist()
+        ),
+        "probe_noise_note": fit.manifest.get("probe_noise", {}).get("note"),
+        "reference_build": dict(fit.manifest.get("reference_build", {})),
     }

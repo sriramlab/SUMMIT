@@ -53,6 +53,579 @@ private:
     size_t size_ = 0;
 };
 
+// ------------------------------------------------------------------------
+// Optional single-precision target product (target_precision = "fp32").
+//
+// The decoded block is centred and scaled in FP64 exactly as for the FP64
+// product, then cast once to FP32; the right-hand side phi_a phi_c . V_k is
+// formed in FP64 and cast. SGEMM runs over chunks of at most `person_chunk`
+// people and the chunk products are accumulated in FP64, so the FP32
+// rounding error of an entry is that of one chunk-length dot product. The
+// correction GEMM, the reducer and everything downstream stay FP64.
+//
+// Integrity. The FP64 checksum compares u^T(A^T B) with (A u)^T B and is
+// tight because both sides carry FP64 rounding only. Here the observed side
+// carries FP32 rounding, so the comparison uses a tolerance scaled to it:
+// for every column j and check t,
+//   |expected - observed| <= lambda * u32 * sqrt(L) * S_j + (FP64 term),
+//   S_j^2 = 2.25 * sum_i (sum_r a_ri^2) b_ij^2 + 2.25 * sum_r C_rj^2,
+// where L is the chunk length, u32 = 2^-24 and 2.25 bounds the squared
+// checksum weights (|u| <= 1.5). Under the standard model of independent
+// rounding errors, the error of a length-L FP32 dot product has standard
+// deviation at most about u32 * sqrt(sum of squared partial sums), which is
+// below u32 * sqrt(L) * sqrt(sum_i a_i^2 b_i^2 + c^2) both when the partial
+// sums random-walk and when they drift towards the result. lambda is a
+// safety multiple of that model: the largest observed ratio |e - o| /
+// (u32 sqrt(L) S_j) was 0.48 over the ten differential cases (chunks of 512
+// to 20,000 people) and 0.25 at n = 60,000 with chunks of 2,048 to 60,000
+// (checks/gxe_fp32_20261219), so lambda = 8 leaves a margin of 16 or more;
+// the telemetry reports the largest ratio of every run. A column that exceeds it is
+// recomputed in FP64 from the same FP32 operands and the recomputed values
+// replace it. The column counts as a material repair (a failed reference
+// build) only when the vendor value differs from the recomputation by more
+// than the rigorous FP32 forward-error bound (gamma_L * sum |a_ri b_ij|), so
+// a tolerance that is too tight costs time, never a wrong failure, and a
+// corruption larger than a small multiple of the FP32 roundoff is replaced.
+double generalized_elapsed_seconds(
+    const std::chrono::steady_clock::time_point& begin
+) noexcept;
+
+constexpr double kFp32UnitRoundoff = 5.9604644775390625e-08;  // 2^-24
+constexpr double kFp32ChecksumLambda = 8.0;
+// Variants per fixed partition of the probe-column diagnostic's partial sums.
+constexpr int kGeneralizedProbePartitionVariants = 256;
+
+#if defined(GWLDCORE_GEMM_INTEGRITY) && \
+    defined(GWLDCORE_USE_FIXED_VENDOR_BLAS) && \
+    defined(GWLDCORE_USE_OPENBLAS)
+constexpr bool kGeneralizedFp32TargetAvailable = true;
+#else
+constexpr bool kGeneralizedFp32TargetAvailable = false;
+#endif
+
+double generalized_fp32_gamma(int64_t terms) noexcept {
+    const double product = static_cast<double>(std::max<int64_t>(1, terms))
+        * kFp32UnitRoundoff;
+    if (product >= 0.5) return std::numeric_limits<double>::infinity();
+    return product / (1.0 - product);
+}
+
+double generalized_fp64_gamma(int64_t terms) noexcept {
+    const double product = static_cast<double>(std::max<int64_t>(1, terms))
+        * std::numeric_limits<double>::epsilon();
+    if (product >= 0.5) return std::numeric_limits<double>::infinity();
+    return product / (1.0 - product);
+}
+
+struct GeneralizedUninitializedFloatBuffer {
+    void reserve(size_t requested) {
+        if (requested <= capacity_) return;
+        storage_.reset(new float[requested]);
+        capacity_ = requested;
+    }
+
+    void resize(size_t requested) {
+        reserve(requested);
+        size_ = requested;
+    }
+
+    float* data() noexcept { return storage_.get(); }
+    const float* data() const noexcept { return storage_.get(); }
+    size_t size() const noexcept { return size_; }
+    float& operator[](size_t index) noexcept { return storage_[index]; }
+
+    void clear() noexcept {
+        storage_.reset();
+        capacity_ = 0;
+        size_ = 0;
+    }
+
+private:
+    std::unique_ptr<float[]> storage_;
+    size_t capacity_ = 0;
+    size_t size_ = 0;
+};
+
+MatrixFingerprint fingerprint_col_major_float_matrix(
+    int rows, int columns, const float* matrix, int leading_dimension,
+    int requested_threads
+) {
+    uint64_t xor_hash = 0;
+    uint64_t sum_hash = 0;
+    const int threads = std::max(1, std::min(requested_threads, columns));
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) num_threads(threads) \
+        reduction(^:xor_hash) reduction(+:sum_hash)
+#endif
+    for (int column = 0; column < columns; ++column) {
+        const float* values = matrix +
+            static_cast<size_t>(column) *
+                static_cast<size_t>(leading_dimension);
+        for (int row = 0; row < rows; ++row) {
+            uint32_t narrow = 0;
+            static_assert(sizeof(narrow) == sizeof(values[row]));
+            std::memcpy(&narrow, values + row, sizeof(narrow));
+            const uint64_t bits = static_cast<uint64_t>(narrow);
+            const uint64_t index =
+                static_cast<uint64_t>(column) *
+                    static_cast<uint64_t>(rows)
+                + static_cast<uint64_t>(row);
+            const uint64_t keyed = bits ^ (
+                (index + 0x6a09e667f3bcc909ULL)
+                * 0x9e3779b97f4a7c15ULL
+            );
+            const uint64_t mixed = keyed * 0xbf58476d1ce4e5b9ULL;
+            const unsigned int shift = static_cast<unsigned int>(index & 63U);
+            const uint64_t rotated = shift == 0U
+                ? mixed
+                : (mixed << shift) | (mixed >> (64U - shift));
+            xor_hash ^= rotated;
+            sum_hash += (keyed ^ rotated) * 0x94d049bb133111ebULL;
+        }
+    }
+    return MatrixFingerprint{xor_hash, sum_hash};
+}
+
+// Left-operand state of the FP32 product C = A^T B shared by every product
+// of one decoded block: the FP64 checksum weights (m x 8), the projection
+// A u computed in FP64 from the FP32 values (k x 8), the row sums of squares
+// sum_r a_ri^2 (k) for the roundoff scale, and the FP32 block's fingerprint.
+struct GeneralizedFp32PreparedLeft {
+    const float* a = nullptr;
+    int m = 0;
+    int k = 0;
+    int lda = 0;
+    std::vector<double> coefficients;
+    std::vector<double> projected;
+    std::vector<double> squared;
+    MatrixFingerprint fingerprint;
+};
+
+GeneralizedFp32PreparedLeft prepare_generalized_fp32_left(
+    int m, int k, const float* a, int lda, int requested_threads
+) {
+    GeneralizedFp32PreparedLeft prepared;
+#if defined(GWLDCORE_GEMM_INTEGRITY)
+    prepared.a = a;
+    prepared.m = m;
+    prepared.k = k;
+    prepared.lda = lda;
+    prepared.coefficients = gemm_integrity_coefficients(m);
+    prepared.projected.assign(checked_mul(
+        static_cast<size_t>(k), static_cast<size_t>(kGemmIntegrityChecks),
+        "FP32 integrity projection"
+    ), 0.0);
+    prepared.squared.assign(static_cast<size_t>(k), 0.0);
+    constexpr int kSpan = 256;
+    const int spans = (k + kSpan - 1) / kSpan;
+    const double* coefficients = prepared.coefficients.data();
+    double* projected = prepared.projected.data();
+    double* squared = prepared.squared.data();
+    const int threads = std::max(1, std::min(requested_threads, spans));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+    for (int span = 0; span < spans; ++span) {
+        const int first = span * kSpan;
+        const int count = std::min(kSpan, k - first);
+        double local[kGemmIntegrityChecks][kSpan];
+        double local_squared[kSpan];
+        for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+            for (int index = 0; index < count; ++index) {
+                local[check][index] = 0.0;
+            }
+        }
+        for (int index = 0; index < count; ++index) local_squared[index] = 0.0;
+        for (int row = 0; row < m; ++row) {
+            const float* values = a
+                + static_cast<size_t>(row) * static_cast<size_t>(lda)
+                + static_cast<size_t>(first);
+            for (int index = 0; index < count; ++index) {
+                const double value = static_cast<double>(values[index]);
+                local_squared[index] += value * value;
+            }
+            for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+                const double weight = coefficients[
+                    static_cast<size_t>(check) * static_cast<size_t>(m)
+                    + static_cast<size_t>(row)
+                ];
+                for (int index = 0; index < count; ++index) {
+                    local[check][index] +=
+                        weight * static_cast<double>(values[index]);
+                }
+            }
+        }
+        for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+            for (int index = 0; index < count; ++index) {
+                projected[
+                    static_cast<size_t>(check) * static_cast<size_t>(k)
+                    + static_cast<size_t>(first + index)
+                ] = local[check][index];
+            }
+        }
+        for (int index = 0; index < count; ++index) {
+            squared[static_cast<size_t>(first + index)] =
+                local_squared[index];
+        }
+    }
+    prepared.fingerprint = fingerprint_col_major_float_matrix(
+        k, m, a, lda, requested_threads
+    );
+#else
+    (void)m; (void)k; (void)a; (void)lda; (void)requested_threads;
+    throw std::runtime_error(
+        "The FP32 target product requires GEMM integrity checks"
+    );
+#endif
+    return prepared;
+}
+
+bool generalized_fp32_left_unchanged(
+    const GeneralizedFp32PreparedLeft& prepared, int requested_threads
+) {
+    return prepared.a != nullptr && fingerprint_col_major_float_matrix(
+        prepared.k, prepared.m, prepared.a, prepared.lda, requested_threads
+    ) == prepared.fingerprint;
+}
+
+struct GeneralizedFp32ProductStatistics {
+    int64_t calls = 0;
+    int64_t chunks = 0;
+    int64_t checked_columns = 0;
+    int64_t flagged_columns = 0;
+    int64_t material_columns = 0;
+    // Largest |expected - observed| / (u32 sqrt(L) S_j) over all checks.
+    double maximum_checksum_ratio = 0.0;
+    // Largest |vendor - FP64 recomputation| / (gamma_L sum |a b|) over the
+    // entries of recomputed columns (material when above one).
+    double maximum_recomputed_ratio = 0.0;
+    double vendor_wall_seconds = 0.0;
+    double accumulate_wall_seconds = 0.0;
+    double checksum_wall_seconds = 0.0;
+    double recompute_wall_seconds = 0.0;
+};
+
+#if defined(GWLDCORE_GEMM_INTEGRITY) && \
+    defined(GWLDCORE_USE_FIXED_VENDOR_BLAS) && \
+    defined(GWLDCORE_USE_OPENBLAS)
+void generalized_sgemm_tn_fixed_vendor(
+    int m, int n, int k,
+    const float* a, int lda,
+    const float* b, int ldb,
+    float* c, int ldc,
+    int requested_threads
+) {
+    const OpenMPEntryState omp = capture_openmp_entry_state();
+    require_vendor_entry_outside_openmp(omp);
+    const std::lock_guard<std::mutex> lock(fixed_vendor_gemm_call_mutex());
+    (void)configure_fixed_vendor_threads_unlocked(requested_threads);
+    sgemm_tn_raw(m, n, k, a, lda, b, ldb, c, ldc);
+}
+#endif
+
+// Qualification only: one entry of the first chunk's SGEMM output is changed
+// before accumulation, so the checksum below must flag, recompute and count
+// the column as a material repair.
+struct GeneralizedFp32VendorFault {
+    int row = -1;
+    int column = -1;
+    double delta = 0.0;
+    bool injected = false;
+};
+
+// C (FP64, m x n, ldc) = A^T B for FP32 A (k x m, lda) and B (k x n, ldb):
+// SGEMM over person chunks of at most `person_chunk` rows, FP64 accumulation
+// across chunks, then the FP32-scaled checksum described above. Returns the
+// number of materially repaired columns.
+int64_t generalized_fp32_target_product(
+    int m, int n, int k,
+    const float* a, int lda,
+    const float* b, int ldb,
+    double* c, int ldc,
+    int person_chunk,
+    int requested_threads,
+    const GeneralizedFp32PreparedLeft& prepared,
+    bool b_is_read_only,
+    GeneralizedUninitializedFloatBuffer& chunk_output,
+    GeneralizedUninitializedFloatBuffer& b_snapshot,
+    GeneralizedFp32ProductStatistics& statistics,
+    GemmIntegrityResolution* resolution,
+    GeneralizedFp32VendorFault* vendor_fault = nullptr
+) {
+#if defined(GWLDCORE_GEMM_INTEGRITY) && \
+    defined(GWLDCORE_USE_FIXED_VENDOR_BLAS) && \
+    defined(GWLDCORE_USE_OPENBLAS)
+    if (prepared.a != a || prepared.m != m || prepared.k != k ||
+        prepared.lda != lda) {
+        throw std::logic_error(
+            "Prepared FP32 left operand does not match the product"
+        );
+    }
+    if (m <= 0 || n <= 0 || k <= 0 || person_chunk <= 0) {
+        throw std::invalid_argument("Invalid FP32 target product dimensions");
+    }
+    const int threads = std::max(1, requested_threads);
+    const float* stable_b = b;
+    int stable_ldb = ldb;
+    auto checksum_wall = std::chrono::steady_clock::now();
+    if (!b_is_read_only) {
+        b_snapshot.resize(checked_mul(
+            static_cast<size_t>(k), static_cast<size_t>(n),
+            "FP32 protected RHS snapshot"
+        ));
+        float* snapshot = b_snapshot.data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+        for (int column = 0; column < n; ++column) {
+            std::memcpy(
+                snapshot + static_cast<size_t>(column) * static_cast<size_t>(k),
+                b + static_cast<size_t>(column) * static_cast<size_t>(ldb),
+                static_cast<size_t>(k) * sizeof(float)
+            );
+        }
+        stable_b = snapshot;
+        stable_ldb = k;
+    }
+    const size_t check_elements = checked_mul(
+        static_cast<size_t>(kGemmIntegrityChecks), static_cast<size_t>(n),
+        "FP32 integrity checks"
+    );
+    std::vector<double> expected(check_elements);
+    std::vector<double> observed(check_elements);
+    std::vector<double> operand_scale(static_cast<size_t>(n));
+    std::vector<double> result_scale(static_cast<size_t>(n));
+    const double* projected = prepared.projected.data();
+    const double* squared = prepared.squared.data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+    for (int column = 0; column < n; ++column) {
+        const float* values = stable_b
+            + static_cast<size_t>(column) * static_cast<size_t>(stable_ldb);
+        double sums[kGemmIntegrityChecks] = {};
+        double scale = 0.0;
+        for (int inner = 0; inner < k; ++inner) {
+            const double value = static_cast<double>(values[inner]);
+            scale += squared[inner] * value * value;
+            for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+                sums[check] += projected[
+                    static_cast<size_t>(check) * static_cast<size_t>(k)
+                    + static_cast<size_t>(inner)
+                ] * value;
+            }
+        }
+        for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+            expected[
+                static_cast<size_t>(column) * kGemmIntegrityChecks
+                + static_cast<size_t>(check)
+            ] = sums[check];
+        }
+        operand_scale[static_cast<size_t>(column)] = scale;
+    }
+    statistics.checksum_wall_seconds +=
+        generalized_elapsed_seconds(checksum_wall);
+
+    const int chunk = std::min(person_chunk, k);
+    chunk_output.resize(checked_mul(
+        static_cast<size_t>(m), static_cast<size_t>(n), "FP32 chunk output"
+    ));
+    float* partial = chunk_output.data();
+    for (int first = 0; first < k; first += chunk) {
+        const int count = std::min(chunk, k - first);
+        const auto vendor_wall = std::chrono::steady_clock::now();
+        generalized_sgemm_tn_fixed_vendor(
+            m, n, count, a + first, lda, stable_b + first, stable_ldb,
+            partial, m, threads
+        );
+        statistics.vendor_wall_seconds +=
+            generalized_elapsed_seconds(vendor_wall);
+        if (vendor_fault != nullptr && !vendor_fault->injected) {
+            if (vendor_fault->row >= m || vendor_fault->column >= n) {
+                throw std::runtime_error(
+                    "Generalized pass-2 qualification fault coordinate is out of range"
+                );
+            }
+            partial[
+                static_cast<size_t>(vendor_fault->column)
+                    * static_cast<size_t>(m)
+                + static_cast<size_t>(vendor_fault->row)
+            ] += static_cast<float>(vendor_fault->delta);
+            vendor_fault->injected = true;
+        }
+        const auto accumulate_wall = std::chrono::steady_clock::now();
+        const bool assign = first == 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+        for (int column = 0; column < n; ++column) {
+            double* destination = c
+                + static_cast<size_t>(column) * static_cast<size_t>(ldc);
+            const float* source = partial
+                + static_cast<size_t>(column) * static_cast<size_t>(m);
+            if (assign) {
+                for (int row = 0; row < m; ++row) {
+                    destination[row] = static_cast<double>(source[row]);
+                }
+            } else {
+                for (int row = 0; row < m; ++row) {
+                    destination[row] += static_cast<double>(source[row]);
+                }
+            }
+        }
+        statistics.accumulate_wall_seconds +=
+            generalized_elapsed_seconds(accumulate_wall);
+        ++statistics.chunks;
+    }
+    ++statistics.calls;
+
+    checksum_wall = std::chrono::steady_clock::now();
+    const double* coefficients = prepared.coefficients.data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+    for (int column = 0; column < n; ++column) {
+        const double* values = c
+            + static_cast<size_t>(column) * static_cast<size_t>(ldc);
+        double sums[kGemmIntegrityChecks] = {};
+        double scale = 0.0;
+        for (int row = 0; row < m; ++row) {
+            const double value = values[row];
+            scale += value * value;
+            for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+                sums[check] += coefficients[
+                    static_cast<size_t>(check) * static_cast<size_t>(m)
+                    + static_cast<size_t>(row)
+                ] * value;
+            }
+        }
+        for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+            observed[
+                static_cast<size_t>(column) * kGemmIntegrityChecks
+                + static_cast<size_t>(check)
+            ] = sums[check];
+        }
+        result_scale[static_cast<size_t>(column)] = scale;
+    }
+    const double roundoff_unit =
+        kFp32UnitRoundoff * std::sqrt(static_cast<double>(chunk));
+    const double fp64_relative = 32.0 * (
+        2.0 * generalized_fp64_gamma(m) + generalized_fp64_gamma(k)
+        + std::numeric_limits<double>::epsilon()
+    );
+    std::vector<unsigned char> flagged(static_cast<size_t>(n), 0U);
+    bool any_flagged = false;
+    double maximum_ratio = statistics.maximum_checksum_ratio;
+    for (int column = 0; column < n; ++column) {
+        const double scale = std::sqrt(
+            2.25 * operand_scale[static_cast<size_t>(column)]
+            + 2.25 * result_scale[static_cast<size_t>(column)]
+        );
+        const double model = roundoff_unit * scale;
+        bool disagrees = !std::isfinite(scale);
+        for (int check = 0; check < kGemmIntegrityChecks; ++check) {
+            const size_t index =
+                static_cast<size_t>(column) * kGemmIntegrityChecks
+                + static_cast<size_t>(check);
+            const double e = expected[index];
+            const double o = observed[index];
+            if (!std::isfinite(e) || !std::isfinite(o)) {
+                disagrees = true;
+                continue;
+            }
+            const double difference = std::abs(e - o);
+            const double fp64_term = fp64_relative * std::max(
+                1.0, std::max(std::abs(e), std::abs(o))
+            );
+            if (model > 0.0) {
+                maximum_ratio = std::max(maximum_ratio, difference / model);
+            }
+            if (difference > kFp32ChecksumLambda * model + fp64_term) {
+                disagrees = true;
+            }
+        }
+        flagged[static_cast<size_t>(column)] = disagrees ? 1U : 0U;
+        any_flagged = any_flagged || disagrees;
+    }
+    statistics.maximum_checksum_ratio = maximum_ratio;
+    statistics.checked_columns += n;
+    statistics.checksum_wall_seconds +=
+        generalized_elapsed_seconds(checksum_wall);
+    GemmIntegrityResolution observed_resolution;
+    if (any_flagged) {
+        const auto recompute_wall = std::chrono::steady_clock::now();
+        // Rigorous FP32 forward-error bound of one chunk plus the FP64
+        // accumulation across chunks and the FP64 recomputation itself.
+        const int64_t chunks = (static_cast<int64_t>(k) + chunk - 1) / chunk;
+        const double material_relative = 2.0 * (
+            generalized_fp32_gamma(chunk)
+            + generalized_fp64_gamma(chunks)
+            + 2.0 * generalized_fp64_gamma(k)
+        );
+        double maximum_recomputed = statistics.maximum_recomputed_ratio;
+        for (int column = 0; column < n; ++column) {
+            if (flagged[static_cast<size_t>(column)] == 0U) continue;
+            ++observed_resolution.checksum_recomputed_columns;
+            const float* right = stable_b
+                + static_cast<size_t>(column)
+                    * static_cast<size_t>(stable_ldb);
+            double* destination = c
+                + static_cast<size_t>(column) * static_cast<size_t>(ldc);
+            int material = 0;
+            double column_maximum = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads) \
+    reduction(|:material) reduction(max:column_maximum)
+#endif
+            for (int row = 0; row < m; ++row) {
+                const float* left = a
+                    + static_cast<size_t>(row) * static_cast<size_t>(lda);
+                double sum = 0.0;
+                double absolute = 0.0;
+                for (int inner = 0; inner < k; ++inner) {
+                    // An FP32 x FP32 product is exact in FP64.
+                    const double product = static_cast<double>(left[inner])
+                        * static_cast<double>(right[inner]);
+                    sum += product;
+                    absolute += std::abs(product);
+                }
+                const double vendor = destination[row];
+                const double bound = material_relative * absolute
+                    + std::numeric_limits<double>::min();
+                if (!std::isfinite(vendor) || !std::isfinite(sum)) {
+                    material = 1;
+                } else {
+                    const double ratio = std::abs(vendor - sum) / bound;
+                    column_maximum = std::max(column_maximum, ratio);
+                    if (ratio > 1.0) material = 1;
+                }
+                destination[row] = sum;
+            }
+            maximum_recomputed = std::max(maximum_recomputed, column_maximum);
+            observed_resolution.materially_repaired_columns += material;
+        }
+        statistics.maximum_recomputed_ratio = maximum_recomputed;
+        statistics.flagged_columns +=
+            observed_resolution.checksum_recomputed_columns;
+        statistics.material_columns +=
+            observed_resolution.materially_repaired_columns;
+        statistics.recompute_wall_seconds +=
+            generalized_elapsed_seconds(recompute_wall);
+    }
+    if (resolution != nullptr) *resolution = observed_resolution;
+    return observed_resolution.materially_repaired_columns;
+#else
+    (void)m; (void)n; (void)k; (void)a; (void)lda; (void)b; (void)ldb;
+    (void)c; (void)ldc; (void)person_chunk; (void)requested_threads;
+    (void)prepared; (void)b_is_read_only; (void)chunk_output;
+    (void)b_snapshot; (void)statistics; (void)resolution; (void)vendor_fault;
+    throw std::runtime_error(
+        "The FP32 target product requires the OpenBLAS build with GEMM "
+        "integrity checks"
+    );
+#endif
+}
+
 double generalized_elapsed_seconds(
     const std::chrono::steady_clock::time_point& begin
 ) noexcept {
@@ -128,7 +701,10 @@ public:
         int qualification_fault_column,
         double qualification_fault_delta,
         int variant_start,
-        int variant_stop
+        int variant_stop,
+        const std::string& target_precision,
+        int target_person_chunk,
+        bool probe_column_diagnostic
     )
         : reader_(std::make_unique<DirectContext>(
               bed_descriptor, bim_descriptor, fam_descriptor,
@@ -171,7 +747,8 @@ public:
           qualification_fault_phase_(qualification_fault_phase),
           qualification_fault_row_(qualification_fault_row),
           qualification_fault_column_(qualification_fault_column),
-          qualification_fault_delta_(qualification_fault_delta) {
+          qualification_fault_delta_(qualification_fault_delta),
+          probe_column_diagnostic_(probe_column_diagnostic) {
         validate_protected_gemm_threads(threads_);
         if (variant_start < 0 || variant_start >= reader_->m_total_ ||
             variant_stop < -1 || variant_stop > reader_->m_total_ ||
@@ -207,6 +784,7 @@ public:
              qualification_fault_phase_ != "pass1_nn" &&
              qualification_fault_phase_ != "pass2_tn" &&
              qualification_fault_phase_ != "pass2_tn_left" &&
+             qualification_fault_phase_ != "pass2_tn_fp32_vendor" &&
              qualification_fault_phase_ != "pass2_correction_nn") ||
             (fault_enabled && (!dense_blas_hybrid_ ||
                 qualification_fault_row_ < 0 ||
@@ -218,6 +796,43 @@ public:
                 qualification_fault_delta_ != 0.0))) {
             throw std::runtime_error(
                 "Generalized qualification fault injection is invalid"
+            );
+        }
+        if (target_precision != "fp64" && target_precision != "fp32") {
+            throw std::invalid_argument(
+                "Generalized target_precision must be 'fp64' or 'fp32'"
+            );
+        }
+        target_fp32_ = target_precision == "fp32";
+        if (target_fp32_) {
+            if (!kGeneralizedFp32TargetAvailable) {
+                throw std::runtime_error(
+                    "The FP32 target product requires the OpenBLAS build "
+                    "with GEMM integrity checks; plan with "
+                    "target_precision='fp64' for this build"
+                );
+            }
+            if (!dense_blas_hybrid_) {
+                throw std::invalid_argument(
+                    "The FP32 target product requires the dense backend"
+                );
+            }
+            if (target_person_chunk <= 0) {
+                throw std::invalid_argument(
+                    "The FP32 target product needs a positive person chunk"
+                );
+            }
+            target_person_chunk_ = std::min(target_person_chunk, rows_);
+        } else if (target_person_chunk != 0) {
+            throw std::invalid_argument(
+                "target_person_chunk applies to the FP32 target product only"
+            );
+        }
+        if (qualification_fault_phase_ == "pass2_tn_fp32_vendor" &&
+            !target_fp32_) {
+            throw std::invalid_argument(
+                "The pass2_tn_fp32_vendor qualification fault needs the FP32 "
+                "target product"
             );
         }
         basis_.assign(
@@ -440,7 +1055,9 @@ public:
         result["target_layout"] = "symmetric";
         result["target_family_count"] = families_;
         result["probe_design"] = "dense";
-        result["target_precision"] = "fp64";
+        result["target_precision"] = target_fp32_ ? "fp32" : "fp64";
+        result["target_person_chunk"] = target_person_chunk_;
+        result["probe_column_diagnostic"] = probe_column_diagnostic_;
         result["planned_complete_passes"] = 2;
         result["observed_complete_passes"] = observed_passes_;
         result["observed_variant_visits"] = observed_variant_visits_;
@@ -959,10 +1576,19 @@ private:
         int annotation_start, int probe_start, int probe_width,
         int columns, double* destination
     ) const;
+    void form_symmetric_rhs_columns_fp32(
+        int annotation_start, int probe_start, int probe_width,
+        int columns, float* destination
+    ) const;
     void reduce_symmetric_target_tile(
         int width, int annotation_width, int probe_width,
         const double* cross, const double* correction, double* lsum,
-        double* magnitude_by_variant, double* result_by_variant
+        double* magnitude_by_variant, double* result_by_variant,
+        const double* block_annotations, double* probe_partials
+    );
+    void accumulate_probe_directed(
+        int width, int annotation_start, int annotation_width,
+        int probe_start, int probe_width, const double* probe_partials
     );
     void accumulate_component_kernel_diagonal(
         int start,
@@ -1008,6 +1634,14 @@ private:
         const double* output,
         int call_index
     );
+    void audit_tn_product_fp32(
+        const float* left,
+        int rows,
+        int reduction,
+        const float* right,
+        int columns,
+        const double* output
+    );
     nb::dict publish_result();
     void clear_publishable_outputs() noexcept;
 
@@ -1050,6 +1684,21 @@ private:
     int qualification_fault_column_ = -1;
     double qualification_fault_delta_ = 0.0;
     bool qualification_fault_injected_ = false;
+    // Optional FP32 target product (see generalized_fp32_target_product).
+    bool target_fp32_ = false;
+    int target_person_chunk_ = 0;
+    GeneralizedFp32ProductStatistics fp32_statistics_;
+    double fp32_cast_wall_seconds_ = 0.0;
+    double fp32_cast_cpu_seconds_ = 0.0;
+    // Per-probe-column directed numerators (dense probes): probe b's
+    // contribution sum_j A_jk' Y_b Y_b' before the 1/B average, B x C x C,
+    // so that directed_ is their mean. They give the probe variance of any
+    // smooth function of the Gram with B - 1 degrees of freedom.
+    bool probe_column_diagnostic_ = false;
+    std::vector<double> probe_directed_;
+    double probe_diagnostic_wall_seconds_ = 0.0;
+    double probe_diagnostic_cpu_seconds_ = 0.0;
+    double probe_directed_mean_relative_error_ = 0.0;
     State state_ = State::constructed;
     mutable std::mutex mutex_;
     std::atomic<int64_t> progress_generation_{0};
@@ -1100,6 +1749,9 @@ private:
     // Every unordered pair of ordered-pair families, with the product cell
     // it contributes to and its multiplicity in the term table, by cell.
     std::vector<GramCellEntry> gram_cells_;
+    // gram_cells_[gram_cell_offsets_[c] .. gram_cell_offsets_[c + 1]) are
+    // the entries of product cell c.
+    std::vector<size_t> gram_cell_offsets_;
     // Dense Rademacher probes average over B; a probe design that does not
     // average (for example one sign per variant in one probe) uses 1.
     double probe_divisor_ = 1.0;
@@ -1661,6 +2313,110 @@ void GeneralizedGxELDScoreDirectContext::audit_tn_product(
     ++integrity_audit_count_;
 }
 
+void GeneralizedGxELDScoreDirectContext::audit_tn_product_fp32(
+    const float* left,
+    int rows,
+    int reduction,
+    const float* right,
+    int columns,
+    const double* output
+) {
+    // Every FP32 target product runs behind its checksum, so this audit
+    // only runs for qualification: it injects the pass2_tn fault into the
+    // published output and must detect it with an FP32-scaled tolerance
+    // (the long double analogue of generalized_fp32_target_product's).
+    ++protected_integrity_audit_count_;
+    ++integrity_audit_count_;
+    const bool qualification_fault_pending =
+        qualification_fault_phase_ == "pass2_tn" &&
+        !qualification_fault_injected_;
+    if (!qualification_fault_pending) return;
+    if (qualification_fault_row_ >= rows ||
+        qualification_fault_column_ >= columns) {
+        throw std::runtime_error(
+            "Generalized pass-2 qualification fault coordinate is out of range"
+        );
+    }
+    const_cast<double*>(output)[
+        static_cast<size_t>(qualification_fault_column_)
+            * static_cast<size_t>(rows)
+        + static_cast<size_t>(qualification_fault_row_)
+    ] += qualification_fault_delta_;
+    qualification_fault_injected_ = true;
+    const auto coefficient = [](int check, int index) noexcept {
+        if (check == 0) return index % 2 == 0 ? 1.0L : -1.0L;
+        const int value = ((index * 7 + 1) % 13) - 6;
+        return static_cast<long double>(value == 0 ? -3 : value);
+    };
+    const long double unit = static_cast<long double>(kFp32UnitRoundoff)
+        * std::sqrt(static_cast<long double>(
+            std::min(target_person_chunk_, reduction)
+        ));
+    for (int check = 0; check < 2; ++check) {
+        std::vector<long double> projected(
+            static_cast<size_t>(reduction), 0.0L
+        );
+        std::vector<long double> squared(
+            static_cast<size_t>(reduction), 0.0L
+        );
+        for (int row = 0; row < rows; ++row) {
+            const long double weight = coefficient(check, row);
+            for (int inner = 0; inner < reduction; ++inner) {
+                const long double value = static_cast<long double>(left[
+                    static_cast<size_t>(row)
+                        * static_cast<size_t>(reduction)
+                    + static_cast<size_t>(inner)
+                ]);
+                projected[static_cast<size_t>(inner)] += weight * value;
+                squared[static_cast<size_t>(inner)] +=
+                    weight * weight * value * value;
+            }
+        }
+        for (int column = 0; column < columns; ++column) {
+            long double expected = 0.0L;
+            long double observed = 0.0L;
+            long double operand_scale = 0.0L;
+            long double result_scale = 0.0L;
+            for (int inner = 0; inner < reduction; ++inner) {
+                const long double value = static_cast<long double>(right[
+                    static_cast<size_t>(column)
+                        * static_cast<size_t>(reduction)
+                    + static_cast<size_t>(inner)
+                ]);
+                expected += projected[static_cast<size_t>(inner)] * value;
+                operand_scale +=
+                    squared[static_cast<size_t>(inner)] * value * value;
+            }
+            for (int row = 0; row < rows; ++row) {
+                const long double weight = coefficient(check, row);
+                const long double value = static_cast<long double>(output[
+                    static_cast<size_t>(column) * static_cast<size_t>(rows)
+                    + static_cast<size_t>(row)
+                ]);
+                observed += weight * value;
+                result_scale += weight * weight * value * value;
+            }
+            const long double tolerance =
+                static_cast<long double>(kFp32ChecksumLambda) * unit
+                    * std::sqrt(operand_scale + result_scale)
+                + 4096.0L * static_cast<long double>(
+                      std::numeric_limits<double>::epsilon()
+                  ) * static_cast<long double>(rows + reduction + 1)
+                    * std::max(1.0L, std::max(
+                          std::abs(expected), std::abs(observed)));
+            if (!std::isfinite(static_cast<double>(observed)) ||
+                std::abs(expected - observed) > tolerance) {
+                ++integrity_failures_;
+                throw std::runtime_error(
+                    "Generalized pass-2 algebraic checksum detected corrupted output"
+                );
+            }
+        }
+    }
+    ++independent_integrity_audit_count_;
+    ++integrity_audit_count_;
+}
+
 void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
     const size_t base_elements = checked_mul(
         checked_mul(
@@ -1746,6 +2502,12 @@ void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
     directed_.assign(component_square, 0.0);
     symmetric_.assign(component_square, 0.0);
     genetic_gram_.assign(component_square, 0.0);
+    if (probe_column_diagnostic_) {
+        probe_directed_.assign(checked_mul(
+            component_square, static_cast<size_t>(probes_),
+            "generalized per-probe directed numerators"
+        ), 0.0);
+    }
     affine_mean_.assign(
         static_cast<size_t>(variants_),
         std::numeric_limits<double>::quiet_NaN()
@@ -2890,9 +3652,12 @@ void GeneralizedGxELDScoreDirectContext::build_precomputed_rhs() {
         static_cast<size_t>(rhs_precomputed_columns_),
         "generalized precomputed RHS"
     );
+    // The FP32 product keeps its precomputed right-hand side in FP32,
+    // two values per double slot of the sealed mapping.
+    const size_t value_bytes = target_fp32_ ? sizeof(float) : sizeof(double);
     rhs_precomputed_bytes_ = checked_mul(
         static_cast<uint64_t>(elements),
-        static_cast<uint64_t>(sizeof(double)),
+        static_cast<uint64_t>(value_bytes),
         "generalized precomputed RHS bytes"
     );
     if (rhs_precomputed_bytes_ > max_workspace_bytes_) {
@@ -2909,7 +3674,9 @@ void GeneralizedGxELDScoreDirectContext::build_precomputed_rhs() {
     );
     const auto wall = std::chrono::steady_clock::now();
     const double cpu = process_cpu_seconds_now();
-    auto mapping = std::make_unique<ReadOnlyDoubleMapping>(elements);
+    auto mapping = std::make_unique<ReadOnlyDoubleMapping>(
+        target_fp32_ ? (elements + 1U) / 2U : elements
+    );
     // Tile-major layout: the columns of probe tile t start at
     // t*tile*K*F, and within a tile column (k, b_local, f) is
     // k*(b_w*F) + b_local*F + f, exactly as pass 2 forms them.
@@ -2941,23 +3708,38 @@ void GeneralizedGxELDScoreDirectContext::build_precomputed_rhs() {
             ),
             "generalized precomputed RHS tile offset"
         );
-        double* destination = mapping->data()
-            + first_column * static_cast<size_t>(rows_);
-        form_symmetric_rhs_columns(
-            0, probe_start, probe_width, columns_in_tile, destination
-        );
         int invalid = 0;
         const size_t tile_elements = checked_mul(
             static_cast<size_t>(columns_in_tile),
             static_cast<size_t>(rows_),
             "generalized precomputed RHS tile elements"
         );
+        if (target_fp32_) {
+            float* destination = reinterpret_cast<float*>(mapping->data())
+                + first_column * static_cast<size_t>(rows_);
+            form_symmetric_rhs_columns_fp32(
+                0, probe_start, probe_width, columns_in_tile, destination
+            );
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(threads_) reduction(|:invalid)
 #endif
-        for (int64_t index = 0; index < static_cast<int64_t>(tile_elements);
-             ++index) {
-            invalid |= !std::isfinite(destination[index]);
+            for (int64_t index = 0;
+                 index < static_cast<int64_t>(tile_elements); ++index) {
+                invalid |= !std::isfinite(destination[index]);
+            }
+        } else {
+            double* destination = mapping->data()
+                + first_column * static_cast<size_t>(rows_);
+            form_symmetric_rhs_columns(
+                0, probe_start, probe_width, columns_in_tile, destination
+            );
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_) reduction(|:invalid)
+#endif
+            for (int64_t index = 0;
+                 index < static_cast<int64_t>(tile_elements); ++index) {
+                invalid |= !std::isfinite(destination[index]);
+            }
         }
         if (invalid != 0) {
             throw std::runtime_error(
@@ -3738,6 +4520,14 @@ void GeneralizedGxELDScoreDirectContext::initialize_symmetric_target_layout() {
             "Generalized product term count is not Q^4"
         );
     }
+    gram_cell_offsets_.assign(static_cast<size_t>(cells) + 1U, 0U);
+    for (const GramCellEntry& entry : gram_cells_) {
+        ++gram_cell_offsets_[static_cast<size_t>(entry.cell) + 1U];
+    }
+    for (int cell = 0; cell < cells; ++cell) {
+        gram_cell_offsets_[static_cast<size_t>(cell) + 1U] +=
+            gram_cell_offsets_[static_cast<size_t>(cell)];
+    }
     probe_divisor_ = static_cast<double>(probes_);
 }
 
@@ -3770,10 +4560,104 @@ void GeneralizedGxELDScoreDirectContext::form_symmetric_rhs_columns(
     }
 }
 
+void GeneralizedGxELDScoreDirectContext::form_symmetric_rhs_columns_fp32(
+    int annotation_start, int probe_start, int probe_width, int columns,
+    float* destination
+) const {
+    // The FP64 column of form_symmetric_rhs_columns, rounded once to FP32.
+    const int columns_per_annotation = probe_width * families_;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+    for (int column = 0; column < columns; ++column) {
+        const int local_annotation = column / columns_per_annotation;
+        const int within_annotation = column % columns_per_annotation;
+        const int probe = probe_start + within_annotation / families_;
+        const int family = within_annotation % families_;
+        const double* source = base_sources_.data()
+            + base_index(annotation_start + local_annotation, 0, probe);
+        const double* product = context_products_.data()
+            + static_cast<size_t>(family) * static_cast<size_t>(rows_);
+        float* output = destination
+            + static_cast<size_t>(column) * static_cast<size_t>(rows_);
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+        for (int row = 0; row < rows_; ++row) {
+            output[row] = static_cast<float>(product[row] * source[row]);
+        }
+    }
+}
+
+void GeneralizedGxELDScoreDirectContext::accumulate_probe_directed(
+    int width, int annotation_start, int annotation_width,
+    int probe_start, int probe_width, const double* probe_partials
+) {
+    // probe_partials holds, for every fixed partition of
+    // kGeneralizedProbePartitionVariants variants of the block, the sums
+    // sum_{j in partition} A_jk' l_b(j, k, cell) laid out
+    // [partition][k'][local annotation k][cell][probe]. The reducer filled
+    // them without materializing the per-variant products; here they are
+    // summed over partitions in a fixed order (so the result does not depend
+    // on the thread count) and land in probe b's C x C matrix at row
+    // (k', target pair) and column (k, source pair).
+    const auto wall = std::chrono::steady_clock::now();
+    const double cpu = process_cpu_seconds_now();
+    const int cells = pairs_ * pairs_;
+    const int partitions = (width + kGeneralizedProbePartitionVariants - 1)
+        / kGeneralizedProbePartitionVariants;
+    const size_t partition_stride = static_cast<size_t>(annotations_count_)
+        * static_cast<size_t>(annotation_width)
+        * static_cast<size_t>(cells) * static_cast<size_t>(probe_width);
+    const size_t component_square = static_cast<size_t>(components_)
+        * static_cast<size_t>(components_);
+    const int64_t scatter = static_cast<int64_t>(annotations_count_)
+        * annotation_width * cells;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+    for (int64_t index = 0; index < scatter; ++index) {
+        const int cell = static_cast<int>(index % cells);
+        const int local_annotation = static_cast<int>(
+            (index / cells) % annotation_width
+        );
+        const int target_annotation = static_cast<int>(
+            index / (static_cast<int64_t>(cells) * annotation_width)
+        );
+        const int target_pair = cell / pairs_;
+        const int source_pair = cell % pairs_;
+        const size_t row = static_cast<size_t>(target_annotation)
+            * static_cast<size_t>(pairs_) + static_cast<size_t>(target_pair);
+        const size_t column = static_cast<size_t>(
+                annotation_start + local_annotation)
+            * static_cast<size_t>(pairs_) + static_cast<size_t>(source_pair);
+        const size_t offset = static_cast<size_t>(index)
+            * static_cast<size_t>(probe_width);
+        for (int probe = 0; probe < probe_width; ++probe) {
+            double sum = 0.0;
+            for (int partition = 0; partition < partitions; ++partition) {
+                sum += probe_partials[
+                    static_cast<size_t>(partition) * partition_stride
+                    + offset + static_cast<size_t>(probe)
+                ];
+            }
+            probe_directed_[
+                static_cast<size_t>(probe_start + probe) * component_square
+                + row * static_cast<size_t>(components_) + column
+            ] += sum;
+        }
+    }
+    probe_diagnostic_wall_seconds_ += generalized_elapsed_seconds(wall);
+    probe_diagnostic_cpu_seconds_ += std::max(
+        0.0, process_cpu_seconds_now() - cpu
+    );
+}
+
 void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
     int width, int annotation_width, int probe_width,
     const double* cross, const double* correction, double* lsum,
-    double* magnitude_by_variant, double* result_by_variant
+    double* magnitude_by_variant, double* result_by_variant,
+    const double* block_annotations, double* probe_partials
 ) {
     // Y[a, c] = (X[family(a, c)] - (U^T D_a g)^T (U^T D_c V)) / r for every
     // ordered target/source pair, then every product cell accumulates its
@@ -3797,17 +4681,63 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
     const int* family_of = family_of_ordered_.data();
     const GramCellEntry* entries = gram_cells_.data();
     const size_t entry_count = gram_cells_.size();
+    const size_t* cell_offsets = gram_cell_offsets_.data();
+    // Probe-column diagnostic: every fixed partition of
+    // kGeneralizedProbePartitionVariants variants accumulates
+    // sum_j A_jk' * (weighted per-probe product of cell, annotation k) into
+    // probe_partials[partition][k'][k][cell][probe] (zeroed by the caller);
+    // one thread owns a partition, so no output is shared and the sums do
+    // not depend on the thread count.
+    const bool diagnostic = probe_partials != nullptr;
+    const int annotations_count = annotations_count_;
+    constexpr int kPartitionChunks =
+        kGeneralizedProbePartitionVariants / kChunk;
+    static_assert(
+        kGeneralizedProbePartitionVariants % kChunk == 0,
+        "probe partitions hold whole variant chunks"
+    );
+    const int partitions = (chunks + kPartitionChunks - 1) / kPartitionChunks;
+    const size_t partition_stride = static_cast<size_t>(annotations_count)
+        * static_cast<size_t>(annotation_width)
+        * static_cast<size_t>(cells) * static_cast<size_t>(probe_width);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(threads_)
 #endif
     {
         std::vector<double> values(tile_values);
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for (int chunk = 0; chunk < chunks; ++chunk) {
+        std::vector<double> per_probe(
+            diagnostic ? static_cast<size_t>(probe_width) * kChunk : 0U
+        );
+        std::vector<double> weights(
+            diagnostic ? static_cast<size_t>(annotations_count) * kChunk : 0U
+        );
+        std::vector<unsigned char> weighted(
+            diagnostic ? static_cast<size_t>(annotations_count) : 0U
+        );
+        const auto process_chunk = [&](int chunk, double* partial) {
             const int first_variant = chunk * kChunk;
             const int active = std::min(kChunk, width - first_variant);
+            if (partial != nullptr) {
+                for (int annotation = 0; annotation < annotations_count;
+                     ++annotation) {
+                    bool any = false;
+                    for (int lane = 0; lane < kChunk; ++lane) {
+                        const double weight = lane < active
+                            ? block_annotations[
+                                  static_cast<size_t>(first_variant + lane)
+                                      * static_cast<size_t>(annotations_count)
+                                  + static_cast<size_t>(annotation)]
+                            : 0.0;
+                        weights[
+                            static_cast<size_t>(annotation) * kChunk
+                            + static_cast<size_t>(lane)
+                        ] = weight;
+                        any = any || weight != 0.0;
+                    }
+                    weighted[static_cast<size_t>(annotation)] =
+                        any ? 1U : 0U;
+                }
+            }
             for (int local_annotation = 0;
                  local_annotation < annotation_width; ++local_annotation) {
                 double magnitude[kChunk] = {};
@@ -3870,6 +4800,80 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
                         * static_cast<size_t>(cells)
                         * static_cast<size_t>(width)
                     + static_cast<size_t>(first_variant);
+                if (partial != nullptr) {
+                    // Same accumulation as below (same expression, so the
+                    // same bits), plus each probe's weighted product.
+                    for (int cell = 0; cell < cells; ++cell) {
+                        std::fill(per_probe.begin(), per_probe.end(), 0.0);
+                        for (size_t entry = cell_offsets[cell];
+                             entry < cell_offsets[cell + 1]; ++entry) {
+                            const GramCellEntry& gram = entries[entry];
+                            double accumulator[kChunk] = {};
+                            const double* left = values.data()
+                                + static_cast<size_t>(gram.left_family)
+                                    * kChunk;
+                            const double* right = values.data()
+                                + static_cast<size_t>(gram.right_family)
+                                    * kChunk;
+                            for (int probe = 0; probe < probe_width;
+                                 ++probe) {
+                                const size_t offset =
+                                    static_cast<size_t>(probe)
+                                    * static_cast<size_t>(ordered) * kChunk;
+                                double* slot = per_probe.data()
+                                    + static_cast<size_t>(probe) * kChunk;
+#ifdef _OPENMP
+#pragma omp simd
+#endif
+                                for (int lane = 0; lane < kChunk; ++lane) {
+                                    accumulator[lane] += left[offset + lane]
+                                        * right[offset + lane];
+                                }
+                                for (int lane = 0; lane < kChunk; ++lane) {
+                                    slot[lane] += gram.weight
+                                        * (left[offset + lane]
+                                           * right[offset + lane]);
+                                }
+                            }
+                            double* destination = annotation_sum
+                                + static_cast<size_t>(gram.cell)
+                                    * static_cast<size_t>(width);
+                            for (int lane = 0; lane < active; ++lane) {
+                                destination[lane] +=
+                                    gram.weight * accumulator[lane];
+                            }
+                        }
+                        // Weight by every target annotation k' at once
+                        // (zero-weight annotations of the chunk skipped).
+                        for (int annotation = 0;
+                             annotation < annotations_count; ++annotation) {
+                            if (weighted[static_cast<size_t>(annotation)]
+                                == 0U) {
+                                continue;
+                            }
+                            const double* weight = weights.data()
+                                + static_cast<size_t>(annotation) * kChunk;
+                            double* out = partial
+                                + ((static_cast<size_t>(annotation)
+                                        * static_cast<size_t>(annotation_width)
+                                    + static_cast<size_t>(local_annotation))
+                                       * static_cast<size_t>(cells)
+                                   + static_cast<size_t>(cell))
+                                    * static_cast<size_t>(probe_width);
+                            for (int probe = 0; probe < probe_width;
+                                 ++probe) {
+                                const double* slot = per_probe.data()
+                                    + static_cast<size_t>(probe) * kChunk;
+                                double sum = 0.0;
+                                for (int lane = 0; lane < kChunk; ++lane) {
+                                    sum += weight[lane] * slot[lane];
+                                }
+                                out[probe] += sum;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 for (size_t entry = 0; entry < entry_count; ++entry) {
                     const GramCellEntry& gram = entries[entry];
                     double accumulator[kChunk] = {};
@@ -3895,6 +4899,29 @@ void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
                         destination[lane] += gram.weight * accumulator[lane];
                     }
                 }
+            }
+        };
+        if (diagnostic) {
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+            for (int partition = 0; partition < partitions; ++partition) {
+                double* partial = probe_partials
+                    + static_cast<size_t>(partition) * partition_stride;
+                const int stop = std::min(
+                    chunks, (partition + 1) * kPartitionChunks
+                );
+                for (int chunk = partition * kPartitionChunks; chunk < stop;
+                     ++chunk) {
+                    process_chunk(chunk, partial);
+                }
+            }
+        } else {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int chunk = 0; chunk < chunks; ++chunk) {
+                process_chunk(chunk, nullptr);
             }
         }
     }
@@ -3928,6 +4955,11 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
     std::vector<double> directed_block;
     ComponentDiagonalWorkspace component_workspace;
     std::unique_ptr<NativeGemmOutputAllocation> dense_cross;
+    GeneralizedUninitializedFloatBuffer genotype_fp32;
+    GeneralizedUninitializedFloatBuffer rhs_fp32;
+    GeneralizedUninitializedFloatBuffer fp32_chunk_output;
+    GeneralizedUninitializedFloatBuffer fp32_rhs_snapshot;
+    std::vector<double> probe_partials;
     const int maximum_width = std::min(variants_, variant_block_width_);
     const int maximum_rhs_columns = checked_blas_dim(
         checked_mul(
@@ -3945,12 +4977,26 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
         static_cast<size_t>(rows_), static_cast<size_t>(maximum_width),
         "generalized pass-2 genotype arena"
     ));
-    if (!precompute_rhs_) {
-        rhs.reserve(checked_mul(
-            static_cast<size_t>(rows_),
-            static_cast<size_t>(maximum_rhs_columns),
-            "generalized pass-2 RHS arena"
+    if (target_fp32_) {
+        genotype_fp32.reserve(checked_mul(
+            static_cast<size_t>(rows_), static_cast<size_t>(maximum_width),
+            "generalized pass-2 FP32 genotype arena"
         ));
+    }
+    if (!precompute_rhs_) {
+        if (target_fp32_) {
+            rhs_fp32.reserve(checked_mul(
+                static_cast<size_t>(rows_),
+                static_cast<size_t>(maximum_rhs_columns),
+                "generalized pass-2 FP32 RHS arena"
+            ));
+        } else {
+            rhs.reserve(checked_mul(
+                static_cast<size_t>(rows_),
+                static_cast<size_t>(maximum_rhs_columns),
+                "generalized pass-2 RHS arena"
+            ));
+        }
     }
     if (!dense_blas_hybrid_) {
         cross.reserve(checked_mul(
@@ -4026,13 +5072,47 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
         // formed once here; the fingerprint is verified again after the last
         // use of the block and before any of its results are published.
         std::unique_ptr<PreparedTnLeftOperand> prepared;
+        std::unique_ptr<GeneralizedFp32PreparedLeft> prepared_fp32;
         if (dense_blas_hybrid_) {
             decode_block(start, stop, genotype);
-            prepared = std::make_unique<PreparedTnLeftOperand>(
-                prepare_tn_left_operand(
-                    width, rows_, genotype.data(), rows_, threads_
-                )
-            );
+            if (target_fp32_) {
+                // Centred and scaled in FP64 by the decoder, then rounded
+                // once to FP32. The FP32 block is the left operand of
+                // every target product of this block; the FP64 block
+                // still feeds the component diagonal and the correction.
+                const auto cast_wall = std::chrono::steady_clock::now();
+                const double cast_cpu = process_cpu_seconds_now();
+                const size_t elements = checked_mul(
+                    static_cast<size_t>(rows_), static_cast<size_t>(width),
+                    "generalized FP32 decoded block"
+                );
+                genotype_fp32.resize(elements);
+                float* narrow = genotype_fp32.data();
+                const double* wide = genotype.data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+                for (int64_t index = 0;
+                     index < static_cast<int64_t>(elements); ++index) {
+                    narrow[index] = static_cast<float>(wide[index]);
+                }
+                prepared_fp32 = std::make_unique<GeneralizedFp32PreparedLeft>(
+                    prepare_generalized_fp32_left(
+                        width, rows_, genotype_fp32.data(), rows_, threads_
+                    )
+                );
+                fp32_cast_wall_seconds_ +=
+                    generalized_elapsed_seconds(cast_wall);
+                fp32_cast_cpu_seconds_ += std::max(
+                    0.0, process_cpu_seconds_now() - cast_cpu
+                );
+            } else {
+                prepared = std::make_unique<PreparedTnLeftOperand>(
+                    prepare_tn_left_operand(
+                        width, rows_, genotype.data(), rows_, threads_
+                    )
+                );
+            }
             ++prepared_left_operands_;
         } else {
             read_packed_block(start, stop, packed);
@@ -4107,6 +5187,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                     completed_target_units, target_units
                 );
                 const double* rhs_data = nullptr;
+                const float* rhs_data_fp32 = nullptr;
                 if (precompute_rhs_) {
                     if (precomputed_rhs_ == nullptr) {
                         throw std::runtime_error(
@@ -4126,25 +5207,41 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                         static_cast<size_t>(columns_per_annotation),
                         "generalized precomputed RHS annotation offset"
                     );
-                    rhs_data = precomputed_rhs_->data()
-                        + first_column * static_cast<size_t>(rows_);
+                    if (target_fp32_) {
+                        rhs_data_fp32 = reinterpret_cast<const float*>(
+                                precomputed_rhs_->data())
+                            + first_column * static_cast<size_t>(rows_);
+                    } else {
+                        rhs_data = precomputed_rhs_->data()
+                            + first_column * static_cast<size_t>(rows_);
+                    }
                 } else {
                     const auto rhs_wall = std::chrono::steady_clock::now();
                     const double rhs_cpu = process_cpu_seconds_now();
-                    rhs.resize(checked_mul(
+                    const size_t rhs_elements = checked_mul(
                         static_cast<size_t>(rows_),
                         static_cast<size_t>(rhs_columns),
                         "generalized target RHS"
-                    ));
-                    form_symmetric_rhs_columns(
-                        annotation_start, probe_start, probe_width,
-                        rhs_columns, rhs.data()
                     );
+                    if (target_fp32_) {
+                        rhs_fp32.resize(rhs_elements);
+                        form_symmetric_rhs_columns_fp32(
+                            annotation_start, probe_start, probe_width,
+                            rhs_columns, rhs_fp32.data()
+                        );
+                        rhs_data_fp32 = rhs_fp32.data();
+                    } else {
+                        rhs.resize(rhs_elements);
+                        form_symmetric_rhs_columns(
+                            annotation_start, probe_start, probe_width,
+                            rhs_columns, rhs.data()
+                        );
+                        rhs_data = rhs.data();
+                    }
                     rhs_wall_seconds_ += generalized_elapsed_seconds(rhs_wall);
                     rhs_cpu_seconds_ += std::max(
                         0.0, process_cpu_seconds_now() - rhs_cpu
                     );
-                    rhs_data = rhs.data();
                 }
                 double* cross_data = nullptr;
                 set_progress(
@@ -4197,11 +5294,37 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                     GemmIntegrityResolution resolution;
                     const auto product_wall = std::chrono::steady_clock::now();
                     const double product_cpu = process_cpu_seconds_now();
-                    (void)dgemm_tn_partitioned_rows_prepared(
-                        width, rhs_columns, rows_, genotype.data(), rows_,
-                        rhs_data, rows_, cross_data, width, threads_,
-                        prepared.get(), precompute_rhs_, &resolution
-                    );
+                    if (target_fp32_) {
+                        GeneralizedFp32VendorFault vendor_fault;
+                        const bool vendor_fault_pending =
+                            qualification_fault_phase_
+                                == "pass2_tn_fp32_vendor" &&
+                            !qualification_fault_injected_;
+                        if (vendor_fault_pending) {
+                            vendor_fault.row = qualification_fault_row_;
+                            vendor_fault.column = qualification_fault_column_;
+                            vendor_fault.delta = qualification_fault_delta_;
+                        }
+                        (void)generalized_fp32_target_product(
+                            width, rhs_columns, rows_,
+                            genotype_fp32.data(), rows_,
+                            rhs_data_fp32, rows_, cross_data, width,
+                            target_person_chunk_, threads_,
+                            *prepared_fp32, precompute_rhs_,
+                            fp32_chunk_output, fp32_rhs_snapshot,
+                            fp32_statistics_, &resolution,
+                            vendor_fault_pending ? &vendor_fault : nullptr
+                        );
+                        if (vendor_fault.injected) {
+                            qualification_fault_injected_ = true;
+                        }
+                    } else {
+                        (void)dgemm_tn_partitioned_rows_prepared(
+                            width, rhs_columns, rows_, genotype.data(), rows_,
+                            rhs_data, rows_, cross_data, width, threads_,
+                            prepared.get(), precompute_rhs_, &resolution
+                        );
+                    }
                     const double product_wall_seconds =
                         generalized_elapsed_seconds(product_wall);
                     const double product_cpu_seconds = std::max(
@@ -4210,7 +5333,8 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                     target_tn_wall_seconds_ += product_wall_seconds;
                     target_tn_cpu_seconds_ += product_cpu_seconds;
                     record_gemm_shape(
-                        "pass2_target_tn", true,
+                        target_fp32_ ? "pass2_target_tn_fp32"
+                                     : "pass2_target_tn", true,
                         width, rhs_columns, rows_,
                         product_wall_seconds, product_cpu_seconds
                     );
@@ -4218,11 +5342,18 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                     dense_cross->verify_after_repair();
                     const auto audit_wall = std::chrono::steady_clock::now();
                     const double audit_cpu = process_cpu_seconds_now();
-                    audit_tn_product(
-                        genotype.data(), width, rows_, rhs_data,
-                        rhs_columns, cross_data,
-                        static_cast<int>(target_tn_calls_)
-                    );
+                    if (target_fp32_) {
+                        audit_tn_product_fp32(
+                            genotype_fp32.data(), width, rows_,
+                            rhs_data_fp32, rhs_columns, cross_data
+                        );
+                    } else {
+                        audit_tn_product(
+                            genotype.data(), width, rows_, rhs_data,
+                            rhs_columns, cross_data,
+                            static_cast<int>(target_tn_calls_)
+                        );
+                    }
                     const double audit_wall_seconds =
                         generalized_elapsed_seconds(audit_wall);
                     const double audit_cpu_seconds = std::max(
@@ -4252,11 +5383,18 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                                 "Generalized pass-2 qualification fault coordinate is out of range"
                             );
                         }
-                        genotype[
+                        const size_t fault_index =
                             static_cast<size_t>(qualification_fault_column_)
                                 * static_cast<size_t>(rows_)
-                            + static_cast<size_t>(qualification_fault_row_)
-                        ] += qualification_fault_delta_;
+                            + static_cast<size_t>(qualification_fault_row_);
+                        if (target_fp32_) {
+                            genotype_fp32[fault_index] += static_cast<float>(
+                                qualification_fault_delta_
+                            );
+                        } else {
+                            genotype[fault_index] +=
+                                qualification_fault_delta_;
+                        }
                         qualification_fault_injected_ = true;
                     }
                 } else {
@@ -4370,16 +5508,49 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
                 );
                 const auto reduction_wall = std::chrono::steady_clock::now();
                 const double reduction_cpu = process_cpu_seconds_now();
+                if (probe_column_diagnostic_) {
+                    const size_t partitions = static_cast<size_t>(
+                        (width + kGeneralizedProbePartitionVariants - 1)
+                        / kGeneralizedProbePartitionVariants
+                    );
+                    probe_partials.assign(checked_mul(
+                        checked_mul(
+                            checked_mul(
+                                partitions,
+                                static_cast<size_t>(annotations_count_),
+                                "generalized probe diagnostic partials"
+                            ),
+                            checked_mul(
+                                static_cast<size_t>(annotation_width),
+                                static_cast<size_t>(cells),
+                                "generalized probe diagnostic partials"
+                            ),
+                            "generalized probe diagnostic partials"
+                        ),
+                        static_cast<size_t>(probe_width),
+                        "generalized probe diagnostic partials"
+                    ), 0.0);
+                }
                 reduce_symmetric_target_tile(
                     width, annotation_width, probe_width, cross_data,
                     correction_data, lsum.data(), block_magnitude.data(),
-                    block_result.data()
+                    block_result.data(),
+                    annotation_values_.data()
+                        + static_cast<size_t>(start)
+                            * static_cast<size_t>(annotations_count_),
+                    probe_column_diagnostic_ ? probe_partials.data() : nullptr
                 );
                 reduction_wall_seconds_ +=
                     generalized_elapsed_seconds(reduction_wall);
                 reduction_cpu_seconds_ += std::max(
                     0.0, process_cpu_seconds_now() - reduction_cpu
                 );
+                if (probe_column_diagnostic_) {
+                    accumulate_probe_directed(
+                        width, annotation_start, annotation_width,
+                        probe_start, probe_width, probe_partials.data()
+                    );
+                }
                 completed_target_units += annotation_width;
                 set_progress_units(completed_target_units, target_units);
                 check_cancelled();
@@ -4422,6 +5593,18 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             reduction_cpu_seconds_ += std::max(
                 0.0, process_cpu_seconds_now() - block_reduction_cpu
             );
+        }
+        if (prepared_fp32 != nullptr) {
+            ++left_operand_verifications_;
+            if (!generalized_fp32_left_unchanged(*prepared_fp32, threads_)) {
+                ++integrity_failures_;
+                throw std::runtime_error(
+                    "Generalized pass-2 decoded block changed during its "
+                    "target products; integrity check failed and no result "
+                    "of the block was published"
+                );
+            }
+            prepared_fp32.reset();
         }
         if (prepared != nullptr) {
             ++left_operand_verifications_;
@@ -4697,6 +5880,43 @@ void GeneralizedGxELDScoreDirectContext::finalize_scientific_outputs() {
             );
         }
     }
+    if (probe_column_diagnostic_) {
+        // directed_ is the mean of the per-probe numerators; both are FP64
+        // sums of the same products in different orders.
+        const size_t square = static_cast<size_t>(components_)
+            * static_cast<size_t>(components_);
+        if (probe_directed_.size() != square * static_cast<size_t>(probes_)) {
+            throw std::runtime_error(
+                "Generalized per-probe directed numerators are mis-sized"
+            );
+        }
+        double maximum_difference = 0.0;
+        bool finite = true;
+        for (size_t index = 0; index < square; ++index) {
+            long double sum = 0.0L;
+            for (int probe = 0; probe < probes_; ++probe) {
+                const double value = probe_directed_[
+                    static_cast<size_t>(probe) * square + index
+                ];
+                finite = finite && std::isfinite(value);
+                sum += static_cast<long double>(value);
+            }
+            const double mean = static_cast<double>(
+                sum / static_cast<long double>(probes_)
+            );
+            maximum_difference = std::max(
+                maximum_difference, std::abs(mean - directed_[index])
+            );
+        }
+        probe_directed_mean_relative_error_ =
+            maximum_difference / std::max(1.0, directed_maximum);
+        if (!finite || !(probe_directed_mean_relative_error_ <= 1.0e-9)) {
+            throw std::runtime_error(
+                "Generalized per-probe directed numerators do not average "
+                "to the directed numerator"
+            );
+        }
+    }
     std::vector<double>().swap(weighted_fixed_);
     if (!retain_contextual_sources_) {
         contextual_sources_.clear();
@@ -4724,6 +5944,9 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     );
     shapes["directional_ldscores"] = nb::make_tuple(
         variants_, pairs_, components_
+    );
+    shapes["probe_directed_numerator"] = nb::make_tuple(
+        probes_, components_, components_
     );
 
     nb::dict ledger;
@@ -4790,6 +6013,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
             + annotation_masses_.size()
             + affine_mean_.size() + affine_inverse_scale_.size()
             + trait_scores_.size() + trait_residual_information_.size()
+            + probe_directed_.size()
             + (retain_base_sources_ ? base_sources_.size() : 0U)
         ),
         static_cast<uint64_t>(sizeof(double)),
@@ -4838,6 +6062,11 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         static_cast<size_t>(components_)
     );
     result["annotation_masses"] = move_vector(annotation_masses_);
+    if (probe_column_diagnostic_) {
+        result["probe_directed_numerator"] = move_vector(probe_directed_);
+    } else {
+        result["probe_directed_numerator"] = nb::none();
+    }
     result["trait_scores"] = move_vector(trait_scores_);
     result["trait_residual_information"] = move_vector(trait_residual_information_);
     // The downstream trait pass must use the exact affine scale sealed by
@@ -5045,7 +6274,42 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     telemetry["target_gemm_columns"] =
         probe_tile_width_ * families_ * target_annotation_batch_width_;
     telemetry["probe_design"] = "dense";
-    telemetry["target_precision"] = "fp64";
+    telemetry["probe_count"] = probes_;
+    telemetry["target_precision"] = target_fp32_ ? "fp32" : "fp64";
+    telemetry["target_accumulation"] = target_fp32_
+        ? "fp32_sgemm_per_person_chunk_fp64_across_chunks_v1"
+        : "fp64_dgemm_v1";
+    telemetry["target_person_chunk"] = target_person_chunk_;
+    {
+        nb::dict fp32;
+        fp32["calls"] = fp32_statistics_.calls;
+        fp32["chunks"] = fp32_statistics_.chunks;
+        fp32["checked_columns"] = fp32_statistics_.checked_columns;
+        fp32["recomputed_columns"] = fp32_statistics_.flagged_columns;
+        fp32["material_columns"] = fp32_statistics_.material_columns;
+        fp32["checksum_lambda"] = kFp32ChecksumLambda;
+        fp32["maximum_checksum_ratio"] =
+            fp32_statistics_.maximum_checksum_ratio;
+        fp32["maximum_recomputed_ratio"] =
+            fp32_statistics_.maximum_recomputed_ratio;
+        fp32["cast_wall_seconds"] = fp32_cast_wall_seconds_;
+        fp32["cast_cpu_seconds"] = fp32_cast_cpu_seconds_;
+        fp32["vendor_wall_seconds"] = fp32_statistics_.vendor_wall_seconds;
+        fp32["accumulate_wall_seconds"] =
+            fp32_statistics_.accumulate_wall_seconds;
+        fp32["checksum_wall_seconds"] =
+            fp32_statistics_.checksum_wall_seconds;
+        fp32["recompute_wall_seconds"] =
+            fp32_statistics_.recompute_wall_seconds;
+        fp32["integrity_policy"] =
+            "fp32_scaled_checksum_fp64_recompute_rigorous_material_bound_v1";
+        telemetry["fp32_target"] = std::move(fp32);
+    }
+    telemetry["probe_column_diagnostic"] = probe_column_diagnostic_;
+    telemetry["probe_diagnostic_wall_seconds"] = probe_diagnostic_wall_seconds_;
+    telemetry["probe_diagnostic_cpu_seconds"] = probe_diagnostic_cpu_seconds_;
+    telemetry["probe_directed_mean_relative_error"] =
+        probe_directed_mean_relative_error_;
     telemetry["symmetric_target_maximum_row_cancellation"] =
         symmetric_maximum_row_cancellation_;
     telemetry["symmetric_target_aggregate_cancellation"] =
@@ -5137,6 +6401,7 @@ void GeneralizedGxELDScoreDirectContext::clear_publishable_outputs() noexcept {
     std::vector<double>().swap(directed_);
     std::vector<double>().swap(symmetric_);
     std::vector<double>().swap(genetic_gram_);
+    std::vector<double>().swap(probe_directed_);
     std::vector<double>().swap(affine_mean_);
     std::vector<double>().swap(affine_inverse_scale_);
     gemm_output_numa_call_count_ = 0;

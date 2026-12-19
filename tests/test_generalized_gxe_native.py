@@ -123,6 +123,9 @@ def _plan(
             preferred_source_probe_tile_width=source_probe_width,
             rhs_policy=rhs_policy,
             target_layout=layout,
+            # These tests hold the native product to the Python FP64
+            # reference; the FP32 default is tested in test_generalized_gxe_fp32.
+            target_precision="fp64",
         )
     )
 
