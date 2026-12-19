@@ -199,7 +199,7 @@ class Group:
         empty = ~valid.any(axis=-1)
         if empty.any():
             out = np.where(empty, np.nan, out)
-        return out
+        return np.ascontiguousarray(out)
 
     def position(self, keys: Sequence[object], name: str = "group") -> tuple[int, ...]:
         """The element of integer positions or labels ``keys`` (one per axis)."""

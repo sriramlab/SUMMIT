@@ -4,7 +4,7 @@
                             [--age COLUMN] [--group COLUMN[,COLUMN]] [--scale SCALE[,SCALE]] [--source-sd S[,S]] --out PREFIX
       first-order loadings of the target phenotypes on the source model's features (participant-level input; writes only
       averages over people: PREFIX.loadings.npz)
-  summit propagate predict --loadings FILE --source gxe:FIT|rg:MATRIX|h2:VALUE [--measured MATRIX] --out PREFIX
+  summit propagate predict --loadings FILE --source gxe:FIT|rg:MATRIX|h2:VALUE|model:MODEL [--measured MATRIX] --out PREFIX
       predicted genetic covariance of the targets with SEs, and the comparison with a measured matrix (aggregate only)
 
 Targets: quantile (the 11 rank functions of summit quantile), threshold:T, transform:SCALE, derived:EXPR.
@@ -81,7 +81,17 @@ def _predict(args, log):
             pd.DataFrame(rows).to_csv(tmp, sep="\t", index=False)
         written.append(f"{args.out}.{name}.tsv")
     reps = "no replicates" if src.replicates is None else f"{len(src.replicates)} replicates"
-    if src.kind == "gxe":
+    if src.origin == "model":
+        if src.weights is not None and not np.all(src.weights == src.weights[0]):
+            reps += " weighted by block size"
+        if src.crossblock is None:
+            reps += "; the model has no between-block covariance, so the SEs use the jackknife alone"
+        elif not np.any(np.diag(src.crossblock) > 0):
+            reps += "; the model's between-block term is zero, so the SEs use the jackknife alone"
+        else:
+            reps += ", with the model's between-block term"
+        reps = f"model {src.label}; {reps}"
+    elif src.kind == "gxe":
         if src.crossblock is None:
             reps += ("; the fit file has no crossblock_covariance, so the SEs leave out the between-block term that "
                      "the fit adds to its jackknife")
@@ -130,10 +140,10 @@ def build_parser():
     p.add_argument("--out", required=True, help="output prefix: PREFIX.loadings.npz, PREFIX.log")
     q = sub.add_parser("predict", help="predicted genetic covariance of the targets (aggregate)")
     q.add_argument("--loadings", required=True, help="PREFIX.loadings.npz from `loadings`")
-    q.add_argument("--source", required=True, help="gxe:FIT (SUMMIT generalized GxE fit.npz) | rg:MATRIX (npz with names, G "
-                   "and Gr) | h2:VALUE")
-    q.add_argument("--source-names", default=None, help="rg: comma-separated matrix entries of the features (default: the "
-                   "trait names)")
+    q.add_argument("--source", required=True, help="model:MODEL or the path of a model file (OUT.model.npz) | gxe:FIT "
+                   "(SUMMIT generalized GxE fit.npz) | rg:MATRIX (npz with names, G and Gr) | h2:VALUE")
+    q.add_argument("--source-names", default=None, help="rg: and matrix models: comma-separated matrix entries of the "
+                   "features (default: the trait names)")
     q.add_argument("--component", default="total", help="component of matrix files with several (default total)")
     q.add_argument("--delta", type=float, default=None, help="step of the loadings to use (default 0.1, or the only one)")
     q.add_argument("--measured", default=None, help="matrix file (names, G, Gr) measured directly for the targets, e.g. "
