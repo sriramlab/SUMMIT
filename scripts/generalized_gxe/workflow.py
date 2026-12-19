@@ -440,7 +440,18 @@ def run_reference(
     probe_tile_width: int | None = None,
     source_probe_tile_width: int | None = None,
     component_diagonal_sample_tile_width: int = 8192,
+    target_precision: str = "fp64",
+    target_person_chunk: int | None = None,
+    probe_column_diagnostic: bool = True,
 ) -> ReferenceRun:
+    """Build the generalized GxE reference with the native executor.
+
+    ``target_precision="fp32"`` runs the pass-2 target product in FP32 with
+    FP64 accumulation over chunks of ``target_person_chunk`` people (default
+    DEFAULT_FP32_TARGET_PERSON_CHUNK); the default stays FP64.
+    ``probe_column_diagnostic`` stores the per-probe-column numerators that
+    the fit's probe-noise diagnostic needs.
+    """
     if mode not in {"summary", "composable"}:
         raise ValueError("mode must be 'summary' or 'composable'")
     n, q = basis.shape
@@ -485,6 +496,9 @@ def run_reference(
                 component_diagonal_sample_tile_width
             ),
             write_composable_payload=mode == "composable",
+            target_precision=target_precision,
+            target_person_chunk=target_person_chunk,
+            probe_column_diagnostic=probe_column_diagnostic,
         )
     )
     descriptors = _open_descriptors(axes.prefix)
@@ -805,4 +819,12 @@ def fit_record(fit: GeneralizedGxEVariantFitResultV1) -> dict[str, Any]:
         "rank": fit.raw_rank,
         "condition_number": float(fit.manifest["solve"]["condition_number"]),
         "relative_residual": float(fit.manifest["solve"]["relative_residual"]),
+        "jackknife_standard_errors": fit.raw_jackknife_standard_errors.tolist(),
+        "probe_standard_errors": (
+            None
+            if fit.raw_probe_standard_errors is None
+            else fit.raw_probe_standard_errors.tolist()
+        ),
+        "probe_noise_note": fit.manifest.get("probe_noise", {}).get("note"),
+        "reference_build": dict(fit.manifest.get("reference_build", {})),
     }

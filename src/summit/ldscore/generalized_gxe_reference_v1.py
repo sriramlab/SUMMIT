@@ -27,6 +27,11 @@ from summit.context.spec import (
     canonical_json,
     freeze_context_mapping,
 )
+from summit.ldscore.generalized_gxe_probe_noise import (
+    context_fourth_moment_diagnostics,
+    reference_build_of,
+    reference_build_record,
+)
 from summit.ldscore.generalized_gxe_variant import (
     GENERALIZED_GXE_VARIANT_ESTIMATOR_FAMILY,
     GENERALIZED_GXE_VARIANT_FEATURE_CONVENTION,
@@ -67,7 +72,13 @@ _OPTIONAL_ARRAY_NAMES = (
     "affine_inverse_scale",
     "context_fourth_moments",
     "context_second_moments",
+    "probe_directed_numerator",
 )
+# ``probe_directed_numerator`` (B x C x C) holds each dense probe column's
+# directed numerator before the 1/B average; their mean is
+# ``directed_numerator``.  The fit uses them for the probe-noise diagnostic
+# (summit.ldscore.generalized_gxe_probe_noise).  Like the directed numerator
+# they are summed over people and variants.
 # ``context_second_moments`` (Q x Q, sum of phi phi') with the fourth moments
 # give the reference's distinct-person exposure for the different-person
 # composition correction; the per-block LD scalars it also needs are derived
@@ -423,6 +434,12 @@ def _validate_reference_structure(
         "context_fourth_moments": (len(pairs), len(pairs)),
         "context_second_moments": (len(basis_names), len(basis_names)),
     }
+    if "probe_directed_numerator" in arrays:
+        try:
+            probe_count = int(manifest["randomization"]["probe_count"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("generalized reference lacks its probe count") from exc
+        optional["probe_directed_numerator"] = (probe_count, c_count, c_count)
     for name, shape in expected.items():
         if name not in arrays or np.asarray(arrays[name]).shape != shape:
             raise ValueError(f"generalized reference array {name!r} has the wrong shape")
@@ -488,6 +505,23 @@ def _validate_reference_structure(
         atol=1.0e-10,
     ):
         raise ValueError("block directed numerators do not reconstruct the total")
+    if "probe_directed_numerator" in arrays:
+        directed = arrays["directed_numerator"]
+        scale = max(float(np.max(np.abs(directed))), 1.0)
+        if (
+            float(
+                np.max(
+                    np.abs(
+                        np.mean(arrays["probe_directed_numerator"], axis=0)
+                        - directed
+                    )
+                )
+            )
+            > 1.0e-9 * scale
+        ):
+            raise ValueError(
+                "per-probe directed numerators do not average to the total"
+            )
 
 
 @dataclass(frozen=True)
@@ -509,6 +543,7 @@ class GeneralizedGxEVariantReferenceArtifactV1:
     affine_inverse_scale: np.ndarray | None = None
     context_fourth_moments: np.ndarray | None = None
     context_second_moments: np.ndarray | None = None
+    probe_directed_numerator: np.ndarray | None = None
     component_index: ContextComponentIndex = field(init=False)
     scale_plan: None = field(init=False)
     genotype_scale: Mapping[str, str] = field(init=False)
@@ -562,6 +597,11 @@ class GeneralizedGxEVariantReferenceArtifactV1:
     @property
     def n_samples(self) -> int:
         return int(self.manifest["axes"]["samples"]["count"])
+
+    @property
+    def reference_build(self) -> dict[str, Any]:
+        """How the Gram was estimated: probe design, B, seed, target precision."""
+        return reference_build_of(self.manifest)
 
     @property
     def reference_n(self) -> int:
@@ -644,8 +684,14 @@ def build_generalized_gxe_variant_reference_v1(
     provenance: Mapping[str, Any],
     diagnostics: Mapping[str, Any],
     mode: str = "summary",
+    reference_build: Mapping[str, Any] | None = None,
 ) -> GeneralizedGxEVariantReferenceArtifactV1:
-    """Construct a reference validated from its concrete fields and arrays."""
+    """Construct a reference validated from its concrete fields and arrays.
+
+    ``reference_build`` records the probe design, B, seed and target
+    precision (:func:`reference_build_record`); without it an FP64 dense
+    build is recorded.
+    """
     if not isinstance(probe_spec, GlobalVariantProbeSpec):
         raise TypeError("probe_spec must be a GlobalVariantProbeSpec")
     if mode not in GENERALIZED_GXE_VARIANT_REFERENCE_MODES:
@@ -701,6 +747,29 @@ def build_generalized_gxe_variant_reference_v1(
             **_numeric_metadata(prepared["directional_ldscores"]),
         }
     block_labels = list(axes["jackknife_blocks"]["block_labels"])
+    if reference_build is None:
+        build_record = reference_build_record(
+            probe_count=probe_spec.probe_count,
+            root_seed=probe_spec.root_seed,
+            probe_offset=probe_spec.probe_offset,
+            target_precision="fp64",
+            target_person_chunk=None,
+            probe_column_diagnostic="probe_directed_numerator" in prepared,
+        )
+    else:
+        build_record = dict(reference_build)
+        if (
+            build_record.get("probe_count") != probe_spec.probe_count
+            or build_record.get("root_seed") != probe_spec.root_seed
+            or build_record.get("probe_offset") != probe_spec.probe_offset
+        ):
+            raise ValueError("reference build record disagrees with the probes")
+        if bool(build_record.get("probe_column_diagnostic")) != (
+            "probe_directed_numerator" in prepared
+        ):
+            raise ValueError(
+                "reference build record disagrees with the per-probe numerators"
+            )
     manifest = {
         "kind": GENERALIZED_GXE_VARIANT_REFERENCE_KIND,
         "schema_version": GENERALIZED_GXE_VARIANT_SCHEMA_VERSION,
@@ -715,6 +784,7 @@ def build_generalized_gxe_variant_reference_v1(
         "same_person_jackknife": GENERALIZED_GXE_VARIANT_SAME_PERSON_JACKKNIFE,
         "axes": dict(axes),
         "randomization": randomization,
+        "reference_build": build_record,
         "genotype_scale": scale_record,
         "jackknife": {
             "method": GENERALIZED_GXE_VARIANT_JACKKNIFE_METHOD,
@@ -887,6 +957,35 @@ def build_generalized_gxe_variant_reference_from_native_v1(
             )
         arrays["context_fourth_moments"] = _context_fourth_moments(values)
         arrays["context_second_moments"] = _context_second_moments(values)
+    probe_columns = getattr(native_result, "probe_directed_numerator", None)
+    if probe_columns is not None:
+        arrays["probe_directed_numerator"] = np.asarray(probe_columns)
+    telemetry = dict(getattr(native_result, "telemetry", {}) or {})
+    precision = str(telemetry.get("target_precision", "fp64"))
+    chunk = telemetry.get("target_person_chunk")
+    build_record = reference_build_record(
+        probe_count=probe_spec.probe_count,
+        root_seed=probe_spec.root_seed,
+        probe_offset=probe_spec.probe_offset,
+        target_precision=precision,
+        target_person_chunk=int(chunk) if precision == "fp32" else None,
+        probe_column_diagnostic=probe_columns is not None,
+        target_accumulation=telemetry.get("target_accumulation"),
+    )
+    if precision == "fp32":
+        fp32 = dict(telemetry.get("fp32_target", {}))
+        build_record["fp32_integrity"] = {
+            name: fp32[name]
+            for name in (
+                "integrity_policy",
+                "checksum_lambda",
+                "maximum_checksum_ratio",
+                "checked_columns",
+                "recomputed_columns",
+                "material_columns",
+            )
+            if name in fp32
+        }
     raw_ledger = getattr(native_result, "ledger", None)
     if not isinstance(raw_ledger, Mapping):
         raise ValueError("native result lacks a pass ledger")
@@ -895,6 +994,14 @@ def build_generalized_gxe_variant_reference_from_native_v1(
         num_variants=int(axes["variants"]["count"]),
     )
     diagnostic_record = dict(diagnostics)
+    if basis is not None and "context_fourth_moments_standardized" not in diagnostic_record:
+        diagnostic_record["context_fourth_moments_standardized"] = (
+            context_fourth_moment_diagnostics(
+                np.asarray(basis, dtype=np.float64),
+                tuple(axes["basis"]["names"]),
+                stacklevel=2,
+            )
+        )
     diagnostic_record["block_reconstruction_error"] = reconstruction_error
     diagnostic_record["minimum_deleted_annotation_mass"] = float(
         np.min(np.asarray(axes["annotations"]["masses"])[None, :] - block_masses)
@@ -911,6 +1018,7 @@ def build_generalized_gxe_variant_reference_from_native_v1(
         provenance=provenance,
         diagnostics=diagnostic_record,
         mode=mode,
+        reference_build=build_record,
     )
 
 
@@ -973,6 +1081,11 @@ def compose_generalized_gxe_variant_references_v1(
         for field in compatibility_fields:
             if artifact.manifest.get(field) != first.manifest.get(field):
                 mismatches.append(field)
+        if (
+            artifact.reference_build.get("target_precision")
+            != first.reference_build.get("target_precision")
+        ):
+            mismatches.append("target_precision")
         if (artifact.affine_mean is None) != (first.affine_mean is None):
             mismatches.append("genotype_affine_presence")
         if artifact.affine_mean is not None and (
@@ -1147,6 +1260,12 @@ def compose_generalized_gxe_variant_references_v1(
             "all_values_finite": True,
         },
         mode=mode,
+        # The composed Gram comes from the sources' directional panels, which
+        # are probe averages; per-probe numerators do not compose.
+        reference_build={
+            **first.reference_build,
+            "probe_column_diagnostic": False,
+        },
     )
 
 

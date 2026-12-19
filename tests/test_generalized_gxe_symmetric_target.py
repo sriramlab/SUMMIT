@@ -24,6 +24,7 @@ from generalized_gxe_variant_ldscore_oracle import (
 )
 from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor
 from summit.ldscore.generalized_gxe_variant import (
+    DEFAULT_FP32_TARGET_PERSON_CHUNK,
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
     context_product_families,
@@ -491,9 +492,30 @@ def test_planner_decouples_tiles_and_aims_at_wide_target_products() -> None:
     ))
     assert ordered.tiling["target_family_count"] == 100
     assert ordered.work["pass2_flops"] > plan.work["pass2_flops"]
-    for name, value in (("probe_design", "colored"), ("target_precision", "fp32")):
-        with pytest.raises(NotImplementedError):
-            GeneralizedGxEPlanInputs(**{**base, name: value})
+    # Colored probes are not built; the message says why.
+    with pytest.raises(NotImplementedError, match="colored.*not built"):
+        GeneralizedGxEPlanInputs(**{**base, "probe_design": "colored"})
+    with pytest.raises(NotImplementedError):
+        GeneralizedGxEPlanInputs(**{**base, "target_precision": "fp16"})
+    # The FP32 target product is an option of the symmetric layout only.
+    fp32 = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        **base, target_precision="fp32",
+    ))
+    assert fp32.tiling["target_precision"] == "fp32"
+    assert fp32.tiling["target_person_chunk"] == DEFAULT_FP32_TARGET_PERSON_CHUNK
+    assert fp32.memory["fp32_decoded_genotype_block"] > 0
+    assert fp32.peak_resident_bytes <= fp32.memory_limit_bytes
+    assert plan.tiling["target_person_chunk"] is None
+    with pytest.raises(ValueError, match="symmetric layout"):
+        GeneralizedGxEPlanInputs(
+            **{**base, "target_layout": "ordered", "target_precision": "fp32"}
+        )
+    with pytest.raises(ValueError, match="FP32 target product"):
+        GeneralizedGxEPlanInputs(**base, target_person_chunk=4096)
+    diagnostic = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        **base, probe_column_diagnostic=True,
+    ))
+    assert diagnostic.memory["probe_directed_numerators"] == 8 * 128 * 220 * 220
 
 
 @pytest.mark.parametrize("backend", ("dense", "packed"))
