@@ -244,7 +244,8 @@ def compute_loadings(pheno, *, traits, target, name=None, value=None, covar=None
     deltas = [float(d) for d in deltas]
     LD = finite_difference_loadings(tgt.bind(rows), len(tgt.names), Ve, phi, ftrait, sc, source_sd, deltas, grp, n_groups)
     counts = dict(n_pheno_rows=int(len(pheno)), n_target=int(n_t), n_feature_rows=n_frows, n_eval=int(n_e),
-                  n_eval_dropped_scale=int((~okv).sum()), jackknife_groups=int(n_groups), **tgt.info)
+                  n_eval_dropped_scale=int((~okv).sum()), jackknife_groups=int(n_groups),
+                  jackknife_group_sizes=np.bincount(grp, minlength=n_groups).astype(int).tolist(), **tgt.info)
     log(f"[propagate] target {tgt.spec} ({len(tgt.names)} phenotypes) on {n_t} people; evaluation sample {n_e} people, "
         f"{len(fnames)} features, steps {deltas}, {n_groups} jackknife groups")
     return Loadings(targets=list(tgt.names), target_kind=tgt.kind, target_spec=tgt.spec, traits=traits,

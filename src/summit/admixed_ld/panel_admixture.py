@@ -54,6 +54,7 @@ import pandas as pd
 
 from .model import contrast_pairs
 from .reference import PARTIAL, Reference
+from summit.core.jackknife import delete_one_se, unequal
 
 LAM_BOUNDS = (0.005, 0.5)
 
@@ -114,7 +115,8 @@ def _fit_entries(d, k, w, k1, lo, hi):
 
 def panel_curve_kernel(chr_sums, *, lo=3.0, hi=40.0):
     """The PanelKernel of a panel from its per-chromosome curve sums (`genotype_curve(..., per_chromosome=True)`), with
-    leave-one-chromosome-out jackknife standard errors of Kt_p(0). Returns (kernel, se of Kt_p(0))."""
+    leave-one-chromosome-out jackknife standard errors of Kt_p(0), each chromosome weighted by its share of the curve's
+    weight between lo and hi cM (summit.core.jackknife). Returns (kernel, se of Kt_p(0))."""
     z = np.load(chr_sums)
     num, den, cell_cm = z["num"], z["den"], float(z["cell_cm"])
     k1 = num.shape[2]
@@ -126,7 +128,12 @@ def panel_curve_kernel(chr_sums, *, lo=3.0, hi=40.0):
         f = _fit_entries(*_kernel_from_sums(num.sum(0) - num[c], den.sum(0) - den[c], cell_cm), k1, lo, hi)
         jk.append(PanelKernel(f, k1)(np.zeros(1))[0])
     jk = np.stack(jk)
-    se = np.sqrt((C - 1) / C * ((jk - jk.mean(0)) ** 2).sum(0)) if C > 1 else np.full((k1, k1), np.inf)
+    distance = np.arange(den.shape[1]) * cell_cm
+    sizes = den[:, (distance >= lo) & (distance <= hi), 0, 0, 0, 0].sum(axis=1)
+    if C > 1 and unequal(sizes):
+        se = delete_one_se(kern(np.zeros(1))[0], jk, sizes)
+    else:
+        se = np.sqrt((C - 1) / C * ((jk - jk.mean(0)) ** 2).sum(0)) if C > 1 else np.full((k1, k1), np.inf)
     return kern, se
 
 

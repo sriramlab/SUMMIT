@@ -12,6 +12,7 @@ from typing import Sequence
 
 import numpy as np
 
+from .masses import annotation_masses
 from .spec import (
     ContextComponentIndex,
     ContextPairIndex,
@@ -179,7 +180,7 @@ def validate_annotations(
         raise ValueError("Annotation count does not match the component index.")
     if np.any(weights < 0.0):
         raise ValueError("Annotation weights must be non-negative.")
-    masses = np.sum(weights, axis=0, dtype=np.float64)
+    masses = annotation_masses(weights)
     if np.any(masses <= 0.0):
         raise ValueError("Every annotation must have positive mass.")
     return np.ascontiguousarray(weights), masses

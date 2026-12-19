@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from summit.context.masses import annotation_masses
 from summit.ldscore.generalized_gxe_native import (
     GeneralizedGxENativeBEDExecutor,
     generalized_gxe_performance_ledger_from_native,
@@ -184,15 +185,7 @@ def _one_execution(
             annotation_names=tuple(
                 f"annotation_{index}" for index in range(args.annotations)
             ),
-            annotation_masses=np.asarray(
-                [
-                    np.cumsum(
-                        annotations[:, index], dtype=np.longdouble
-                    )[-1]
-                    for index in range(annotations.shape[1])
-                ],
-                dtype=np.float64,
-            ),
+            annotation_masses=annotation_masses(annotations),
             probe_spec=GlobalVariantProbeSpec(
                 root_seed=args.seed,
                 probe_offset=0,
