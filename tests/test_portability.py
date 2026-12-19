@@ -145,3 +145,21 @@ def test_undetectable_blas_runtime_is_refused_with_a_reason(monkeypatch) -> None
     monkeypatch.setattr(gwe_ldscore, "threadpool_info", lambda: [])
     with pytest.raises(RuntimeError, match="no BLAS runtime that threadpoolctl can identify"):
         gwe_ldscore._validate_native_blas_runtime({"blas_vendor": "Generic"})
+
+
+def test_fits_keep_blis_on_one_thread(monkeypatch) -> None:
+    import threadpoolctl
+    from summit import cli
+
+    calls = []
+    monkeypatch.setattr(threadpoolctl, "threadpool_limits", lambda limits: calls.append(limits))
+    monkeypatch.setattr(threadpoolctl, "threadpool_info", lambda: [
+        {"user_api": "blas", "internal_api": "openblas", "prefix": "libopenblas", "num_threads": 8}])
+    assert cli._keep_blis_single_threaded() is False and calls == []
+    monkeypatch.setattr(threadpoolctl, "threadpool_info", lambda: [
+        {"user_api": "blas", "internal_api": "blis", "prefix": "libblis", "num_threads": 8},
+        {"user_api": "openmp", "internal_api": "openmp", "prefix": "libgomp", "num_threads": 8}])
+    assert cli._keep_blis_single_threaded() is True and calls == [{"libblis": 1}]
+    # only fits (no --geno) are limited: native LD-score kernels set their own BLAS threads
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    assert "        if args.geno is None:\n            _keep_blis_single_threaded(log=log)" in source

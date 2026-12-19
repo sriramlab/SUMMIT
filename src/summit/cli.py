@@ -247,6 +247,34 @@ def _apply_runtime_thread_cap(num_threads, log=None):
         return False
 
 
+_BLIS_LIMITER = None
+
+
+def _keep_blis_single_threaded(log=None):
+    """Run BLIS on one thread for the regression fits (no --geno).
+
+    Fits solve many small systems. BLIS starts and joins its threads in every call and waits at spinning barriers, so
+    with several threads a small solve takes milliseconds to seconds, worse when other work shares the CPUs (BLIS 2.1
+    on tabla: a 4 x 4 solve took 32 us on one thread, 2.4 ms on two and 0.7 s on eight). OpenBLAS and MKL already run
+    small problems on one thread, so only BLIS is limited. Native LD-score kernels set their own thread counts.
+    """
+    global _BLIS_LIMITER
+    try:
+        from threadpoolctl import threadpool_info, threadpool_limits
+
+        prefixes = sorted({str(i["prefix"]) for i in threadpool_info() if i.get("internal_api") == "blis"})
+        if not prefixes:
+            return False
+        _BLIS_LIMITER = threadpool_limits(limits={prefix: 1 for prefix in prefixes})
+    except Exception as e:  # threadpoolctl missing or unable to set BLIS: keep going with BLIS as it is
+        if log is not None:
+            log._log(f"[threads] could not limit BLIS to one thread ({e.__class__.__name__}: {e}).")
+        return False
+    if log is not None:
+        log._log("[threads] BLIS runs on one thread in this fit (BLIS is slow on the small solves of a fit when threaded).")
+    return True
+
+
 
 def str2bool(v):
     if isinstance(v, bool):
@@ -3429,6 +3457,8 @@ def main():
             args.num_threads, log=log
         )
         actual_runtime_threads = apply_env(low_level)
+        if args.geno is None:
+            _keep_blis_single_threaded(log=log)
         # Constructors receive the same settings for provenance and derived
         # decoder controls, but must not resize process-global numerical pools.
         low_level["_runtime_preconfigured"] = True
