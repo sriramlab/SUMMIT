@@ -93,6 +93,9 @@ OPTION_HELP = {
                                                      "chr for one block per chromosome"),
     "seed": dict(type=int, help="random seed"),
     "block_size": dict(type=int, metavar="N", help="variants per genotype block"),
+    "write_model": dict(action="store_true",
+                        help="also write the model file OUT.model.npz (estimates, jackknife replicates and block "
+                             "weights), which summit report --function and summit propagate read"),
 }
 
 FLAG = dict(out="--out", threads="--num-threads", memory_gib="--memory-gib", seed="--seed", block_size="--block-size",

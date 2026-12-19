@@ -3,200 +3,172 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import sys
 from pathlib import Path
 from typing import Sequence
 
-import numpy as np
+from .kinds import _print_sumstats, describe_sumstats  # noqa: F401  (kept importable from here)
 
 DESCRIPTION = """\
 Describe a SUMMIT output and check that it is complete: what made it, from which inputs, with which options, and
-per trait the number of people and of variants with statistics. This version reads the PREFIX.sumstats directories
-written by summit sumstats. Given the PREFIX of a GWAS run in parts (summit sumstats --part K/N --out PREFIX), it lists
-which parts are done, failed and missing.
+per trait the number of people and of variants with statistics. It reads the PREFIX.sumstats directories written by
+summit sumstats, run records OUT.run.json, model files OUT.model.npz, and the fits that read as models (h2 and rg
+replicate dumps OUT.TRAIT.jack and OUT.rg.jack, G×E fits OUT.gxe.fit.json, cross-quantile matrices OUT.gmat.npz and
+SUMMIT-GxE fit.npz files); polygenic-score weights and G×E references go to their own inspect commands. Given the
+PREFIX of a GWAS run in parts (summit sumstats --part K/N --out PREFIX), it lists which parts are done, failed and
+missing; given the directory of a run with --each TABLE, which units are done, failed and missing.
+
+--function NAME=EXPR estimates a function of a model's parameters with its standard error, like lincom and nlcom:
+numbers, parameter names, group elements such as omega['age', 'age'] or omega[1, 1], + - * / ** and parentheses,
+unary minus, and sqrt, log, exp, abs. With --model LABEL=PATH, LABEL.NAME is a parameter of that model; models
+fitted on the same jackknife blocks pair their replicates, and otherwise the SE assumes independent fits.
+
+--release-check lists the counts of people in an aggregate file that are below --min-count (and, for summary
+statistics, the number of variants of each trait with a minor-allele count below it); it refuses files with data on
+people. It exits 0 when nothing is flagged and 1 otherwise.
 
 examples:
   summit report out/gwas.sumstats
   summit report out/gwas.sumstats --json
+  summit report out/gwas.sumstats --release-check --min-count 20
   summit report out/gwas
+  summit report fits/gxe
+  summit report fits/ldl.model.npz
+  summit report fits/ldl.model.npz --function ratio="omega['age', 'age'] / omega[0, 0]" --out fits/ldl
+  summit report --model men=fits/men.ldl.jack --model women=fits/women.ldl.jack \\
+      --function "diff=men.total_h2 - women.total_h2"
 """
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="summit report", description=DESCRIPTION,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("path", help="a SUMMIT output, such as PREFIX.sumstats")
-    parser.add_argument("--json", action="store_true", help="print the description as JSON")
+    parser.add_argument("path", nargs="?", default=None, help="a SUMMIT output, such as PREFIX.sumstats")
+    parser.add_argument("--json", action="store_true", help="print the description (or the functions) as JSON")
+    parser.add_argument("--function", action="append", default=[], metavar="NAME=EXPR",
+                        help="a function of the model's parameters to estimate with its SE (repeat for several)")
+    parser.add_argument("--model", action="append", default=[], metavar="LABEL=PATH",
+                        help="a further model whose parameters --function uses as LABEL.NAME (repeat for several)")
+    parser.add_argument("--out", default=None, metavar="PREFIX",
+                        help="with --function, also write the table to PREFIX.functions.tsv")
+    parser.add_argument("--release-check", action="store_true",
+                        help="list the count fields below --min-count; exit 1 when any is flagged")
+    parser.add_argument("--min-count", type=int, default=None, metavar="N",
+                        help="smallest count of people (or minor-allele count) a release may show (default 20)")
     return parser
 
 
-def describe_sumstats(path: Path) -> dict:
-    from ..gwas.bundle import Bundle
-
-    bundle = Bundle(path)
-    manifest = bundle.manifest
-    n_variants = bundle.n_variants
-    P = len(bundle.traits)
-    checks, problems = [], []
-    expected = {name: (P, n_variants) for name in ("beta", "se", "af", "n")}
-    for family, members in bundle.families.items():
-        expected.update({f"{family}_{role}": (len(members), n_variants) for role in ("z", "p", "u", "info")})
-    if manifest.get("overlap"):
-        expected.update({name: (P, P) for name in manifest["overlap"]["arrays"]})
-    for name, shape in expected.items():
-        file = path / f"{name}.npy"
-        if not file.exists():
-            problems.append(f"{name}.npy is missing")
-            continue
-        found = tuple(np.load(file, mmap_mode="r").shape)
-        if found != shape:
-            problems.append(f"{name}.npy has shape {found}, expected {shape}")
-    rows = sum(1 for _ in open(path / "variants.tsv")) - 1 if (path / "variants.tsv").exists() else -1
-    if rows != n_variants:
-        problems.append(f"variants.tsv has {rows} rows, expected {n_variants}")
-    if not problems:
-        checks.append(f"{len(expected)} arrays and variants.tsv present with the expected shapes")
-    traits = []
-    beta = bundle.array("beta") if not problems else None
-    for t, info in enumerate(manifest["traits"]):
-        entry = dict(info)
-        if beta is not None:
-            entry["variants_with_statistics"] = int(np.isfinite(np.asarray(beta[t])).sum())
-        traits.append(entry)
-    firth = bundle.firth()
-    names = [t["name"] for t in manifest["traits"]]
-    overlaps = []
-    if not problems and len(names) > 1 and bundle.overlap(names[0], names[1]) is not None:
-        for i in range(len(names)):
-            for j in range(i + 1, len(names)):
-                c, n = bundle.overlap(names[i], names[j])
-                overlaps.append({"a": names[i], "b": names[j], "c": c, "n": n})
-    text_dir = path / "text"
-    return {
-        "path": str(path),
-        "kind": "summary statistics",
-        "header": {k: manifest.get(k) for k in ("summit_file", "schema", "content", "summit_version", "command",
-                                                 "keywords", "status", "created")},
-        "genotypes": manifest.get("genotypes"),
-        "part": {k: v for k, v in bundle.part.items() if k in ("k", "n", "first_variant", "last_variant",
-                                                               "variants_total")} if bundle.part else None,
-        "merged_from": (manifest.get("merged_from") or {}).get("n"),
-        "people_analysed": manifest.get("people_analysed"),
-        "covariates": manifest.get("covariates"),
-        "traits": traits,
-        "linear": manifest.get("linear"),
-        "logistic": manifest.get("logistic"),
-        "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
-        "firth_rows": int(len(firth)),
-        "overlaps": overlaps,
-        "text_tables": sorted(p.name for p in text_dir.iterdir()) if text_dir.is_dir() else [],
-        "checks": checks,
-        "problems": problems,
-    }
+def _error(message: str) -> int:
+    print(f"summit report: error: {message}", file=sys.stderr)
+    return 2
 
 
-_OVERLAPS_SHOWN = 20
+def _unknown(path: str) -> int:
+    from ..core import artifacts
+
+    readable = ", ".join(k.label for k in artifacts.KINDS if k.name != "participant")
+    return _error(f"{path} is not a file this version of summit report reads (it reads {readable}; summit report "
+                  "quantile and summit report gxe take their own inputs)")
 
 
-def _print_sumstats(d: dict, out) -> None:
-    h = d["header"]
-    content = "aggregate statistics only" if h["content"] == "aggregate" else h["content"]
-    words = " ".join(h.get("keywords") or [])
-    print(f"{d['path']}: summary statistics (schema {h['schema']}), {content}", file=out)
-    print(f"made by summit {h['summit_version']}: summit {h['command']}{' ' + words if words else ''}, {h['created']}",
+# ------------------------------------------------------------------------------------------------ functions
+_COLUMNS = ("name", "expression", "estimate", "se", "se_jackknife", "se_between_block", "n_eff", "df", "t", "p",
+            "ci_low", "ci_high", "replicates_used", "replicates", "blocks", "note")
+
+
+def _load_models(args) -> tuple[list, list, list]:
+    """The models of FILE (no label) and of each --model LABEL=PATH, their labels and the names used in notes."""
+    from ..core import artifacts
+    from ..core.functions import parse_model_option
+
+    entries = [(None, args.path)] if args.path else []
+    seen = set()
+    for text in args.model:
+        label, path = parse_model_option(text)
+        if label in seen:
+            raise ValueError(f"--model {label} is given twice; give each model its own label")
+        seen.add(label)
+        entries.append((label, path))
+    models, labels, names = [], [], []
+    for label, path in entries:
+        kind, resolved = artifacts.find(path)
+        if kind is None:
+            raise ValueError(f"{path} is not a file summit report reads; give a model file (OUT.model.npz)")
+        if kind.model is None:
+            raise ValueError(f"{path} is a {kind.label}, not a model; --function reads model files and the fits that "
+                             "read as models")
+        model = kind.model(resolved)
+        if not model.path:
+            model.path = str(resolved)
+        models.append(model)
+        labels.append(label)
+        names.append(label or str(path))
+    return models, labels, names
+
+
+def _fmt(x) -> str:
+    if isinstance(x, float):
+        return "nan" if not math.isfinite(x) else f"{x:.6g}"
+    return str(x)
+
+
+def _print_functions(rows: list[dict], names: list[str], out) -> None:
+    print("functions of " + ", ".join(names) + " (95% intervals from Student t with the degrees of freedom shown)",
           file=out)
-    if h.get("status"):
-        print(f"status: {h['status']}", file=out)
-    g = d["genotypes"] or {}
-    kind = f" ({g['format']})" if g.get("format") else ""
-    print(f"genotypes{kind}: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
-          f"{d['people_analysed']} analyzed", file=out)
-    if d.get("part"):
-        p = d["part"]
-        print(f"part {p['k']} of {p['n']}: variants {p['first_variant'] + 1} to {p['last_variant'] + 1} of "
-              f"{p['variants_total']}; join the parts with summit sumstats --merge", file=out)
-    if d.get("merged_from"):
-        print(f"merged from {d['merged_from']} parts", file=out)
-    covs = d["covariates"] or []
-    print(f"covariates: {', '.join(covs) if covs else 'none (intercept only)'}", file=out)
-    print("traits:", file=out)
-    header = f"  {'name':<20} {'model':<9} {'N':>9} {'cases':>8} {'controls':>9} {'variants':>9}  covariates left out"
-    print(header, file=out)
-    for t in d["traits"]:
-        cases = "" if t.get("n_cases") is None else str(t["n_cases"])
-        controls = "" if t.get("n_controls") is None else str(t["n_controls"])
-        left = ", ".join(t.get("dropped") or []) or "-"
-        print(f"  {t['name']:<20} {t['model']:<9} {t['n']:>9} {cases:>8} {controls:>9} "
-              f"{t.get('variants_with_statistics', ''):>9}  {left}", file=out)
-    if d["logistic"]:
-        lg = d["logistic"]
-        print(f"binary traits: score test; {lg['spa']}; Firth below P {lg['firth_threshold']:g} ({lg['firth']}); "
-              f"{d['firth_rows']} Firth fit(s)", file=out)
-    for family, count in (d.get("families") or {}).items():
-        print(f"{family} model: score test for {count} trait(s)", file=out)
-    if d.get("overlaps"):
-        shown = d["overlaps"][:_OVERLAPS_SHOWN]
-        print(f"overlapping covariance of each trait pair, which summit fit uses for genetic correlation "
-              f"({len(d['overlaps'])} pair(s)):", file=out)
-        print(f"  {'trait 1':<20} {'trait 2':<20} {'c':>9} {'N both':>9}", file=out)
-        for r in shown:
-            print(f"  {r['a']:<20} {r['b']:<20} {r['c']:>9.4f} {r['n']:>9}", file=out)
-        if len(d["overlaps"]) > len(shown):
-            print(f"  ... {len(d['overlaps']) - len(shown)} more; --json lists every pair", file=out)
-    if d["text_tables"]:
-        print(f"text tables: {len(d['text_tables'])} in {d['path']}/text", file=out)
-    for line in d["checks"]:
-        print(f"check: {line}", file=out)
-    for line in d["problems"]:
-        print(f"problem: {line}", file=out)
+    print(f"  {'name':<20} {'estimate':>12} {'se':>12} {'n_eff':>7} {'df':>7} {'P':>10}  95% interval", file=out)
+    for r in rows:
+        print(f"  {r['name']:<20} {_fmt(r['estimate']):>12} {_fmt(r['se']):>12} {r['n_eff']:>7.1f} {r['df']:>7.1f} "
+              f"{_fmt(r['p']):>10}  {_fmt(r['ci_low'])} to {_fmt(r['ci_high'])}", file=out)
+    for r in rows:
+        print(f"{r['name']} = {r['expression']}; jackknife blocks: {r['blocks']}", file=out)
+        if r["note"]:
+            print(f"note ({r['name']}): {r['note']}", file=out)
 
 
-def _other_engine(path: Path) -> list[str] | None:
-    """The engine command that describes a SUMMIT file other than a summary-statistics directory."""
-    if path.is_dir() and (path / "COMPLETE.json").is_file():
-        try:
-            kind = json.loads((path / "COMPLETE.json").read_text()).get("kind")
-        except (OSError, ValueError):
-            kind = None
-        if kind == "summit.prediction.models":
-            return ["pgs", "inspect", str(path)]
-    if "generalized-gxe-variant-ldscore" in path.name:
-        return ["reference", "inspect", str(path)]
-    return None
+def _write_functions(prefix: str, rows: list[dict]) -> Path:
+    from ..core.io import atomic_path
+
+    path = Path(prefix + ".functions.tsv")
+    if path.exists():
+        raise FileExistsError(f"{path} already exists; choose another --out or remove it")
+    if not path.parent.is_dir():
+        raise FileNotFoundError(f"--out {prefix}: the directory {path.parent} does not exist")
+    with atomic_path(path, exclusive=True) as tmp:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            handle.write("\t".join(_COLUMNS) + "\n")
+            for r in rows:
+                handle.write("\t".join(repr(r[c]) if isinstance(r[c], float) and math.isfinite(r[c])
+                                       else _fmt(r[c]).replace("\t", " ") for c in _COLUMNS) + "\n")
+    return path
 
 
-def _print_parts(prefix: str) -> int | None:
-    """Which parts of a split GWAS (summit sumstats --part K/N --out PREFIX) are done; None when PREFIX has none."""
-    from ..gwas import parts as parts_mod
+def _functions(args) -> int:
+    from ..core.functions import compile_function, evaluate, parse_assignment
 
-    states = parts_mod.completeness(prefix)
-    if not states:
-        return None
-    complete = True
-    for n, state in states.items():
-        print(f"{prefix}: parts of summit sumstats --part K/{n}")
-        for word in ["done"] + sorted(w for w in state if w not in ("done", "missing")) + ["missing"]:
-            ks = state.get(word, [])
-            shown = ", ".join(str(k) for k in ks[:20]) + (" ..." if len(ks) > 20 else "")
-            print(f"  {word:<14} {len(ks):>5}{'  K = ' + shown if ks else ''}")
-        complete = complete and len(state.get("done", [])) == n
-    if complete and len(states) == 1:
-        print(f"every part is done; join them with summit sumstats --merge --out {prefix}")
-    return 0 if complete and len(states) == 1 else 1
-
-
-def _print_run_record(path: Path) -> int:
-    record = json.loads(path.read_text())
-    keys = ("command", "keywords", "step", "status", "status_note", "summit_version", "created", "seconds",
-            "output_content")
-    for key in keys:
-        if record.get(key) not in (None, [], ""):
-            print(f"{key:<15} {record[key]}")
-    for i, line in enumerate(record.get("engine", []), 1):
-        print(f"engine {i:<8} {line}")
+    models, labels, names = _load_models(args)
+    rows, seen = [], set()
+    for text in args.function:
+        name, expr = parse_assignment(text)
+        if name in seen:
+            raise ValueError(f"--function {name} is given twice; give each function its own name")
+        seen.add(name)
+        rows.append(evaluate(compile_function(name, expr, models, labels), models, names))
+    if args.json:
+        json.dump([{k: (None if isinstance(v, float) and not math.isfinite(v) else v) for k, v in r.items()}
+                   for r in rows], sys.stdout, indent=2)
+        print()
+    else:
+        _print_functions(rows, names, sys.stdout)
+    if args.out:
+        path = _write_functions(args.out, rows)
+        if not args.json:
+            print(f"wrote {path}")
     return 0
 
 
+# ------------------------------------------------------------------------------------------------ main
 def main(argv: Sequence[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     from . import registry
@@ -205,34 +177,63 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .translate import main as translate_main
         return translate_main("report", argv)
     args = build_parser().parse_args(argv)
-    path = Path(args.path)
-    from ..gwas.bundle import is_bundle
+    from ..core import artifacts
 
-    if not path.exists() and is_bundle(Path(str(path) + ".sumstats")):
-        path = Path(str(path) + ".sumstats")
-    if not is_bundle(path):
-        if path.name.endswith(".run.json") and path.is_file():
-            return _print_run_record(path)
-        if not path.exists():
-            parts = _print_parts(args.path)
-            if parts is not None:
-                return parts
-        engine = _other_engine(path)
-        if engine is not None:
-            from .translate import run_engine
-            return run_engine(engine)
-        print(f"summit report: error: {args.path} is not a file this version of summit report reads (it reads "
-              "summit sumstats outputs, run records OUT.run.json, polygenic-score weights and G×E references; "
-              "summit report quantile and summit report gxe take their own inputs)", file=sys.stderr)
-        return 2
+    if args.release_check and (args.function or args.model or args.out):
+        return _error("--release-check checks one file; give it without --function, --model and --out")
+    if args.min_count is not None and not args.release_check:
+        return _error("--min-count goes with --release-check")
+    if args.min_count is not None and args.min_count < 1:
+        return _error("--min-count must be 1 or more")
+    if args.model and not args.function:
+        return _error("--model gives models to --function; add --function NAME=EXPR")
+    if args.out and not args.function:
+        return _error("--out writes the table of --function; add --function NAME=EXPR")
+    if args.function and args.path is None and not args.model:
+        return _error("give a SUMMIT output (a model file) for --function, or models as --model LABEL=PATH")
+    if args.function:
+        try:
+            return _functions(args)
+        except (ValueError, OSError) as error:
+            return _error(str(error))
+    if args.path is None:
+        return _error("give a SUMMIT output to describe, or --function with --model")
+    kind, path = artifacts.find(args.path)
+    if kind is None:
+        if args.release_check:
+            return _error(f"{args.path} is not a SUMMIT file that summit report knows, so it cannot be checked; do not "
+                          "release it on the strength of this check")
+        return _unknown(args.path)
+    if args.release_check:
+        minimum = artifacts.DEFAULT_MIN_COUNT if args.min_count is None else args.min_count
+        try:
+            lines, flagged = artifacts.release_check(kind, path, minimum)
+        except (ValueError, OSError, KeyError) as error:
+            return _error(f"{path} cannot be checked ({error})")
+        for line in lines:
+            print(line)
+        return 1 if flagged else 0
+    if kind.engine is not None:
+        from .translate import run_engine
+        return run_engine(kind.engine(path))
     try:
-        d = describe_sumstats(path)
-    except ValueError as error:
-        print(f"summit report: error: {error}", file=sys.stderr)
-        return 2
-    if args.json:
-        json.dump(d, sys.stdout, indent=2)
+        d = kind.describe(path)
+    except (ValueError, OSError) as error:
+        return _error(str(error))
+    if args.json and kind.name not in ("run", "participant"):     # run records print as before, with or without --json
+        json.dump(d, sys.stdout, indent=2, default=_json_default)
         print()
-    else:
-        _print_sumstats(d, sys.stdout)
-    return 1 if d["problems"] else 0
+        return 1 if d.get("problems") else 0
+    return kind.show(d, sys.stdout)
+
+
+def _json_default(value):
+    import numpy as np
+
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
+    raise TypeError(f"{type(value).__name__} is not JSON serializable")

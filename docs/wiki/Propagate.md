@@ -42,7 +42,7 @@ summit propagate --step loadings --pheno traits.tsv --trait hba1c --target quant
 
 # anywhere: the predicted matrix, and its comparison with the measured one
 summit propagate --step predict --loadings loadings/hba1c.loadings.npz \
-  --source gxe:fits/hba1c/fit.npz \
+  --source model:fits/hba1c/fit.model.npz \
   --measured matrices/hba1c.gmat.npz --out propagate/hba1c
 ```
 
@@ -53,23 +53,22 @@ of its effect covariance matrix Ω ([Sources](#sources)). The intercept comes
 first and is added if absent. The measured matrix comes from
 `summit fit quantile --step collect`.
 
-`fits/hba1c/fit.npz` holds the SUMMIT-GxE fit, and `contexts.tsv` and
-`$RESIDUAL_SD` describe it. No SUMMIT command writes the last two. The Python
-code in [Multiple environments](Multiple-environments.md#running-summit-gxe)
-fits HbA1c as the first trait of `phenotypes` and returns `fit`, `axes`,
+`fits/hba1c/fit.model.npz` is the [model file](Reports.md#model-files) of the
+SUMMIT-GxE fit, and `contexts.tsv` and `$RESIDUAL_SD` describe it. No SUMMIT
+command writes the last two. The Python code in
+[Multiple environments](Multiple-environments.md#running-summit-gxe) fits HbA1c
+as the first trait of `phenotypes` and returns `fit`, `reference`, `axes`,
 `fixed`, `contexts` and `exposure_names`. These lines, run after it, write all
 three inputs.
 
 ```python
 import pandas as pd
-
-np.savez("fits/hba1c/fit.npz", omega=fit.raw_omegas, coefficients=fit.raw_coefficients,
-         loo_coefficients=fit.raw_loo_coefficients,
-         crossblock_covariance=fit.raw_crossblock_covariance)
+from summit.context.model import write_model
 
 y = phenotypes[:, 0]                   # the trait of the fit
 r = y - fixed @ (fixed.T @ y)          # residual after the design (fixed is orthonormal)
 residual_sd = np.sqrt(r @ r / (y.size - fixed.shape[1]))
+write_model("fits/hba1c/fit", fit, reference=reference.artifact, residual_sd=residual_sd)
 features = pd.DataFrame(contexts, columns=exposure_names)
 features.insert(0, "IID", axes.sample_ids)
 features.insert(0, "FID", axes.sample_ids)
@@ -80,8 +79,10 @@ print(residual_sd)
 `contexts.tsv` holds the standardized exposures of the fit in the order of
 its basis. It is participant-level and stays where the data are. A table of
 the raw exposures gives wrong loadings, and SUMMIT cannot detect it.
-`crossblock_covariance` holds the between-block term that the fit adds to its
-jackknife ([Uncertainty](#uncertainty)).
+The model file keeps the fit's estimates, its delete-one-block replicates, the
+between-block term that the fit adds to its jackknife
+([Uncertainty](#uncertainty)), the names of the features from the reference,
+and counts of people. It holds no value of any person.
 
 `residual_sd` is the unit of the genetic shifts of the fit, and the command
 above passes it as `$RESIDUAL_SD`. The trait step of SUMMIT-GxE scales each
@@ -248,7 +249,8 @@ defined on the source scale. Without `--features` it is the target sample.
 
 | `--source` | Ω and its replicates | Features |
 |---|---|---|
-| `gxe:FIT` | an npz with `omega` (SNP classes × features × features), `coefficients`, `loo_coefficients` and optionally `crossblock_covariance`, saved from a SUMMIT-GxE fit as above. Ω is summed over the SNP classes, and its delete-one-block jackknife replicates are rebuilt from `loo_coefficients`. `crossblock_covariance` adds the fit's between-block term to the SEs | the context basis of the fit, intercept first |
+| `model:FILE` | a [model file](Reports.md#model-files) `OUT.model.npz`, or its path alone. For a SUMMIT-GxE fit, Ω is summed over the SNP classes, with its jackknife replicates and the fit's between-block term. For a matrix over traits, `--source-names` picks the entries | the model's features, in its order; the `--features` columns must carry the same names |
+| `gxe:FIT` | an npz with `omega` (SNP classes × features × features), `coefficients`, `loo_coefficients` and optionally `crossblock_covariance`, as saved from a SUMMIT-GxE fit by earlier versions of this page. Ω is summed over the SNP classes, and its delete-one-block jackknife replicates are rebuilt from `loo_coefficients`. `crossblock_covariance` adds the fit's between-block term to the SEs | the context basis of the fit, intercept first |
 | `rg:MATRIX` | an npz with `names`, `G` (traits × traits) and optionally `Gr` (blocks × traits × traits), its jackknife replicates. A matrix of `summit fit quantile --step collect` works too, and `--source-names` picks the entries of the traits | one per trait |
 | `h2:VALUE` | a single heritability, no replicates | one trait |
 
@@ -272,10 +274,10 @@ people in the loadings (`--jackknife-groups`, default 20).
 For a SUMMIT-GxE source, the jackknife alone understates the uncertainty of
 the fit, most for the amplification at high heritability
 ([Outputs and standard errors](Multiple-environments.md#outputs-and-standard-errors)).
-When the fit file holds `crossblock_covariance`, the source part also
-includes the fit's between-block term. It enters by the delta method, exactly
-for genetic covariances and through numerical derivatives for genetic
-correlations and the quantile statistics. Without the key, the log of
+When the model file holds the fit's between-block term (or a `gxe:` file
+holds `crossblock_covariance`), the source part also includes it. It enters
+by the delta method, exactly for genetic covariances and through numerical
+derivatives for genetic correlations and the quantile statistics. Without the term, the log of
 `--step predict` says that the SEs leave out this term. In a synthetic
 example with 1,500 people and 300 SNPs, the term raised the source part of
 the SE by 1% to 13% for the covariances and by 8% for the heritability of z.
@@ -320,7 +322,7 @@ from summit.propagate.loadings import compute_loadings, load_loadings
 from summit.propagate.predict import parse_source, propagate
 
 ld = load_loadings("loadings/hba1c.loadings.npz")
-src = parse_source("gxe:fits/hba1c/fit.npz", ld.features)
+src = parse_source("model:fits/hba1c/fit.model.npz", ld.features)
 res = propagate(ld, src, measured="matrices/hba1c.gmat.npz")
 ```
 

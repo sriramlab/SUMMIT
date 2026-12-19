@@ -77,6 +77,11 @@ def read_table(path: str, parser) -> tuple[list[tuple[str, dict]], str]:
         rows.append((unit, {d: v for d, v in values.items() if v != ""}))
     if not rows:
         raise core_cli.CommandError(f"--each {path} has a header but no units")
+    names = sorted(seen)
+    for a, b in zip(names, names[1:]):
+        if b.startswith(a + "."):
+            raise core_cli.CommandError(f"--each {path}: units {a} and {b} would share file names (OUT/{a}.* holds "
+                                        f"OUT/{b}.*); rename one")
     return rows, hashlib.sha256(data).hexdigest()
 
 
@@ -118,6 +123,58 @@ def unit_key(command: str, keywords: Sequence[str], step: str, args, extra: Sequ
     text = json.dumps(dict(command=command, keywords=list(keywords), step=step, options=options, extra=list(extra)),
                       sort_keys=True, default=str)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def finished_key(prefix: str, unit: str) -> str | None:
+    """The unit key of the finished run of a unit at OUT/UNIT, or None when it has not finished. Only a unit whose
+    every step succeeded has a record with its unit key; the record of an inner step (summit sumstats writes one,
+    also when it fails) carries none."""
+    from ..core import io as core_io
+
+    try:
+        record = core_io.read_json(prefix + ".run.json")
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("unit") != unit:
+        return None
+    return record.get("unit_key")
+
+
+INDEX_NAME = re.compile(r"units(\.part-\d+-of-\d+)?\.json")
+
+
+def index_files(out: str, parts_only: bool = False) -> list[str]:
+    """The unit indices in OUT (units.json and units.part-K-of-N.json), oldest first."""
+    if not os.path.isdir(out):
+        return []
+    names = [n for n in os.listdir(out) if INDEX_NAME.fullmatch(n) and not (parts_only and n == "units.json")]
+    return sorted((os.path.join(out, n) for n in names), key=os.path.getmtime)
+
+
+def latest_entries(indices) -> dict[str, dict]:
+    """Each unit's entry in the index written last, from indices given oldest first."""
+    latest = {}
+    for index in indices:
+        for e in index.get("units", []):
+            latest[e["unit"]] = e
+    return latest
+
+
+def unit_state(out: str, unit: str, last: dict | None) -> dict:
+    """Status of a unit: done when its finished record agrees with its last index entry, failed when that entry
+    says so (or names other options), missing otherwise."""
+    from ..core import io as core_io
+
+    key = finished_key(os.path.join(out, unit), unit)
+    if last is not None and last.get("status") == "failed":
+        return dict(unit=unit, status="failed", seconds=None, message=last.get("message", ""))
+    if key is not None and (last is None or last.get("unit_key") in (None, key)):
+        seconds = core_io.read_json(os.path.join(out, unit) + ".run.json").get("seconds")
+        return dict(unit=unit, status="done", seconds=seconds, message="", unit_key=key)
+    if key is not None:
+        return dict(unit=unit, status="failed", seconds=None,
+                    message="its finished run used other options than its last run")
+    return dict(unit=unit, status="missing", seconds=None, message="no run has finished it")
 
 
 # ------------------------------------------------------------------------------------------------- running
@@ -195,22 +252,27 @@ def _unit_context(parser, command, keywords, step_name, step, args, extra, value
 
 
 def _run_unit(translate, command, keywords, step_name, ctx, extra, argv, state, note, unit) -> dict:
-    from ..core import io as core_io
-
     key = unit_key(command, keywords, step_name, ctx.args, extra)
-    record = ctx.args.out + ".run.json"
-    entry = dict(unit=unit, status="failed", seconds=0.0, message="")
-    if os.path.exists(record) and not ctx.args.overwrite:
-        try:
-            previous = core_io.read_json(record).get("unit_key")
-        except (OSError, ValueError):
-            previous = None
+    entry = dict(unit=unit, status="failed", seconds=0.0, message="", unit_key=key)
+    previous = finished_key(ctx.args.out, unit)
+    if previous is not None and not ctx.args.overwrite:
         if previous == key:
             entry.update(status="done before")
             return entry
         entry["message"] = ("ran before with other options; remove its outputs, add --overwrite, or choose another "
                             "--out")
         return entry
+    if previous is None and translate._existing_outputs(ctx.args.out) and not ctx.args.overwrite:
+        # An earlier attempt of this unit stopped part way (no finished record): its files are its own, so it runs
+        # again over them, which is what rerunning only the failed units needs.
+        if not ctx.step.replaces:
+            entry["message"] = (f"an earlier run of this unit stopped and left files {ctx.args.out}.*; this step "
+                                "never replaces files, so remove them and run again")
+            return entry
+        ctx.args.overwrite = True
+        if not ctx.args.quiet:
+            print(f"[summit {command}] unit {unit}: an earlier run did not finish; running it again over its files",
+                  file=sys.stderr)
     start = time.time()
     try:
         calls = translate.prepare(ctx)
@@ -248,27 +310,12 @@ def merge(command, keywords, step_name, step, args, argv, rows, digest, out, sta
 
     if not os.path.isdir(out):
         raise core_cli.CommandError(f"--merge: no units directory {out}; run the parts first")
-    failures, tables = {}, set()
-    for name in sorted(os.listdir(out)):
-        if re.fullmatch(r"units\.part-\d+-of-\d+\.json", name):
-            index = core_io.read_json(os.path.join(out, name))
-            tables.add(index.get("table_sha256"))
-            for e in index.get("units", []):
-                if e.get("status") == "failed":
-                    failures[e["unit"]] = e.get("message", "")
-    if tables - {digest}:
+    indices = [(path, core_io.read_json(path)) for path in index_files(out, parts_only=True)]
+    if {index.get("table_sha256") for _, index in indices} - {digest}:
         raise core_cli.CommandError(f"--merge: the parts in {out} were run with a different units table than "
                                     f"{args.each}")
-    entries = []
-    for unit, _ in rows:
-        record = os.path.join(out, unit) + ".run.json"
-        if os.path.exists(record):
-            entries.append(dict(unit=unit, status="done", seconds=core_io.read_json(record).get("seconds"),
-                                message=""))
-        elif unit in failures:
-            entries.append(dict(unit=unit, status="failed", seconds=None, message=failures[unit]))
-        else:
-            entries.append(dict(unit=unit, status="missing", seconds=None, message="no part has run it"))
+    latest = latest_entries(index for _, index in indices)
+    entries = [unit_state(out, unit, latest.get(unit)) for unit, _ in rows]
     index = os.path.join(out, "units.json")
     _write_index(index, command, keywords, step_name, step, args.each, digest, None, entries)
     bad = [e for e in entries if e["status"] != "done"]

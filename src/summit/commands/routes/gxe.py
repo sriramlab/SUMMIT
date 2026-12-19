@@ -27,8 +27,8 @@ def _fit_gxe(ctx: Context) -> list[Call]:
         hint = f"; prefixes found: {', '.join(found[:6])}" if found else ""
         raise core_cli.CommandError(f"--sumstats {prefix}: missing {', '.join(absent)}{hint}")
     tokens = ["--gxe-fit", ref] + [t for flag, path in files.items() for t in (flag, path)]
-    tokens += tokens_for(ctx, ["njack", "out", "quiet", "overwrite"],
-                          dict(FLAG, njack="--njack", overwrite="--gxe-overwrite"))
+    tokens += tokens_for(ctx, ["njack", "write_model", "out", "quiet", "overwrite"],
+                          dict(FLAG, njack="--njack", write_model="--write-model", overwrite="--gxe-overwrite"))
     return [Call(tokens + ctx.extra)]
 
 
@@ -110,8 +110,9 @@ route("sumstats", "gxe", {
       status=VALIDATED, note="additive and interaction statistics for one context per model")
 route("fit", "gxe", {
     "": Step((), "the variance of genetic effects across contexts and of the context-dependent noise "
-                 "(OUT.gxe.results.tsv, OUT.gxe.fit.json)",
-             {n: None for n in ("ldscores", "context", "sumstats", "njack", "quiet", "overwrite")}, ("out",),
+                 "(OUT.gxe.results.tsv, OUT.gxe.fit.json, and OUT.model.npz with --write-model)",
+             {n: None for n in ("ldscores", "context", "sumstats", "njack", "write_model", "quiet", "overwrite")},
+             ("out",),
              build=_fit_gxe, older="--gxe-fit", results=("{out}.gxe.results.tsv",))},
       status=VALIDATED, note="G×E and context-dependent noise for one context")
 route("report", "gxe", {

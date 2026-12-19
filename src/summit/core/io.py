@@ -144,6 +144,16 @@ def read_json(path: str | os.PathLike) -> Any:
         return json.load(handle, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant)
 
 
+def loads_json(text: str) -> Any:
+    """Strict JSON from a string, with the rules of read_json."""
+    return json.loads(text, object_pairs_hook=_reject_duplicates, parse_constant=_reject_constant)
+
+
+def dumps_json(obj: Any) -> str:
+    """Compact strict JSON (no NaN or Infinity), with NumPy scalars and arrays as numbers and lists."""
+    return json.dumps(obj, allow_nan=False, default=_json_default, separators=(",", ":"))
+
+
 def save_array(path: str | os.PathLike, array: np.ndarray) -> None:
     """Atomic .npy write."""
     path = Path(path)

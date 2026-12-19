@@ -108,7 +108,8 @@ the end, and `OUT/units.json` records the status of every unit. Running the same
 command again skips the units that finished with the same options and runs the
 rest, so after a problem is fixed only the failed units run. A finished unit is
 not reused when the options have changed since it ran; remove its files or add
-`--overwrite`. When every unit has finished, the result tables of the units are
+`--overwrite`. A unit whose earlier run stopped part way runs again over the
+files that run left. When every unit has finished, the result tables of the units are
 collected into one table beside the directory, with `unit` as its first column
 (`fits/h2.results.tsv` here, and `OUT.gxe.results.tsv` for `summit fit gxe`).
 
@@ -123,7 +124,8 @@ summit fit gxe --each units.tsv --out fits/gxe --merge
 ```
 
 Each part writes its own files, so on one machine the N parts can also run as N
-processes at the same time.
+processes at the same time. `summit report fits/gxe` lists the units that are
+done, failed and missing ([Reports](Reports.md#parts-and-units)).
 
 Some steps already handle many units in one pass, and are faster that way.
 `summit sumstats` computes every trait of the phenotype table together, and

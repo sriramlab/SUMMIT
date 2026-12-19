@@ -165,8 +165,10 @@ different quantity, and the fit rejects such files.
 
 `--sumstats` takes one trait's prefix `SCORES.TRAIT`, where SCORES is the
 `--out` of `summit sumstats gxe`. With `--out FIT`, the fit writes
-`FIT.gxe.results.tsv`, `FIT.gxe.fit.json` and the log `FIT.gxe.log`. Each row
-of the table is a component, `G` and `GxE` for each SNP class, then `NxE` and
+`FIT.gxe.results.tsv`, `FIT.gxe.fit.json` and the log `FIT.gxe.log`. With
+`--write-model` it also writes the model file `FIT.model.npz`
+([Reports](Reports.md#model-files)), which `summit report --function` and
+`summit propagate` read. Each row of the table is a component, `G` and `GxE` for each SNP class, then `NxE` and
 `residual`. Report `proportion` with `proportion_se` as the share of
 phenotypic variance after covariates.
 

@@ -771,6 +771,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     gxe.add_argument("--gxe-overwrite", action="store_true", default=False,
                         help="Explicitly permit replacement of existing fixed-prefix GxE generation or fit outputs.")
+    gxe.add_argument("--write-model", action="store_true", default=False,
+                        help="With --gxe-fit or --gxe-fit-batch, also write <out>.model.npz: the fit's estimates and "
+                             "jackknife replicates, which summit report reads.")
     ld.add_argument("--rand-dist", default="spherical", type=str, choices=["spherical", "gaussian", "normal", "rademacher"],
                         help="Distribution for randomized LD-score estimation.")
     ld.add_argument("--dtype", default="float32", type=str,
@@ -2412,11 +2415,29 @@ def _dispatch_h2(args, log):
     sums._logoff()
 
 
+def _write_gxe_model(prefix, fit, moments, reference, log, overwrite=False):
+    """--write-model: PREFIX.model.npz from a --gxe-fit fit (summit.inference.model_file)."""
+    from .core.model import write_model
+    from .inference.model_file import gxe_fit_model, gxe_moments_summary
+
+    trait, n = gxe_moments_summary(moments)
+    model = gxe_fit_model(fit, trait=trait, n=n, made_from=f"summit --gxe-fit {reference}")
+    path = write_model(prefix, model, overwrite=overwrite)
+    log._log(f"[gxe] wrote the model file {path}.")
+
+
 def _dispatch_gxe_fit_batch(args, log):
     _resolve_njack(args, "chr")
     reference, entries = load_gxe_fit_batch_manifest(
         args.gxe_fit_batch,
     )
+    if args.write_model:
+        existing = [f"{entry.output_prefix}.model.npz" for entry in entries
+                    if Path(f"{entry.output_prefix}.model.npz").exists()]
+        if existing:
+            log._log("!!! Refusing to overwrite existing model file(s); choose new output prefixes or remove them: "
+                     f"{', '.join(existing[:5])} !!!")
+            raise SystemExit(1)
     fitted = fit_many_gxe_from_files(
         reference,
         {entry.name: entry.phenotype_input for entry in entries},
@@ -2445,6 +2466,8 @@ def _dispatch_gxe_fit_batch(args, log):
             f"[gxe] {entry.name}: rank={fit.rank}, condition={fit.condition_number:.6g}; "
             f"results={table_path}; diagnostics={json_path}."
         )
+        if args.write_model:
+            _write_gxe_model(entry.output_prefix, fit, entry.phenotype_input.phenotype_moments, reference, log)
 
 
 def _dispatch_gxe_fit(args, log):
@@ -2496,6 +2519,8 @@ def _dispatch_gxe_fit(args, log):
                 "their separate estimates can be unstable even when their sum is well determined."
             )
     log._log(f"[gxe] wrote {table_path} and {json_path}.")
+    if args.write_model:
+        _write_gxe_model(args.out, fit, args.gxe_moments, args.gxe_fit, log, overwrite=args.gxe_overwrite)
 
 
 def _cross_h2_ldscores(args, log):
@@ -3287,6 +3312,9 @@ def main():
             "!!! Choose only one public GxE workflow mode. !!!"
         )
         raise SystemExit(1)
+    if args.write_model and not (gxe_fit_mode or gxe_fit_batch_mode):
+        log._log("!!! --write-model is valid only with --gxe-fit or --gxe-fit-batch (summit fit gxe). !!!")
+        raise SystemExit(1)
     if gxe_score_mode:
         if args.geno is None or args.env is None or args.gxe_pheno is None:
             log._log(
@@ -3368,7 +3396,7 @@ def main():
             if args.gxe_pheno is not None:
                 suffixes.extend([".gxe.gwas.tsv.gz", ".gxe.gwis.tsv.gz", ".gxe.moments.json"])
         else:
-            suffixes = [".gxe.results.tsv", ".gxe.fit.json"]
+            suffixes = [".gxe.results.tsv", ".gxe.fit.json"] + ([".model.npz"] if args.write_model else [])
         existing = [args.out + suffix for suffix in suffixes if Path(args.out + suffix).exists()]
         if existing:
             log._log(

@@ -11,6 +11,7 @@ from summit.core import cli as core_cli
 from summit.entrypoint import main
 
 RUNS: list[str] = []
+STOPS: set = set()          # traits whose step writes an inner run record and a table, then stops
 
 
 def _build(ctx):
@@ -19,6 +20,12 @@ def _build(ctx):
     def write():
         if trait == "bad":
             raise ValueError("this unit cannot be fitted")
+        if trait in STOPS:       # like summit sumstats finishing inside a step whose next call then fails
+            with open(ctx.args.out + ".run.json", "w") as handle:
+                json.dump({"summit_file": "run", "status": "done"}, handle)
+            with open(ctx.args.out + ".toy.results.tsv", "w") as handle:
+                handle.write("trait\tseed\testimate\npartial\t0\t0\n")
+            raise ValueError("the second call failed")
         with open(ctx.args.out + ".toy.results.tsv", "w") as handle:
             handle.write(f"trait\tseed\testimate\n{trait}\t{ctx.args.seed}\t{len(trait) / 10}\n")
         RUNS.append(trait)
@@ -35,6 +42,7 @@ def toy():
                                              build=_build, results=("{out}.toy.results.tsv",))},
                    status=core_cli.VALIDATED, note="for the test")
     RUNS.clear()
+    STOPS.clear()
     yield
     registry._COMMANDS.pop("toyunits")
     registry._ROUTES.pop(("toyunits", ()))
@@ -120,6 +128,7 @@ def test_table_cells_become_option_values(tmp_path, capsys):
     (["u/1\tldl"], "unit\ttrait", "unit names are letters"),
     (["u1\tldl\textra"], "unit\ttrait", "has 3 field(s)"),
     (["u1\tmaybe"], "unit\tmatrix", "takes yes or no"),
+    (["ldl\tldl", "ldl.men\tldl"], "unit\ttrait", "would share file names"),
 ])
 def test_table_errors_say_what_to_fix(tmp_path, capsys, rows, header, message):
     table = _table(tmp_path / "units.tsv", rows, header=header)
@@ -167,3 +176,44 @@ def test_a_step_that_splits_its_own_work_takes_part_without_each(tmp_path):
         assert (tmp_path / "s.all").read_text() == "1\n2\n"
     finally:
         registry._ROUTES.pop(("toyunits", ("quantile",)))
+
+
+def test_a_unit_that_stopped_part_way_is_not_done_and_runs_again(tmp_path, capsys):
+    table = _table(tmp_path / "units.tsv", ["u1\tldl", "u2\ttg"])
+    out = tmp_path / "fits"
+    STOPS.add("tg")
+    assert main(["toyunits", "--each", table, "--out", str(out), "--part", "2/2"]) == 1
+    assert (out / "u2.run.json").exists()                      # the record of its inner step, without a unit key
+    assert main(["toyunits", "--each", table, "--out", str(out), "--part", "1/2"]) == 0
+    assert main(["toyunits", "--each", table, "--out", str(out), "--merge"]) == 1
+    assert _index(out / "units.json")["u2"]["status"] == "failed"
+    assert main(["report", str(out)]) == 1
+    shown = capsys.readouterr().out
+    assert "2 unit(s) of summit toyunits" in shown and "failed u2: error: the second call failed" in shown
+    # the cause is fixed: the part runs u2 again over the files its earlier attempt left
+    STOPS.clear()
+    RUNS.clear()
+    assert main(["toyunits", "--each", table, "--out", str(out), "--part", "2/2"]) == 0
+    assert RUNS == ["tg"] and "did not finish; running it again" in capsys.readouterr().err
+    assert main(["toyunits", "--each", table, "--out", str(out), "--merge"]) == 0
+    assert (tmp_path / "fits.toy.results.tsv").read_text().splitlines()[1:] == ["u1\tldl\tNone\t0.3",
+                                                                               "u2\ttg\tNone\t0.2"]
+    assert main(["report", str(out)]) == 0
+    shown = capsys.readouterr().out
+    assert "done          2" in shown and f"results: {tmp_path / 'fits.toy.results.tsv'}" in shown
+    assert main(["report", str(out), "--json"]) == 0
+    described = json.loads(capsys.readouterr().out)
+    assert described["kind"] == "units" and [r["unit"] for r in described["states"]["done"]] == ["u1", "u2"]
+
+
+def test_merge_does_not_take_a_record_from_other_options(tmp_path, capsys):
+    table = _table(tmp_path / "units.tsv", ["u1\tldl", "u2\ttg"])
+    out = tmp_path / "fits"
+    assert main(["toyunits", "--each", table, "--seed", "1", "--out", str(out), "--part", "1/2"]) == 0
+    assert main(["toyunits", "--each", table, "--seed", "1", "--out", str(out), "--part", "2/2"]) == 0
+    # part 1 again with another seed: u1 is not rerun over its finished files, and the merge does not count it
+    assert main(["toyunits", "--each", table, "--seed", "2", "--out", str(out), "--part", "1/2"]) == 1
+    assert main(["toyunits", "--each", table, "--seed", "2", "--out", str(out), "--merge"]) == 1
+    entries = _index(out / "units.json")
+    assert entries["u1"]["status"] == "failed" and "other options" in entries["u1"]["message"]
+    assert entries["u2"]["status"] == "done"

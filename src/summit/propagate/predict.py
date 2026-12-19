@@ -11,6 +11,10 @@ G = L Omega L^T / (sd sd^T). Sources:
   rg:MATRIX     a genetic covariance matrix of the traits (an npz with names, G and optionally Gr, for example a
                 ``summit quantile collect`` matrix): one feature per trait
   h2:VALUE      the heritability of a single trait
+  model:MODEL   a SUMMIT model file (``summit.core.model``; a bare path whose header says it is a model also works): the
+                group with role ``genetic covariance`` (Omega summed over SNP classes for a SUMMIT-GxE fit, a matrix over
+                traits otherwise), its replicates with the model's block weights, and the model's between-block
+                covariance. For a G×E model the loadings' features must be the model's features in its order.
 
 SEs combine the source's replicates and the person groups of the loadings as independent. A comparison with a measured matrix
 adds its jackknife as a third independent part.
@@ -63,6 +67,25 @@ class Source:
     # change of Omega (summed over classes) per unit change of that coefficient (ng x Q x Q)
     crossblock: np.ndarray | None = None
     directions: np.ndarray | None = None
+    # model sources: the weight of each jackknife block (None: equal weights, the unweighted formula of jack_se)
+    weights: np.ndarray | None = None
+    origin: str = ""
+
+
+def source_se(reps, full, weights=None):
+    """Delete-one jackknife SE over the first axis of ``reps``: jack_se with equal (or no) block weights, otherwise
+    SUMMIT's size-weighted formula around the full-data value ``full`` (core.jackknife, element by element)."""
+    if weights is None:
+        return jack_se(reps)
+    w = np.asarray(weights, dtype=float)
+    keep = w > 0
+    if np.all(w == w[0]):
+        return jack_se(reps)
+    reps = np.asarray(reps, dtype=float)[keep]
+    w = (w[keep] / w[keep].sum()).reshape((-1,) + (1,) * (reps.ndim - 1))
+    pseudo = (np.asarray(full, dtype=float)[None] - (1.0 - w) * reps) / w
+    center = (w * pseudo).sum(0)
+    return np.sqrt((w * w / (1.0 - w) * (pseudo - center) ** 2).sum(0))
 
 
 def gxe_source(path):
@@ -129,13 +152,67 @@ def matrix_source(path, names, component="total"):
     return Source("rg", str(path), G, Gr, list(names))
 
 
+def model_source(model, features, names=None, component="total"):
+    """The genetic covariance of a model file (a path or a ``Model``) for the loadings' ``features``.
+
+    G×E models (keyword gxe) give Omega summed over SNP classes with its replicates and, with the model's
+    between-block covariance, the change of Omega per unit change of each parameter it depends on. Other models give
+    the entries ``names`` (default the features) of their matrix over traits."""
+    from ..core.model import read_model
+
+    path = getattr(model, "path", None) or str(model)
+    if not hasattr(model, "parameters"):
+        model = read_model(model)
+    _, group = model.genetic_covariance(component)
+    if len(group.shape) != 2 or group.shape[0] != group.shape[1] or group.axes[0] != group.axes[1]:
+        raise ValueError(f"{path}: the genetic covariance group must be a square matrix over one set of labels")
+    labels = list(group.axes[0])
+    gxe = "gxe" in model.keywords
+    if gxe:
+        if model.features and list(features) != list(model.features):
+            raise ValueError(f"{path}: the loadings' features ({', '.join(features)}) differ from the model's "
+                             f"({', '.join(model.features)}); give --features columns named as the model's, in its order")
+        ix = list(range(len(labels)))
+        names = None
+    else:
+        wanted = list(names or features)
+        miss = [n for n in wanted if n not in labels]
+        if miss:
+            raise ValueError(f"{path}: no entries {miss}")
+        ix = [labels.index(n) for n in wanted]
+        names = wanted
+    omega = group.values(model.estimate)
+    reps = group.values(model.replicates)
+    if not gxe:
+        omega, reps = omega[np.ix_(ix, ix)], reps[:, ix][:, :, ix]
+    if not np.all(np.isfinite(omega)):
+        raise ValueError(f"{path}: the genetic covariance has entries that are not finite parameters of the model")
+    crossblock = directions = None
+    if model.crossblock is not None:
+        counts = np.zeros((model.n_parameters,) + group.shape)
+        for position in np.ndindex(*group.shape):
+            for k in group.terms(position):
+                counts[(k,) + position] += 1.0
+        counts = counts[(slice(None),) + np.ix_(ix, ix)]
+        used = np.flatnonzero(np.any(counts != 0, axis=(1, 2)))
+        if np.array_equal(used, np.arange(used.size)):     # leading block (the genetic coefficients of a G×E fit),
+            crossblock = model.crossblock[: used.size, : used.size]       # read as gxe: reads it, to the last digit
+        else:
+            crossblock = model.crossblock[np.ix_(used, used)]
+        directions = counts[used]
+    return Source("gxe" if gxe else "rg", str(path), omega, reps, names, crossblock=crossblock, directions=directions,
+                  weights=np.asarray(model.block_weights, dtype=float), origin="model")
+
+
 def h2_source(value):
     return Source("h2", f"h2:{value}", np.array([[float(value)]]))
 
 
 def parse_source(spec, features, component="total", names=None):
-    """A source from ``gxe:FIT``, ``rg:MATRIX`` (``names``: matrix entries for the features, default the feature names) or
-    ``h2:VALUE``."""
+    """A source from ``gxe:FIT``, ``rg:MATRIX`` (``names``: matrix entries for the features, default the feature names),
+    ``h2:VALUE``, ``model:MODEL`` or the path of a model file."""
+    from ..core.model import is_model
+
     kind, _, arg = str(spec).partition(":")
     if kind == "gxe":
         src = gxe_source(arg)
@@ -143,8 +220,12 @@ def parse_source(spec, features, component="total", names=None):
         src = matrix_source(arg, names or features, component)
     elif kind == "h2":
         src = h2_source(arg)
+    elif kind == "model":
+        src = model_source(arg, features, names, component)
+    elif is_model(spec):
+        src = model_source(str(spec), features, names, component)
     else:
-        raise ValueError(f"unknown source {spec!r}: gxe:FIT, rg:MATRIX or h2:VALUE")
+        raise ValueError(f"unknown source {spec!r}: gxe:FIT, rg:MATRIX, h2:VALUE, model:MODEL or a model file")
     if src.omega.shape != (len(features), len(features)):
         raise ValueError(f"the source has {src.omega.shape[0]} features; the loadings have {len(features)} ({features})")
     if src.kind == "gxe" and features[0] != "intercept":
@@ -215,7 +296,7 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
         return {key: np.einsum("k...,kl,l...->...", np.stack(g), source.crossblock, np.stack(g))
                 for key, g in grads.items()}
 
-    se_jk = np.zeros_like(G) if Gs is None else jack_se(Gs)
+    se_jk = np.zeros_like(G) if Gs is None else source_se(Gs, G, source.weights)
     var_cb = between_block_variance(lambda M: {"gcov": M})["gcov"]
     out = dict(names=names, G=G, G_se_source=np.sqrt(se_jk ** 2 + var_cb), G_se_groups=jack_se(Gg))
     extra = {}
@@ -235,7 +316,8 @@ def propagate(ld, source, *, delta=None, measured=None, measured_names=None, com
         (quantity key, index into its array, columns that name the row)."""
         full = fun(G)
         with np.errstate(invalid="ignore"):         # statistics that are not defined (0/0) in some replicates give NaN SEs
-            se_s = {k: jack_se(v) for k, v in fun(Gs).items()} if Gs is not None else None
+            se_s = ({k: source_se(v, full[k], source.weights) for k, v in fun(Gs).items()} if Gs is not None
+                    else None)
             if dG is not None:
                 cb = between_block_variance(fun)
                 se_s = {k: np.sqrt((se_s[k] if se_s is not None else 0.0) ** 2 + cb[k]) for k in cb}

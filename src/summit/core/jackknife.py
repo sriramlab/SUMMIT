@@ -90,8 +90,8 @@ class JackknifeResult:
     def advice(self) -> str | None:
         """A warning when the fit covers few effective blocks, else None."""
         if self.n_eff < FEW_BLOCKS_ADVICE:
-            return (f"the fit covers {self.n_eff:.0f} effective jackknife blocks; standard errors are unstable. Use "
-                    "--blocks region with a minimum block width, or more SNPs")
+            return (f"the fit covers fewer than {FEW_BLOCKS_ADVICE} effective jackknife blocks ({self.n_eff:.1f}), so "
+                    "its standard errors are unstable; fit it again with more blocks (--njack)")
         if self.n_eff < FEW_BLOCKS_WARNING:
             return (f"the fit covers {self.n_eff:.0f} effective jackknife blocks; intervals use t with "
                     f"{self.df:.0f} degrees of freedom")

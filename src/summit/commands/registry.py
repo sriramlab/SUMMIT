@@ -205,6 +205,16 @@ def status(command_name: str, words: Iterable[str]) -> tuple[str, str]:
     return REFUSED, NOT_AVAILABLE
 
 
+def route_status(command_name: str, keywords: Sequence[str] = ()) -> str | None:
+    """Status (validated or experimental) of the route that makes an output, for the header of a file an engine
+    writes; None when the route is refused or unknown."""
+    try:
+        state = status(command_name, canonical(command_name, list(keywords)))[0]
+    except CommandError:
+        return None
+    return state if state in (VALIDATED, EXPERIMENTAL) else None
+
+
 def canonical(command_name: str, words: Sequence[str]) -> tuple[str, ...]:
     """The route key of the keywords as typed: keywords that need another are refused without it, absorbed ones
     are dropped (gxe always includes nxe), and the rest are sorted."""
