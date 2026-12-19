@@ -53,8 +53,7 @@ STATUS: dict[tuple[str, tuple[str, ...]], tuple[str, str]] = {
     ("fit", ("gxe", "relatives")): (REFUSED, "the G×E model does not include related pairs; drop related people, or "
                                              "fit relatives without gxe"),
     ("fit", ("ancestry", "gxe")): (REFUSED, "the G×E model does not include local-ancestry tracks"),
-    ("propagate", ()): (EXPERIMENTAL, "checked in simulations; on real data the level and aligned spread are "
-                                      "predicted, the heritability of the spread is not"),
+    ("propagate", ()): (EXPERIMENTAL, "checked in simulations"),
     ("report", ()): (VALIDATED, "describes and checks SUMMIT files"),
     ("report", ("quantile",)): (VALIDATED, "tests on a cross-quantile genetic matrix"),
     ("report", ("gxe",)): (VALIDATED, "describes and checks a G×E reference"),
