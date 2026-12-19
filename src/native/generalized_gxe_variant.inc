@@ -911,10 +911,13 @@ private:
         std::vector<int> offsets;
         std::vector<int> position_of;
         std::vector<double> permuted_weights;
+        // Overlapping annotations: annotation-major block weights and the
+        // nonzero variant range [begin, end) of each annotation.
+        std::vector<double> annotation_columns;
+        std::vector<int> annotation_ranges;
         std::vector<double> fixed_tile;
         GeneralizedUninitializedDoubleBuffer genotype_tile;
         GeneralizedUninitializedDoubleBuffer feature_tile;
-        GeneralizedUninitializedDoubleBuffer pair_tile;
         GeneralizedUninitializedDoubleBuffer annotation_product;
     };
 
@@ -3096,35 +3099,52 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
         static_cast<size_t>(width),
         "generalized component-diagonal feature tile"
     ));
-    constexpr size_t kMaximumPairBatchBytes = 256U * 1024U * 1024U;
-    constexpr int kMaximumPairBatchWidth = 8;
     const size_t one_pair_tile_elements = checked_mul(
         static_cast<size_t>(maximum_sample_width),
         static_cast<size_t>(width),
         "generalized component-diagonal pair tile"
     );
-    const size_t one_pair_tile_bytes = checked_mul(
-        one_pair_tile_elements, sizeof(double),
-        "generalized component-diagonal pair tile bytes"
-    );
-    const int pair_batch_width = singleton_annotation_rows_
-        ? pairs_
-        : std::max(1, std::min(
-              std::min(pairs_, kMaximumPairBatchWidth),
-              static_cast<int>(std::max<size_t>(
-                  1U, kMaximumPairBatchBytes / one_pair_tile_bytes
-              ))
-          ));
+    // Every pair of a sample is reduced in one pass over its features, so
+    // no per-pair genotype-sized tile is materialized.
+    const int pair_batch_width = pairs_;
     component_pair_batch_width_ = std::max(
         component_pair_batch_width_, pair_batch_width
     );
-    GeneralizedUninitializedDoubleBuffer& pair_tile = workspace.pair_tile;
-    if (!singleton_annotation_rows_) {
-        pair_tile.resize(checked_mul(
-            one_pair_tile_elements,
-            static_cast<size_t>(pair_batch_width),
-            "generalized component-diagonal pair tile"
+    if (!grouped) {
+        // Overlapping annotations: annotation-major weights for the block
+        // and, per annotation, the range of variants with nonzero weight.
+        workspace.annotation_columns.resize(checked_mul(
+            static_cast<size_t>(annotations_count_),
+            static_cast<size_t>(width),
+            "generalized component-diagonal annotation columns"
         ));
+        workspace.annotation_ranges.assign(
+            2U * static_cast<size_t>(annotations_count_), 0
+        );
+        for (int annotation = 0; annotation < annotations_count_;
+             ++annotation) {
+            int begin = width;
+            int end = 0;
+            double* column = workspace.annotation_columns.data()
+                + static_cast<size_t>(annotation)
+                    * static_cast<size_t>(width);
+            for (int variant = 0; variant < width; ++variant) {
+                const double value = annotation_values_[
+                    static_cast<size_t>(start + variant)
+                        * static_cast<size_t>(annotations_count_)
+                    + static_cast<size_t>(annotation)
+                ];
+                column[variant] = value;
+                if (value != 0.0) {
+                    begin = std::min(begin, variant);
+                    end = variant + 1;
+                }
+            }
+            workspace.annotation_ranges[2U * static_cast<size_t>(annotation)]
+                = begin;
+            workspace.annotation_ranges[
+                2U * static_cast<size_t>(annotation) + 1U] = end;
+        }
     }
     // Reuse the already residualized feature tile. No new genotype traversal,
     // per-trait feature matrix, or annotation-specific genotype decode.
@@ -3384,7 +3404,6 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                 pairs_, pair_start + pair_batch_width
             );
             const int pair_width = pair_stop - pair_start;
-            GemmIntegrityResolution resolution;
             const auto annotation_wall = std::chrono::steady_clock::now();
             const double annotation_cpu = process_cpu_seconds_now();
             if (singleton_annotation_rows_) {
@@ -3468,59 +3487,89 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                     )
                 );
             } else {
+                // Overlapping annotations: for each annotation k, weight the
+                // left features by a_jk once and form every pair as a
+                // contiguous dot product over the annotation's variant range.
+                const double* columns = workspace.annotation_columns.data();
+                const int* ranges = workspace.annotation_ranges.data();
 #ifdef _OPENMP
-#pragma omp parallel for collapse(2) schedule(static) num_threads(threads_)
+#pragma omp parallel num_threads(threads_)
 #endif
-                for (int local_pair = 0; local_pair < pair_width;
-                     ++local_pair) {
+                {
+                    std::vector<double> weighted_left(
+                        static_cast<size_t>(q_) * static_cast<size_t>(width)
+                    );
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
                     for (int sample = 0; sample < sample_width; ++sample) {
-                        const int pair = pair_start + local_pair;
-                        const int left = pair_q(pair);
-                        const int right = pair_r(pair);
-                        const double factor = pair_factor(pair);
-                        const double* left_values = feature_tile.data()
-                            + (static_cast<size_t>(sample)
-                                   * static_cast<size_t>(q_)
-                               + static_cast<size_t>(left))
+                        const double* sample_features = feature_tile.data()
+                            + static_cast<size_t>(sample)
+                                * static_cast<size_t>(q_)
                                 * static_cast<size_t>(width);
-                        const double* right_values = feature_tile.data()
-                            + (static_cast<size_t>(sample)
-                                   * static_cast<size_t>(q_)
-                               + static_cast<size_t>(right))
-                                * static_cast<size_t>(width);
-                        double* destination = pair_tile.data()
-                            + (static_cast<size_t>(local_pair)
-                                   * static_cast<size_t>(sample_width)
-                               + static_cast<size_t>(sample))
-                                * static_cast<size_t>(width);
+                        for (int annotation = 0;
+                             annotation < annotations_count_; ++annotation) {
+                            const int begin = ranges[2 * annotation];
+                            const int end = ranges[2 * annotation + 1];
+                            const double* weights = columns
+                                + static_cast<size_t>(annotation)
+                                    * static_cast<size_t>(width);
+                            for (int coordinate = 0; coordinate < q_;
+                                 ++coordinate) {
+                                const double* values = sample_features
+                                    + static_cast<size_t>(coordinate)
+                                        * static_cast<size_t>(width);
+                                double* destination = weighted_left.data()
+                                    + static_cast<size_t>(coordinate)
+                                        * static_cast<size_t>(width);
 #ifdef _OPENMP
 #pragma omp simd
 #endif
-                        for (int variant = 0; variant < width; ++variant) {
-                            destination[variant] = factor
-                                * left_values[variant]
-                                * right_values[variant];
+                                for (int variant = begin; variant < end;
+                                     ++variant) {
+                                    destination[variant] =
+                                        weights[variant] * values[variant];
+                                }
+                            }
+                            for (int local_pair = 0; local_pair < pair_width;
+                                 ++local_pair) {
+                                const int pair = pair_start + local_pair;
+                                const double* left_values =
+                                    weighted_left.data()
+                                    + static_cast<size_t>(pair_q(pair))
+                                        * static_cast<size_t>(width);
+                                const double* right_values = sample_features
+                                    + static_cast<size_t>(pair_r(pair))
+                                        * static_cast<size_t>(width);
+                                double sum = 0.0;
+#ifdef _OPENMP
+#pragma omp simd reduction(+:sum)
+#endif
+                                for (int variant = begin; variant < end;
+                                     ++variant) {
+                                    sum += left_values[variant]
+                                        * right_values[variant];
+                                }
+                                annotation_product[
+                                    (static_cast<size_t>(local_pair)
+                                         * static_cast<size_t>(sample_width)
+                                     + static_cast<size_t>(sample))
+                                        * static_cast<size_t>(
+                                            annotations_count_)
+                                    + static_cast<size_t>(annotation)
+                                ] = pair_factor(pair) * sum;
+                            }
                         }
                     }
                 }
-                (void)dgemm_nn_partitioned_rows(
-                    annotations_count_, sample_width * pair_width, width,
-                    annotation_values_.data()
-                        + static_cast<size_t>(start)
-                            * static_cast<size_t>(annotations_count_),
-                    annotations_count_, pair_tile.data(), width,
-                    annotation_product.data(), annotations_count_, threads_,
-                    1.0, 0.0, &resolution
-                );
                 record_gemm_shape(
-                    "pass2_component_diagonal_annotation_nn", false,
+                    "pass2_component_diagonal_annotation_fused", false,
                     annotations_count_, sample_width * pair_width, width,
                     generalized_elapsed_seconds(annotation_wall),
                     std::max(
                         0.0, process_cpu_seconds_now() - annotation_cpu
                     )
                 );
-                record_integrity_resolution(resolution);
             }
 #ifdef _OPENMP
 #pragma omp parallel for collapse(2) schedule(static) num_threads(threads_)
@@ -4992,7 +5041,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     telemetry["component_annotation_reduction"] =
         singleton_annotation_rows_
             ? "single_nonzero_annotation_grouped_vector_pair_reduction_v2"
-            : "dense_annotation_gemm_v1";
+            : "annotation_weighted_vector_pair_reduction_v2";
     telemetry["row_product_reduction"] =
         "symmetric_family_gemm_rank_r_correction_gram_cells_v1";
     telemetry["directed_aggregation"] =

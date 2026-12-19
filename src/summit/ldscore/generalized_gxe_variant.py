@@ -638,10 +638,20 @@ def _memory_candidate(
             if inputs.genotype_format == "bed" and k > 1
             else 0
         )
-        # Grouped single-annotation pair sums: one weighted feature row set
-        # per thread.
+        # Same-person pair sums: each thread weights one sample's features
+        # by an annotation and reduces every pair over contiguous variants,
+        # so no genotype-sized pair tile exists; all pairs share one
+        # annotation-product tile, and overlapping annotations keep a
+        # transposed copy of the block's annotation weights.
         memory["component_diagonal_weighted_left"] = _checked_product(
             "weighted left feature bytes", 8, inputs.threads, q, v
+        )
+        memory["component_diagonal_pair_tile"] = 0
+        memory["component_diagonal_annotation_product"] = _checked_product(
+            "component diagonal annotation product bytes", 8, sample_tile, k, p
+        )
+        memory["component_diagonal_annotation_columns"] = _checked_product(
+            "component diagonal annotation column bytes", 8, k, v
         )
     if inputs.num_traits:
         t, h = inputs.num_traits, inputs.num_residual_components
@@ -995,7 +1005,9 @@ def plan_generalized_gxe_variant_work(
         min(variant_width, m),
     )
     component_pair_batch_width = (
-        memory["component_diagonal_pair_tile"] // selected_one_pair_tile
+        p
+        if symmetric
+        else memory["component_diagonal_pair_tile"] // selected_one_pair_tile
     )
     descriptor_bytes_per_pass = (
         _checked_product("BED bytes", math.ceil(n / 4), m)
