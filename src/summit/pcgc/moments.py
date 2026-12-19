@@ -185,7 +185,7 @@ def fit_moments(moments, *, block_ids=None):
             H = moments.n_samples**2 * dr / np.outer(retained, mass)
             loo.append(solve(H, (raw_rhs - br) / retained, deletion=True)[0])
         loo = np.asarray(loo)
-        covariance = _jackknife_covariance(loo)
+        covariance = _jackknife_covariance(loo, theta, sizes)
         result.update({
             "uncertainty_status": "estimated",
             "jackknife_method": FROZEN_JACKKNIFE,

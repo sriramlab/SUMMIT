@@ -11,11 +11,13 @@ from .annotations import _jackknife_covariance
 from .cross_trait_fit import cross_trait_derived
 
 
-def paired_delta_covariances(function, point, deleted):
+def paired_delta_covariances(function, point, deleted, block_sizes=None):
     """Delta covariance for a dictionary-valued analytic array function.
 
     The function must preserve complex dtype and use real-part domain checks.
     Deletions must already have the same coefficient units as the full fit.
+    block_sizes (the SNPs of each deleted block) weight the jackknife over
+    unequal blocks.
     """
     point=np.asarray(point,dtype=float);deleted=np.asarray(deleted,dtype=float)
     if (deleted.ndim!=point.ndim+1 or deleted.shape[1:]!=point.shape or len(deleted)<2
@@ -24,7 +26,7 @@ def paired_delta_covariances(function, point, deleted):
     p=point.size;step=1e-30
     perturbed=(point.ravel()[None]+1j*step*np.eye(p)).reshape((p,)+point.shape)
     values=function(point);derivatives=function(perturbed)
-    covariance=_jackknife_covariance(deleted.reshape(len(deleted),-1))
+    covariance=_jackknife_covariance(deleted.reshape(len(deleted),-1),point.ravel(),block_sizes)
     result={}
     for name,value in derivatives.items():
         if np.asarray(value).dtype.kind!='c':continue
@@ -52,7 +54,7 @@ def derived_jacobians(omega_xy, omega_xx, omega_yy, **kwargs):
 
 
 def derived_uncertainty(omega_xy,omega_xx,omega_yy,loo_xy,loo_xx,loo_yy,*,
-                        mean_x,mean_y,context_covariance,method='delta'):
+                        mean_x,mean_y,context_covariance,method='delta',block_sizes=None):
     if method not in ('delta','jackknife'):
         raise ValueError('uncertainty method must be delta or jackknife')
     point_arrays=[np.asarray(a,dtype=float) for a in (omega_xx,omega_yy,omega_xy)]
@@ -67,14 +69,16 @@ def derived_uncertainty(omega_xy,omega_xx,omega_yy,loo_xy,loo_xx,loo_yy,*,
             or np.linalg.eigvalsh(s).min(initial=0)<-1e-12*max(1,np.linalg.norm(s,2))):
         raise ValueError('context covariance must be finite symmetric positive semidefinite')
     kwargs=dict(mean_x=mean_x,mean_y=mean_y,context_covariance=s)
-    covariance=_jackknife_covariance(np.concatenate([a.reshape(b,-1) for a in loo_arrays],axis=1))
+    covariance=_jackknife_covariance(np.concatenate([a.reshape(b,-1) for a in loo_arrays],axis=1),
+        np.concatenate([a.ravel() for a in point_arrays]),block_sizes)
     jacobians=derived_jacobians(omega_xy,omega_xx,omega_yy,**kwargs)
     deleted=cross_trait_derived(loo_xy,loo_xx,loo_yy,**kwargs)
+    full=cross_trait_derived(point_arrays[2],point_arrays[0],point_arrays[1],**kwargs)
     result=dict(joint_coefficient_covariance=covariance,
         joint_coefficient_order=np.array(['xx','yy','xy']),uncertainty_method=np.array(method))
     for name,jacobian in jacobians.items():
         delta=jacobian@covariance@jacobian.T
-        nonlinear=_jackknife_covariance(deleted[name].reshape(b,-1))
+        nonlinear=_jackknife_covariance(deleted[name].reshape(b,-1),np.ravel(full[name]),block_sizes)
         result[name+'_delta_covariance']=(delta+delta.T)/2
         result[name+'_jackknife_covariance']=nonlinear
         result[name+'_covariance']=result[name+'_'+method+'_covariance']

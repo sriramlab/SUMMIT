@@ -63,6 +63,8 @@ import zlib
 import numpy as np
 from scipy.stats import norm
 
+from summit.core.jackknife import delete_one_se, unequal
+
 NULLS = dict(dosage=0., dosage_diff=0., rho=1., log_amp=0., delta2=0., sel_lam=0., sel_amp=0., additive=0.,
              relative_dosage=0., global_excess=0.)
 ONE_SIDED = ('dosage', 'delta2', 'additive', 'relative_dosage')
@@ -215,7 +217,9 @@ def _family(raw, between, weights, block_weights, function, annotation_weights, 
     delete-one-block estimate uses its own complement weights. Values are
     (estimate, se_hoeffding, se_jackknife, se_null, p_signflip, flips); the last two
     are set for dosage-type statistics when flips is not None (relative_dosage
-    takes the p of its dosage statistic, which tests the same null).
+    takes the p of its dosage statistic, which tests the same null). The
+    jackknife weights each block by its background SNPs (annotation_blocks[0]),
+    since blocks differ in size between chromosomes (summit.core.jackknife).
     """
     kernels = np.stack([_kernel(r, w) for r, w in zip(raw, weights)])
     theta, cov = hoeffding(kernels)
@@ -230,14 +234,20 @@ def _family(raw, between, weights, block_weights, function, annotation_weights, 
         w = weights - block_weights[:, b]
         drops.append(function((total - between[:, b]) / (w * pairs), annotation_weights - annotation_blocks[:, b]))
     nb = len(drops)
+    sizes = annotation_blocks[0, np.flatnonzero(used)]
+    weighted = unequal(sizes)
     result = {}
     for key, value in est.items():
         var = float(grads[key] @ cov @ grads[key])
         se_u = np.sqrt(var) if np.isfinite(var) and var > 0 else np.nan
         values = np.array([d[key] for d in drops], dtype=np.float64)
         finite = np.isfinite(values)
-        se_s = (np.sqrt((nb - 1) / nb * np.sum((values - values.mean()) ** 2))
-                if np.isfinite(value) and finite.all() and nb > 1 else np.nan)
+        if not (np.isfinite(value) and finite.all() and nb > 1):
+            se_s = np.nan
+        elif weighted:
+            se_s = float(delete_one_se(np.float64(value), values, sizes))
+        else:
+            se_s = np.sqrt((nb - 1) / nb * np.sum((values - values.mean()) ** 2))
         se_0 = np.nan
         if key.split('[')[0] in DEGENERATE:
             var0 = float(grads[key] @ cov0 @ grads[key])

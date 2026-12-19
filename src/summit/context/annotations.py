@@ -24,6 +24,7 @@ from .fit import (
     validate_fit_compatibility,
 )
 from .masses import annotation_masses, group_annotation_masses
+from summit.core.jackknife import delete_one_covariance, unequal
 from .oracle import coefficients_to_omegas, context_covariance_surface
 from .reference import (
     ContextReference,
@@ -915,9 +916,18 @@ def fit_annotation_context_model(
     return replace(result, manifest=manifest)
 
 
-def _jackknife_covariance(values: np.ndarray) -> np.ndarray:
+def _jackknife_covariance(
+    values: np.ndarray, full: np.ndarray | None = None, sizes: np.ndarray | None = None
+) -> np.ndarray:
+    """Delete-one jackknife covariance of the LOO values (blocks x parameters).
+
+    With the full-data estimate and the SNPs of each deleted block it is the size-weighted formula
+    (summit.core.jackknife) when the blocks are unequal; otherwise the equal-weight formula, which it then equals.
+    """
     if values.shape[0] < 2:
         raise ValueError("At least two LOO values are required.")
+    if full is not None and unequal(sizes):
+        return delete_one_covariance(full, values, sizes)
     centered = values - np.mean(values, axis=0, keepdims=True)
     result = (values.shape[0] - 1.0) / values.shape[0] * (centered.T @ centered)
     return 0.5 * (result + result.T)
