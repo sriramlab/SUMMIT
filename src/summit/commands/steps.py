@@ -96,7 +96,8 @@ OPTION_HELP = {
     "nxe_se": dict(choices=("auto", "on", "off"),
                    help="standard errors of N×E, the context-dependent noise (default auto). summit sumstats gxe: "
                         "auto or on scores two weighted copies of each trait in the same genotype pass for them, off "
-                        "skips that; summit fit gxe: auto uses them when the statistics carry them, on requires "
+                        "skips that (the copies cost little for a few traits and up to about half the run time for "
+                        "hundreds of traits at biobank scale); summit fit gxe: auto uses them when the statistics carry them, on requires "
                         "them, off leaves them out. Without them the N×E SE and P are left blank, because the SNP-block "
                         "jackknife misses the N×E variance that comes from people"),
     "write_model": dict(action="store_true",
