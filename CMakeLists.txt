@@ -643,10 +643,16 @@ if (GWLDCORE_USE_OPENMP)
     endif()
   endif()
 endif()
+# Without OpenMP the native modules accept only one thread, and SUMMIT's
+# commands use every allowed CPU unless --threads 1 is given, so a build that
+# silently dropped OpenMP would fail at run time. Stop here instead.
 if (GWLDCORE_USE_OPENMP AND NOT OpenMP_CXX_FOUND)
-  message(WARNING
-    "OpenMP was not found: the native modules will run single-threaded outside "
-    "the BLAS. On macOS install llvm-openmp (conda) or libomp (Homebrew).")
+  message(FATAL_ERROR
+    "OpenMP was not found for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}. "
+    "Install it (macOS: conda install llvm-openmp, or brew install libomp; "
+    "Linux with clang: conda install llvm-openmp, or the libomp-dev/libomp-devel "
+    "package), or configure with -DGWLDCORE_USE_OPENMP=OFF for single-threaded "
+    "native modules, which then run only with --threads 1.")
 endif()
 if (GXELDCORE_USE_PRIVATE_BLIS AND NOT OpenMP_CXX_FOUND)
   message(FATAL_ERROR

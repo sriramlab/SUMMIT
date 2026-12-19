@@ -94,6 +94,11 @@ def test_build_refuses_ilp64_blas_and_defaults_to_portable_code() -> None:
     for module in ("gwldcore.cpp", "winldcore.cpp", "gxeldcore.cpp"):
         assert "summit_require_lp64_blas_runtime();" in (ROOT / "src" / "native" / module).read_text(encoding="utf-8")
     assert "if (WIN32)" in cmake
+    # a build without OpenMP runs only with --threads 1, so it is never made silently
+    missing = cmake.index("if (GWLDCORE_USE_OPENMP AND NOT OpenMP_CXX_FOUND)")
+    assert cmake[missing:].split("endif()")[0].count("FATAL_ERROR") == 1
+    # icpx 2026.2 crashes on genotype.cpp under -fiopenmp
+    assert 'set(OpenMP_CXX_FLAGS "-fopenmp" CACHE STRING' in cmake
 
 
 def test_build_links_cblas_from_the_runtime_environment_and_refuses_fast_math() -> None:
