@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import os
+import warnings
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -514,6 +515,14 @@ def run_reference(
                 "with read_plink_axes, or pass variant_layer=False"
             )
         partitions, _ = partition_ids_of(axes.chromosomes)
+        if np.any(np.diff(partitions) < 0):
+            # Third moments hold one chromosome's sketches at a time.
+            warnings.warn(
+                "the SNPs of each chromosome are not contiguous, so the reference omits the third "
+                "moments its fits use for the normalization part of the standard errors; sort the "
+                "SNPs by chromosome to keep them",
+                stacklevel=2,
+            )
         identifiers = {
             "ids": axes.variant_ids,
             "chromosomes": axes.chromosomes,
@@ -553,6 +562,11 @@ def run_reference(
             variant_layer_strata=variant_strata if variant_layer else 0,
             num_variant_partitions=(
                 int(partitions.max()) + 1 if partitions is not None else 0
+            ),
+            third_moments=(
+                False
+                if partitions is not None and np.any(np.diff(partitions) < 0)
+                else None
             ),
         )
     )

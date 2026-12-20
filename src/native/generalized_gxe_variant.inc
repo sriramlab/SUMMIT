@@ -1270,6 +1270,65 @@ public:
         variant_layer_strata_ = strata_per_annotation;
     }
 
+    // Asks pass 1 for the third-moment traces of every partition of the
+    // variant layer (configure_variant_layer first). Each partition's
+    // variants must be contiguous: pass-1 blocks then end at partition
+    // boundaries, and one partition's sketches are held at a time. The fit
+    // uses them for the three-person moments of the kernels, which have no
+    // LD between partitions (chromosomes).
+    void configure_third_moments() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ != State::constructed || variant_layer_strata_ == 0 ||
+            third_moments_) {
+            throw std::runtime_error(
+                "Third moments must be configured once, after the variant "
+                "layer and before run"
+            );
+        }
+        if (probes_ < 3) {
+            throw std::invalid_argument("Third moments need at least 3 probes");
+        }
+        std::vector<char> finished(
+            static_cast<size_t>(variant_partition_count_), 0
+        );
+        for (int index = 1; index <= variants_; ++index) {
+            const int64_t previous = variant_partition_ids_[
+                static_cast<size_t>(index - 1)
+            ];
+            if (index < variants_ && variant_partition_ids_[
+                    static_cast<size_t>(index)] == previous) {
+                continue;
+            }
+            if (finished[static_cast<size_t>(previous)] != 0) {
+                throw std::invalid_argument(
+                    "Third moments need each partition's variants to be "
+                    "contiguous"
+                );
+            }
+            finished[static_cast<size_t>(previous)] = 1;
+        }
+        const size_t width = checked_mul(
+            static_cast<size_t>(annotations_count_),
+            static_cast<size_t>(probes_), "third-moment sketch columns"
+        );
+        // The partition sketches, their Gram and one row panel of products.
+        const uint64_t bytes = static_cast<uint64_t>(checked_mul(
+            checked_mul(width, static_cast<size_t>(rows_),
+                        "third-moment partition sources"),
+            sizeof(double), "third-moment partition source bytes"
+        )) + static_cast<uint64_t>(checked_mul(
+            checked_mul(width, width + static_cast<size_t>(probes_),
+                        "third-moment Gram"),
+            sizeof(double), "third-moment Gram bytes"
+        ));
+        if (bytes > max_workspace_bytes_) {
+            throw std::invalid_argument(
+                "Third-moment sketches exceed the workspace budget"
+            );
+        }
+        third_moments_ = true;
+    }
+
     nb::dict run() {
         std::lock_guard<std::mutex> guard(mutex_);
         if (state_ != State::constructed) {
@@ -1752,6 +1811,14 @@ private:
         ComponentDiagonalWorkspace& workspace
     );
     void execute_pass1();
+    void accumulate_partition_traces(
+        int start,
+        int stop,
+        const GeneralizedUninitializedDoubleBuffer* genotype,
+        const MailmanPackedBlock* packed,
+        int64_t partition
+    );
+    void finish_third_moment_partition(int64_t partition);
     void seal_sources();
     void execute_pass2();
     void finalize_scientific_outputs();
@@ -1878,6 +1945,23 @@ private:
     std::vector<double> stratum_directed_;
     double variant_layer_wall_seconds_ = 0.0;
     double variant_layer_cpu_seconds_ = 0.0;
+    // Third moments (configure_third_moments), over the variant layer's
+    // partitions. Pass 1 sums partition h's sketches V^h = X^h A^{1/2} W
+    // (unprojected, n x KB in the base_sources_ layout) in partition_sources_
+    // and adds them to base_sources_ when the partition ends. Its Gram over
+    // pairs of distinct probes gives, per partition, the unbiased estimates
+    // third_moment_cubic_[h,a,b,c] of tr(K_a K_b K_c) (H x K x K x K) and
+    // third_moment_square_[h,a,b] of tr(K_a K_b) (H x K x K), where
+    // K_a = X^h diag(A_a) X^h'. third_moment_trace_[h,a] = tr(K_a), exact.
+    bool third_moments_ = false;
+    GeneralizedUninitializedDoubleBuffer partition_sources_;
+    std::vector<double> partition_gram_;
+    std::vector<double> partition_gram_product_;
+    std::vector<double> third_moment_cubic_;
+    std::vector<double> third_moment_square_;
+    std::vector<double> third_moment_trace_;
+    double third_moment_wall_seconds_ = 0.0;
+    double third_moment_cpu_seconds_ = 0.0;
     State state_ = State::constructed;
     mutable std::mutex mutex_;
     std::atomic<int64_t> progress_generation_{0};
@@ -2712,6 +2796,22 @@ void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
             0.0
         );
     }
+    if (third_moments_) {
+        const size_t partitions =
+            static_cast<size_t>(variant_partition_count_);
+        const size_t k = static_cast<size_t>(annotations_count_);
+        partition_sources_.resize(base_elements);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+        for (int64_t index = 0; index < static_cast<int64_t>(base_elements);
+             ++index) {
+            partition_sources_[static_cast<size_t>(index)] = 0.0;
+        }
+        third_moment_cubic_.assign(partitions * k * k * k, 0.0);
+        third_moment_square_.assign(partitions * k * k, 0.0);
+        third_moment_trace_.assign(partitions * k, 0.0);
+    }
     directed_.assign(component_square, 0.0);
     symmetric_.assign(component_square, 0.0);
     genetic_gram_.assign(component_square, 0.0);
@@ -3115,8 +3215,23 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
         (static_cast<int64_t>(probes_) + source_probe_tile_width_ - 1) /
         source_probe_tile_width_;
     const int64_t units_per_block = source_tiles * annotations_count_;
-    for (int start = 0; start < variants_; start += variant_block_width_) {
-        const int stop = std::min(variants_, start + variant_block_width_);
+    // With third moments, blocks end at partition boundaries and the
+    // sketches of the current partition accumulate apart from base_sources_.
+    double* const source_sums = third_moments_
+        ? partition_sources_.data() : base_sources_.data();
+    for (int start = 0, stop = 0; start < variants_; start = stop) {
+        stop = std::min(variants_, start + variant_block_width_);
+        int64_t partition = -1;
+        if (third_moments_) {
+            partition = variant_partition_ids_[static_cast<size_t>(start)];
+            for (int index = start + 1; index < stop; ++index) {
+                if (variant_partition_ids_[static_cast<size_t>(index)]
+                        != partition) {
+                    stop = index;
+                    break;
+                }
+            }
+        }
         const int width = stop - start;
         const int64_t block = start / variant_block_width_;
         check_cancelled();
@@ -3392,7 +3507,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
 #endif
                     for (int probe = 0; probe < probe_width; ++probe) {
                         for (int row = 0; row < rows_; ++row) {
-                            base_sources_[base_index(
+                            source_sums[base_index(
                                 annotation, row, probe_start + probe
                             )] += contribution_data[
                                 static_cast<size_t>(probe)
@@ -3596,7 +3711,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
                     const int annotation =
                         annotation_start + local_annotation;
                     for (int row = 0; row < rows_; ++row) {
-                        base_sources_[base_index(
+                        source_sums[base_index(
                             annotation, row, probe_start + probe
                         )] += contribution_data[
                             static_cast<size_t>(column)
@@ -3608,6 +3723,16 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
                 completed_units += annotation_width;
                 set_progress_units(completed_units, units_per_block);
                 check_cancelled();
+            }
+        }
+        if (third_moments_) {
+            accumulate_partition_traces(
+                start, stop, dense_blas_hybrid_ ? &genotype : nullptr,
+                dense_blas_hybrid_ ? nullptr : &packed, partition
+            );
+            if (stop == variants_ || variant_partition_ids_[
+                    static_cast<size_t>(stop)] != partition) {
+                finish_third_moment_partition(partition);
             }
         }
         set_progress(
@@ -3622,6 +3747,202 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
             "Generalized pass 1 did not visit every variant exactly once"
         );
     }
+    if (third_moments_) {
+        partition_sources_.clear();
+        std::vector<double>().swap(partition_gram_);
+        std::vector<double>().swap(partition_gram_product_);
+    }
+}
+
+// Adds tr(K_a) = sum_j A_ja x_j'x_j of the block's variants to partition's
+// traces. Dense blocks give the squared norms directly. The packed decoder
+// scales each completed column by its own standard deviation, so the
+// squared norm is rows - ddof unless the column is constant (norm 0); the
+// rare columns whose inverse scale is exactly 1 are decoded to tell.
+void GeneralizedGxELDScoreDirectContext::accumulate_partition_traces(
+    int start,
+    int stop,
+    const GeneralizedUninitializedDoubleBuffer* genotype,
+    const MailmanPackedBlock* packed,
+    int64_t partition
+) {
+    const int width = stop - start;
+    std::vector<double> squared(static_cast<size_t>(width), 0.0);
+    const auto squared_norm = [this](const double* column) {
+        long double sum = 0.0L;
+        for (int row = 0; row < rows_; ++row) {
+            sum += static_cast<long double>(column[row])
+                * static_cast<long double>(column[row]);
+        }
+        return static_cast<double>(sum);
+    };
+    if (genotype != nullptr) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+        for (int variant = 0; variant < width; ++variant) {
+            squared[static_cast<size_t>(variant)] = squared_norm(
+                genotype->data()
+                + static_cast<size_t>(variant) * static_cast<size_t>(rows_)
+            );
+        }
+    } else {
+        const double completed = static_cast<double>(rows_ - reader_->ddof_);
+        std::vector<double> column(static_cast<size_t>(rows_));
+        std::vector<int> observed;
+        double mean = 0.0;
+        double inverse_scale = 0.0;
+        for (int variant = 0; variant < width; ++variant) {
+            if (packed->inv_std[static_cast<size_t>(variant)] != 1.0) {
+                squared[static_cast<size_t>(variant)] = completed;
+                continue;
+            }
+            (void)reader_->decode_block_into(
+                variant_start_ + start + variant,
+                variant_start_ + start + variant + 1,
+                false, column.data(), observed, &mean, &inverse_scale
+            );
+            squared[static_cast<size_t>(variant)] = squared_norm(column.data());
+        }
+    }
+    double* traces = third_moment_trace_.data()
+        + static_cast<size_t>(partition)
+            * static_cast<size_t>(annotations_count_);
+    for (int variant = 0; variant < width; ++variant) {
+        const double* weights = annotation_values_.data()
+            + static_cast<size_t>(start + variant)
+                * static_cast<size_t>(annotations_count_);
+        for (int annotation = 0; annotation < annotations_count_;
+             ++annotation) {
+            traces[annotation] +=
+                weights[annotation] * squared[static_cast<size_t>(variant)];
+        }
+    }
+}
+
+// Ends partition h of pass 1: forms the Gram G = V^h'V^h of its sketches
+// (KB x KB, column k*B + b), adds the sketches to base_sources_, and reduces
+// G over distinct probes. With G~ equal to G less every entry whose two
+// probes coincide (shared signs make those biased when annotations
+// overlap),
+//   tr(K_a K_b)     ~ sum_{p != q} G~_ab[p,q]^2 / (B (B-1)),
+//   tr(K_a K_b K_c) ~ tr(G~_ab G~_bc G~_ca) / (B (B-1) (B-2)),
+// each unbiased over the probes and symmetric in its annotations.
+void GeneralizedGxELDScoreDirectContext::finish_third_moment_partition(
+    int64_t partition
+) {
+    const auto wall = std::chrono::steady_clock::now();
+    const double cpu = process_cpu_seconds_now();
+    const int k = annotations_count_;
+    const int b = probes_;
+    const int width = k * b;
+    const size_t square = static_cast<size_t>(width)
+        * static_cast<size_t>(width);
+    partition_gram_.resize(square);
+    GemmIntegrityResolution resolution;
+    (void)dgemm_tn_partitioned_columns(
+        width, width, rows_, partition_sources_.data(), rows_,
+        partition_sources_.data(), rows_, partition_gram_.data(), width,
+        threads_, &resolution
+    );
+    record_gemm_shape(
+        "pass1_third_moment_gram_tn", true, width, width, rows_,
+        generalized_elapsed_seconds(wall),
+        std::max(0.0, process_cpu_seconds_now() - cpu)
+    );
+    record_integrity_resolution(resolution);
+    const int64_t elements = static_cast<int64_t>(partition_sources_.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+    for (int64_t index = 0; index < elements; ++index) {
+        base_sources_[static_cast<size_t>(index)] +=
+            partition_sources_[static_cast<size_t>(index)];
+        partition_sources_[static_cast<size_t>(index)] = 0.0;
+    }
+    double* gram = partition_gram_.data();
+    const auto at = [width](int row, int column) {
+        return static_cast<size_t>(column) * static_cast<size_t>(width)
+            + static_cast<size_t>(row);
+    };
+    for (int column = 0; column < width; ++column) {
+        for (int row = 0; row <= column; ++row) {
+            const double value = row % b == column % b
+                ? 0.0 : 0.5 * (gram[at(row, column)] + gram[at(column, row)]);
+            gram[at(row, column)] = value;
+            gram[at(column, row)] = value;
+        }
+    }
+    const double pairs = static_cast<double>(b) * static_cast<double>(b - 1);
+    const double triples = pairs * static_cast<double>(b - 2);
+    const size_t kk = static_cast<size_t>(k);
+    double* square_out = third_moment_square_.data()
+        + static_cast<size_t>(partition) * kk * kk;
+    double* cubic_out = third_moment_cubic_.data()
+        + static_cast<size_t>(partition) * kk * kk * kk;
+    for (int left = 0; left < k; ++left) {
+        for (int right = left; right < k; ++right) {
+            long double sum = 0.0L;
+            for (int q = 0; q < b; ++q) {
+                for (int p = 0; p < b; ++p) {
+                    const long double value =
+                        gram[at(left * b + p, right * b + q)];
+                    sum += value * value;
+                }
+            }
+            const double estimate = static_cast<double>(sum) / pairs;
+            square_out[static_cast<size_t>(left) * kk + right] = estimate;
+            square_out[static_cast<size_t>(right) * kk + left] = estimate;
+        }
+    }
+    for (int first = 0; first < k; ++first) {
+        for (int second = first; second < k; ++second) {
+            // Row panel W = G~_{first,second} G~_{second, second..K-1}.
+            const int panel_columns = (k - second) * b;
+            partition_gram_product_.resize(
+                static_cast<size_t>(b) * static_cast<size_t>(panel_columns)
+            );
+            double* panel = partition_gram_product_.data();
+            dgemm_nn_tiled(
+                b, panel_columns, b,
+                gram + at(first * b, second * b), width,
+                gram + at(second * b, second * b), width,
+                panel, b, threads_
+            );
+            for (int third = second; third < k; ++third) {
+                // tr(W_c G~_ca) = sum_{p,r} W_c[p,r] G~_ac[p,r].
+                long double sum = 0.0L;
+                for (int r = 0; r < b; ++r) {
+                    const double* panel_column = panel
+                        + static_cast<size_t>((third - second) * b + r)
+                            * static_cast<size_t>(b);
+                    const double* gram_column = gram
+                        + at(first * b, third * b + r);
+                    for (int p = 0; p < b; ++p) {
+                        sum += static_cast<long double>(panel_column[p])
+                            * static_cast<long double>(gram_column[p]);
+                    }
+                }
+                const double estimate = static_cast<double>(sum) / triples;
+                const int index[3] = {first, second, third};
+                static constexpr int orders[6][3] = {
+                    {0, 1, 2}, {0, 2, 1}, {1, 0, 2},
+                    {1, 2, 0}, {2, 0, 1}, {2, 1, 0}
+                };
+                for (const auto& order : orders) {
+                    cubic_out[
+                        (static_cast<size_t>(index[order[0]]) * kk
+                            + static_cast<size_t>(index[order[1]])) * kk
+                        + static_cast<size_t>(index[order[2]])
+                    ] = estimate;
+                }
+            }
+        }
+    }
+    third_moment_wall_seconds_ += generalized_elapsed_seconds(wall);
+    third_moment_cpu_seconds_ += std::max(
+        0.0, process_cpu_seconds_now() - cpu
+    );
 }
 
 void GeneralizedGxELDScoreDirectContext::seal_sources() {
@@ -6405,6 +6726,16 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     shapes["probe_directed_numerator"] = nb::make_tuple(
         probes_, components_, components_
     );
+    shapes["third_moment_cubic"] = nb::make_tuple(
+        variant_partition_count_, annotations_count_, annotations_count_,
+        annotations_count_
+    );
+    shapes["third_moment_square"] = nb::make_tuple(
+        variant_partition_count_, annotations_count_, annotations_count_
+    );
+    shapes["third_moment_trace"] = nb::make_tuple(
+        variant_partition_count_, annotations_count_
+    );
 
     nb::dict ledger;
     ledger["planned_reference_genotype_passes"] = 2;
@@ -6545,6 +6876,15 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         result["variant_stratum_edges"] = nb::none();
         result["stratum_directed_numerator"] = nb::none();
     }
+    if (third_moments_) {
+        result["third_moment_cubic"] = move_vector(third_moment_cubic_);
+        result["third_moment_square"] = move_vector(third_moment_square_);
+        result["third_moment_trace"] = move_vector(third_moment_trace_);
+    } else {
+        result["third_moment_cubic"] = nb::none();
+        result["third_moment_square"] = nb::none();
+        result["third_moment_trace"] = nb::none();
+    }
     result["directed_numerator"] = move_matrix(
         directed_, static_cast<size_t>(components_),
         static_cast<size_t>(components_)
@@ -6617,6 +6957,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         directed_aggregation_wall_seconds_;
     subphase_wall["group_reduction"] = group_reduction_wall_seconds_;
     subphase_wall["variant_layer"] = variant_layer_wall_seconds_;
+    subphase_wall["third_moments"] = third_moment_wall_seconds_;
     subphase_wall["independent_audits"] = independent_audit_wall_seconds_;
     subphase_wall["source_independent_audits"] =
         source_independent_audit_wall_seconds_;
@@ -6639,6 +6980,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         directed_aggregation_cpu_seconds_;
     subphase_cpu["group_reduction"] = group_reduction_cpu_seconds_;
     subphase_cpu["variant_layer"] = variant_layer_cpu_seconds_;
+    subphase_cpu["third_moments"] = third_moment_cpu_seconds_;
     subphase_cpu["independent_audits"] = independent_audit_cpu_seconds_;
     subphase_cpu["source_independent_audits"] =
         source_independent_audit_cpu_seconds_;
@@ -6909,6 +7251,12 @@ void GeneralizedGxELDScoreDirectContext::clear_publishable_outputs() noexcept {
     std::vector<double>().swap(variant_stratum_edges_);
     std::vector<double>().swap(variant_intercept_);
     std::vector<double>().swap(stratum_directed_);
+    partition_sources_.clear();
+    std::vector<double>().swap(partition_gram_);
+    std::vector<double>().swap(partition_gram_product_);
+    std::vector<double>().swap(third_moment_cubic_);
+    std::vector<double>().swap(third_moment_square_);
+    std::vector<double>().swap(third_moment_trace_);
     std::vector<double>().swap(directed_);
     std::vector<double>().swap(symmetric_);
     std::vector<double>().swap(genetic_gram_);

@@ -87,6 +87,14 @@ class GeneralizedGxENativeResult:
     variant_stratum_edges: Array | None = None
     stratum_directed_numerator: Array | None = None
     variant_partition_ids: Array | None = None
+    # Third moments (planned with the variant layer and at least 3 probes):
+    # per partition h, unbiased probe estimates of tr(K_a K_b K_c)
+    # (partitions x K x K x K) and tr(K_a K_b) (partitions x K x K) from the
+    # unprojected pass-1 sketches, and tr(K_a) (partitions x K, exact), with
+    # K_a = X^h diag(A_a) X^h' over the standardized genotypes of h's SNPs.
+    third_moment_cubic: Array | None = None
+    third_moment_square: Array | None = None
+    third_moment_trace: Array | None = None
 
 
 def generalized_gxe_performance_ledger_from_native(
@@ -180,7 +188,10 @@ class GeneralizedGxENativeBEDExecutor:
         GeneralizedGxENativeResult) with that many minor-allele-frequency
         strata per partition and annotation; ``variant_partition_ids`` give
         each variant's partition 0..partitions-1 (its chromosome). The plan
-        must budget the same strata and partitions.
+        must budget the same strata and partitions. A plan with
+        ``third_moments`` (the default with a variant layer) also forms the
+        third-moment traces of every partition; each partition's variants
+        must then be contiguous.
         """
         if not isinstance(stable_descriptors, Mapping):
             raise TypeError("stable_descriptors must be a mapping")
@@ -567,6 +578,16 @@ class GeneralizedGxENativeBEDExecutor:
                 partition_count=partition_count,
                 strata_per_annotation=variant_strata,
             )
+        third_moments = bool(work_plan.tiling.get("third_moments", False))
+        if third_moments:
+            configure_third = getattr(self._context, "configure_third_moments", None)
+            if configure_third is None:
+                raise RuntimeError(
+                    "loaded native extension cannot form third moments; "
+                    "rebuild the native module"
+                )
+            configure_third()
+        self._third_moments = third_moments
         self._variant_strata = variant_strata
         self._variant_partition_ids = partition_ids
         self._publish_directional_panel = publish_directional_panel
@@ -843,6 +864,15 @@ class GeneralizedGxENativeBEDExecutor:
             layer["variant_stratum"] = _readonly(np.ascontiguousarray(strata))
         elif raw.get("stratum_directed_numerator") is not None:
             raise RuntimeError("native context published an unrequested variant layer")
+        third: dict[str, Array | None] = dict.fromkeys(
+            ("third_moment_cubic", "third_moment_square", "third_moment_trace"))
+        if self._third_moments:
+            for name in third:
+                third[name] = reshape(name)
+                if not np.all(np.isfinite(third[name])):
+                    raise RuntimeError(f"native {name} is nonfinite")
+        elif raw.get("third_moment_cubic") is not None:
+            raise RuntimeError("native context published unrequested third moments")
         base: Array | None
         if self._retain_base_sources:
             base = reshape("base_sources")
@@ -967,4 +997,5 @@ class GeneralizedGxENativeBEDExecutor:
             variant_group_ids=self._variant_group_ids,
             variant_partition_ids=self._variant_partition_ids,
             **layer,
+            **third,
         )

@@ -403,6 +403,21 @@ class GeneralizedGxEPlanInputs:
     # SNPs, so its size does not grow with M) for the fit's probe variance.
     # None resolves to True for the symmetric layout, the only one that has it.
     probe_column_diagnostic: bool | None = None
+    # Per partition of the variant layer, the third-moment traces of the
+    # unprojected pass-1 sketches (partitions x K^3, x K^2 and x K), from
+    # which the fit estimates the three-person moments of the kernels for
+    # its standard errors. Pass 1 then holds one partition's sketches
+    # (N x K x B) and their Gram at a time. None resolves to True whenever
+    # there is a variant layer and at least 3 probes.
+    third_moments: bool | None = None
+
+    @property
+    def effective_third_moments(self) -> bool:
+        """Whether pass 1 forms the third-moment traces: the request, or
+        True with a variant layer and at least 3 probes."""
+        if self.third_moments is None:
+            return bool(self.variant_layer_strata) and self.num_probes >= 3
+        return bool(self.third_moments)
 
     @property
     def effective_target_precision(self) -> str:
@@ -443,6 +458,10 @@ class GeneralizedGxEPlanInputs:
             raise ValueError("variant_layer_strata and num_variant_partitions must both be positive or zero")
         if self.variant_layer_strata > 255:
             raise ValueError("variant_layer_strata must be at most 255")
+        if self.third_moments is not None and not isinstance(self.third_moments, bool):
+            raise TypeError("third_moments must be boolean or None")
+        if self.third_moments and (not self.variant_layer_strata or self.num_probes < 3):
+            raise ValueError("third_moments need the variant layer and at least 3 probes")
         if bool(self.num_traits) != bool(self.num_residual_components):
             raise ValueError("fused trait and residual counts must both be positive or zero")
         if self.fixed_effect_rank >= self.num_samples:
@@ -725,6 +744,11 @@ def _memory_candidate(
             "variant layer stratum sum bytes", 8, inputs.num_variant_partitions,
             k, inputs.variant_layer_strata, p, c,
         ) + _checked_product("variant layer per-SNP bytes", 12, m, k)
+    if inputs.effective_third_moments:
+        # One partition's sketches (N x KB), their Gram and a B x KB panel.
+        memory["third_moment_sketches"] = _checked_product(
+            "third-moment sketch bytes", 8, n, k, b
+        ) + _checked_product("third-moment Gram bytes", 8, k * b, k * b + b)
     if inputs.target_layout == "symmetric":
         # The symmetric target product reads the base sources V_k and the
         # context products phi_a*phi_c in pass 2. The projected contextual
@@ -1184,6 +1208,14 @@ def plan_generalized_gxe_variant_work(
     directed_aggregation_flops = _checked_product(
         "directed aggregation flops", 2, m, k, k, p, p
     )
+    third_moment_flops = (
+        _checked_product(
+            "third-moment Gram flops", 2, n, k * b, k * b,
+            inputs.num_variant_partitions,
+        )
+        if inputs.effective_third_moments
+        else 0
+    )
     total_estimated_flops = sum(
         (
             pass1_flops,
@@ -1193,6 +1225,7 @@ def plan_generalized_gxe_variant_work(
             component_annotation_flops,
             pair_reduction_flops,
             directed_aggregation_flops,
+            third_moment_flops,
             target_correction_flops,
         )
     )
@@ -1246,6 +1279,7 @@ def plan_generalized_gxe_variant_work(
             "pair_reduction_product_terms": reduction_terms,
             "pair_reduction_flops": pair_reduction_flops,
             "directed_aggregation_flops": directed_aggregation_flops,
+            "third_moment_flops": third_moment_flops,
             "total_estimated_flops": total_estimated_flops,
             "pass1_rhs_products": pass1_rhs_products,
             "pass2_rhs_products": pass2_rhs_products,
@@ -1285,6 +1319,7 @@ def plan_generalized_gxe_variant_work(
                 else None
             ),
             "probe_column_diagnostic": inputs.effective_probe_column_diagnostic,
+            "third_moments": inputs.effective_third_moments,
             "directional_panel": inputs.write_directional_panel,
         },
         descriptor={

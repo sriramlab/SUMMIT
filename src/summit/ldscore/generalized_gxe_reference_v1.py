@@ -43,6 +43,11 @@ from summit.ldscore.generalized_gxe_probe_noise import (
     reference_build_of,
     reference_build_record,
 )
+from summit.ldscore.generalized_gxe_third_moments import (
+    THIRD_MOMENT_ARRAY_NAMES,
+    third_moment_record,
+    validate_third_moments,
+)
 from summit.ldscore.generalized_gxe_variant_layer import (
     LAYER_ARRAY_DTYPES,
     MISSING_LAYER_MESSAGE,
@@ -100,6 +105,9 @@ _OPTIONAL_ARRAY_NAMES = (
     "target_mask",
     # The directed numerator of every row, kept by a restricted reference.
     "source_directed_numerator",
+    # Per partition of the variant layer, the third-moment traces of the
+    # pass-1 sketches (summit.ldscore.generalized_gxe_third_moments).
+    *THIRD_MOMENT_ARRAY_NAMES,
 )
 _TYPED_ARRAY_DTYPES: dict[str, Any] = {**LAYER_ARRAY_DTYPES, "target_mask": TARGET_MASK_DTYPE}
 # ``probe_directed_numerator`` (B x C x C) holds each dense probe column's
@@ -510,6 +518,7 @@ def _validate_variant_layer(
             raise ValueError("generalized reference variant strata are out of range")
         if np.any(np.asarray(arrays["variant_layer_partition"]) >= partitions):
             raise ValueError("generalized reference variant partitions are out of range")
+    validate_third_moments(record if present else None, arrays, k=k)
     restriction = manifest.get("target_restriction")
     if any(
         (name in arrays) != (restriction is not None)
@@ -749,6 +758,9 @@ class GeneralizedGxEVariantReferenceArtifactV1:
     variant_layer_by_weight: np.ndarray | None = None
     target_mask: np.ndarray | None = None
     source_directed_numerator: np.ndarray | None = None
+    third_moment_cubic: np.ndarray | None = None
+    third_moment_square: np.ndarray | None = None
+    third_moment_trace: np.ndarray | None = None
     component_index: ContextComponentIndex = field(init=False)
     scale_plan: None = field(init=False)
     genotype_scale: Mapping[str, str] = field(init=False)
@@ -1354,6 +1366,10 @@ def build_generalized_gxe_variant_reference_from_native_v1(
         )
         arrays.update(layer_arrays)
         arrays["annotations"] = np.asarray(annotations)
+        if getattr(native_result, "third_moment_cubic", None) is not None:
+            for name in THIRD_MOMENT_ARRAY_NAMES:
+                arrays[name] = np.asarray(getattr(native_result, name))
+            layer_record["third_moments"] = third_moment_record(probe_spec.probe_count)
     telemetry = dict(getattr(native_result, "telemetry", {}) or {})
     precision = str(telemetry.get("target_precision", "fp64"))
     chunk = telemetry.get("target_person_chunk")

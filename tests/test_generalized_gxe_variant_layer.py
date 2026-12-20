@@ -473,9 +473,14 @@ def test_references_without_the_layer_say_so(built) -> None:
         warnings.simplefilter("ignore")
         bare, _ = _reference(wf, data, blocks=BLOCKS, variant_layer=False)
     assert not bare.artifact.has_variant_layer
-    # The layer does not change the other outputs.
-    for name in ("block_directed_numerator", "genetic_gram", "same_person", "probe_directed_numerator"):
-        np.testing.assert_array_equal(getattr(bare.artifact, name), getattr(built["reference"], name))
+    # The layer does not change the other outputs. Its third moments end the pass-1 blocks at chromosome
+    # boundaries, which changes only the order of the sums (same_person does not depend on pass 1).
+    assert built["reference"].third_moment_cubic is not None and bare.artifact.third_moment_cubic is None
+    np.testing.assert_array_equal(bare.artifact.same_person, built["reference"].same_person)
+    for name in ("block_directed_numerator", "genetic_gram", "probe_directed_numerator"):
+        value = getattr(built["reference"], name)
+        np.testing.assert_allclose(getattr(bare.artifact, name), value, rtol=1e-12,
+                                   atol=1e-12 * np.max(np.abs(value)))
     with pytest.raises(ValueError, match="no variant layer"):
         restrict_generalized_gxe_reference_targets_v1(bare.artifact, exclude_snps=["rs0001"])
     # Merging runs of blocks needs no layer.

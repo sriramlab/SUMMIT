@@ -16240,6 +16240,8 @@ NB_MODULE(gxeldcore, module) {
              &GeneralizedGxELDScoreDirectContext::configure_variant_layer,
              nb::arg("variant_partition_ids"), nb::arg("partition_count"),
              nb::arg("strata_per_annotation"))
+        .def("configure_third_moments",
+             &GeneralizedGxELDScoreDirectContext::configure_third_moments)
         .def("info", &GeneralizedGxELDScoreDirectContext::info)
         .def("progress", &GeneralizedGxELDScoreDirectContext::progress)
         .def(
