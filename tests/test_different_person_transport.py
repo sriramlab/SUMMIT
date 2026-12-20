@@ -201,26 +201,24 @@ def test_deletions_drop_blocks_and_use_retained_masses(deleted) -> None:
     reference, study, diagonals, phi, rows, moments = _design(seed=33)
     transport = prepare_chromosome_transport(reference, diagonals, phi)
     options = transport.for_study(rows)
-    corrected = transferred_chromosome_equations(
-        reference, study, deleted_blocks=deleted, **options, **moments
-    )
-    legacy = transferred_chromosome_equations(
-        reference, study, deleted_blocks=deleted, **options,
-        different_person_transport="scaled_legacy", **moments,
+    averaged, legacy = (
+        transferred_chromosome_equations(
+            reference, study, deleted_blocks=deleted, **options,
+            different_person_transport=transport_mode,
+            deletion_normalization="full_source", **moments,
+        )
+        for transport_mode in (None, "scaled_legacy")
     )
     # Convention: drop the deleted blocks' raw LD scalars; their sum holds the
     # retained target rows against every source SNP, so it is divided by the
     # retained masses on the rows and the full masses on the columns, as the
-    # deleted T_R is, then symmetrized.
+    # deleted T_R is, then symmetrized ("full_source").
     retained = sum(x.block_masses[~np.isin(x.block_ids, deleted)].sum(axis=0) for x in reference)
     full = sum(x.block_masses.sum(axis=0) for x in reference)
-    scalars = sum(
-        x.ld_scalars(transport.same_person_intercepts[x.chromosome])[
-            ~np.isin(x.block_ids, deleted)
-        ].sum(axis=0)
-        for x in reference
-    ) / np.outer(retained, full)
-    scalars = 0.5 * (scalars + scalars.T)
+    every = [x.ld_scalars(transport.same_person_intercepts[x.chromosome]) for x in reference]
+    kept = sum(value[~np.isin(x.block_ids, deleted)].sum(axis=0) for x, value in zip(reference, every))
+    total = sum(value.sum(axis=0) for value in every)
+    scalars = kept / np.outer(retained, full)
     n, ns = reference[0].n_samples, len(rows)
     s = ns * (ns - 1) / (n * (n - 1))
     exposure = distinct_pair_exposure(
@@ -228,11 +226,26 @@ def test_deletions_drop_blocks_and_use_retained_masses(deleted) -> None:
     ) - s * distinct_pair_exposure(
         options["reference_second_moments"], options["reference_fourth_moments"]
     )
-    expected = np.kron(scalars, exposure)
-    c = corrected.genetic_count
+    expected = np.kron(0.5 * (scalars + scalars.T), exposure)
+    c = averaged.genetic_count
     np.testing.assert_allclose(
-        corrected.matrix[:c, :c] - legacy.matrix[:c, :c],
+        averaged.matrix[:c, :c] - legacy.matrix[:c, :c],
         0.5 * (expected + expected.T), rtol=1e-11, atol=1e-12,
+    )
+    # By default the deletion is rows by columns, and so are its LD scalars:
+    # retained rows over full columns plus the full sum's antisymmetric noise.
+    corrected, oriented_legacy = (
+        transferred_chromosome_equations(
+            reference, study, deleted_blocks=deleted, **options,
+            different_person_transport=transport_mode, **moments,
+        )
+        for transport_mode in (None, "scaled_legacy")
+    )
+    assert corrected.target_source and oriented_legacy.target_source
+    everything = total / np.outer(full, full)
+    oriented = np.kron(scalars + 0.5 * (everything.T - everything), exposure)
+    np.testing.assert_allclose(
+        corrected.matrix[:c, :c] - oriented_legacy.matrix[:c, :c], oriented, rtol=1e-11, atol=1e-12,
     )
     # The research path's legacy deletions keep retained masses on both sides
     # (fit_cross_trait restores the deleted mass afterwards), as this assembly

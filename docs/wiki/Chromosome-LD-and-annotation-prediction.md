@@ -109,9 +109,12 @@ scaling is biased when missingness depends on the contexts. Without the projecti
 keeps the composition correction alone, and SUMMIT warns when the trait's people are not the reference's. Pass `same_person_transport="scaled_legacy"` or
 `different_person_transport="scaled_legacy"` to request it on purpose. The returned equations record both choices.
 Deletions reuse the full study same-person term. The correction drops the deleted blocks' LD values and divides by
-the retained masses on the row side and the full masses on the column side. `deletion_normalization="retained"`
-reproduces fits made before 19 December 2026, which used the retained masses on both sides, and the fit records the
-choice in `uncertainty["deletion_normalization"]`.
+the retained masses on the row side and the full masses on the column side. Each deleted system is the fit on the
+SNPs outside the deleted block, with the retained SNPs on its rows and every SNP on its columns, so it is not
+symmetric, and its residual rows keep the full traces
+([Methods](Methods.md#fits-on-some-of-the-snps)). `deletion_normalization="full_source"` averages the two
+orientations, as fits on 19 and 20 December 2026 did, and `"retained"` reproduces fits made before 19 December 2026,
+which used the retained masses on both sides. The fit records the choice in `uncertainty["deletion_normalization"]`.
 
 ### Fitting with standard errors
 

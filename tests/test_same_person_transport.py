@@ -378,9 +378,10 @@ def test_chromosome_transfer_uses_the_study_same_person_term() -> None:
             own.transferred_genetic_gram,
             transfer_reference_gram(
                 joint.reference_genetic_gram, same, reference_n=n, study_n=ns,
-                study_same_person=exact,
+                study_same_person=exact, symmetric=not joint.target_source,
             ),
         )
+        assert joint.target_source == bool(deleted) == own.target_source
         explicit = transferred_chromosome_equations(
             reference, study, deleted_blocks=deleted, study_same_person=exact,
             same_person_transport="own_rows_exact", **options,
@@ -396,7 +397,7 @@ def test_chromosome_transfer_uses_the_study_same_person_term() -> None:
             moments.transferred_genetic_gram,
             transfer_reference_gram(
                 joint.reference_genetic_gram, same, reference_n=n, study_n=ns,
-                study_same_person=summary,
+                study_same_person=summary, symmetric=not joint.target_source,
             ),
         )
         with pytest.warns(SamePersonTransportWarning):
@@ -407,7 +408,8 @@ def test_chromosome_transfer_uses_the_study_same_person_term() -> None:
         np.testing.assert_array_equal(
             legacy.transferred_genetic_gram,
             transfer_reference_gram(
-                joint.reference_genetic_gram, same, reference_n=n, study_n=ns
+                joint.reference_genetic_gram, same, reference_n=n, study_n=ns,
+                symmetric=not joint.target_source,
             ),
         )
         with warnings.catch_warnings():

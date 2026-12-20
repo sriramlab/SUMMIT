@@ -1807,9 +1807,12 @@ def reference_moments_after_deleting_variant_blocks_v1(
     """Subtract fixed full-genome target rows without any genotype access.
 
     The deleted Gram keeps the retained target mass on its rows and the full
-    source mass on its columns (``deletion_normalization="full_source"``, the
-    default; summit.context.oracle.DELETED_GRAM_NORMALIZATIONS).
-    ``"retained"`` reproduces fits made before 19 December 2026.
+    source mass on its columns.  By default (``"target_source"``) it is the
+    rows-by-columns Gram of a fit on the SNPs outside the deleted blocks
+    (summit.context.oracle.target_source_gram), not symmetric;
+    ``"full_source"`` averages its two orientations and ``"retained"``
+    reproduces fits made before 19 December 2026
+    (summit.context.oracle.DELETED_GRAM_NORMALIZATIONS).
     """
     if not isinstance(artifact, GeneralizedGxEVariantReferenceArtifactV1):
         raise ValueError("artifact must be a generalized variant-LD-score reference")
@@ -1826,7 +1829,9 @@ def _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
     deletion_normalization: str | None = None,
 ) -> ReferenceMoments:
     """Subtract target rows after an enclosing artifact verification."""
-    normalization = resolve_deleted_gram_normalization(deletion_normalization)
+    normalization = resolve_deleted_gram_normalization(
+        deletion_normalization, target_source=True
+    )
     if isinstance(blocks, (str, bytes)):
         raise ValueError("deleted variant blocks must be a sequence")
     requested = tuple(blocks)
@@ -1864,12 +1869,19 @@ def _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
         count=len(artifact.component_index),
     )
     component_masses = retained_masses[component_annotations]
-    if artifact.target_restriction is not None:
+    if artifact.target_restriction is not None or normalization == "target_source":
+        # The replicate is the fit on the retained target SNPs: their rows
+        # against every source SNP, plus the full numerator's antisymmetric
+        # random-vector noise, so that its expected moments are T theta.
         gram = target_source_gram(
             directed,
             component_masses,
             artifact.source_masses[component_annotations],
-            artifact.source_directed_numerator,
+            (
+                artifact.directed_numerator
+                if artifact.target_restriction is None
+                else artifact.source_directed_numerator
+            ),
             scale=float(artifact.residual_rank**2),
         )
     elif normalization == "full_source":

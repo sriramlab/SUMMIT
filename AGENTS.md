@@ -26,7 +26,11 @@ Before changing generalized contextual/G×E reference code, read
   SNPs as a control variate around each block's mean row
   (`summit.ldscore.generalized_gxe_variant_layer`). Their normal equations keep
   kept-SNP rows and every-SNP columns (`target_source_gram`) and are solved
-  without symmetrizing; fits on every SNP stay symmetric and unchanged.
+  without symmetrizing; full fits on every SNP stay symmetric. Delete-block
+  replicates are fits on the SNPs outside the block and are solved the same
+  way (`deletion_normalization="target_source"`, the default of the variant
+  and chromosome routes; `"full_source"` averages the orientations as fits on
+  19 and 20 December 2026 did). Their residual rows keep the full system's.
 - References and trait summaries record covariate-projection moments
   (`summit.context.spec.ContextProjectionMoments`: the squared projection means
   of different people, the projected same-person moments and leverage-weighted

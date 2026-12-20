@@ -23,7 +23,7 @@ from summit.context import crossblock_signal as _crossblock
 from summit.context import person_level as _person_level
 from summit.context.masses import LEGACY_MASSES_MESSAGE, differ_only_in_rounding
 from summit.context.oracle import (
-    DELETED_GRAM_NORMALIZATION_LABEL,
+    DELETED_GRAM_NORMALIZATION_LABELS,
     DifferentPersonTerms,
     coefficients_to_omegas,
     different_person_correction,
@@ -561,7 +561,10 @@ def resolve_generalized_gxe_different_person_v1(
     The ``"retained"`` deletion normalization, kept to reproduce fits made
     before 19 December 2026, also keeps their transport.
     """
-    retained = resolve_deleted_gram_normalization(deletion_normalization) == "retained"
+    retained = (
+        resolve_deleted_gram_normalization(deletion_normalization, target_source=True)
+        == "retained"
+    )
     return resolve_different_person_terms(
         reference_n=reference.n_samples,
         study_n=trait.n_samples,
@@ -618,11 +621,18 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
     and ``ld_scalars`` the reference's LD scalars for them
     (``reference.transport_ld_scalars(terms)``), formed once per batch.
     """
-    normalization = resolve_deleted_gram_normalization(deletion_normalization)
+    normalization = resolve_deleted_gram_normalization(
+        deletion_normalization, target_source=True
+    )
     trait_index, _ = _select_trait(trait, trait_selector)
     if isinstance(deleted_blocks, (str, bytes)):
         raise ValueError("deleted variant blocks must be a sequence")
     requested = tuple(deleted_blocks)
+    # Rows by columns: a fit on some target SNPs, and by default every
+    # delete-block replicate, which is the fit on the SNPs outside the block.
+    directed = reference.target_restriction is not None or (
+        normalization == "target_source" and bool(requested)
+    )
     reference_moments = (
         _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
             reference, requested, deletion_normalization=normalization
@@ -631,22 +641,29 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
     trait_moments = _trait_moments_after_deleting_blocks(trait, requested)
     correction = None
     if terms is not None and terms.exposure_difference is not None:
-        # Drop the deleted blocks' LD scalars; normalize as the deleted
-        # reference Gram is: retained target masses on the rows, full source
-        # masses on the columns ("retained" uses the retained masses on both).
+        # Drop the deleted blocks' LD scalars; normalize and orient as the
+        # deleted reference Gram is: retained target masses on the rows, full
+        # source masses on the columns ("retained" uses the retained masses on
+        # both), rows by columns for a directed system.
         retained = np.asarray(
             [label not in set(requested) for label in reference.block_labels],
             dtype=bool,
         )
+        scalars = reference.transport_ld_scalars(terms) if ld_scalars is None else ld_scalars
+        source_scalars = None
+        if reference.target_restriction is not None:
+            source_scalars = reference.transport_source_ld_scalars(terms)
+        elif directed:
+            source_scalars = np.sum(scalars, axis=0, dtype=np.float64)
         correction = different_person_correction(
-            reference.transport_ld_scalars(terms) if ld_scalars is None else ld_scalars,
+            scalars,
             terms.exposure_difference,
             masses=reference_moments.annotation_masses,
             retained=retained,
             source_masses=(
-                reference.source_masses if normalization == "full_source" else None
+                None if normalization == "retained" else reference.source_masses
             ),
-            source_scalars=reference.transport_source_ld_scalars(terms),
+            source_scalars=source_scalars,
         )
     return assemble_contextual_normal_equations_from_moments_v1(
         component_index=reference.component_index,
@@ -660,8 +677,11 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
         same_person_transport=same_person_transport,
         different_person_correction=correction,
         different_person_transport="scaled_legacy" if terms is None else terms.label,
-        target_source=reference.target_restriction is not None,
+        target_source=directed,
         different_person_terms=terms,
+        # The residual moments do not involve the target SNPs: their rows keep
+        # the full system's traces in every replicate.
+        full_genetic_residual=trait.full_moments.genetic_residual if directed else None,
     )
 
 
@@ -683,11 +703,16 @@ def assemble_generalized_gxe_normal_equation_batch_v1(
     term; its different-person correction drops the deleted blocks' LD
     scalars. A deleted Gram and its correction keep that deletion's retained
     annotation masses on the target rows and the full masses on the source
-    columns (``deletion_normalization="full_source"``, the default);
+    columns. By default (``deletion_normalization="target_source"``) a deleted
+    system is the fit on the SNPs outside the deleted blocks, rows by columns,
+    with the residual rows of the full system; ``"full_source"`` averages the
+    two orientations, as fits from 19 to 20 December 2026 did, and
     ``"retained"`` uses the retained masses on both sides, as fits before 19
     December 2026 did (summit.context.oracle.DELETED_GRAM_NORMALIZATIONS).
     """
-    normalization = resolve_deleted_gram_normalization(deletion_normalization)
+    normalization = resolve_deleted_gram_normalization(
+        deletion_normalization, target_source=True
+    )
     validate_generalized_gxe_trait_compatibility_v1(reference, trait)
     if isinstance(deleted_block_sets, (str, bytes)):
         raise ValueError("deleted_block_sets must be a sequence of sequences")
@@ -924,11 +949,15 @@ def fit_generalized_gxe_variant_model_v1(
     probe vectors of the reference.
 
     Each delete-block system normalizes its Gram with the retained target
-    mass on the rows and the full source mass on the columns
-    (``deletion_normalization="full_source"``, the default). ``"retained"``
-    reproduces fits made before 19 December 2026, which used the retained
-    mass on both sides; with balanced blocks and one annotation the two give
-    the same standard errors to rounding (the replicates shift together).
+    mass on the rows and the full source mass on the columns. By default
+    (``deletion_normalization="target_source"``) it is the fit on the SNPs
+    outside the block, rows by columns, whose expected moments are exact;
+    ``"full_source"`` averages the two orientations, as fits from 19 to 20
+    December 2026 did, which inflates the jackknife variance of
+    class-specific coefficients when there are several annotations (little
+    for disjoint classes, by a few tenths for overlapping annotations). The
+    full fit is the same either way. ``"retained"`` reproduces fits made
+    before 19 December 2026, which used the retained mass on both sides.
 
     ``snps`` keeps only these target SNPs and ``exclude_snps`` drops these
     (SNP IDs, or boolean masks over the reference's SNPs), through the
@@ -961,7 +990,9 @@ def fit_generalized_gxe_variant_model_v1(
             trait = merge_generalized_gxe_trait_blocks_v1(trait, reference)
     elif jackknife_blocks is not None:
         raise ValueError("jackknife_blocks needs a generalized reference and trait summary")
-    normalization = resolve_deleted_gram_normalization(deletion_normalization)
+    normalization = resolve_deleted_gram_normalization(
+        deletion_normalization, target_source=True
+    )
     requested_standard_errors = _crossblock.resolve_standard_errors(standard_errors)
     requested_person_level = _person_level.resolve(person_level)
     requested_probe = resolve_probe_covariance(probe_covariance)
@@ -1201,16 +1232,12 @@ def fit_generalized_gxe_variant_model_v1(
         "same_person_jackknife": "reuse_full_same_person_v1",
         "same_person_transport": equations.same_person_transport,
         "different_person_transport": equations.different_person_transport,
-        "different_person_jackknife": (
-            "drop_deleted_block_ld_scalars_retained_target_full_source_v2"
-            if normalization == "full_source"
-            else "drop_deleted_block_ld_scalars_retained_masses_v1"
-        ),
-        "deleted_gram_normalization": (
-            DELETED_GRAM_NORMALIZATION_LABEL
-            if normalization == "full_source"
-            else "retained_masses_both_sides_v1"
-        ),
+        "different_person_jackknife": {
+            "target_source": "drop_deleted_block_ld_scalars_target_by_source_v3",
+            "full_source": "drop_deleted_block_ld_scalars_retained_target_full_source_v2",
+            "retained": "drop_deleted_block_ld_scalars_retained_masses_v1",
+        }[normalization],
+        "deleted_gram_normalization": DELETED_GRAM_NORMALIZATION_LABELS[normalization],
         "uncertainty": uncertainty,
         "summary_only_fit": True,
         "per_variant_panel_accessed": False,

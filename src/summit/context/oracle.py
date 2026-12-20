@@ -868,8 +868,8 @@ def raw_same_person_intercept(
     return same[::pair_count, ::pair_count] * np.outer(normalizing, normalizing)
 
 
-DELETED_GRAM_NORMALIZATIONS = ("full_source", "retained")
-"""How a delete-block replicate normalizes its genetic Gram.
+DELETED_GRAM_NORMALIZATIONS = ("target_source", "full_source", "retained")
+"""How a delete-block replicate forms its genetic Gram.
 
 A replicate drops the deleted block's target rows: row ``c`` of its directed
 numerator sums over the retained SNPs of component ``c``'s annotation, but
@@ -879,9 +879,17 @@ replicate's trait moment ``y' K_c^(b) y`` is normalized by the retained
 target mass, and its coefficients are those of the genome-wide kernels,
 which carry the full source mass.  So:
 
-``full_source`` (default): ``T_(b) = sym(N_(b) / (m_(b) M'))``, retained
-target mass on the rows, full source mass on the columns.  A replicate then
-estimates the same kernels as the full fit.
+``target_source`` (default of the routes that support it): the replicate is
+the fit on the SNPs outside the deleted block, rows by columns,
+``T_(b) = N_(b) / (m_(b) M') + (S' - S) / (2 M M')`` (:func:`target_source_gram`,
+``S`` the full numerator), not symmetrized, with the residual rows of the full
+system.  Its expected moments are exactly ``T_(b) theta``.
+``full_source``: ``T_(b) = sym(N_(b) / (m_(b) M'))``, the same masses averaged
+over the two orientations, as fits from 19 to 20 December 2026 did.  With
+several annotations the average is off by an amount that follows the deleted
+block's share of each annotation's mass, which inflates the jackknife
+variance (by a few tenths for overlapping annotations, far less for disjoint
+ones).  The full fit is the same under every choice.
 ``retained``: ``T_(b) = sym(N_(b)) / (m_(b) m_(b)')``, the retained mass on
 both sides, as fits before 19 December 2026 did.  It overstates the Gram by
 about ``M / m_(b)``, so each replicate moves genetic variance into the
@@ -892,14 +900,33 @@ earlier fits.
 DELETED_GRAM_NORMALIZATION_LABEL = "retained_target_rows_full_source_columns_v2"
 """Recorded label of the ``full_source`` normalization."""
 
+DELETED_GRAM_NORMALIZATION_LABELS = {
+    "target_source": "retained_target_rows_full_source_columns_directed_v3",
+    "full_source": DELETED_GRAM_NORMALIZATION_LABEL,
+    "retained": "retained_masses_both_sides_v1",
+}
+"""Recorded label of each deletion normalization."""
 
-def resolve_deleted_gram_normalization(value: object) -> str:
-    """Validate a ``deletion_normalization`` choice (None means ``full_source``)."""
+
+def resolve_deleted_gram_normalization(
+    value: object, *, target_source: bool = False
+) -> str:
+    """Validate a ``deletion_normalization`` choice.
+
+    Routes that solve their replicates rows by columns pass
+    ``target_source=True``; None then means ``"target_source"``.  Elsewhere None
+    means ``"full_source"`` and ``"target_source"`` is refused.
+    """
     if value is None:
-        return "full_source"
+        return "target_source" if target_source else "full_source"
     if value not in DELETED_GRAM_NORMALIZATIONS:
         raise ValueError(
             f"deletion_normalization must be one of {DELETED_GRAM_NORMALIZATIONS}."
+        )
+    if value == "target_source" and not target_source:
+        raise ValueError(
+            'deletion_normalization="target_source" is not available on this route; '
+            'use "full_source".'
         )
     return str(value)
 

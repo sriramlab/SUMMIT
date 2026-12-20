@@ -351,13 +351,15 @@ M × P × C scores. The fit deletes one block at a time, reusing the full
 same-person matrix. A deletion removes the block's SNPs as targets, while the
 LD scores of the SNPs that remain still count every source SNP. The deleted
 Gram therefore divides its rows by the retained annotation masses and its
-columns by the full masses, averaged over the two orientations. Dividing both
-sides by the retained masses, as SUMMIT did before 19 December 2026, makes each
-replicate drift in proportion to the size of the deleted block. With blocks of
-equal size the drift is the same in every replicate and the standard errors
-change only by the factor (B − 1)/B; with blocks of unequal size it distorts
-them. `deletion_normalization="retained"` reproduces fits made before the
-change, and fits record the choice as `deleted_gram_normalization`.
+columns by the full masses, and a replicate is solved as the fit on the SNPs
+outside the deleted block ([Fits on some of the SNPs](#fits-on-some-of-the-snps)).
+Dividing both sides by the retained masses, as SUMMIT did before 19 December
+2026, makes each replicate drift in proportion to the size of the deleted
+block. With blocks of equal size the drift is the same in every replicate and
+the standard errors change only by the factor (B − 1)/B; with blocks of unequal
+size it distorts them. `deletion_normalization="retained"` reproduces fits made
+before that change and `"full_source"` fits made on 19 and 20 December 2026;
+fits record the choice as `deleted_gram_normalization`.
 
 The largest product of the second pass, of the genotypes with the random
 vectors, runs in single precision by default. The genotypes are centered and
@@ -554,11 +556,11 @@ Jackknife deletions reuse the full study same-person term, as they reuse the
 full reference `D_R`. The projection terms do not depend on the SNPs and are
 the same in every deletion. For the different-person correction each deletion
 drops the deleted blocks' `ℓ_b`, divides the retained numerators by `m_k M_l`,
-with `m_k` the retained and `M_l` the full mass, and symmetrizes the result.
-Equivalently, `ℓ_b` at full masses is multiplied by `M_k/m_k` before
-symmetrizing. The deletion normalization kept to reproduce fits made before 19
-December 2026 (`deletion_normalization="retained"`) also keeps their
-transport.
+with `m_k` the retained and `M_l` the full mass, and keeps rows and columns
+apart as the deleted Gram does, adding the antisymmetric part of the full sum
+of `ℓ_b` (symmetrized instead with `deletion_normalization="full_source"`).
+The deletion normalization kept to reproduce fits made before 19 December 2026
+(`deletion_normalization="retained"`) also keeps their transport.
 
 All inputs are sums over people (D, Φ2, Φ4, the projection moments and the
 block numerators), and a reference written in summary mode carries them
@@ -586,15 +588,30 @@ T^{\mathrm{kept}}_{(k,t),(l,t')}=r_P^2\left(\frac{\Gamma^{\mathrm{kept}}_{(k,t),
 one. The population value of the full Γ is symmetric, so its antisymmetric
 part is random-vector noise. Adding it gives the rows the noise of the
 symmetrized full Gram, and keeping every SNP returns that Gram. Averaging the
-two orientations instead, as a full fit does, is right only when the kept SNPs
-have the LD of the others; when the left-out SNPs differ systematically, for
-example the rare ones, it shifts the estimates. The fit solves this system
-directly, the genetic–residual block keeps the kept SNPs on both sides, the
-LD scalars of the different-person part follow the same rule, and the
-standard-error terms use the inverse of this matrix. Each jackknife replicate
-removes one block's kept rows. For fits on every SNP the orientation of the
-replicates changes the jackknife standard errors by well under 1% (median
-over simulated traits), so those fits keep the averaged form.
+two orientations instead is right only when the kept SNPs have the LD of the
+others; when the left-out SNPs differ systematically, for example the rare
+ones, it shifts the estimates. The fit solves this system directly. In the
+genetic–residual block the genetic rows keep the kept SNPs' traces, and the
+residual rows take the traces of the full kernels where they are available,
+because the residual moments do not involve the target SNPs. The LD scalars of
+the different-person part follow the same rule, and the standard-error terms
+use the inverse of this matrix.
+
+A delete-block jackknife replicate is the fit on the SNPs outside the deleted
+block, so SUMMIT solves it in the same way, with the block's rows removed and
+the residual rows of the full system. The full fit uses the symmetric Γ and
+does not depend on the orientation. Averaging the two orientations of a
+replicate, as fits on 19 and 20 December 2026 did
+(`deletion_normalization="full_source"`), offsets each replicate by an amount
+that follows the deleted block's share of each annotation's mass. The offsets
+vary over blocks and add to the jackknife variance of class-specific
+coefficients, about in proportion to their squared z-scores divided by the
+number of blocks. They are zero for a single annotation. In simulations with
+explicit kernels and 14 to 28 blocks, the averaged replicates overstated the
+variance by about 1% for disjoint classes and by 18% to 41% for a base class
+with an overlapping, clustered annotation, and the rows-by-columns replicates
+removed the excess (`tests/test_deletion_normalization.py` checks that they
+return the generating coefficients exactly).
 
 The kept SNPs' block sums come from the variant layer. Write `X_j` for SNP j's
 P × C directional scores. For each SNP the layer stores its different-person

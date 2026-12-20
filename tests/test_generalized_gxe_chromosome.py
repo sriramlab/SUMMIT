@@ -138,23 +138,39 @@ def test_interval_fused_statistics_and_joint_profile(tmp_path, q, k, backend):
     # Target-only deletion is a linear reduction on frozen rows. Validate the
     # global retained mass on the target rows, the full mass on the source
     # columns and the asymmetric source/target nuisance correction.
-    deleted = joint_chromosome_equations(chunks, **kwargs, deleted_blocks=(1,))
+    deleted = joint_chromosome_equations(chunks, **kwargs, deleted_blocks=(1,),
+                                         deletion_normalization='full_source')
+    assert not deleted.target_source
     retained_masses = sum(x.block_masses[x.block_ids != 1].sum(axis=0) for x in chunks)
     inverse = np.repeat(1/retained_masses, p)
     source_inverse = np.repeat(1/masses, p)
-    profiled = np.zeros((c, c)); target_total = np.zeros((c, 3)); source_total = np.zeros((c, 3))
+    profiled = np.zeros((c, c)); directed = np.zeros((c, c))
+    target_total = np.zeros((c, 3)); source_total = np.zeros((c, 3))
     for x in chunks:
         take = x.block_ids != 1
         d = x.block_directed[take].sum(axis=0)*(x.residual_rank**2)*np.outer(inverse, source_inverse)
+        everything = x.block_directed.sum(axis=0)*(x.residual_rank**2)*np.outer(source_inverse, source_inverse)
         bt = x.block_genetic_residual[take].sum(axis=0)*inverse[:, None]
         bs = x.block_genetic_residual.sum(axis=0)*source_inverse[:, None]
         value = d-bt@np.linalg.solve(rg, bs.T)
         profiled += (value+value.T)/2
+        directed += value+0.5*(everything.T-everything)
         target_total += bt; source_total += bs
     across = target_total@np.linalg.solve(rg, (source_total-target_total).T)
     actual = deleted.matrix[:c, :c]-deleted.matrix[:c, c:]@np.linalg.solve(rg, deleted.matrix[c:, :c])
     np.testing.assert_allclose(actual, profiled+(across+across.T)/2, rtol=1e-11, atol=1e-11)
     np.testing.assert_allclose(deleted.matrix[:c, c:], target_total, rtol=1e-12, atol=1e-12)
+    # The default replicate is the fit on the retained SNPs, rows by columns:
+    # nothing is symmetrized, the residual rows keep the full traces, and the
+    # within-chromosome numerators gain their full numerator's antisymmetric noise.
+    oriented = joint_chromosome_equations(chunks, **kwargs, deleted_blocks=(1,))
+    assert oriented.target_source
+    np.testing.assert_allclose(oriented.matrix[c:, :c], source_total.T, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(oriented.matrix[:c, c:], target_total, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(oriented.matrix[c:, c:], deleted.matrix[c:, c:])
+    actual = oriented.matrix[:c, :c]-target_total@np.linalg.solve(rg, source_total.T)
+    np.testing.assert_allclose(actual, directed, rtol=1e-11, atol=1e-11)
+    np.testing.assert_array_equal(oriented.rhs, deleted.rhs)
     # The legacy normalization divides both sides by the retained masses.
     legacy = joint_chromosome_equations(chunks, **kwargs, deleted_blocks=(1,), deletion_normalization='retained')
     profiled = np.zeros((c, c))

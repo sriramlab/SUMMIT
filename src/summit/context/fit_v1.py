@@ -584,6 +584,7 @@ def assemble_contextual_normal_equations_from_moments_v1(
     different_person_transport: str | None = None,
     target_source: bool = False,
     different_person_terms: DifferentPersonTerms | None = None,
+    full_genetic_residual: np.ndarray | None = None,
 ) -> ContextNormalEquations:
     """Assemble the shared population-transfer system from compact moments.
 
@@ -597,7 +598,10 @@ def assemble_contextual_normal_equations_from_moments_v1(
     without it the label is "scaled_legacy".
     ``target_source`` keeps the rows (kept target SNPs) and columns (every
     source SNP) of a target-restricted Gram apart instead of averaging them
-    (summit.context.oracle.target_source_gram).
+    (summit.context.oracle.target_source_gram).  Such a system may take
+    ``full_genetic_residual`` (C x H), the genetic-residual traces of the full
+    kernels, for its residual rows: the residual moments do not involve the
+    target SNPs, so their expectations use every SNP.
     """
     requested = tuple(deleted_groups)
     if array_sha256(reference_moments.annotation_masses) != array_sha256(
@@ -656,6 +660,13 @@ def assemble_contextual_normal_equations_from_moments_v1(
     matrix[:c, c:] = trait_moments.genetic_residual
     matrix[c:, :c] = trait_moments.genetic_residual.T
     matrix[c:, c:] = trait_moments.residual_gram
+    if full_genetic_residual is not None:
+        full_traces = np.asarray(full_genetic_residual, dtype=np.float64)
+        if not target_source or full_traces.shape != (c, h):
+            raise ValueError(
+                "full_genetic_residual needs a target_source system and shape C x H."
+            )
+        matrix[c:, :c] = full_traces.T
     if not target_source:
         matrix = 0.5 * (matrix + matrix.T)
     rhs = np.concatenate(

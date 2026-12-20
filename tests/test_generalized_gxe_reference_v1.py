@@ -98,8 +98,9 @@ def test_frozen_row_deletions_match_cached_grams_and_reuse_same_person() -> None
         atol=1.0e-12,
     )
     for index, block in enumerate(artifact.block_labels):
+        # The cached Grams are the average of the two orientations.
         deleted = reference_moments_after_deleting_variant_blocks_v1(
-            artifact, (block,)
+            artifact, (block,), deletion_normalization="full_source"
         )
         np.testing.assert_allclose(
             deleted.gram,
@@ -108,6 +109,33 @@ def test_frozen_row_deletions_match_cached_grams_and_reuse_same_person() -> None
             atol=1.0e-12,
         )
         np.testing.assert_array_equal(deleted.same_person, artifact.same_person)
+        # By default a replicate is the fit on the retained SNPs, rows by
+        # columns: retained rows over full columns plus the full numerator's
+        # antisymmetric noise, which the average of its orientations is.
+        oriented = reference_moments_after_deleting_variant_blocks_v1(
+            artifact, (block,)
+        )
+        component_annotations = np.asarray(
+            [entry.annotation_index for entry in artifact.component_index.entries]
+        )
+        full_masses = artifact.annotation_masses[component_annotations]
+        retained_rows = (
+            artifact.annotation_masses - artifact.block_annotation_mass[index]
+        )[component_annotations]
+        rows = (
+            artifact.directed_numerator - artifact.block_directed_numerator[index]
+        ) / np.outer(retained_rows, full_masses)
+        everything = artifact.directed_numerator / np.outer(full_masses, full_masses)
+        np.testing.assert_allclose(
+            oriented.gram,
+            float(artifact.residual_rank**2) * (rows + 0.5 * (everything.T - everything)),
+            rtol=1.0e-12,
+            atol=1.0e-12,
+        )
+        # Averaging its orientations gives back the full_source Gram.
+        np.testing.assert_allclose(
+            0.5 * (oriented.gram + oriented.gram.T), deleted.gram, rtol=1.0e-12, atol=1.0e-12
+        )
         legacy = reference_moments_after_deleting_variant_blocks_v1(
             artifact, (block,), deletion_normalization="retained"
         )

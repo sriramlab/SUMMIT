@@ -400,6 +400,33 @@ def test_merged_blocks_are_exact_sums_and_chromosomes(built) -> None:
         merge_generalized_gxe_reference_blocks_v1(reference, ["a", "b"] * 4)
 
 
+def test_delete_block_replicates_are_fits_on_the_other_snps(built) -> None:
+    """A full fit's replicate b is the fit on the SNPs outside block b, rows by columns."""
+    reference, summary = built["reference"], built["summary"]
+    fit = _quiet_fit(reference, summary)
+    averaged = _quiet_fit(reference, summary, deletion_normalization="full_source")
+    np.testing.assert_array_equal(fit.raw_coefficients, averaged.raw_coefficients)
+    np.testing.assert_array_equal(fit.normal_matrix, averaged.normal_matrix)
+    assert fit.manifest["deleted_gram_normalization"].endswith("directed_v3")
+    c = len(reference.component_index)
+    full = assemble_generalized_gxe_normal_equations_v1(reference, summary)
+    for index, label in enumerate(reference.block_labels):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            oriented = assemble_generalized_gxe_normal_equations_v1(reference, summary, deleted_blocks=(label,))
+            symmetric = assemble_generalized_gxe_normal_equations_v1(
+                reference, summary, deleted_blocks=(label,), deletion_normalization="full_source")
+        assert oriented.target_source and not symmetric.target_source
+        np.testing.assert_array_equal(solve_target_equations(oriented).coefficients, fit.raw_loo_coefficients[index])
+        # The residual rows are the full system's; the genetic rows' average
+        # orientation is the full_source system.
+        np.testing.assert_array_equal(oriented.matrix[c:], full.matrix[c:])
+        np.testing.assert_allclose(0.5 * (oriented.matrix[:c, :c] + oriented.matrix[:c, :c].T),
+                                   symmetric.matrix[:c, :c], rtol=1e-12, atol=1e-12 * np.abs(full.matrix).max())
+        np.testing.assert_array_equal(oriented.rhs, symmetric.rhs)
+    assert np.any(fit.raw_loo_coefficients != averaged.raw_loo_coefficients)
+
+
 def test_emptied_blocks_leave_the_jackknife(built) -> None:
     reference, summary = built["reference"], built["summary"]
     drop = built["block_ids"] == 3
