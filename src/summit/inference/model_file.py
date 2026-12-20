@@ -403,12 +403,19 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
         person = np.asarray(person, dtype=np.float64)
         if person.shape != (2 * k, 2 * k):
             raise ModelError("the G×E fit's person-level covariance does not match its coefficients and proportions")
+    between = getattr(fit, "crossblock_covariance", None)
+    if between is not None:
+        between = np.asarray(between, dtype=np.float64)
+        if between.shape != (2 * k, 2 * k):
+            raise ModelError("the G×E fit's between-block covariance does not match its coefficients and proportions")
     reported = [getattr(fit, "coefficient_standard_errors", None), getattr(fit, "proportion_standard_errors", None)]
     if all(r is not None for r in reported):
         reported = np.concatenate([np.asarray(r, dtype=np.float64) for r in reported])
         variance = np.diag(delete_one(estimate, reps, weights).covariance)
         if person is not None:
             variance = variance + np.diag(person)
+        if between is not None:
+            variance = variance + np.diag(between)
         se = np.sqrt(np.clip(variance, 0.0, None))
         given = np.isfinite(reported)              # N×E SEs are blank (NaN) when the person-level term is missing
         if reported.shape != se.shape or not np.allclose(se[given], reported[given], rtol=1e-9, atol=0.0):
@@ -431,6 +438,9 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
              "normal_rhs": np.asarray(fit.rhs, dtype=np.float64)}
     notes = ["parameters are the coefficients of the components and, prefixed prop_, their proportions of the "
              f"variance; the fit's jackknife {weighting}, and the model's standard errors are the fit's"]
+    if between is not None:
+        notes.append("the between-block signal covariance (products of genetic values across blocks) is added to the "
+                     "jackknife")
     if person is not None:
         notes.append("the person-level covariance of the moments (the N×E standard errors) is added to the jackknife")
     else:
@@ -442,7 +452,8 @@ def gxe_fit_model(fit: Any, *, trait: str | None = None, n: int | None = None, r
         block_weights=weights, blocks=blocks, groups=groups, extra=extra, command="fit", keywords=["gxe"],
         status=_route_status("fit", ("gxe",)), traits=[trait] if trait else [], sample=sample, counts=counts,
         source={"made_from": made_from, "solve_method": str(getattr(fit, "solve_method", ""))},
-        notes=notes, added={} if person is None else {"person_level": person})
+        notes=notes, added={name: value for name, value in (("crossblock", between), ("person_level", person))
+                            if value is not None})
     return model.validate()
 
 
@@ -485,7 +496,9 @@ def model_from_gxe_fit_json(path: str | os.PathLike) -> Model:
         rhs=array("rhs"), solve_method=payload.get("solve_method", ""),
         phenotype_residual_variance_fraction=payload.get("phenotype_residual_variance_fraction"),
         person_level_covariance=(array("person_level_covariance")
-                                 if payload.get("person_level_covariance") is not None else None))
+                                 if payload.get("person_level_covariance") is not None else None),
+        crossblock_covariance=(array("crossblock_covariance")
+                               if payload.get("crossblock_covariance") is not None else None))
     try:
         model = gxe_fit_model(fit, made_from=f"G×E fit {os.fspath(path)}")
     except ModelError as error:

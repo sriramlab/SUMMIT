@@ -52,6 +52,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--matrix` | in `summit fit`, h² of each trait and rg of every pair ([`summit fit`](Heritability-and-genetic-correlation.md#many-traits)) |
 | `--njack N` | number of jackknife blocks (default 200; `chr` for `summit fit gxe`), or `chr` for one block per chromosome |
 | `--nxe-se auto\|on\|off` | person-level term of the standard errors of N×E in `summit sumstats gxe` and `summit fit gxe` (default `auto`); `off` skips the two weighted copies of each trait and leaves the N×E standard errors blank ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
+| `--crossblock-se auto\|on\|off` | between-block signal term of the standard errors of `summit fit gxe` (default `auto`: added when the reference carries its per-block LD scalars; `off` keeps the SNP-block jackknife alone) ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
 | `--seed N` | random seed |
 | `--block-size N` | variants per genotype block |
 

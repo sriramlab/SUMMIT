@@ -9,7 +9,8 @@ only the copy carried by block b's own kernel. Summed over blocks, these
 products form the participants' realized covariance between each context
 and their squared genetic value, which looks like G–G×E covariance
 (amplification). The jackknife therefore underestimates the variance of the
-G–G×E covariances; G×E variances and additive variance are barely affected.
+G–G×E covariances and, by about 4 omega_00^2 / n, of the additive variance; G×E
+variances are barely affected.
 
 For the genetic moments d_u = y' H_u y, H_qr = P (D_q A D_r + D_r A D_q) P,
 the missed between-block covariance is, to leading order,

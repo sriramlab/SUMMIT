@@ -499,9 +499,10 @@ people between each context and the squared genetic value,
 context-specific effects, and the jackknife therefore understates the variance
 of these covariances and of the amplification
 ([Amplification and residual response](#amplification-and-residual-response)).
-G×E variances are not affected to leading order, because centered contexts
-are uncorrelated with a block's own genetic values. The effect on the additive
-variance is small relative to its LD fourth-moment variance.
+G×E variances are barely affected, because centered contexts are
+uncorrelated with a block's own genetic values. The additive variance is
+affected: with one annotation the term adds about `4 ω_00² / N_S` to its
+variance, which was 6–8% of that variance in simulations with N_S = 6,000.
 
 For the genetic moments with the residual coefficients profiled out, the
 between-block covariance is, to leading order,
@@ -560,8 +561,11 @@ the jackknife z-scores of a null amplification had a standard deviation of
 1.065 (6.4% rejected at the 5% level), and 1.020 (5.4%) with the added term.
 At h² = 0.45, the ratio of the empirical standard deviation to the
 root-mean-square standard error was 1.00 with the added term. The one-context
-model (`summit fit gxe`), h², rg and cross-trait fits use the block jackknife
-alone. `summit fit relatives --long-range-se` adds a related term for h²
+model (`summit fit gxe`) adds the term too, with
+`Ω_a = diag(σ²_G:a, σ²_GxE:a / m₂)` because its G×E kernel is `D_e K D_e / m₂`
+(`m₂ = Σ e² / N`), from the per-block LD scalars its reference prepares and the
+power sums of the context (`--crossblock-se`, default `auto`). h², rg and
+cross-trait fits use the block jackknife alone. `summit fit relatives --long-range-se` adds a related term for h²
 ([Related individuals](Related-individuals.md#long-range-ld-correction-of-standard-errors)),
 and binary G×E PCGC adds one when `--binary-crossblock-blocks` is given at
 preparation ([Generalized G×E PCGC](Generalized-GxE-PCGC.md)).
@@ -601,6 +605,29 @@ depends on a variable outside the model, the ratio of the root-mean-square
 standard error to the empirical standard deviation of the N×E coefficients rose
 from 0.40–0.90 to 0.74–1.02, and that of the residual variance to 0.87–1.02. The
 G×E rows were unchanged.
+
+To first order a coefficient is the quadratic form `yᵀ C y`, with
+`C = Σ_k J_k M_k − (θ/r) I` and J its row of `A⁻¹`. Split C and the phenotype
+covariance V into their diagonal parts (`c_i`, `v_i`) and off-diagonal parts
+(`C_o`, `V_o`; `V_o` holds the genetic covariances between people). The
+variance then has six parts: the same-person part `2 Σ_i c_i² v_i²`, the
+own-person cross part `8 Σ_i c_i v_i (C_o V_o)_ii`, the variance of the
+off-diagonal products within a SNP block and between SNP blocks, and two parts
+in which the diagonal of C meets the genetic covariance of different people,
+`2 Σ_{i≠l} c_i c_l V_il²` and `4 Σ_i c_i (V_o C_o V_o)_ii`. The person-level
+term estimates the first two, the jackknife the third, and the between-block
+term the signal part of the fourth; the rest of the fourth comes from LD across
+block boundaries and vanishes for long blocks. No part is counted twice: in
+simulations the mean of each term matched its exact part to about 1%. The last
+two parts are not estimated. For the genetic rows they come from the
+normalization: the realized genetic variance raises `yᵀy` together with the
+genetic moments, which damps the estimate, while the jackknife holds `yᵀy`
+fixed. They are negative, grow with h² and with `N / M_e`
+(`M_e = N² / tr(K_o²)`), and need a third moment of the LD matrix, which no
+reference stores. They were −3% of the variance of the additive variance at
+`N / M_e ≈ 0.9` and −16% at `N / M_e ≈ 5` with h² = 0.25, so at biobank scale
+the standard errors of h², the residual variance and the intercept-by-exposure
+residual terms are conservative, by about 8% in that case.
 
 ### Random-vector variance
 

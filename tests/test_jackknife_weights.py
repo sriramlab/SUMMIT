@@ -108,8 +108,11 @@ def test_classic_gxe_fit_weights_blocks_and_records_their_sizes(tmp_path, monkey
     sizes = np.asarray(payload["jackknife_block_sizes"], dtype=float)
     assert payload["jackknife_weights"] == "snp_count" and sizes.tolist() == [5, 6, 6] and unequal(sizes) is False
     k = len(payload["component_names"])
-    # the person-level term of the N×E SEs adds to the weighted jackknife (blank where the sum is negative)
+    # the person-level term of the N×E SEs and the between-block term add to the weighted jackknife (blank where the
+    # sum is negative)
     person = np.diag(np.asarray(payload["person_level_covariance"], dtype=float))
+    assert payload["crossblock"]["status"] == "applied"
+    person = person + np.diag(np.asarray(payload["crossblock_covariance"], dtype=float))
     for kind, values, part in (("coefficient", "coefficients", slice(0, k)), ("proportion", "proportions",
                                                                               slice(k, 2 * k))):
         full = np.asarray(payload[values], dtype=float)
