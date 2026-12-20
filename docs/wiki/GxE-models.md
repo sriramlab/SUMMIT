@@ -212,8 +212,11 @@ SUMMIT-GxE for them ([Methods](Methods.md#between-block-signal-covariance)),
 from the per-block LD scalars the reference already carries and the power sums
 of the context. It adds about 7% to the variance of G in simulations with
 n = 6,000, and `--crossblock-se off` leaves it out. Fits made before 19
-December 2026 lacked it, and their G standard errors were 1.5–3.5% too small
-once the person-level term was added. Fits made before the person-level term
+December 2026 lacked it, and their G and h² standard errors were 2–4% too
+small once the person-level term was added. With the term, the root mean
+square standard error over the empirical SD of G, across eight simulated scenarios
+(1,600 replicates each) was 0.995 with 200 blocks and 1.01 with chromosome
+blocks. Fits made before the person-level term
 had standard errors that were too large for G and G×E with the chromosome
 jackknife and too small for N×E.
 A fit whose normal equations are rank deficient, or have a condition number

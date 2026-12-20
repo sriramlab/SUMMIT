@@ -5,6 +5,7 @@ Synthetic data only (genotypes, contexts and traits are simulated)."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,16 @@ import numpy as np
 import pytest
 
 from summit.core.jackknife import delete_one
+
+
+@pytest.fixture
+def restored_environment():
+    """The CLI writes its thread settings (OMP_THREAD_LIMIT and others) into os.environ; put them back so later
+    tests in the same process, and the subprocesses they start, see the environment they started with."""
+    saved = dict(os.environ)
+    yield
+    os.environ.clear()
+    os.environ.update(saved)
 
 
 def test_classic_term_matches_closed_form() -> None:
@@ -59,7 +70,7 @@ def test_classic_term_matches_closed_form() -> None:
     assert _classic_crossblock_covariance(prepared, equations, theta, None, n)[0] is None
 
 
-def test_fit_adds_the_between_block_term_by_default(tmp_path, monkeypatch):
+def test_fit_adds_the_between_block_term_by_default(tmp_path, monkeypatch, restored_environment):
     from test_person_level_classic import _score
     from summit.inference.gxe import fit_from_files
     from summit.inference.model_file import gxe_fit_model, model_from_gxe_fit_json
