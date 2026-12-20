@@ -19,6 +19,15 @@ Before changing generalized contextual/G×E reference code, read
   Each block sum adds its SNPs in order, so the summation adds no dependence
   on tiles or threads.
 
+- The reference also keeps a variant layer (per SNP: K intercept LD scores and
+  a minor-allele-frequency stratum; per chromosome, class and stratum: ratio
+  matrices), formed in pass 2 (native `configure_variant_layer`). Fits on some
+  target SNPs (`snps`, `exclude_snps`) subtract the layer's rows of the dropped
+  SNPs as a control variate around each block's mean row
+  (`summit.ldscore.generalized_gxe_variant_layer`). Their normal equations keep
+  kept-SNP rows and every-SNP columns (`target_source_gram`) and are solved
+  without symmetrizing; fits on every SNP stay symmetric and unchanged.
+
 After the per-SNP reference and trait rows exist, `--njack` groups target rows
 and forms full/delete-block normal equations. Each replicate subtracts the
 block contribution, rescales retained annotation mass, and reuses the other

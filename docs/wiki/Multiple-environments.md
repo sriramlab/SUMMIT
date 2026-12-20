@@ -235,6 +235,57 @@ the same scaling, exposures and fixed effects. For binary traits,
 only with the reference it was prepared with
 ([Generalized G×E PCGC](Generalized-GxE-PCGC.md)).
 
+## Fitting on some of the SNPs
+
+A fit can leave out target SNPs that a study lacks, that fail its quality
+control or that an analysis excludes, such as the MHC region. Give their IDs
+(as in the BIM file) or a boolean mask over the reference's SNPs.
+
+```python
+fit = fit_generalized_gxe_variant_model_v1(
+    reference, trait, trait_selector="ldl", exclude_snps=missing_ids,
+)
+# or keep only these SNPs
+fit = fit_generalized_gxe_variant_model_v1(reference, trait, snps=study_ids)
+```
+
+As in LD score regression, only the SNPs whose statistics enter the fit
+change. Heritability stays defined over the reference's SNPs, and the LD
+scores of the SNPs that remain still count every reference SNP, including
+the ones left out. IDs that the reference does not have are ignored and
+counted in `fit.manifest["target_matching"]`.
+
+The reference needs its variant layer, a small per-SNP table that
+`run_reference` stores by default (`variant_layer=False` leaves it out). It
+holds, for each SNP, K intercept LD scores and a minor-allele-frequency
+stratum, and for each chromosome, SNP class and stratum a few small matrices.
+For 450,000 SNPs, 10 basis columns and 4 classes it adds about 60 MB to the
+reference file and nothing noticeable to the run. `summit reference plan`
+budgets it (`--no-variant-layer`, `--variant-strata`, `--chromosomes`), and
+`summit reference inspect` reports it. A reference built without it says so
+when a fit asks to drop SNPs.
+
+The trait summary must cover the same SNPs. One made on all SNPs is summed
+again over the kept SNPs from its per-SNP statistics, which is exact, but its
+person-level sums belong to all SNPs, so the N×E coefficients then get no
+standard error. Passing the same `snps` or `exclude_snps` to
+`run_trait_batch` forms the trait statistics on the kept SNPs, with every
+term of the standard errors.
+
+The jackknife keeps the reference's blocks, each weighted by the SNPs it
+keeps; a block left without SNPs leaves the jackknife, with a
+`TargetRestrictionNote`. `jackknife_blocks` merges blocks for any fit: a
+number of blocks (runs of whole consecutive blocks), `"chromosome"`, or one
+label per block. Merging is exact, because it adds the stored block sums.
+
+`restrict_generalized_gxe_reference_targets_v1(reference, exclude_snps=...)`
+and `merge_generalized_gxe_reference_blocks_v1(reference, "chromosome")`
+(module `summit.ldscore.generalized_gxe_variant_layer`) return the restricted
+or merged reference, which can be written and reused like any other. A fit
+without these options is unchanged. How the reference sums of the kept SNPs
+are formed, and why their normal equations are not symmetric, is described in
+[Methods](Methods.md#fits-on-some-of-the-snps).
+
 ## Outputs and standard errors
 
 The fit's fields start with `raw_` because they hold the estimates as

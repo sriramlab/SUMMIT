@@ -14,6 +14,7 @@ from summit.ldscore.generalized_gxe_reference_v1 import (
 )
 from summit.ldscore.generalized_gxe_variant import (
     DEFAULT_FP32_TARGET_PERSON_CHUNK,
+    DEFAULT_VARIANT_LAYER_STRATA,
     GENERALIZED_GXE_VARIANT_SCIENTIFIC_CONTRACT,
     GeneralizedGxEPlanInputs,
     plan_generalized_gxe_variant_work,
@@ -108,6 +109,21 @@ def build_parser() -> argparse.ArgumentParser:
               "reference keeps (J x C x C); default 200."),
     )
     plan.add_argument(
+        "--variant-layer", action=argparse.BooleanOptionalAction, default=True,
+        help=("Budget the variant layer, a small per-SNP table with which a "
+              "fit can leave out SNPs that a study lacks or that the analysis "
+              "excludes (--no-variant-layer to omit it)."),
+    )
+    plan.add_argument(
+        "--variant-strata", type=_strata_count, default=DEFAULT_VARIANT_LAYER_STRATA,
+        help=("Minor-allele-frequency strata of the variant layer per "
+              f"chromosome and SNP class; default {DEFAULT_VARIANT_LAYER_STRATA}."),
+    )
+    plan.add_argument(
+        "--chromosomes", dest="num_chromosomes", type=int, default=22,
+        help="Chromosomes among the SNPs (variant layer); default 22.",
+    )
+    plan.add_argument(
         "--mode", choices=("summary", "composable"), default="summary"
     )
 
@@ -125,6 +141,16 @@ def _block_count(value: str) -> int:
         number = 0
     if number < 2:
         raise argparse.ArgumentTypeError("--njack takes a number of blocks, 2 or more")
+    return number
+
+
+def _strata_count(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if not 1 <= number <= 255:
+        raise argparse.ArgumentTypeError("--variant-strata takes a number from 1 to 255")
     return number
 
 
@@ -155,6 +181,8 @@ def _plan(args: argparse.Namespace) -> dict:
             target_precision=args.target_precision,
             target_person_chunk=args.target_person_chunk,
             probe_column_diagnostic=args.probe_column_diagnostic,
+            variant_layer_strata=args.variant_strata if args.variant_layer else 0,
+            num_variant_partitions=args.num_chromosomes if args.variant_layer else 0,
         )
     )
     return {
@@ -171,6 +199,7 @@ def _plan(args: argparse.Namespace) -> dict:
         ),
         "planned_reference_genotype_passes": 2,
         "per_variant_panel": "stored" if panel else "omitted",
+        "variant_layer": "stored" if args.variant_layer else "omitted",
         "work_plan": work.to_dict(),
     }
 
@@ -210,6 +239,31 @@ def _inspect(path: Path) -> dict:
         "pass_ledger": dict(artifact.manifest["pass_ledger"]),
         "performance_ledger": dict(artifact.manifest["performance_ledger"]),
         "per_variant_panel": dict(artifact.manifest["per_variant_panel"]),
+        "variant_layer": _layer_summary(artifact),
+        "target_restriction": _restriction_summary(artifact),
+    }
+
+
+def _layer_summary(artifact) -> dict | None:
+    if not artifact.has_variant_layer:
+        return None
+    record = artifact.manifest["variant_layer"]
+    return {
+        "chromosomes": list(record["partitions"]["labels"]),
+        "strata_per_chromosome_and_annotation": record["strata"]["per_partition_and_annotation"],
+    }
+
+
+def _restriction_summary(artifact) -> dict | None:
+    record = artifact.target_restriction
+    if record is None:
+        return None
+    return {
+        "kept_variants": record["kept_variants"],
+        "dropped_variants": record["dropped_variants"],
+        "kept_weight_fraction": dict(record["kept_weight_fraction"]),
+        "largest_approximated_share": record["largest_approximated_share"],
+        "emptied_blocks": list(record["emptied_blocks"]),
     }
 
 

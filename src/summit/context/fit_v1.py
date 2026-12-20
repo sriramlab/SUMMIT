@@ -581,6 +581,7 @@ def assemble_contextual_normal_equations_from_moments_v1(
     same_person_transport: str | None = None,
     different_person_correction: np.ndarray | None = None,
     different_person_transport: str | None = None,
+    target_source: bool = False,
 ) -> ContextNormalEquations:
     """Assemble the shared population-transfer system from compact moments.
 
@@ -590,6 +591,9 @@ def assemble_contextual_normal_equations_from_moments_v1(
     ``different_person_correction`` is this deletion's composition correction
     (summit.context.oracle.different_person_correction), labelled
     "composition_corrected"; without it the label is "scaled_legacy".
+    ``target_source`` keeps the rows (kept target SNPs) and columns (every
+    source SNP) of a target-restricted Gram apart instead of averaging them
+    (summit.context.oracle.target_source_gram).
     """
     requested = tuple(deleted_groups)
     if array_sha256(reference_moments.annotation_masses) != array_sha256(
@@ -624,6 +628,7 @@ def assemble_contextual_normal_equations_from_moments_v1(
         study_n=trait.n_samples,
         study_same_person=study_same_person,
         different_person_correction=different_person_correction,
+        symmetric=not target_source,
     )
     c = len(component_index)
     h = len(trait.residual_names)
@@ -632,7 +637,8 @@ def assemble_contextual_normal_equations_from_moments_v1(
     matrix[:c, c:] = trait_moments.genetic_residual
     matrix[c:, :c] = trait_moments.genetic_residual.T
     matrix[c:, c:] = trait_moments.residual_gram
-    matrix = 0.5 * (matrix + matrix.T)
+    if not target_source:
+        matrix = 0.5 * (matrix + matrix.T)
     rhs = np.concatenate(
         (
             trait_moments.genetic_rhs[:, trait_index],
@@ -654,6 +660,7 @@ def assemble_contextual_normal_equations_from_moments_v1(
         transferred_genetic_gram=transferred,
         reference_n=reference_n,
         study_n=trait.n_samples,
+        target_source=target_source,
         same_person_transport=same_person_transport,
         different_person_transport=different_person_transport,
     )

@@ -764,6 +764,43 @@ def retained_target_gram(
     return float(scale) * (0.5 * (directed + directed.T))
 
 
+def target_source_gram(
+    numerator: object,
+    target_masses: object,
+    source_masses: object,
+    source_numerator: object,
+    *,
+    scale: float = 1.0,
+) -> np.ndarray:
+    """Genetic block of a fit on some of the SNPs, rows by columns (C x C, not symmetric).
+
+    A fit on kept target SNPs uses the moments ``y'K_c^kept y``, whose kernels average over the kept SNPs only, while
+    every source SNP may carry effects. Its expectation is ``sum_c' theta_c' tr(K_c^kept K_c')``, so row ``c`` takes
+    the kept SNPs of component ``c`` and column ``c'`` all SNPs of component ``c'``. Averaging the two orientations
+    (:func:`retained_target_gram`) is right only when the kept SNPs have the LD scores of the others.
+
+    ``numerator`` is the directed numerator of the kept rows, ``source_numerator`` that of every row. The latter's
+    population value is symmetric, so ``(S' - S) / 2`` is random-vector noise; adding it gives the rows the noise of
+    the symmetrized full Gram, and keeping every SNP returns that Gram.
+    """
+    values = _finite_float64("numerator", numerator, ndim=2)
+    target = _finite_float64("target_masses", target_masses, ndim=1)
+    source = _finite_float64("source_masses", source_masses, ndim=1)
+    full = _finite_float64("source_numerator", source_numerator, ndim=2)
+    if (
+        values.shape != (target.size, target.size)
+        or source.shape != target.shape
+        or full.shape != values.shape
+    ):
+        raise ValueError("Numerator and component masses disagree.")
+    if np.any(target <= 0.0) or np.any(source <= 0.0):
+        raise ValueError("Component masses must be positive.")
+    everything = full / np.outer(source, source)
+    return float(scale) * (
+        values / np.outer(target, source) + 0.5 * (everything.T - everything)
+    )
+
+
 def different_person_correction(
     ld_scalars: object,
     exposure_difference: object,
@@ -771,6 +808,7 @@ def different_person_correction(
     masses: object,
     retained: object | None = None,
     source_masses: object | None = None,
+    source_scalars: object | None = None,
 ) -> np.ndarray:
     """Return ``kron(L, F_S - s F_R)`` with ``L = sum_retained ell_raw_b / (m m')``.
 
@@ -785,6 +823,10 @@ def different_person_correction(
     a block's LD scalar sums its own target rows against every source SNP, so
     ``L = sym(sum_retained ell_raw_b / (m M'))``.  When None, or equal to
     ``masses`` (nothing deleted), the result is the formula above bit for bit.
+
+    ``source_scalars`` (K x K) are the summed LD scalars over every row of a
+    reference restricted to some target SNPs; the LD scalars then stay rows by
+    columns, as the restricted Gram does (:func:`target_source_gram`).
     """
     scalars = _finite_float64("ld_scalars", ld_scalars, ndim=3)
     difference = _finite_float64("exposure_difference", exposure_difference, ndim=2)
@@ -806,9 +848,13 @@ def different_person_correction(
         source = _finite_float64("source_masses", source_masses, ndim=1)
         if source.shape != normalizing.shape or np.any(source <= 0.0):
             raise ValueError("source_masses must be positive and match masses.")
-        if np.array_equal(source, normalizing):
+        if source_scalars is None and np.array_equal(source, normalizing):
             source = None
-    if source is None:
+    if source_scalars is not None:
+        if source is None:
+            raise ValueError("source_scalars need source_masses.")
+        total = target_source_gram(summed, normalizing, source, source_scalars)
+    elif source is None:
         total = summed / np.outer(normalizing, normalizing)
     else:
         total = retained_target_gram(summed, normalizing, source)
@@ -893,6 +939,7 @@ def transfer_reference_gram(
     study_n: int,
     study_same_person: object | None = None,
     different_person_correction: object | None = None,
+    symmetric: bool = True,
 ) -> np.ndarray:
     """Transport a reference genetic Gram to a study of ``study_n`` people.
 
@@ -900,7 +947,8 @@ def transfer_reference_gram(
     ``D_S`` is ``study_same_person`` when supplied (see
     :func:`resolve_study_same_person`), else the legacy ``(n_S / n_R) D_R``.
     ``Delta_O`` is ``different_person_correction`` (see
-    :func:`different_person_correction`), else zero.
+    :func:`different_person_correction`), else zero. ``symmetric=False``
+    keeps the orientation of a :func:`target_source_gram`.
     """
     gram = _finite_float64("reference_gram", reference_gram, ndim=2)
     diagonal = _finite_float64("same_person", same_person, ndim=2)
@@ -948,7 +996,7 @@ def transfer_reference_gram(
         result = study + different_scale * (gram - diagonal)
     if correction is not None:
         result = result + correction
-    return 0.5 * (result + result.T)
+    return 0.5 * (result + result.T) if symmetric else result
 
 
 def context_kernel_actions(

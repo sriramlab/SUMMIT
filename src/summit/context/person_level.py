@@ -196,11 +196,12 @@ def constant_residual_columns(residual_traces: object, residual_gram: object, re
 
 
 def covariance(matrix: object, coefficients: object, residual_rank: int, genetic_count: int, s_ff: object,
-               y_fc: object, w_fh: object) -> tuple[np.ndarray, dict[str, Any]]:
+               y_fc: object, w_fh: object, *, symmetric: bool = True) -> tuple[np.ndarray, dict[str, Any]]:
     """Person-level covariance of the normalized coefficients of one trait, ``J S J'`` (see the module docstring).
 
     ``matrix`` is the full normal matrix the fit solved (genetic block first, residual block last) and
-    ``coefficients`` its solution; ``genetic_count`` = C. Returns the (C + H) square covariance and diagnostics.
+    ``coefficients`` its solution; ``genetic_count`` = C. ``symmetric=False`` for a system whose rows and columns
+    differ (a fit on some target SNPs). Returns the (C + H) square covariance and diagnostics.
     """
     a = _finite("matrix", matrix, 2)
     theta = _finite("coefficients", coefficients, 1)
@@ -218,7 +219,8 @@ def covariance(matrix: object, coefficients: object, residual_rank: int, genetic
     r = float(residual_rank)
     if not np.isfinite(r) or r <= 0:
         raise ValueError("residual_rank must be positive")
-    a = 0.5 * (a + a.T)
+    if symmetric:
+        a = 0.5 * (a + a.T)
     gamma = np.linalg.solve(a[c:, c:], a[c:, :c])                     # H x C
     cross = 2.0 * y - 2.0 * w @ gamma                                 # F x C
     lift = np.zeros((p + 1, f))

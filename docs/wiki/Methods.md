@@ -483,6 +483,63 @@ ranks. Genetic–residual and residual-only moments are computed in the study.
 Traits are projected and normalized in the same way as the features, and the
 small normal equations estimate genetic and residual coefficients jointly.
 
+### Fits on some of the SNPs
+
+A fit on the kept target SNPs uses the moments `yᵀ K_c^kept y`, whose kernels
+average over the kept SNPs of component c, while effects may sit on every
+reference SNP. Their expectation is `Σ_c' θ_c' tr(K_c^kept K_c')`, so the
+genetic block of the normal matrix has the kept SNPs on its rows and every SNP
+on its columns:
+
+```math
+T^{\mathrm{kept}}_{(k,t),(l,t')}=r_P^2\left(\frac{\Gamma^{\mathrm{kept}}_{(k,t),(l,t')}}{m_k M_l}
++\frac{1}{2}\left(\frac{\Gamma_{(l,t'),(k,t)}}{M_l M_k}-\frac{\Gamma_{(k,t),(l,t')}}{M_k M_l}\right)\right).
+```
+
+`Γ^kept` sums the kept SNPs' scores, `m_k` is the kept mass and `M_l` the full
+one. The population value of the full Γ is symmetric, so its antisymmetric
+part is random-vector noise. Adding it gives the rows the noise of the
+symmetrized full Gram, and keeping every SNP returns that Gram. Averaging the
+two orientations instead, as a full fit does, is right only when the kept SNPs
+have the LD of the others; when the left-out SNPs differ systematically, for
+example the rare ones, it shifts the estimates. The fit solves this system
+directly, the genetic–residual block keeps the kept SNPs on both sides, the
+LD scalars of the different-person part follow the same rule, and the
+standard-error terms use the inverse of this matrix. Each jackknife replicate
+removes one block's kept rows. For fits on every SNP the orientation of the
+replicates changes the jackknife standard errors by well under 1% (median
+over simulated traits), so those fits keep the averaged form.
+
+The kept SNPs' block sums come from the variant layer. Write `X_j` for SNP j's
+P × C directional scores. For each SNP the layer stores its different-person
+intercept LD scores `ℓ_jl` (the entry of target pair (0, 0) and source pair
+(0, 0) of annotation l, less the same-person share), and for each chromosome,
+annotation k and minor-allele-frequency stratum s the ratio matrices
+`Ξ_s[l] = (Σ_{j∈s} A_jk X_j^diff[:, l]) / (Σ_{j∈s} A_jk ℓ_jl)`, from the
+stratum sums the second pass forms. The layer's row of SNP j is
+`F_j = A_jk (ℓ_j ⊗ Ξ_s + D_k)`, with `D_k` the same-person part per unit of
+annotation weight; summed over a stratum, F_j gives the stratum's total. Where
+a stratum's LD scores nearly cancel (`|Σ A ℓ| < 0.5 Σ A |ℓ|`, as between SNP
+classes in little LD with each other), the ratio would amplify noise, and the
+stratum's total, less the SNPs' own intercept entries, is apportioned by
+annotation weight instead.
+
+The layer's rows serve as a control variate around each block's own mean row.
+For annotation k of block b with block sum `S_b`, dropped weight d and current
+weight m,
+
+```math
+S_b^{\mathrm{kept}}=S_b-\sum_{j\ \mathrm{dropped}}F_j-\frac{d}{m}\Bigl(S_b-\sum_{j\in b}F_j\Bigr).
+```
+
+A block that loses all its SNPs of a class loses exactly its rows, and the
+error is the dropped SNPs' residuals `X_j − F_j` less their block mean, so it
+is never larger than that of the layer alone when the residuals are
+independent. Successive restrictions compose exactly. In simulations on
+synthetic genotypes with realistic LD, the kept block sums were several times
+closer to the exact ones than those from apportioning each block by the
+weight it keeps, which needs no layer and ignores which SNPs were left out.
+
 ### Between-block signal covariance
 
 The delete-one-block jackknife treats the genetic moments of different SNP

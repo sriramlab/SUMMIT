@@ -53,6 +53,14 @@ from summit.ldscore.generalized_gxe_variant import (
     GENERALIZED_GXE_VARIANT_REFERENCE_KIND,
     GENERALIZED_GXE_VARIANT_SCIENTIFIC_CONTRACT,
 )
+from summit.core.jackknife import delete_one as _size_weighted_delete_one
+from summit.ldscore.generalized_gxe_variant_layer import (
+    align_generalized_gxe_trait_targets_v1,
+    merge_generalized_gxe_reference_blocks_v1,
+    merge_generalized_gxe_trait_blocks_v1,
+    note_emptied_blocks,
+    restrict_generalized_gxe_reference_targets_v1,
+)
 from summit.ldscore.generalized_gxe_trait_summary import (
     GeneralizedGxETraitSummary,
 )
@@ -207,7 +215,10 @@ def fit_profiled_response_rank_v1(
     rhs = np.asarray(equations.rhs, dtype=np.float64)
     if matrix.shape != (len(rhs), len(rhs)) or len(rhs) <= c:
         raise ValueError("normal equation has incompatible dimensions")
-    matrix = 0.5 * (matrix + matrix.T)
+    if equations.target_source and coefficient_covariance is None:
+        raise ValueError("a fit on some target SNPs needs coefficient_covariance for its response rank")
+    if not equations.target_source:
+        matrix = 0.5 * (matrix + matrix.T)
     genetic_matrix = matrix[:c, :c]
     cross_matrix = matrix[:c, c:]
     residual_matrix = matrix[c:, c:]
@@ -618,8 +629,9 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
             masses=reference_moments.annotation_masses,
             retained=retained,
             source_masses=(
-                reference.annotation_masses if normalization == "full_source" else None
+                reference.source_masses if normalization == "full_source" else None
             ),
+            source_scalars=reference.source_ld_scalars,
         )
     return assemble_contextual_normal_equations_from_moments_v1(
         component_index=reference.component_index,
@@ -635,6 +647,7 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
         different_person_transport=(
             "scaled_legacy" if correction is None else "composition_corrected"
         ),
+        target_source=reference.target_restriction is not None,
     )
 
 
@@ -797,6 +810,34 @@ class GeneralizedGxEVariantFitResultV1:
         return int(self.manifest["solve"]["rank"])
 
 
+def _target_matching_record(
+    reference: GeneralizedGxEVariantReferenceArtifactV1,
+    groups: Sequence[str],
+    sizes: np.ndarray,
+) -> dict[str, Any]:
+    """What a restricted or merged fit changed: the restriction, the merge and the jackknife blocks it used."""
+    restriction = reference.target_restriction
+    merge = reference.block_merge
+    return {
+        "target_restriction": None if restriction is None else {
+            name: restriction[name]
+            for name in (
+                "kept_variants", "dropped_variants", "kept_mask_sha256", "unmatched_ids",
+                "kept_weight_fraction", "blocks_with_approximated_rows",
+                "largest_approximated_share", "median_approximated_share", "emptied_blocks",
+            )
+        },
+        "block_merge": None if merge is None else {
+            "source_block_count": len(merge["source_block_labels"]),
+            "merged_block_count": len(reference.block_labels),
+        },
+        "jackknife_weighting": "size_weighted_delete_one_kept_target_snps_v1",
+        "jackknife_blocks": list(groups),
+        "jackknife_block_sizes": [int(value) for value in sizes],
+        "source_variants": "all_reference_snps",
+    }
+
+
 def fit_generalized_gxe_variant_model_v1(
     reference: GeneralizedGxEVariantReferenceArtifactV1,
     trait: GeneralizedGxETraitSummary,
@@ -810,8 +851,11 @@ def fit_generalized_gxe_variant_model_v1(
     person_level: str | bool | None = None,
     probe_covariance: str | bool | None = None,
     deletion_normalization: str | None = None,
+    snps: object | None = None,
+    exclude_snps: object | None = None,
+    jackknife_blocks: object | None = None,
 ) -> GeneralizedGxEVariantFitResultV1:
-    """Run the existing raw symmetric solve and compact every-block jackknife.
+    """Solve the moment equations of one trait, with an every-block jackknife.
 
     See :func:`resolve_generalized_gxe_study_same_person_v1` for
     ``study_rows`` and ``same_person_transport`` and
@@ -866,7 +910,38 @@ def fit_generalized_gxe_variant_model_v1(
     reproduces fits made before 19 December 2026, which used the retained
     mass on both sides; with balanced blocks and one annotation the two give
     the same standard errors to rounding (the replicates shift together).
+
+    ``snps`` keeps only these target SNPs and ``exclude_snps`` drops these
+    (SNP IDs, or boolean masks over the reference's SNPs), through the
+    reference's variant layer
+    (:func:`~summit.ldscore.generalized_gxe_variant_layer.restrict_generalized_gxe_reference_targets_v1`);
+    the source SNPs, over which heritability is defined, stay those of the
+    reference. The trait summary must cover the same target SNPs: one formed
+    on all SNPs is summed again over the kept SNPs from its per-SNP
+    statistics. The equations of such a fit have the kept SNPs on their rows
+    and every source SNP on their columns, so their matrix is not symmetric
+    (:func:`~summit.context.oracle.target_source_gram`). ``jackknife_blocks``
+    merges the reference's blocks into that
+    many runs of whole blocks, or into chromosomes (``"chromosome"``), or
+    takes one label per block. A restricted or merged fit weights each
+    block's delete-one replicate by the target SNPs it keeps (the
+    size-weighted delete-one jackknife), and a block left without target
+    SNPs leaves the jackknife. Without these options the fit is unchanged.
     """
+    if snps is not None or exclude_snps is not None:
+        reference = restrict_generalized_gxe_reference_targets_v1(
+            reference, snps=snps, exclude_snps=exclude_snps
+        )
+    if isinstance(reference, GeneralizedGxEVariantReferenceArtifactV1) and isinstance(
+        trait, GeneralizedGxETraitSummary
+    ):
+        trait = align_generalized_gxe_trait_targets_v1(reference, trait)
+        if jackknife_blocks is not None:
+            reference = merge_generalized_gxe_reference_blocks_v1(reference, jackknife_blocks)
+        if reference.block_merge is not None:
+            trait = merge_generalized_gxe_trait_blocks_v1(trait, reference)
+    elif jackknife_blocks is not None:
+        raise ValueError("jackknife_blocks needs a generalized reference and trait summary")
     normalization = resolve_deleted_gram_normalization(deletion_normalization)
     requested_standard_errors = _crossblock.resolve_standard_errors(standard_errors)
     requested_person_level = _person_level.resolve(person_level)
@@ -880,11 +955,21 @@ def fit_generalized_gxe_variant_model_v1(
     relative_tolerance = DEFAULT_FIT_V1_RTOL if rtol is None else float(rtol)
     if not np.isfinite(relative_tolerance) or relative_tolerance <= 0.0:
         raise ValueError("rtol must be finite and positive")
+    matched = reference.target_restriction is not None or reference.block_merge is not None
     groups = reference.block_labels
+    sizes = None
+    if matched:
+        # Blocks keep their places with the target SNPs they keep; a block
+        # without any leaves the jackknife (summit.core.jackknife).
+        sizes = reference.block_target_counts
+        live = (sizes > 0) & (np.sum(reference.block_annotation_mass, axis=1) > 0.0)
+        note_emptied_blocks([label for label, alive in zip(groups, live) if not alive])
+        groups = tuple(label for label, alive in zip(groups, live) if alive)
+        sizes = sizes[live]
     if len(groups) < 2:
         raise ValueError("every-block jackknife requires at least two blocks")
     counts = reference.group_variant_counts
-    if np.any(counts <= 0) or int(np.max(counts) - np.min(counts)) > 1:
+    if not matched and (np.any(counts <= 0) or int(np.max(counts) - np.min(counts)) > 1):
         raise ValueError(
             "every-block equal-weight jackknife requires balanced nonempty blocks"
         )
@@ -916,8 +1001,11 @@ def fit_generalized_gxe_variant_model_v1(
         except ContextRankError as exc:
             raise ContextJackknifeError(group, exc) from exc
         loo[index] = deleted_solve.coefficients
-    centered = loo - np.mean(loo, axis=0, keepdims=True)
-    covariance = (len(groups) - 1.0) / len(groups) * (centered.T @ centered)
+    if sizes is None:
+        centered = loo - np.mean(loo, axis=0, keepdims=True)
+        covariance = (len(groups) - 1.0) / len(groups) * (centered.T @ centered)
+    else:
+        covariance = _size_weighted_delete_one(raw, loo, sizes).covariance
     covariance = 0.5 * (covariance + covariance.T)
     covariance_scale = max(
         float(np.max(np.abs(covariance), initial=0.0)), 1.0
@@ -938,7 +1026,9 @@ def fit_generalized_gxe_variant_model_v1(
     else:
         inputs = _crossblock.CrossBlockSignalInputs(
             block_traces=_crossblock.block_traces_from_ld_scalars(
-                reference.ld_scalars, reference.annotation_masses, trait.n_samples),
+                reference.ld_scalars, reference.annotation_masses, trait.n_samples,
+                source_masses=(None if reference.target_restriction is None
+                               else reference.source_masses)),
             study_n=trait.n_samples,
             study_second_moments=trait.context_second_moments,
             study_fourth_moments=trait.context_fourth_moments,
@@ -959,7 +1049,8 @@ def fit_generalized_gxe_variant_model_v1(
     else:
         s_ff, y_fc, w_fh = trait.person_level.trait(trait_index)
         person, person_diagnostics = _person_level.covariance(
-            equations.matrix, raw, trait.residual_rank, c, s_ff, y_fc, w_fh)
+            equations.matrix, raw, trait.residual_rank, c, s_ff, y_fc, w_fh,
+            symmetric=not equations.target_source)
         person_status = "applied"
     if person_status == "not_available":
         warnings.warn(
@@ -1025,6 +1116,10 @@ def fit_generalized_gxe_variant_model_v1(
             note_share=PROBE_NOISE_NOTE_SHARE,
             return_covariance=True,
             included=requested_probe != "off",
+            source_masses=(
+                None if reference.target_restriction is None else reference.source_masses
+            ),
+            source_directed_numerator=reference.source_directed_numerator,
         )
         probe_standard_errors = np.asarray(
             probe_noise["probe_standard_errors"], dtype=np.float64
@@ -1098,11 +1193,13 @@ def fit_generalized_gxe_variant_model_v1(
         "uncertainty": uncertainty,
         "summary_only_fit": True,
         "per_variant_panel_accessed": False,
+        **({"target_matching": _target_matching_record(reference, groups, sizes)} if matched else {}),
         "compatibility": dict(compatibility),
         "reference_build": reference.reference_build,
         "probe_noise": probe_noise,
         "solve": {
-            "policy": "raw_rank_checked_symmetric_v1",
+            "policy": ("raw_rank_checked_target_source_v1" if equations.target_source
+                       else "raw_rank_checked_symmetric_v1"),
             "require_full_rank": True,
             "rtol": relative_tolerance,
             "rank": solve.rank,
@@ -1133,10 +1230,12 @@ def fit_generalized_gxe_variant_model_v1(
         raw_jackknife_covariance=covariance,
         raw_standard_errors=standard_errors,
         raw_solve_residual=solve.solve_residual,
-        raw_solve_eigenvalues=solve.diagnostics.eigenvalues,
+        raw_solve_eigenvalues=(
+            np.linalg.eigvalsh(0.5 * (equations.matrix + equations.matrix.T))
+            if equations.target_source else solve.diagnostics.eigenvalues),
         raw_solve_singular_values=solve.diagnostics.singular_values,
         raw_solve_retained_directions=solve.retained_directions,
-        raw_solve_null_space=solve.null_space,
+        raw_solve_null_space=solve.diagnostics.null_space,
         raw_crossblock_covariance=added,
         raw_covariance=total_covariance,
         raw_jackknife_standard_errors=jackknife_standard_errors,

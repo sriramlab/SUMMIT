@@ -252,14 +252,17 @@ def test_cli_plan_omits_the_panel_unless_asked(capsys) -> None:
     assert default["per_variant_panel"] == "omitted"
     assert default["work_plan"]["memory"]["directional_panel"] == 0
     assert default["work_plan"]["dimensions"]["J"] == 200
-    assert default["work_plan"]["output_size_bytes"] == 8 * 200 * c * c
+    bare = _cli_plan(capsys, "--no-variant-layer")
+    assert bare["variant_layer"] == "omitted"
+    assert bare["work_plan"]["output_size_bytes"] == 8 * 200 * c * c
     # The earlier opt-out is accepted and changes nothing.
     assert _cli_plan(capsys, "--omit-per-variant-panel") == default
     stored = _cli_plan(capsys, "--per-variant-panel")
     assert stored["per_variant_panel"] == "stored"
     assert stored["work_plan"]["memory"]["directional_panel"] == 8 * 450_000 * 55 * c
+    layer = default["work_plan"]["output_size_bytes"] - bare["work_plan"]["output_size_bytes"]
     assert stored["work_plan"]["output_size_bytes"] == (
-        8 * 450_000 * 4 * 55 * 55 + 8 * 200 * c * c
+        8 * 450_000 * 4 * 55 * 55 + 8 * 200 * c * c + layer
     )
     assert stored["work_plan"]["peak_resident_bytes"] > 8 * 450_000 * 55 * c
     assert (

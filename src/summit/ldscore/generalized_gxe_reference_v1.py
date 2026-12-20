@@ -19,6 +19,7 @@ from summit.context.oracle import (
     raw_same_person_intercept,
     resolve_deleted_gram_normalization,
     retained_target_gram,
+    target_source_gram,
     validate_context_second_moments,
 )
 from summit.context.masses import matches_annotation_masses
@@ -35,6 +36,15 @@ from summit.ldscore.generalized_gxe_probe_noise import (
     context_fourth_moment_diagnostics,
     reference_build_of,
     reference_build_record,
+)
+from summit.ldscore.generalized_gxe_variant_layer import (
+    LAYER_ARRAY_DTYPES,
+    MISSING_LAYER_MESSAGE,
+    NO_STRATUM,
+    TARGET_MASK_DTYPE,
+    TARGET_RESTRICTION_SCHEMA,
+    VARIANT_LAYER_SCHEMA,
+    build_variant_layer,
 )
 from summit.ldscore.generalized_gxe_variant import (
     GENERALIZED_GXE_VARIANT_ESTIMATOR_FAMILY,
@@ -77,7 +87,14 @@ _OPTIONAL_ARRAY_NAMES = (
     "context_fourth_moments",
     "context_second_moments",
     "probe_directed_numerator",
+    # The variant layer (summit.ldscore.generalized_gxe_variant_layer) and the
+    # target mask of a restricted reference; these keep their own dtypes.
+    *LAYER_ARRAY_DTYPES,
+    "target_mask",
+    # The directed numerator of every row, kept by a restricted reference.
+    "source_directed_numerator",
 )
+_TYPED_ARRAY_DTYPES: dict[str, Any] = {**LAYER_ARRAY_DTYPES, "target_mask": TARGET_MASK_DTYPE}
 # ``probe_directed_numerator`` (B x C x C) holds each dense probe column's
 # directed numerator before the 1/B average; their mean is
 # ``directed_numerator``.  The fit uses them for the probe-noise diagnostic
@@ -93,8 +110,9 @@ _OPTIONAL_ARRAY_NAMES = (
 # it; a fit then falls back to another same-person transport.
 
 
-def _owned_readonly(value: Any) -> np.ndarray:
-    result = np.array(value, dtype=np.float64, order="C", copy=True)
+def _owned_readonly(value: Any, name: str | None = None) -> np.ndarray:
+    dtype = _TYPED_ARRAY_DTYPES.get(name, np.float64) if name is not None else np.float64
+    result = np.array(value, dtype=np.bytes_ if dtype == "S" else dtype, order="C", copy=True)
     result.setflags(write=False)
     return result
 
@@ -222,6 +240,17 @@ def _numeric_metadata(value: np.ndarray) -> dict[str, Any]:
     if array.dtype != np.float64 or not np.all(np.isfinite(array)):
         raise ValueError("generalized reference arrays must be finite FP64")
     return {"shape": list(array.shape), "dtype": "float64", "order": "C"}
+
+
+def _array_metadata(name: str, value: np.ndarray) -> dict[str, Any]:
+    """Storage record of one array: FP64 for the model arrays, its own dtype for the layer and target mask."""
+    if name not in _TYPED_ARRAY_DTYPES:
+        return _numeric_metadata(value)
+    array = np.asarray(value)
+    expected = _TYPED_ARRAY_DTYPES[name]
+    if (array.dtype.kind != "S") if expected == "S" else (array.dtype != expected):
+        raise ValueError(f"generalized reference array {name!r} must be stored as {expected}")
+    return {"shape": list(array.shape), "dtype": array.dtype.str, "order": "C"}
 
 
 def reduce_generalized_gxe_reference_for_inference(
@@ -416,6 +445,74 @@ def generalized_gxe_block_moments_from_group_sums(
     return block_directed, block_masses, reconstruction_error
 
 
+def _validate_variant_layer(
+    manifest: Mapping[str, Any],
+    arrays: Mapping[str, np.ndarray],
+    *,
+    m: int,
+    k: int,
+    pair_count: int,
+    annotation_masses: np.ndarray,
+) -> None:
+    """The variant layer comes whole, with the annotations; a target mask comes with a restriction record."""
+    present = set(LAYER_ARRAY_DTYPES).intersection(arrays)
+    record = manifest.get("variant_layer")
+    if present and (present != set(LAYER_ARRAY_DTYPES) or "annotations" not in arrays):
+        raise ValueError("generalized reference variant layer is incomplete")
+    if bool(present) != (record is not None):
+        raise ValueError("generalized reference variant layer and its record disagree")
+    if present:
+        if not isinstance(record, Mapping) or record.get("schema") != VARIANT_LAYER_SCHEMA:
+            raise ValueError("generalized reference variant layer schema is unsupported")
+        try:
+            labels = list(record["partitions"]["labels"])
+            strata = int(record["strata"]["per_partition_and_annotation"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("generalized reference variant layer record is malformed") from exc
+        partitions = len(labels)
+        expected = {
+            "variant_layer_ldscores": (m, k),
+            "variant_layer_stratum": (m, k),
+            "variant_layer_ratio": (partitions, k, strata, k, pair_count, pair_count),
+            "variant_layer_edges": (partitions, k, strata - 1),
+            "variant_layer_partition": (m,),
+            "variant_layer_position": (m,),
+            "variant_layer_ids": (m,),
+            "variant_layer_alleles": (m, 2),
+            "variant_layer_by_weight": (partitions, k, strata, k),
+        }
+        for name, shape in expected.items():
+            if np.asarray(arrays[name]).shape != shape:
+                raise ValueError(f"generalized reference array {name!r} has the wrong shape")
+        stratum = np.asarray(arrays["variant_layer_stratum"])
+        in_annotation = np.asarray(arrays["annotations"]) > 0.0
+        if np.any(stratum[in_annotation] >= strata) or partitions < 1 or not 1 <= strata < NO_STRATUM:
+            raise ValueError("generalized reference variant strata are out of range")
+        if np.any(np.asarray(arrays["variant_layer_partition"]) >= partitions):
+            raise ValueError("generalized reference variant partitions are out of range")
+    restriction = manifest.get("target_restriction")
+    if any(
+        (name in arrays) != (restriction is not None)
+        for name in ("target_mask", "source_directed_numerator")
+    ):
+        raise ValueError("generalized reference target mask and its record disagree")
+    if restriction is not None:
+        if not present or restriction.get("schema") != TARGET_RESTRICTION_SCHEMA:
+            raise ValueError("a target-restricted reference needs its variant layer")
+        mask = np.asarray(arrays["target_mask"])
+        source = np.asarray(restriction.get("source_masses"), dtype=np.float64)
+        if mask.shape != (m,) or np.any(mask > 1):
+            raise ValueError("generalized reference target mask is invalid")
+        if (
+            source.shape != (k,)
+            or not np.all(np.isfinite(source))
+            or np.any(source < annotation_masses)
+        ):
+            raise ValueError("generalized reference source masses are invalid")
+        if np.any(np.asarray(arrays["annotations"])[mask == 0] != 0.0):
+            raise ValueError("dropped target SNPs keep annotation weight")
+
+
 def _validate_reference_structure(
     manifest: Mapping[str, Any], arrays: Mapping[str, np.ndarray]
 ) -> None:
@@ -498,6 +595,7 @@ def _validate_reference_structure(
         "affine_inverse_scale": (m,),
         "context_fourth_moments": (len(pairs), len(pairs)),
         "context_second_moments": (len(basis_names), len(basis_names)),
+        "source_directed_numerator": (c_count, c_count),
     }
     if "probe_directed_numerator" in arrays:
         try:
@@ -511,7 +609,10 @@ def _validate_reference_structure(
     for name, shape in optional.items():
         if name in arrays and np.asarray(arrays[name]).shape != shape:
             raise ValueError(f"generalized reference array {name!r} has the wrong shape")
-    if any(not np.all(np.isfinite(value)) for value in arrays.values()):
+    if any(
+        np.asarray(value).dtype.kind == "f" and not np.all(np.isfinite(value))
+        for value in arrays.values()
+    ):
         raise ValueError("generalized reference contains nonfinite numeric values")
     if ("affine_mean" in arrays) != ("affine_inverse_scale" in arrays):
         raise ValueError("genotype affine vectors must be present together")
@@ -523,10 +624,17 @@ def _validate_reference_structure(
     present_composition = composition_names.intersection(arrays)
     if mode == "composable" and present_composition != composition_names:
         raise ValueError("composable reference payload is incomplete")
-    if mode == "summary" and present_composition.intersection(
-        {"annotations", "component_kernel_diagonal"}
+    # A summary reference keeps the annotations only as part of its variant
+    # layer; the per-person kernel diagonals never.
+    if mode == "summary" and (
+        "component_kernel_diagonal" in arrays
+        or ("annotations" in arrays and "variant_layer_ldscores" not in arrays)
     ):
         raise ValueError("summary reference contains private composition arrays")
+    _validate_variant_layer(
+        manifest, arrays, m=m, k=k_count, pair_count=len(pairs),
+        annotation_masses=annotation_masses,
+    )
     if "annotations" in arrays:
         if np.any(arrays["annotations"] < 0.0):
             raise ValueError("generalized reference annotations are negative")
@@ -603,6 +711,17 @@ class GeneralizedGxEVariantReferenceArtifactV1:
     context_fourth_moments: np.ndarray | None = None
     context_second_moments: np.ndarray | None = None
     probe_directed_numerator: np.ndarray | None = None
+    variant_layer_ldscores: np.ndarray | None = None
+    variant_layer_stratum: np.ndarray | None = None
+    variant_layer_ratio: np.ndarray | None = None
+    variant_layer_edges: np.ndarray | None = None
+    variant_layer_partition: np.ndarray | None = None
+    variant_layer_position: np.ndarray | None = None
+    variant_layer_ids: np.ndarray | None = None
+    variant_layer_alleles: np.ndarray | None = None
+    variant_layer_by_weight: np.ndarray | None = None
+    target_mask: np.ndarray | None = None
+    source_directed_numerator: np.ndarray | None = None
     component_index: ContextComponentIndex = field(init=False)
     scale_plan: None = field(init=False)
     genotype_scale: Mapping[str, str] = field(init=False)
@@ -614,7 +733,7 @@ class GeneralizedGxEVariantReferenceArtifactV1:
         for name in _OPTIONAL_ARRAY_NAMES:
             value = getattr(self, name)
             if value is not None:
-                object.__setattr__(self, name, _owned_readonly(value))
+                object.__setattr__(self, name, _owned_readonly(value, name))
         manifest = _strict_json_loads(canonical_json(self.manifest))
         _validate_reference_structure(manifest, _artifact_arrays(self))
         axes = manifest["axes"]
@@ -702,6 +821,58 @@ class GeneralizedGxEVariantReferenceArtifactV1:
         return result
 
     @property
+    def variant_block_ids(self) -> np.ndarray:
+        """Jackknife block of each SNP (M,)."""
+        result = np.asarray(
+            self.manifest["axes"]["jackknife_blocks"]["variant_block_ids"],
+            dtype=np.int64,
+        )
+        result.setflags(write=False)
+        return result
+
+    @property
+    def has_variant_layer(self) -> bool:
+        """Whether the reference carries the variant layer that target restrictions need."""
+        return self.variant_layer_ldscores is not None
+
+    @property
+    def target_restriction(self) -> Mapping[str, Any] | None:
+        """The record of a target-SNP restriction, or None for a reference over all its SNPs."""
+        return self.manifest.get("target_restriction")
+
+    @property
+    def block_merge(self) -> Mapping[str, Any] | None:
+        """The record of merged jackknife blocks, or None."""
+        return self.manifest.get("block_merge")
+
+    @property
+    def target_mask_bool(self) -> np.ndarray:
+        """The target SNPs the reference keeps (all of them unless restricted)."""
+        if self.target_mask is None:
+            return np.ones(self.n_variants, dtype=bool)
+        return np.asarray(self.target_mask, dtype=bool)
+
+    @property
+    def source_masses(self) -> np.ndarray:
+        """Masses of the source side (the LD reference SNPs): the full masses, also after a target restriction."""
+        if self.target_restriction is None:
+            return self.annotation_masses
+        result = np.asarray(self.target_restriction["source_masses"], dtype=np.float64)
+        result.setflags(write=False)
+        return result
+
+    @property
+    def block_target_counts(self) -> np.ndarray:
+        """Target SNPs each jackknife block keeps (the block sizes of the size-weighted jackknife)."""
+        result = np.bincount(
+            self.variant_block_ids,
+            weights=self.target_mask_bool.astype(np.float64),
+            minlength=len(self.block_labels),
+        ).astype(np.int64)
+        result.setflags(write=False)
+        return result
+
+    @property
     def full_moments(self) -> ReferenceMoments:
         return ReferenceMoments(
             annotation_masses=self.annotation_masses,
@@ -718,15 +889,38 @@ class GeneralizedGxEVariantReferenceArtifactV1:
         same-person matrix (summit.context.oracle.intercept_ld_scalars).
         """
         pair_count = len(self.component_index.pair_index)
+        if self.target_restriction is None:
+            raw_intercept = raw_same_person_intercept(
+                self.same_person, self.annotation_masses, pair_count=pair_count
+            )
+        else:
+            # D is normalized by the full masses; the kept rows of annotation
+            # a carry its kept share m_a D M_c.
+            raw_intercept = self.same_person[::pair_count, ::pair_count] * np.outer(
+                self.annotation_masses, self.source_masses
+            )
         return intercept_ld_scalars(
             float(self.residual_rank**2) * self.block_directed_numerator,
             self.block_annotation_mass,
-            raw_same_person_intercept(
-                self.same_person, self.annotation_masses, pair_count=pair_count
-            ),
+            raw_intercept,
             reference_n=self.n_samples,
             pair_count=pair_count,
         )
+
+    @property
+    def source_ld_scalars(self) -> np.ndarray | None:
+        """Summed raw LD scalars (K x K) over every row, for a target-restricted reference; None otherwise."""
+        if self.target_restriction is None:
+            return None
+        pair_count = len(self.component_index.pair_index)
+        masses = self.source_masses
+        return intercept_ld_scalars(
+            float(self.residual_rank**2) * self.source_directed_numerator[None],
+            masses[None],
+            self.same_person[::pair_count, ::pair_count] * np.outer(masses, masses),
+            reference_n=self.n_samples,
+            pair_count=pair_count,
+        )[0]
 
     def verify(self) -> None:
         _validate_reference_structure(self.manifest, _artifact_arrays(self))
@@ -744,12 +938,14 @@ def build_generalized_gxe_variant_reference_v1(
     diagnostics: Mapping[str, Any],
     mode: str = "summary",
     reference_build: Mapping[str, Any] | None = None,
+    variant_layer: Mapping[str, Any] | None = None,
 ) -> GeneralizedGxEVariantReferenceArtifactV1:
     """Construct a reference validated from its concrete fields and arrays.
 
     ``reference_build`` records the probe design, B, seed and target
     precision (:func:`reference_build_record`); without it an FP64 dense
-    build is recorded.
+    build is recorded. ``variant_layer`` is the manifest record of the
+    variant layer whose arrays ``arrays`` carries.
     """
     if not isinstance(probe_spec, GlobalVariantProbeSpec):
         raise TypeError("probe_spec must be a GlobalVariantProbeSpec")
@@ -778,7 +974,8 @@ def build_generalized_gxe_variant_reference_v1(
     # Copying here as well doubled peak memory for composable directional
     # panels without adding an isolation boundary.
     prepared = {
-        name: np.asarray(value, dtype=np.float64)
+        name: np.asarray(value) if name in _TYPED_ARRAY_DTYPES
+        else np.asarray(value, dtype=np.float64)
         for name, value in arrays.items()
     }
     randomization = {
@@ -856,7 +1053,7 @@ def build_generalized_gxe_variant_reference_v1(
             "same_person_deletion": GENERALIZED_GXE_VARIANT_SAME_PERSON_JACKKNIFE,
         },
         "numeric_arrays": {
-            name: _numeric_metadata(value) for name, value in prepared.items()
+            name: _array_metadata(name, value) for name, value in prepared.items()
         },
         "pass_ledger": dict(pass_ledger),
         "performance_ledger": dict(performance_ledger),
@@ -865,6 +1062,8 @@ def build_generalized_gxe_variant_reference_v1(
         "per_variant_panel": panel,
         "terminal_status": "complete",
     }
+    if variant_layer is not None:
+        manifest["variant_layer"] = dict(variant_layer)
     return GeneralizedGxEVariantReferenceArtifactV1(
         manifest=manifest,
         **{
@@ -945,8 +1144,14 @@ def build_generalized_gxe_variant_reference_from_native_v1(
     include_directional_panel: bool = False,
     mode: str = "summary",
     basis: np.ndarray | None = None,
+    variant_identifiers: Mapping[str, Sequence[Any]] | None = None,
 ) -> GeneralizedGxEVariantReferenceArtifactV1:
     """Publishable adapter from the Stage 06 native result, without genotypes.
+
+    When the native run formed the variant layer, the reference stores it
+    (summit.ldscore.generalized_gxe_variant_layer) with the annotations and
+    ``variant_identifiers``: ``ids``, ``chromosomes``, ``positions``,
+    ``counted_alleles`` and ``other_alleles``, one per SNP.
 
     ``basis`` is the reference's ``N x Q`` context basis on its retained
     samples.  When supplied, its context fourth moments are published so that
@@ -1052,6 +1257,29 @@ def build_generalized_gxe_variant_reference_from_native_v1(
     probe_columns = getattr(native_result, "probe_directed_numerator", None)
     if probe_columns is not None:
         arrays["probe_directed_numerator"] = np.asarray(probe_columns)
+    layer_record = None
+    layer_diagnostics: dict[str, Any] = {}
+    if getattr(native_result, "variant_intercept", None) is not None:
+        if variant_identifiers is None:
+            raise ValueError(
+                "the variant layer needs the variant identifiers (IDs, chromosomes, "
+                "positions and alleles)"
+            )
+        layer_arrays, layer_record, layer_diagnostics = build_variant_layer(
+            intercepts=native_result.variant_intercept,
+            strata=native_result.variant_stratum,
+            edges=native_result.variant_stratum_edges,
+            stratum_sums=native_result.stratum_directed_numerator,
+            partition_ids=native_result.variant_partition_ids,
+            annotations=np.asarray(annotations, dtype=np.float64),
+            same_person=np.asarray(native_result.same_person),
+            masses=np.asarray(axes["annotations"]["masses"], dtype=np.float64),
+            residual_rank=int(axes["fixed_effects"]["residual_rank"]),
+            pair_count=len(axes["pairs"]["table"]),
+            identifiers=variant_identifiers,
+        )
+        arrays.update(layer_arrays)
+        arrays["annotations"] = np.asarray(annotations)
     telemetry = dict(getattr(native_result, "telemetry", {}) or {})
     precision = str(telemetry.get("target_precision", "fp64"))
     chunk = telemetry.get("target_person_chunk")
@@ -1095,6 +1323,8 @@ def build_generalized_gxe_variant_reference_from_native_v1(
             )
         )
     diagnostic_record["block_reconstruction_error"] = reconstruction_error
+    if layer_record is not None:
+        diagnostic_record["variant_layer"] = layer_diagnostics
     diagnostic_record["minimum_deleted_annotation_mass"] = float(
         np.min(np.asarray(axes["annotations"]["masses"])[None, :] - block_masses)
     )
@@ -1111,6 +1341,56 @@ def build_generalized_gxe_variant_reference_from_native_v1(
         diagnostics=diagnostic_record,
         mode=mode,
         reference_build=build_record,
+        variant_layer=layer_record,
+    )
+
+
+def derive_generalized_gxe_reference_v1(
+    reference: GeneralizedGxEVariantReferenceArtifactV1,
+    *,
+    arrays: Mapping[str, np.ndarray | None],
+    masses: np.ndarray | None = None,
+    blocks: tuple[np.ndarray, Sequence[str]] | None = None,
+    manifest_updates: Mapping[str, Any] | None = None,
+) -> GeneralizedGxEVariantReferenceArtifactV1:
+    """A reference derived from ``reference`` without genotypes: target restrictions and block merges.
+
+    ``arrays`` replaces arrays (None removes one), ``masses`` the annotation
+    masses, ``blocks`` (block of each SNP, block labels) the jackknife blocks;
+    ``manifest_updates`` adds records to the manifest.
+    """
+    manifest = _strict_json_loads(canonical_json(reference.manifest))
+    values: dict[str, np.ndarray] = dict(_artifact_arrays(reference))
+    for name, value in arrays.items():
+        if value is None:
+            values.pop(name, None)
+        else:
+            values[name] = value
+    if masses is not None:
+        manifest["axes"]["annotations"]["masses"] = [float(value) for value in masses]
+    if blocks is not None:
+        block_ids, labels = blocks
+        manifest["axes"]["jackknife_blocks"] = {
+            "variant_block_ids": [int(value) for value in block_ids],
+            "block_labels": list(labels),
+        }
+        manifest["jackknife"]["num_blocks"] = len(labels)
+        manifest["jackknife"]["block_labels"] = list(labels)
+    manifest.update(dict(manifest_updates or {}))
+    manifest["numeric_arrays"] = {
+        name: _array_metadata(
+            name,
+            np.asarray(value) if name in _TYPED_ARRAY_DTYPES
+            else np.asarray(value, dtype=np.float64),
+        )
+        for name, value in values.items()
+    }
+    return GeneralizedGxEVariantReferenceArtifactV1(
+        manifest=manifest,
+        **{
+            name: values.get(name)
+            for name in (*_REQUIRED_ARRAY_NAMES, *_OPTIONAL_ARRAY_NAMES)
+        },
     )
 
 
@@ -1448,6 +1728,11 @@ def _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
     unknown = set(requested) - set(artifact.block_labels)
     if unknown:
         raise ValueError(f"unknown variant blocks: {sorted(unknown)}")
+    if normalization == "retained" and artifact.target_restriction is not None:
+        raise ValueError(
+            'deletion_normalization="retained" reproduces fits before 19 December 2026 and does not apply to a '
+            "target-restricted reference"
+        )
     if not requested:
         return artifact.full_moments
     indices = np.fromiter(
@@ -1470,14 +1755,22 @@ def _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
         count=len(artifact.component_index),
     )
     component_masses = retained_masses[component_annotations]
-    if normalization == "full_source":
+    if artifact.target_restriction is not None:
+        gram = target_source_gram(
+            directed,
+            component_masses,
+            artifact.source_masses[component_annotations],
+            artifact.source_directed_numerator,
+            scale=float(artifact.residual_rank**2),
+        )
+    elif normalization == "full_source":
         # Rows are the retained SNPs; each keeps its frozen LD score over
         # every source SNP, the deleted block's included, so the columns keep
         # the full mass (summit.context.oracle.retained_target_gram).
         gram = retained_target_gram(
             directed,
             component_masses,
-            masses[component_annotations],
+            artifact.source_masses[component_annotations],
             scale=float(artifact.residual_rank**2),
         )
     else:
@@ -1582,9 +1875,19 @@ def load_generalized_gxe_variant_reference_v1(
                 raise ValueError("generalized reference container key mismatch")
             arrays: dict[str, np.ndarray] = {}
             for name, record in metadata.items():
+                expected_dtype = "float64"
+                if name in _TYPED_ARRAY_DTYPES and isinstance(record, Mapping):
+                    expected_dtype = str(record.get("dtype"))
+                    allowed = _TYPED_ARRAY_DTYPES[name]
+                    try:
+                        stored = np.dtype(expected_dtype)
+                    except TypeError as exc:
+                        raise ValueError(f"generalized array metadata {name!r} is invalid") from exc
+                    if (stored.kind != "S") if allowed == "S" else (stored != allowed):
+                        raise ValueError(f"generalized array metadata {name!r} is invalid")
                 if (
                     not isinstance(record, Mapping)
-                    or record.get("dtype") != "float64"
+                    or record.get("dtype") != expected_dtype
                     or record.get("order") != "C"
                     or not isinstance(record.get("shape"), list)
                 ):
@@ -1598,7 +1901,7 @@ def load_generalized_gxe_variant_reference_v1(
                 ):
                     raise ValueError(f"generalized array shape {name!r} is invalid")
                 value = np.asarray(archive[name])
-                if value.dtype != np.float64 or value.shape != shape:
+                if value.dtype != np.dtype(expected_dtype) or value.shape != shape:
                     raise ValueError(
                         f"generalized reference array {name!r} disagrees with metadata"
                     )

@@ -40,7 +40,12 @@ from summit.ldscore.generalized_gxe_reference_v1 import (
     serialize_generalized_gxe_inference_axes,
     write_generalized_gxe_variant_reference_v1,
 )
+from summit.ldscore.generalized_gxe_variant_layer import (
+    partition_ids_of,
+    target_variant_mask,
+)
 from summit.ldscore.generalized_gxe_variant import (
+    DEFAULT_VARIANT_LAYER_STRATA,
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
     context_product_families,
@@ -83,6 +88,10 @@ class PlinkAxes:
     variant_ids: tuple[str, ...]
     counted_alleles: tuple[str, ...]
     other_alleles: tuple[str, ...]
+    # BIM chromosome codes and base-pair positions, which the reference's
+    # variant layer stores (empty for axes built by hand).
+    chromosomes: tuple[str, ...] = ()
+    positions: tuple[int, ...] = ()
 
     @property
     def n(self) -> int:
@@ -126,12 +135,19 @@ def read_plink_axes(prefix: str | Path) -> PlinkAxes:
     variant_ids: list[str] = []
     counted: list[str] = []
     other: list[str] = []
+    chromosomes: list[str] = []
+    positions: list[int] = []
     with paths[".bim"].open() as handle:
         for line_number, line in enumerate(handle, 1):
             fields = line.split()
             if len(fields) != 6:
                 raise ValueError(f"malformed BIM row {line_number}")
+            chromosomes.append(fields[0])
             variant_ids.append(fields[1])
+            try:
+                positions.append(int(fields[3]))
+            except ValueError as exc:
+                raise ValueError(f"malformed BIM position in row {line_number}") from exc
             counted.append(fields[4])
             other.append(fields[5])
     if len(set(sample_ids)) != len(sample_ids):
@@ -142,6 +158,8 @@ def read_plink_axes(prefix: str | Path) -> PlinkAxes:
         variant_ids=tuple(variant_ids),
         counted_alleles=tuple(counted),
         other_alleles=tuple(other),
+        chromosomes=tuple(chromosomes),
+        positions=tuple(positions),
     )
 
 
@@ -444,6 +462,8 @@ def run_reference(
     target_precision: str | None = None,
     target_person_chunk: int | None = None,
     probe_column_diagnostic: bool = True,
+    variant_layer: bool = True,
+    variant_strata: int = DEFAULT_VARIANT_LAYER_STRATA,
 ) -> ReferenceRun:
     """Build the generalized GxE reference with the native executor.
 
@@ -459,6 +479,13 @@ def run_reference(
     within the inference blocks, which is all the fit needs, and the run
     never holds the M x P x C per-SNP panel. ``include_directional_panel=True``
     also keeps and writes the panel; ``mode="composable"`` always does.
+
+    ``variant_layer`` (default) also stores the variant layer, with which a
+    fit can drop target SNPs that a study lacks
+    (summit.ldscore.generalized_gxe_variant_layer): per SNP K intercept LD
+    scores, a minor-allele-frequency stratum (``variant_strata`` per
+    chromosome and annotation) and its identifiers, and per stratum ratio
+    exposure matrices, formed in the same pass.
     """
     if mode not in {"summary", "composable"}:
         raise ValueError("mode must be 'summary' or 'composable'")
@@ -478,6 +505,22 @@ def run_reference(
     # Exact column sums rounded once, the masses every trait summary computes too
     # (the native executor accepts them within its summation-order tolerance).
     masses = annotation_masses(annotations)
+    partitions = None
+    identifiers = None
+    if variant_layer:
+        if len(axes.chromosomes) != m or len(axes.positions) != m:
+            raise ValueError(
+                "the variant layer needs each SNP's chromosome and position; read the axes "
+                "with read_plink_axes, or pass variant_layer=False"
+            )
+        partitions, _ = partition_ids_of(axes.chromosomes)
+        identifiers = {
+            "ids": axes.variant_ids,
+            "chromosomes": axes.chromosomes,
+            "positions": axes.positions,
+            "counted_alleles": axes.counted_alleles,
+            "other_alleles": axes.other_alleles,
+        }
     probe_spec = GlobalVariantProbeSpec(
         root_seed=seed, probe_offset=0, probe_count=probes
     )
@@ -507,6 +550,10 @@ def run_reference(
             target_precision=target_precision,
             target_person_chunk=target_person_chunk,
             probe_column_diagnostic=probe_column_diagnostic,
+            variant_layer_strata=variant_strata if variant_layer else 0,
+            num_variant_partitions=(
+                int(partitions.max()) + 1 if partitions is not None else 0
+            ),
         )
     )
     descriptors = _open_descriptors(axes.prefix)
@@ -539,6 +586,8 @@ def run_reference(
             publish_directional_panel=keep_panel,
             variant_group_ids=inference_block_ids,
             variant_group_count=len(inference_block_labels),
+            variant_partition_ids=partitions,
+            variant_strata=variant_strata if variant_layer else 0,
         ).execute(show_progress=True)
     finally:
         for descriptor in descriptors.values():
@@ -605,6 +654,7 @@ def run_reference(
         include_directional_panel=include_directional_panel,
         mode=mode,
         basis=basis,
+        variant_identifiers=identifiers,
     )
     artifact_path = None
     if output is not None:
@@ -637,6 +687,8 @@ def run_trait_batch(
     output: Path | None = None,
     variant_block_width: int = 256,
     person_level: bool = True,
+    snps: object | None = None,
+    exclude_snps: object | None = None,
 ) -> tuple[GeneralizedGxETraitSummary, Path | None, Mapping[str, Any]]:
     """Compute per-SNP study summaries in one BED traversal.
 
@@ -644,6 +696,11 @@ def run_trait_batch(
     the N×E (residual) coefficients their standard errors, in the same
     traversal (summit.context.person_level); without them the fit leaves the
     N×E standard errors out.
+
+    ``snps`` and ``exclude_snps`` (SNP IDs or boolean masks, as in the fit)
+    form the genetic moments on the kept target SNPs only, matching a fit
+    with the same options or a reference restricted to them; the
+    person-level aggregates then keep the N×E standard errors.
     """
     reference = reference_run.artifact
     native_reference = reference_run.native_result
@@ -669,6 +726,9 @@ def run_trait_batch(
         affine_mean = native_reference.affine_mean
         affine_inverse_scale = native_reference.affine_inverse_scale
     retained_samples = _normalized_row_selection(axes, n, row_selection)
+    if snps is not None or exclude_snps is not None or reference.target_restriction is not None:
+        keep, _ = target_variant_mask(reference, snps=snps, exclude_snps=exclude_snps)
+        annotations = np.asarray(annotations, dtype=np.float64) * keep[:, None]
     per_variant, performance = (
         stream_generalized_gxe_per_variant_trait_statistics_from_bed(
             bed_path=Path(str(axes.prefix) + ".bed"),
