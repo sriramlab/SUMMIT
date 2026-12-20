@@ -76,6 +76,17 @@ class GeneralizedGxENativeResult:
     # the group of each variant (M,); None when no groups were requested.
     group_directed_numerator: Array | None = None
     variant_group_ids: Array | None = None
+    # The variant layer (variant_strata > 0): each SNP's intercept entries
+    # L_j[(0,0), (l,(0,0))] (M x K), its stratum in each annotation (M x K,
+    # -1 where its weight is zero), the minor-allele-frequency edges of the
+    # strata (partitions x K x (S - 1)) and the sums of the
+    # annotation-weighted rows within the strata (partitions x K x S x P x C),
+    # with the partition of each variant (M,).
+    variant_intercept: Array | None = None
+    variant_stratum: Array | None = None
+    variant_stratum_edges: Array | None = None
+    stratum_directed_numerator: Array | None = None
+    variant_partition_ids: Array | None = None
 
 
 def generalized_gxe_performance_ledger_from_native(
@@ -153,6 +164,8 @@ class GeneralizedGxENativeBEDExecutor:
         publish_directional_panel: bool | None = None,
         variant_group_ids: Sequence[int] | Array | None = None,
         variant_group_count: int | None = None,
+        variant_partition_ids: Sequence[int] | Array | None = None,
+        variant_strata: int = 0,
     ) -> None:
         """``publish_directional_panel`` keeps the M x P x C per-SNP panel;
         None follows the work plan (``write_directional_panel``). Without it
@@ -162,6 +175,12 @@ class GeneralizedGxENativeBEDExecutor:
         its group; the plan must budget the same number of groups
         (``num_inference_blocks``). Each cell sums its variants in order, so
         the sums do not depend on the tile width or the thread count.
+
+        ``variant_strata`` > 0 also forms the variant layer (see
+        GeneralizedGxENativeResult) with that many minor-allele-frequency
+        strata per partition and annotation; ``variant_partition_ids`` give
+        each variant's partition 0..partitions-1 (its chromosome). The plan
+        must budget the same strata and partitions.
         """
         if not isinstance(stable_descriptors, Mapping):
             raise TypeError("stable_descriptors must be a mapping")
@@ -247,6 +266,27 @@ class GeneralizedGxENativeBEDExecutor:
             if np.any(group_ids < 0) or np.any(group_ids >= group_count):
                 raise ValueError("variant_group_ids are outside 0..variant_group_count-1")
             group_ids.setflags(write=False)
+        partition_ids: Array | None = None
+        partition_count = 0
+        if isinstance(variant_strata, bool) or not isinstance(variant_strata, int) or not 0 <= variant_strata <= 255:
+            raise ValueError("variant_strata must be an integer from 0 to 255")
+        if variant_strata:
+            raw_partitions = np.asarray(variant_partition_ids)
+            if raw_partitions.shape != (m,) or raw_partitions.dtype.kind not in "iu":
+                raise ValueError("variant_partition_ids must be an integer vector with one partition per variant")
+            partition_ids = np.array(raw_partitions, dtype=np.int64, order="C", copy=True)
+            if m and partition_ids.min() < 0:
+                raise ValueError("variant_partition_ids must be nonnegative")
+            partition_count = int(partition_ids.max()) + 1 if m else 0
+            partition_ids.setflags(write=False)
+        elif variant_partition_ids is not None:
+            raise ValueError("variant_partition_ids need variant_strata > 0")
+        if (int(work_plan.dimensions.get("S", 0)) != variant_strata
+                or int(work_plan.dimensions.get("partitions", 0)) != partition_count):
+            raise ValueError(
+                "work plan does not budget the requested variant layer "
+                "(variant_layer_strata and num_variant_partitions must match)"
+            )
         if int(work_plan.dimensions.get("J", 0)) != group_count:
             raise ValueError(
                 "work plan does not budget the requested variant group sums "
@@ -515,6 +555,20 @@ class GeneralizedGxENativeBEDExecutor:
                 ),
                 group_count=group_count,
             )
+        if variant_strata:
+            configure_layer = getattr(self._context, "configure_variant_layer", None)
+            if configure_layer is None:
+                raise RuntimeError(
+                    "loaded native extension cannot form the variant layer; "
+                    "rebuild the native module"
+                )
+            configure_layer(
+                variant_partition_ids=partition_ids,
+                partition_count=partition_count,
+                strata_per_annotation=variant_strata,
+            )
+        self._variant_strata = variant_strata
+        self._variant_partition_ids = partition_ids
         self._publish_directional_panel = publish_directional_panel
         self._variant_group_ids = group_ids
         self._variant_group_count = group_count
@@ -771,6 +825,24 @@ class GeneralizedGxENativeBEDExecutor:
             raise RuntimeError(
                 "native context published unrequested variant group sums"
             )
+        layer: dict[str, Array | None] = dict.fromkeys(
+            ("variant_intercept", "variant_stratum", "variant_stratum_edges",
+             "stratum_directed_numerator"))
+        if self._variant_strata:
+            for name in ("variant_intercept", "variant_stratum_edges",
+                         "stratum_directed_numerator"):
+                layer[name] = reshape(name)
+                if not np.all(np.isfinite(layer[name])):
+                    raise RuntimeError(f"native {name} is nonfinite")
+            strata = np.asarray(raw["variant_stratum"], dtype=np.int32)
+            if strata.size != int(np.prod(shapes["variant_stratum"], dtype=np.int64)):
+                raise RuntimeError("native variant_stratum has the wrong element count")
+            strata = strata.reshape(shapes["variant_stratum"])
+            if np.any(strata < -1) or np.any(strata >= self._variant_strata):
+                raise RuntimeError("native variant strata are out of range")
+            layer["variant_stratum"] = _readonly(np.ascontiguousarray(strata))
+        elif raw.get("stratum_directed_numerator") is not None:
+            raise RuntimeError("native context published an unrequested variant layer")
         base: Array | None
         if self._retain_base_sources:
             base = reshape("base_sources")
@@ -893,4 +965,6 @@ class GeneralizedGxENativeBEDExecutor:
             probe_directed_numerator=probe_directed,
             group_directed_numerator=group_directed,
             variant_group_ids=self._variant_group_ids,
+            variant_partition_ids=self._variant_partition_ids,
+            **layer,
         )

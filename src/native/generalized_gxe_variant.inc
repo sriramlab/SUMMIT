@@ -1060,6 +1060,8 @@ public:
         result["probe_column_diagnostic"] = probe_column_diagnostic_;
         result["directional_panel_published"] = publish_directional_panel_;
         result["variant_group_count"] = variant_group_count_;
+        result["variant_layer_strata"] = variant_layer_strata_;
+        result["variant_partition_count"] = variant_partition_count_;
         result["planned_complete_passes"] = 2;
         result["observed_complete_passes"] = observed_passes_;
         result["observed_variant_visits"] = observed_variant_visits_;
@@ -1194,6 +1196,80 @@ public:
         variant_outputs_configured_ = true;
     }
 
+    // Asks pass 2 for the variant layer, a compact per-SNP summary of the
+    // rows L_j that lets a fit drop target SNPs: each SNP's intercept entries
+    // L_j[(0,0), (l,(0,0))] for every source annotation l (M x K), and the
+    // sums of the annotation-weighted rows A_jk L_j (P x C each) within
+    // strata. Stratum (c, k, s) holds the SNPs of partition
+    // variant_partition_ids[j] = c (a chromosome) with A_jk > 0 whose minor
+    // allele frequency lies in the s-th of strata_per_annotation intervals
+    // between quantiles of those SNPs' frequencies; the frequencies are the
+    // pass-1 genotype means. The layer only gathers finished rows.
+    void configure_variant_layer(
+        nb_vec1_ro<int64_t> variant_partition_ids,
+        int partition_count,
+        int strata_per_annotation
+    ) {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ != State::constructed || variant_layer_strata_ != 0) {
+            throw std::runtime_error(
+                "The generalized variant layer must be configured once before run"
+            );
+        }
+        if (partition_count < 1 || strata_per_annotation < 1 ||
+            strata_per_annotation > 255) {
+            throw std::invalid_argument(
+                "Variant layer needs a positive partition count and 1 to 255 "
+                "strata per annotation"
+            );
+        }
+        if (variant_partition_ids.shape(0) != static_cast<size_t>(variants_)) {
+            throw std::invalid_argument(
+                "Variant partition IDs must give one partition per variant"
+            );
+        }
+        for (size_t index = 0; index < static_cast<size_t>(variants_); ++index) {
+            const int64_t value = variant_partition_ids.data()[index];
+            if (value < 0 || value >= partition_count) {
+                throw std::invalid_argument("Variant partition ID is out of range");
+            }
+        }
+        const size_t strata = checked_mul(
+            checked_mul(
+                static_cast<size_t>(partition_count),
+                static_cast<size_t>(annotations_count_),
+                "generalized variant layer strata"
+            ),
+            static_cast<size_t>(strata_per_annotation),
+            "generalized variant layer strata"
+        );
+        const size_t row_elements = checked_mul(
+            static_cast<size_t>(pairs_), static_cast<size_t>(components_),
+            "generalized variant layer row"
+        );
+        const size_t per_variant = checked_mul(
+            static_cast<size_t>(variants_),
+            static_cast<size_t>(annotations_count_),
+            "generalized variant layer per-SNP values"
+        );
+        const uint64_t bytes =
+            checked_mul(checked_mul(strata, row_elements, "variant layer sums"),
+                        sizeof(double), "variant layer sum bytes")
+            + checked_mul(per_variant, sizeof(double) + sizeof(int32_t),
+                          "variant layer per-SNP bytes");
+        if (bytes > max_workspace_bytes_) {
+            throw std::invalid_argument(
+                "Variant layer sums exceed the workspace budget"
+            );
+        }
+        variant_partition_ids_.assign(
+            variant_partition_ids.data(),
+            variant_partition_ids.data() + variants_
+        );
+        variant_partition_count_ = partition_count;
+        variant_layer_strata_ = strata_per_annotation;
+    }
+
     nb::dict run() {
         std::lock_guard<std::mutex> guard(mutex_);
         if (state_ != State::constructed) {
@@ -1233,6 +1309,7 @@ public:
                 {
                     const auto wall = std::chrono::steady_clock::now();
                     const double cpu = process_cpu_seconds_now();
+                    assign_variant_strata();
                     seal_sources();
                     phase_barrier_wall_seconds_ +=
                         generalized_elapsed_seconds(wall);
@@ -1465,6 +1542,17 @@ private:
         return nb_numpy_vec1<double>(storage->data(), {elements}, owner);
     }
 
+    template <typename T>
+    static nb_numpy_vec1<T> move_typed_vector(std::vector<T>& source) {
+        auto* storage = new std::vector<T>();
+        storage->swap(source);
+        const size_t elements = storage->size();
+        nb::capsule owner(storage, [](void* pointer) noexcept {
+            delete static_cast<std::vector<T>*>(pointer);
+        });
+        return nb_numpy_vec1<T>(storage->data(), {elements}, owner);
+    }
+
     static nb_numpy_mat2c<double> move_matrix(
         std::vector<double>& source, size_t rows, size_t columns
     ) {
@@ -1652,6 +1740,10 @@ private:
     void accumulate_group_directed(
         int start, int width, const double* rows, int row_columns
     );
+    void assign_variant_strata();
+    void accumulate_variant_layer(
+        int start, int width, const double* rows, int row_columns
+    );
     void accumulate_component_kernel_diagonal(
         int start,
         int stop,
@@ -1773,6 +1865,19 @@ private:
     std::vector<double> group_directed_;
     double group_reduction_wall_seconds_ = 0.0;
     double group_reduction_cpu_seconds_ = 0.0;
+    // The variant layer (configure_variant_layer). variant_stratum_ is M x K
+    // (-1 where A_jk = 0), variant_stratum_edges_ partitions x K x (S - 1),
+    // variant_intercept_ M x K and stratum_directed_ (partitions x K x S) x
+    // P x C, each cell summed over its variants in increasing order.
+    int variant_layer_strata_ = 0;
+    int variant_partition_count_ = 0;
+    std::vector<int64_t> variant_partition_ids_;
+    std::vector<int32_t> variant_stratum_;
+    std::vector<double> variant_stratum_edges_;
+    std::vector<double> variant_intercept_;
+    std::vector<double> stratum_directed_;
+    double variant_layer_wall_seconds_ = 0.0;
+    double variant_layer_cpu_seconds_ = 0.0;
     State state_ = State::constructed;
     mutable std::mutex mutex_;
     std::atomic<int64_t> progress_generation_{0};
@@ -2587,6 +2692,25 @@ void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
         ), 0.0);
     } else {
         std::vector<double>().swap(group_directed_);
+    }
+    if (variant_layer_strata_ > 0) {
+        const size_t per_variant = static_cast<size_t>(variants_)
+            * static_cast<size_t>(annotations_count_);
+        const size_t strata = static_cast<size_t>(variant_partition_count_)
+            * static_cast<size_t>(annotations_count_)
+            * static_cast<size_t>(variant_layer_strata_);
+        variant_stratum_.assign(per_variant, -1);
+        variant_stratum_edges_.assign(
+            strata / static_cast<size_t>(variant_layer_strata_)
+                * static_cast<size_t>(variant_layer_strata_ - 1),
+            0.0
+        );
+        variant_intercept_.assign(per_variant, 0.0);
+        stratum_directed_.assign(
+            strata * static_cast<size_t>(pairs_)
+                * static_cast<size_t>(components_),
+            0.0
+        );
     }
     directed_.assign(component_square, 0.0);
     symmetric_.assign(component_square, 0.0);
@@ -4795,6 +4919,164 @@ void GeneralizedGxELDScoreDirectContext::accumulate_group_directed(
     );
 }
 
+void GeneralizedGxELDScoreDirectContext::assign_variant_strata() {
+    // Runs between the passes, when every variant's pass-1 genotype mean (the
+    // A1 dosage mean, 0..2) is known. Within each partition c and annotation
+    // k, the SNPs with A_jk > 0 are sorted by minor allele frequency, the
+    // S - 1 edges are the linear-interpolation quantiles s/S of those
+    // frequencies (NumPy's default, with the interpolation fraction formed
+    // from integers so that a quantile falling on a SNP is that SNP's
+    // frequency exactly), and SNP j goes to stratum s = the number of edges
+    // at or below its frequency. Equal frequencies therefore share a stratum.
+    if (variant_layer_strata_ == 0) return;
+    const auto wall = std::chrono::steady_clock::now();
+    const double cpu = process_cpu_seconds_now();
+    const int strata = variant_layer_strata_;
+    const size_t annotations = static_cast<size_t>(annotations_count_);
+    const size_t cells = static_cast<size_t>(variant_partition_count_)
+        * annotations;
+    std::vector<double> frequency(static_cast<size_t>(variants_));
+    for (size_t variant = 0; variant < frequency.size(); ++variant) {
+        const double mean = affine_mean_[variant];
+        if (!std::isfinite(mean) || mean < 0.0 || mean > 2.0) {
+            throw std::runtime_error(
+                "Generalized variant layer needs finite pass-1 genotype means"
+            );
+        }
+        const double allele = 0.5 * mean;
+        frequency[variant] = std::min(allele, 1.0 - allele);
+    }
+    std::vector<size_t> offsets(cells + 1U, 0U);
+    for (size_t variant = 0; variant < frequency.size(); ++variant) {
+        const size_t cell = static_cast<size_t>(variant_partition_ids_[variant])
+            * annotations;
+        for (size_t annotation = 0; annotation < annotations; ++annotation) {
+            if (annotation_values_[variant * annotations + annotation] > 0.0) {
+                ++offsets[cell + annotation + 1U];
+            }
+        }
+    }
+    for (size_t cell = 0; cell < cells; ++cell) {
+        offsets[cell + 1U] += offsets[cell];
+    }
+    std::vector<int64_t> members(offsets[cells]);
+    std::vector<size_t> fill(offsets.begin(), offsets.end() - 1);
+    for (size_t variant = 0; variant < frequency.size(); ++variant) {
+        const size_t cell = static_cast<size_t>(variant_partition_ids_[variant])
+            * annotations;
+        for (size_t annotation = 0; annotation < annotations; ++annotation) {
+            if (annotation_values_[variant * annotations + annotation] > 0.0) {
+                members[fill[cell + annotation]++] =
+                    static_cast<int64_t>(variant);
+            }
+        }
+    }
+    std::vector<double> sorted;
+    for (size_t cell = 0; cell < cells; ++cell) {
+        const size_t begin = offsets[cell];
+        const size_t count = offsets[cell + 1U] - begin;
+        double* const edges = variant_stratum_edges_.data()
+            + cell * static_cast<size_t>(strata - 1);
+        if (count == 0U) continue;
+        sorted.resize(count);
+        for (size_t index = 0; index < count; ++index) {
+            sorted[index] = frequency[static_cast<size_t>(members[begin + index])];
+        }
+        std::sort(sorted.begin(), sorted.end());
+        for (int stratum = 1; stratum < strata; ++stratum) {
+            const uint64_t position = static_cast<uint64_t>(count - 1U)
+                * static_cast<uint64_t>(stratum);
+            const size_t low = static_cast<size_t>(
+                position / static_cast<uint64_t>(strata)
+            );
+            const uint64_t remainder = position % static_cast<uint64_t>(strata);
+            edges[stratum - 1] = remainder == 0U
+                ? sorted[low]
+                : sorted[low] + (sorted[low + 1U] - sorted[low])
+                    * (static_cast<double>(remainder)
+                       / static_cast<double>(strata));
+        }
+        const size_t annotation = cell % annotations;
+        for (size_t index = 0; index < count; ++index) {
+            const size_t variant = static_cast<size_t>(members[begin + index]);
+            const double value = frequency[variant];
+            const int stratum = static_cast<int>(
+                std::upper_bound(edges, edges + (strata - 1), value) - edges
+            );
+            variant_stratum_[variant * annotations + annotation] =
+                static_cast<int32_t>(stratum);
+        }
+    }
+    variant_layer_wall_seconds_ += generalized_elapsed_seconds(wall);
+    variant_layer_cpu_seconds_ += std::max(
+        0.0, process_cpu_seconds_now() - cpu
+    );
+}
+
+void GeneralizedGxELDScoreDirectContext::accumulate_variant_layer(
+    int start, int width, const double* rows, int row_columns
+) {
+    // rows as in accumulate_group_directed. Copies each variant's intercept
+    // entries L_j[pair 0, component l*P] (the target pair (0,0) against the
+    // source pair (0,0) of annotation l) and adds A_jk * L_j to the P x C sum
+    // of its stratum in annotation k. Threads own disjoint column ranges and
+    // visit the variants in order, so the sums do not depend on the tile
+    // width or the thread count.
+    const auto wall = std::chrono::steady_clock::now();
+    const double cpu = process_cpu_seconds_now();
+    const size_t annotations = static_cast<size_t>(annotations_count_);
+    const size_t row_stride = static_cast<size_t>(row_columns);
+    for (int variant = 0; variant < width; ++variant) {
+        const size_t global = static_cast<size_t>(start)
+            + static_cast<size_t>(variant);
+        const double* const row = rows
+            + static_cast<size_t>(variant) * row_stride;
+        for (size_t annotation = 0; annotation < annotations; ++annotation) {
+            variant_intercept_[global * annotations + annotation] =
+                row[annotation * static_cast<size_t>(pairs_)];
+        }
+    }
+    constexpr int64_t kColumnChunk = 512;
+    const int64_t columns = row_columns;
+    const int64_t chunks = (columns + kColumnChunk - 1) / kColumnChunk;
+    const size_t strata = static_cast<size_t>(variant_layer_strata_);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+    for (int64_t chunk = 0; chunk < chunks; ++chunk) {
+        const int64_t low = chunk * kColumnChunk;
+        const int64_t high = std::min(columns, low + kColumnChunk);
+        for (int variant = 0; variant < width; ++variant) {
+            const size_t global = static_cast<size_t>(start)
+                + static_cast<size_t>(variant);
+            const double* const row = rows
+                + static_cast<size_t>(variant) * row_stride;
+            const double* const weights = annotation_values_.data()
+                + global * annotations;
+            const size_t cell = static_cast<size_t>(
+                variant_partition_ids_[global]
+            ) * annotations;
+            for (size_t annotation = 0; annotation < annotations; ++annotation) {
+                const int32_t stratum =
+                    variant_stratum_[global * annotations + annotation];
+                if (stratum < 0) continue;
+                const double weight = weights[annotation];
+                double* const destination = stratum_directed_.data()
+                    + ((cell + annotation) * strata
+                       + static_cast<size_t>(stratum)) * row_stride;
+                for (int64_t column = low; column < high; ++column) {
+                    const double product = weight * row[column];
+                    destination[column] += product;
+                }
+            }
+        }
+    }
+    variant_layer_wall_seconds_ += generalized_elapsed_seconds(wall);
+    variant_layer_cpu_seconds_ += std::max(
+        0.0, process_cpu_seconds_now() - cpu
+    );
+}
+
 void GeneralizedGxELDScoreDirectContext::reduce_symmetric_target_tile(
     int width, int annotation_width, int probe_width,
     const double* cross, const double* correction, double* lsum,
@@ -5819,11 +6101,16 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             );
         }
         // lrow now holds the finished rows of this tile. They are copied
-        // into the panel only when it is published, and summed within the
-        // variant groups when groups are configured. A compact per-SNP
-        // summary of the rows would also be formed here, tile by tile.
+        // into the panel only when it is published, summed within the
+        // variant groups when groups are configured, and reduced to the
+        // variant layer (per-SNP intercepts and stratum sums) when it is.
         if (variant_group_count_ > 0) {
             accumulate_group_directed(
+                start, width, lrow.data(), directed_columns
+            );
+        }
+        if (variant_layer_strata_ > 0) {
+            accumulate_variant_layer(
                 start, width, lrow.data(), directed_columns
             );
         }
@@ -6018,7 +6305,8 @@ void GeneralizedGxELDScoreDirectContext::finalize_scientific_outputs() {
     }
     for (const std::vector<double>* values : {
             &directional_, &directed_, &symmetric_, &genetic_gram_,
-            &same_person_, &component_kernel_diagonal_, &group_directed_
+            &same_person_, &component_kernel_diagonal_, &group_directed_,
+            &variant_intercept_, &stratum_directed_
          }) {
         int invalid = 0;
 #ifdef _OPENMP
@@ -6102,6 +6390,18 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     shapes["group_directed_numerator"] = nb::make_tuple(
         variant_group_count_, components_, components_
     );
+    shapes["variant_intercept"] = nb::make_tuple(
+        variants_, annotations_count_
+    );
+    shapes["variant_stratum"] = nb::make_tuple(variants_, annotations_count_);
+    shapes["variant_stratum_edges"] = nb::make_tuple(
+        variant_partition_count_, annotations_count_,
+        std::max(0, variant_layer_strata_ - 1)
+    );
+    shapes["stratum_directed_numerator"] = nb::make_tuple(
+        variant_partition_count_, annotations_count_, variant_layer_strata_,
+        pairs_, components_
+    );
     shapes["probe_directed_numerator"] = nb::make_tuple(
         probes_, components_, components_
     );
@@ -6159,6 +6459,16 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         static_cast<uint64_t>(group_directed_.size()), 8U,
         "generalized published group directed bytes"
     );
+    const uint64_t variant_layer_output_bytes = checked_mul(
+        static_cast<uint64_t>(
+            variant_intercept_.size() + stratum_directed_.size()
+            + variant_stratum_edges_.size()
+        ),
+        8U, "generalized published variant layer bytes"
+    ) + checked_mul(
+        static_cast<uint64_t>(variant_stratum_.size()), 4U,
+        "generalized published variant strata bytes"
+    );
     const uint64_t genotype_scale_output_bytes = checked_mul(
         static_cast<uint64_t>(
             affine_mean_.size() + affine_inverse_scale_.size()
@@ -6171,6 +6481,8 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
             + component_kernel_diagonal_.size()
             + directional_.size() + directed_.size() + symmetric_.size()
             + genetic_gram_.size() + group_directed_.size()
+            + variant_intercept_.size() + stratum_directed_.size()
+            + variant_stratum_edges_.size()
             + annotation_masses_.size()
             + affine_mean_.size() + affine_inverse_scale_.size()
             + trait_scores_.size() + trait_residual_information_.size()
@@ -6218,6 +6530,20 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         result["group_directed_numerator"] = move_vector(group_directed_);
     } else {
         result["group_directed_numerator"] = nb::none();
+    }
+    if (variant_layer_strata_ > 0) {
+        result["variant_intercept"] = move_matrix(
+            variant_intercept_, static_cast<size_t>(variants_),
+            static_cast<size_t>(annotations_count_)
+        );
+        result["variant_stratum"] = move_typed_vector(variant_stratum_);
+        result["variant_stratum_edges"] = move_vector(variant_stratum_edges_);
+        result["stratum_directed_numerator"] = move_vector(stratum_directed_);
+    } else {
+        result["variant_intercept"] = nb::none();
+        result["variant_stratum"] = nb::none();
+        result["variant_stratum_edges"] = nb::none();
+        result["stratum_directed_numerator"] = nb::none();
     }
     result["directed_numerator"] = move_matrix(
         directed_, static_cast<size_t>(components_),
@@ -6290,6 +6616,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     subphase_wall["directed_aggregation"] =
         directed_aggregation_wall_seconds_;
     subphase_wall["group_reduction"] = group_reduction_wall_seconds_;
+    subphase_wall["variant_layer"] = variant_layer_wall_seconds_;
     subphase_wall["independent_audits"] = independent_audit_wall_seconds_;
     subphase_wall["source_independent_audits"] =
         source_independent_audit_wall_seconds_;
@@ -6311,6 +6638,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     subphase_cpu["directed_aggregation"] =
         directed_aggregation_cpu_seconds_;
     subphase_cpu["group_reduction"] = group_reduction_cpu_seconds_;
+    subphase_cpu["variant_layer"] = variant_layer_cpu_seconds_;
     subphase_cpu["independent_audits"] = independent_audit_cpu_seconds_;
     subphase_cpu["source_independent_audits"] =
         source_independent_audit_cpu_seconds_;
@@ -6379,6 +6707,7 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         component_diagonal_output_bytes;
     resident_bytes["directional_panel"] = directional_output_bytes;
     resident_bytes["group_directed_numerator"] = group_directed_output_bytes;
+    resident_bytes["variant_layer"] = variant_layer_output_bytes;
     resident_bytes["genotype_scale_identity"] =
         genotype_scale_output_bytes;
     resident_bytes["maximum_decoded_block"] = checked_mul(
@@ -6481,6 +6810,8 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     telemetry["probe_column_diagnostic"] = probe_column_diagnostic_;
     telemetry["directional_panel_published"] = publish_directional_panel_;
     telemetry["variant_group_count"] = variant_group_count_;
+    telemetry["variant_layer_strata"] = variant_layer_strata_;
+    telemetry["variant_partition_count"] = variant_partition_count_;
     telemetry["probe_diagnostic_wall_seconds"] = probe_diagnostic_wall_seconds_;
     telemetry["probe_diagnostic_cpu_seconds"] = probe_diagnostic_cpu_seconds_;
     telemetry["probe_directed_mean_relative_error"] =
@@ -6574,6 +6905,10 @@ void GeneralizedGxELDScoreDirectContext::clear_publishable_outputs() noexcept {
     std::vector<double>().swap(same_person_);
     std::vector<double>().swap(directional_);
     std::vector<double>().swap(group_directed_);
+    std::vector<int32_t>().swap(variant_stratum_);
+    std::vector<double>().swap(variant_stratum_edges_);
+    std::vector<double>().swap(variant_intercept_);
+    std::vector<double>().swap(stratum_directed_);
     std::vector<double>().swap(directed_);
     std::vector<double>().swap(symmetric_);
     std::vector<double>().swap(genetic_gram_);
