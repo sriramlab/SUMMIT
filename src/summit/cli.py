@@ -420,6 +420,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "person-level moments they need in the same genotype pass, off skips them. Fitting: "
                              "auto adds the person-level term when the moments carry it, on requires it, off leaves "
                              "it out; without it the N×E SE and P are left blank.")
+    gxe.add_argument("--gxe-crossblock-se", default="auto", choices=("auto", "on", "off"),
+                        help="Between-block signal term of the G and G×E standard errors (fitting). The SNP-block "
+                             "jackknife treats the genetic moments of different blocks as independent, but each "
+                             "block's moment carries products of its genetic values with every other block's. auto "
+                             "adds the term when the reference carries its per-block LD scalars, on requires it, off "
+                             "leaves the jackknife alone.")
     gxe.add_argument("--allow-ill-conditioned-gxe", action="store_true", default=False,
                         help="Solve a poorly identified GxE system by least squares after reporting diagnostics.")
     modes.add_argument(
@@ -2491,6 +2497,7 @@ def _dispatch_gxe_fit_batch(args, log):
         allow_ill_conditioned=args.allow_ill_conditioned_gxe,
         max_condition=args.gxe_max_condition,
         person_level=args.gxe_nxe_se,
+        crossblock=getattr(args, "gxe_crossblock_se", "auto"),
     )
     outputs = write_gxe_fits(
         {
@@ -2542,6 +2549,7 @@ def _dispatch_gxe_fit(args, log):
         allow_ill_conditioned=args.allow_ill_conditioned_gxe,
         max_condition=args.gxe_max_condition,
         person_level=args.gxe_nxe_se,
+        crossblock=getattr(args, "gxe_crossblock_se", "auto"),
     )
     table_path, json_path = write_gxe_fit(args.out, fit, equations, overwrite=args.gxe_overwrite)
     log._log(

@@ -100,6 +100,10 @@ OPTION_HELP = {
                         "hundreds of traits at biobank scale); summit fit gxe: auto uses them when the statistics carry them, on requires "
                         "them, off leaves them out. Without them the N×E SE and P are left blank, because the SNP-block "
                         "jackknife misses the N×E variance that comes from people"),
+    "crossblock_se": dict(choices=("auto", "on", "off"),
+                          help="between-block signal term of the G and G×E standard errors of summit fit gxe "
+                               "(default auto: added when the reference carries its per-block LD scalars; off keeps "
+                               "the SNP-block jackknife alone)"),
     "write_model": dict(action="store_true",
                         help="also write the model file OUT.model.npz (estimates, jackknife replicates and block "
                              "weights), which summit report --function and summit propagate read"),

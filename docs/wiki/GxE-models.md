@@ -205,11 +205,17 @@ the term by scoring two weighted copies of each trait in the same pass over the
 genotypes (`--nxe-se`, default `auto`). This adds little time for a few traits
 and up to about half the run time for hundreds of traits in a biobank, where
 `--nxe-se off` skips it. Without the term, the N×E row has no standard error or
-P value, and the fit says why. The one-context model has no G–G×E covariance,
-and its standard errors leave out the between-block term that SUMMIT-GxE adds
-([Outputs and standard errors](Multiple-environments.md#outputs-and-standard-errors)).
-Fits made before these changes had standard errors that were too large for G
-and G×E with the chromosome jackknife and too small for N×E.
+P value, and the fit says why. Each block's genetic moments also contain
+products of its genetic values with those of every other block, which the
+jackknife sees only in part. The fit adds the between-block signal term of
+SUMMIT-GxE for them ([Methods](Methods.md#between-block-signal-covariance)),
+from the per-block LD scalars the reference already carries and the power sums
+of the context. It adds about 7% to the variance of G in simulations with
+n = 6,000, and `--crossblock-se off` leaves it out. Fits made before 19
+December 2026 lacked it, and their G standard errors were 1.5–3.5% too small
+once the person-level term was added. Fits made before the person-level term
+had standard errors that were too large for G and G×E with the chromosome
+jackknife and too small for N×E.
 A fit whose normal equations are rank deficient, or have a condition number
 above `--gxe-max-condition` (default 1e12), stops with an error. Each run fits
 one trait and reads only the saved reference and trait files. Every command

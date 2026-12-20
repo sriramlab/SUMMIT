@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 
 from ..ldscore.gwe_ldscore import _validate_gxe_annotation_names
+from ..context import crossblock_signal as _crossblock
 from ..context import person_level as _person_level
 from ..core.jackknife import delete_one
 from .jackknife import JackknifeSpec
@@ -97,6 +98,10 @@ class GxEFitResult:
     # records how it was formed.
     person_level_covariance: np.ndarray | None = None
     person_level: dict[str, Any] | None = None
+    # Between-block signal covariance added to the jackknife (summit.context.crossblock_signal), over the
+    # coefficients then the proportions (2p x 2p); None when not applied. ``crossblock`` records how it was formed.
+    crossblock_covariance: np.ndarray | None = None
+    crossblock: dict[str, Any] | None = None
     notes: tuple[str, ...] = ()
 
     def to_frame(self) -> pd.DataFrame:
@@ -1960,6 +1965,74 @@ def _proportion_jacobian(coefficients: np.ndarray, traces: np.ndarray) -> np.nda
     return (np.diag(traces) - np.outer(proportions, traces)) / total
 
 
+def _resolve_crossblock(value: object) -> str:
+    """Validate a ``crossblock`` choice (None selects "auto"; True/False map to on/off)."""
+    if value is None:
+        return "auto"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if not isinstance(value, str) or value not in ("auto", "on", "off"):
+        raise ValueError("crossblock must be one of ('auto', 'on', 'off')")
+    return value
+
+
+def _classic_crossblock_covariance(
+    prepared: "_PreparedGxEReference",
+    equations: GxENormalEquations,
+    coefficients: np.ndarray,
+    environment_moments: Mapping[str, Any] | None,
+    study_n: int,
+) -> tuple[np.ndarray | None, dict[str, Any] | str]:
+    """Between-block signal covariance of the classic coefficients (summit.context.crossblock_signal).
+
+    The classic model is the generalized model with basis ``(1, e)`` keeping the pairs (0, 0) and (1, 1) of each
+    annotation. With the standardized projected features the G×E kernel is ``D_e K D_e / m2`` (``m2 = sum e^2 / n``),
+    so ``Omega_a = diag(sigma_G:a, sigma_GxE:a / m2)`` and the classic G×E moment is the generalized (1, 1) moment
+    divided by ``m2``. ``sum e^3`` enters only multiplied by the mean of e, which is zero for the centered
+    environment, and is set to zero. Returns the covariance (2K+2 square, None when not formed) and diagnostics or the
+    reason it was not formed.
+    """
+    if prepared.population_ld_scalars is None:
+        return None, "reference_without_block_ld_scalars"
+    if environment_moments is None:
+        return None, "no_environment_moments"
+    k = len(prepared.annotation_names)
+    n = float(environment_moments["n_samples"])
+    s1 = float(environment_moments["sum"])
+    s2 = float(environment_moments["sum_squares"])
+    s4 = float(environment_moments["sum_fourth_powers"])
+    if int(n) != int(study_n):
+        return None, "environment_moments_disagree_with_the_study_size"
+    convention = str(prepared.payload.get("feature_convention"))
+    scale = s2 / n if convention == "standardized_projected" else 1.0
+    traces = _crossblock.block_traces_from_ld_scalars(
+        prepared.population_ld_scalars, prepared.annotation_masses, int(study_n))
+    second = np.array([[n, s1], [s1, s2]])
+    # saved products u = (1, e^2, 2e) of the pairs (0,0), (1,1), (0,1)
+    fourth = np.array([[n, s2, 2.0 * s1], [s2, s4, 0.0], [2.0 * s1, 0.0, 4.0 * s2]])
+    inputs = _crossblock.CrossBlockSignalInputs(
+        block_traces=traces, study_n=int(study_n), study_second_moments=second, study_fourth_moments=fourth)
+    from ..context.spec import ContextComponentIndex, ContextPairIndex
+    index = ContextComponentIndex(tuple(prepared.annotation_names), ContextPairIndex(2))
+    theta = np.asarray(coefficients, dtype=np.float64)
+    omegas = np.zeros((k, 2, 2))
+    omegas[:, 0, 0] = theta[:k]
+    omegas[:, 1, 1] = theta[k:2 * k] / scale
+    moment, diagnostics = _crossblock.crossblock_moment_covariance(index, omegas, inputs)
+    position = {(entry.annotation_index, entry.pair_index): entry.index for entry in index.entries}
+    pairs = index.pair_index.entries
+    g_pair = next(p.index for p in pairs if (p.q, p.r) == (0, 0))
+    w_pair = next(p.index for p in pairs if (p.q, p.r) == (1, 1))
+    order = [position[(a, g_pair)] for a in range(k)] + [position[(a, w_pair)] for a in range(k)]
+    factors = np.concatenate([np.ones(k), np.full(k, 1.0 / scale)])
+    classic_moment = moment[np.ix_(order, order)] * np.outer(factors, factors)
+    added = _crossblock.added_covariance_from_moments(
+        np.asarray(equations.matrix, dtype=np.float64), classic_moment, 2 * k, inputs.block_count)
+    diagnostics = dict(diagnostics)
+    diagnostics["environment_second_moment"] = s2 / n
+    return added, diagnostics
+
+
 def _fit_prepared_trait(
     prepared: _PreparedGxEReference,
     phenotype_input: GxEPhenotypeInput,
@@ -1967,10 +2040,14 @@ def _fit_prepared_trait(
     allow_ill_conditioned: bool,
     max_condition: float,
     person_level: str | bool | None = None,
+    crossblock: str | bool | None = None,
 ) -> tuple[GxEFitResult, GxENormalEquations]:
     """Fit one trait. ``person_level`` (auto, on or off) adds the person-level covariance of the moments that the
-    moments file carries (summit.context.person_level) to the jackknife; without it the N×E SEs are NaN."""
+    moments file carries (summit.context.person_level) to the jackknife; without it the N×E SEs are NaN.
+    ``crossblock`` (auto, on or off) adds the between-block signal covariance (summit.context.crossblock_signal),
+    formed from the reference's per-block LD scalars and the environment's power sums."""
     requested_person_level = _person_level.resolve(person_level)
+    requested_crossblock = _resolve_crossblock(crossblock)
     moments_path = Path(phenotype_input.phenotype_moments).expanduser().resolve()
     moments = _load_json(moments_path)
     if moments.get("kind") != _MOMENTS_KIND or moments.get("schema_version") != _SCHEMA_VERSION:
@@ -2090,6 +2167,11 @@ def _fit_prepared_trait(
             else None
         ),
     )
+    environment_moments = (
+        _environment_moments_block(moments.get("population_design"), label="Study")
+        if population_transfer
+        else prepared.population_environment_moments
+    )
     fit = solve_normal_equations(
         equations,
         allow_ill_conditioned=allow_ill_conditioned,
@@ -2156,15 +2238,40 @@ def _fit_prepared_trait(
         person, diagnostics = _person_level.covariance(
             equations.matrix, fit.coefficients, study_rank, 2 * k, s_ff, y_fc, w_fh)
         status = "applied"
+    # Between-block signal term: the SNP-block jackknife treats the genetic moments of different blocks as
+    # independent, but each block's moment carries products of its realized genetic values with every other block's.
+    between = None
+    crossblock_diagnostics = None
+    if requested_crossblock == "off":
+        crossblock_status = "not_requested"
+    elif fit.rank < len(fit.component_names):
+        if requested_crossblock == "on":
+            raise ValueError("--gxe-crossblock-se on needs a full-rank G×E fit.")
+        crossblock_status = "not_available_rank_deficient"
+    else:
+        between, reason = _classic_crossblock_covariance(
+            prepared, equations, fit.coefficients, environment_moments, study_n)
+        if between is None:
+            if requested_crossblock == "on":
+                raise ValueError(f"--gxe-crossblock-se on cannot form the between-block term ({reason}); rebuild "
+                                 "the reference with this SUMMIT (summit ldscore gxe) and rescore the trait.")
+            crossblock_status = f"not_available_{reason}"
+        else:
+            crossblock_diagnostics = reason
+            crossblock_status = "applied"
     notes: list[str] = []
+    jacobian = _proportion_jacobian(fit.coefficients, np.asarray(equations.traces, dtype=np.float64))
+    lift = np.vstack([np.eye(len(fit.coefficients)), jacobian])
+    if between is not None:
+        between = lift @ between @ lift.T
+        between = 0.5 * (between + between.T)
+    p = len(fit.coefficients)
+    added = np.zeros((2 * p, 2 * p)) if between is None else between
     if person is not None:
-        jacobian = _proportion_jacobian(fit.coefficients, np.asarray(equations.traces, dtype=np.float64))
-        lift = np.vstack([np.eye(len(fit.coefficients)), jacobian])
         person = lift @ person @ lift.T
         person = 0.5 * (person + person.T)
-        p = len(fit.coefficients)
-        coefficient_variance = np.diag(coefficient_jackknife.covariance) + np.diag(person)[:p]
-        proportion_variance = np.diag(proportion_jackknife.covariance) + np.diag(person)[p:]
+        coefficient_variance = np.diag(coefficient_jackknife.covariance) + np.diag(person)[:p] + np.diag(added)[:p]
+        proportion_variance = np.diag(proportion_jackknife.covariance) + np.diag(person)[p:] + np.diag(added)[p:]
         coefficient_se = np.where(coefficient_variance >= 0.0, np.sqrt(np.abs(coefficient_variance)), np.nan)
         proportion_se = np.where(proportion_variance >= 0.0, np.sqrt(np.abs(proportion_variance)), np.nan)
         diagnostics["negative_variances"] = int(np.count_nonzero(coefficient_variance < 0.0)
@@ -2175,8 +2282,8 @@ def _fit_prepared_trait(
             notes.append(f"{', '.join(negative)} has no standard error: its jackknife variance plus the person-level "
                          "term is negative, which happens with few people or SNPs")
     else:
-        coefficient_se = np.array(coefficient_se, copy=True)
-        proportion_se = np.array(proportion_se, copy=True)
+        coefficient_se = np.sqrt(np.diag(coefficient_jackknife.covariance) + np.diag(added)[:p])
+        proportion_se = np.sqrt(np.diag(proportion_jackknife.covariance) + np.diag(added)[p:])
         coefficient_se[nxe_index] = np.nan
         proportion_se[nxe_index] = np.nan
         reason = {"not_requested": "--nxe-se off",
@@ -2184,6 +2291,10 @@ def _fit_prepared_trait(
                   "not_available_rank_deficient": "the fit is rank deficient"}[status]
         notes.append(_NXE_SE_NOTE.format(reason=reason))
     record = _person_level.record(requested_person_level, status, diagnostics)
+    between_record = {"requested": requested_crossblock, "status": crossblock_status,
+                      "method": _crossblock.METHOD if crossblock_status == "applied" else None}
+    if crossblock_diagnostics:
+        between_record["diagnostics"] = crossblock_diagnostics
     fit = replace(
         fit,
         coefficient_standard_errors=coefficient_se,
@@ -2194,6 +2305,8 @@ def _fit_prepared_trait(
         jackknife_block_sizes=tuple(int(size) for size in sizes),
         person_level_covariance=person,
         person_level=record,
+        crossblock_covariance=between,
+        crossblock=between_record,
         notes=tuple(notes),
     )
     return fit, equations
@@ -2209,9 +2322,11 @@ def fit_from_files(
     allow_ill_conditioned: bool = False,
     max_condition: float = 1.0e12,
     person_level: str | bool | None = None,
+    crossblock: str | bool | None = None,
 ) -> tuple[GxEFitResult, GxENormalEquations]:
     """Fit one phenotype from fixed per-SNP reference and trait summaries. ``person_level`` (auto, on, off): the
-    person-level term of the N×E standard errors (summit.context.person_level)."""
+    person-level term of the N×E standard errors (summit.context.person_level). ``crossblock`` (auto, on, off): the
+    between-block signal term of the genetic standard errors (summit.context.crossblock_signal)."""
     return fit_many_from_files(
         reference_manifest,
         {
@@ -2225,6 +2340,7 @@ def fit_from_files(
         allow_ill_conditioned=allow_ill_conditioned,
         max_condition=max_condition,
         person_level=person_level,
+        crossblock=crossblock,
     )["phenotype"]
 
 
@@ -2236,9 +2352,11 @@ def fit_many_from_files(
     allow_ill_conditioned: bool = False,
     max_condition: float = 1.0e12,
     person_level: str | bool | None = None,
+    crossblock: str | bool | None = None,
 ) -> dict[str, tuple[GxEFitResult, GxENormalEquations]]:
     """Fit several phenotype triplets after preparing one reference once."""
     person_level = _person_level.resolve(person_level)
+    crossblock = _resolve_crossblock(crossblock)
     if not isinstance(phenotype_inputs, Mapping) or not phenotype_inputs:
         raise ValueError("phenotype_inputs must be a non-empty mapping.")
     normalized: list[tuple[str, GxEPhenotypeInput]] = []
@@ -2268,6 +2386,7 @@ def fit_many_from_files(
             allow_ill_conditioned=allow_ill_conditioned,
             max_condition=max_condition,
             person_level=person_level,
+            crossblock=crossblock,
         )
         for name, phenotype_input in normalized
     }
@@ -2471,6 +2590,10 @@ def write_fit(
         payload["person_level"] = fit.person_level
     if fit.person_level_covariance is not None:
         payload["person_level_covariance"] = np.asarray(fit.person_level_covariance).tolist()
+    if fit.crossblock is not None:
+        payload["crossblock"] = fit.crossblock
+    if fit.crossblock_covariance is not None:
+        payload["crossblock_covariance"] = np.asarray(fit.crossblock_covariance).tolist()
     if fit.notes:
         payload["notes"] = list(fit.notes)
     if fit.coefficient_standard_errors is not None:
