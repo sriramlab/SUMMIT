@@ -33,7 +33,9 @@ from summit.ldscore.generalized_gxe_variant_cli import main as reference_main
 from summit.ldscore.generalized_gxe_variant_layer import (
     NO_STRATUM,
     TargetRestrictionNote,
+    PROJECTED_SHARE,
     dropped_target_rows,
+    layer_unit_share,
     merge_generalized_gxe_reference_blocks_v1,
     merge_generalized_gxe_trait_blocks_v1,
     restrict_generalized_gxe_reference_targets_v1,
@@ -155,7 +157,11 @@ def test_layer_arrays_match_the_stored_panel(built) -> None:
     annotations = built["data"][4]
     panel = reference.directional_ldscores
     p, k = len(reference.component_index.pair_index), annotations.shape[1]
-    unit = unit_same_person_share(reference.same_person, reference.annotation_masses, reference.residual_rank, p)
+    # The workflow reference carries the projection moments, so the layer nets out the share of D + kron(1, H).
+    assert reference.manifest["variant_layer"]["ldscores"]["same_person_share"] == PROJECTED_SHARE
+    unit = unit_same_person_share(reference.same_person, reference.annotation_masses, reference.residual_rank, p,
+                                  reference.projection_cross_moments)
+    np.testing.assert_array_equal(unit, layer_unit_share(reference))
     shares = annotations / annotations.sum(axis=1, keepdims=True)
     expected = panel[:, 0, ::p] - shares @ unit[:, 0, ::p]
     np.testing.assert_allclose(reference.variant_layer_ldscores, expected, rtol=0,

@@ -27,6 +27,13 @@ Before changing generalized contextual/G×E reference code, read
   (`summit.ldscore.generalized_gxe_variant_layer`). Their normal equations keep
   kept-SNP rows and every-SNP columns (`target_source_gram`) and are solved
   without symmetrizing; fits on every SNP stay symmetric and unchanged.
+- References and trait summaries record covariate-projection moments
+  (`summit.context.spec.ContextProjectionMoments`: the squared projection means
+  of different people, the projected same-person moments and leverage-weighted
+  second moments). Transported fits then carry each group's projection term
+  exactly and scale only the LD-driven rest (`projection_corrected`,
+  `projection_moment_difference`); artifacts without them keep the earlier
+  transport, with a warning when the study is not the reference.
 
 After the per-SNP reference and trait rows exist, `--njack` groups target rows
 and forms full/delete-block normal equations. Each replicate subtracts the

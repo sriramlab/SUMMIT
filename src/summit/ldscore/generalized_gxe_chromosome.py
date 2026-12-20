@@ -128,17 +128,26 @@ class ChromosomeMoments:
                 raise ValueError("block_variant_counts must be positive integers, one per block")
             object.__setattr__(self, 'block_variant_counts', owned_readonly_array(counts, dtype=np.int64))
 
-    def ld_scalars(self, same_person_intercept=None):
+    def ld_scalars(self, same_person_intercept=None, *, terms=None):
         """Raw per-block intercept LD scalars (blocks x K x K), or None.
 
         Uses ``same_person_intercept`` (raw K x K) when given, else the stored
-        one. See summit.context.oracle.intercept_ld_scalars.
+        one. See summit.context.oracle.intercept_ld_scalars. Projection-corrected
+        ``terms`` (summit.context.oracle.DifferentPersonTerms) also remove the
+        projection share ``H_R[0, 0] M_c M_c'`` of this chromosome's numerators
+        and normalize by ``X_R[0, 0]``.
         """
         intercept = self.same_person_intercept if same_person_intercept is None else same_person_intercept
         if intercept is None:
             return None
+        pair_mass = None
+        if terms is not None and terms.label == "projection_corrected":
+            masses = self.block_masses.sum(axis=0)
+            intercept = np.asarray(intercept, dtype=float) + terms.projection_intercept*np.outer(masses, masses)
+            pair_mass = terms.pair_mass
         return intercept_ld_scalars(self.block_directed*self.residual_rank**2, self.block_masses,
-            intercept, reference_n=self.n_samples, pair_count=self.num_basis*(self.num_basis+1)//2)
+            intercept, reference_n=self.n_samples, pair_count=self.num_basis*(self.num_basis+1)//2,
+            pair_mass=pair_mass)
 
 
 def reduce_chromosome_result(
@@ -368,6 +377,7 @@ def transferred_chromosome_equations(
     study_fourth_moments=None, reference_second_moments=None,
     study_second_moments=None, reference_same_person_intercepts=None,
     different_person_transport=None, deletion_normalization=None,
+    reference_projection=None, study_projection=None,
 ):
     """Transfer one shared chromosome reference to one trait's exact moments.
 
@@ -375,6 +385,11 @@ def transferred_chromosome_equations(
 
     Different-person part (``different_person_transport``):
 
+    - "projection_corrected" when the intercepts below are available and both
+      cohorts' projection moments (``reference_projection``, ``study_projection``;
+      summit.context.spec.ContextProjectionMoments) are given:
+      ``T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + kron(L, X_S - s X_R)``
+      with ``s = X_S[0, 0] / X_R[0, 0]`` (summit.context.oracle.resolve_different_person_terms);
     - "composition_corrected" when every reference chromosome has its raw
       intercept same-person entries (``reference_same_person_intercepts``, a
       mapping chromosome -> K x K, or the chunks' ``same_person_intercept``)
@@ -396,6 +411,7 @@ def transferred_chromosome_equations(
       genome-wide C x N_R diagonal, i.e. the sum of every chromosome's
       sample-aligned component diagonal) on ``study_rows`` (the trait's people
       as reference sample indices);
+    - else the projection-moment difference form from the projection moments;
     - else the fourth-moment difference form from ``reference_fourth_moments``
       and ``study_fourth_moments`` (summit.context.oracle.context_fourth_moments);
     - else the legacy ``(n_S/n_R) D_R``, with a SamePersonTransportWarning when
@@ -410,7 +426,7 @@ def transferred_chromosome_equations(
     """
     from dataclasses import replace
     from summit.context.oracle import (
-        different_person_correction, resolve_different_person_exposure,
+        different_person_correction, resolve_different_person_terms,
         resolve_study_same_person, transfer_reference_gram)
 
     ref, study = tuple(reference_chromosomes), tuple(study_chromosomes)
@@ -434,10 +450,14 @@ def transferred_chromosome_equations(
     target = joint_chromosome_equations(study, residual_gram=residual_gram,
         residual_traces=residual_traces, residual_rhs=residual_rhs, **options)
     c = target.genetic_count
+    if normalization == "retained":
+        # Kept to reproduce fits made before 19 December 2026, with their transport.
+        reference_projection = study_projection = None
     if study_same_person is not None:
-        if same_person_transport not in ('own_rows_exact', 'fourth_moment_difference'):
-            raise ValueError('an explicit study_same_person needs its own_rows_exact '
-                             'or fourth_moment_difference label')
+        if same_person_transport not in ('own_rows_exact', 'projection_moment_difference',
+                                         'fourth_moment_difference'):
+            raise ValueError('an explicit study_same_person needs its own_rows_exact, '
+                             'projection_moment_difference or fourth_moment_difference label')
         transport = same_person_transport
         study_same = np.asarray(study_same_person, dtype=float)
         if study_same.shape != (c, c) or not np.isfinite(study_same).all():
@@ -449,41 +469,43 @@ def transferred_chromosome_equations(
             component_kernel_diagonal=reference_kernel_diagonal, study_rows=study_rows,
             reference_fourth_moments=reference_fourth_moments,
             study_fourth_moments=study_fourth_moments,
+            reference_projection=reference_projection, study_projection=study_projection,
             requested=same_person_transport, stacklevel=2)
     intercepts = reference_same_person_intercepts
     if intercepts is None and all(x.same_person_intercept is not None for x in ref):
         intercepts = {x.chromosome: x.same_person_intercept for x in ref}
     if intercepts is not None and set(map(str, intercepts)) != set(ref_by_chr):
         raise ValueError('same-person intercepts must cover every reference chromosome')
-    exposure, different_transport = resolve_different_person_exposure(
+    terms = resolve_different_person_terms(
         reference_n=reference.reference_n, study_n=target.study_n,
         reference_second_moments=reference_second_moments,
         reference_fourth_moments=reference_fourth_moments,
         study_second_moments=study_second_moments,
         study_fourth_moments=study_fourth_moments,
+        reference_projection=reference_projection, study_projection=study_projection,
         ld_scalars_available=intercepts is not None,
         requested=different_person_transport, stacklevel=2)
     correction = None
-    if exposure is not None:
+    if terms.exposure_difference is not None:
         lookup = {str(key): value for key, value in intercepts.items()}
         deleted = tuple(deleted_blocks)
-        scalars = np.concatenate([x.ld_scalars(lookup[x.chromosome]) for x in ref])
+        scalars = np.concatenate([x.ld_scalars(lookup[x.chromosome], terms=terms) for x in ref])
         keep = np.concatenate([~np.isin(x.block_ids, deleted) for x in ref])
         source = (sum(x.block_masses.sum(axis=0) for x in ref)
                   if normalization == "full_source" and deleted else None)
         correction = different_person_correction(
-            scalars, exposure, masses=reference.annotation_masses, retained=keep,
+            scalars, terms.exposure_difference, masses=reference.annotation_masses, retained=keep,
             source_masses=source)
     transferred = transfer_reference_gram(reference.reference_genetic_gram,
         reference_same_person, reference_n=reference.reference_n, study_n=target.study_n,
-        study_same_person=study_same, different_person_correction=correction)
+        study_same_person=study_same, different_person_correction=correction, terms=terms)
     matrix = target.matrix.copy()
     matrix[:c, :c] = transferred
     return replace(target, matrix=matrix,
         reference_genetic_gram=reference.reference_genetic_gram,
         transferred_genetic_gram=transferred, reference_n=reference.reference_n,
         same_person_transport=transport,
-        different_person_transport=different_transport)
+        different_person_transport=terms.label)
 
 
 def chromosome_same_person_intercept(diagonal, masses):
@@ -520,10 +542,27 @@ class ChromosomeTransport:
     basis: np.ndarray
     reference_second_moments: np.ndarray
     reference_fourth_moments: np.ndarray
+    # The reference's covariate-projection moments (prepare_chromosome_transport
+    # with its fixed basis); None keeps the composition-corrected transport.
+    reference_projection: object = None
 
-    def for_study(self, rows):
+    def for_study(self, rows, fixed_basis=None):
+        """Arguments of transferred_chromosome_equations for the study's ``rows``.
+
+        ``fixed_basis`` is the orthonormal basis of the covariates the trait pass
+        residualized on, one row per study person; with the reference's projection
+        moments it selects the projection-corrected transport.
+        """
         from summit.context.oracle import exact_study_same_person
-        from summit.context.spec import context_fourth_moments, context_second_moments
+        from summit.context.spec import (
+            context_fourth_moments, context_projection_moments, context_second_moments)
+        projection = {}
+        if fixed_basis is not None:
+            if self.reference_projection is None:
+                raise ValueError('the prepared reference has no projection moments; '
+                                 'prepare it with its fixed basis')
+            projection = dict(reference_projection=self.reference_projection,
+                study_projection=context_projection_moments(self.basis, fixed_basis, rows))
         return dict(
             reference_same_person=self.reference_same_person,
             study_same_person=exact_study_same_person(self.diagonal, rows),
@@ -532,11 +571,12 @@ class ChromosomeTransport:
             reference_second_moments=self.reference_second_moments,
             reference_fourth_moments=self.reference_fourth_moments,
             study_second_moments=context_second_moments(self.basis, rows),
-            study_fourth_moments=context_fourth_moments(self.basis, rows))
+            study_fourth_moments=context_fourth_moments(self.basis, rows),
+            **projection)
 
 
 def prepare_chromosome_transport(reference_chromosomes, reference_chromosome_diagonals,
-                                 basis, *, diagonal_masses=None):
+                                 basis, *, diagonal_masses=None, fixed_basis=None):
     """Prepare a reference root for own-row, composition-corrected transport.
 
     ``reference_chromosome_diagonals`` maps each chromosome to its C x N
@@ -545,9 +585,12 @@ def prepare_chromosome_transport(reference_chromosomes, reference_chromosome_dia
     as in reference_aux ``global_kernel_diagonal``). ``basis`` is the
     reference's N x Q context basis, first column constant one. The genome-wide
     D_R uses the summed diagonals, so it includes cross-chromosome products.
+    ``fixed_basis`` (N x r, orthonormal), the covariates the reference build
+    residualized on, adds the reference's projection moments.
     """
     from summit.context.oracle import exact_study_same_person
-    from summit.context.spec import context_fourth_moments, context_second_moments
+    from summit.context.spec import (
+        context_fourth_moments, context_projection_moments, context_second_moments)
     ref = tuple(reference_chromosomes)
     if not ref:
         raise ValueError('reference chromosomes are required')
@@ -575,20 +618,23 @@ def prepare_chromosome_transport(reference_chromosomes, reference_chromosome_dia
         reference_same_person=exact_study_same_person(total, np.arange(n)),
         same_person_intercepts=intercepts, basis=phi,
         reference_second_moments=context_second_moments(phi),
-        reference_fourth_moments=context_fourth_moments(phi))
+        reference_fourth_moments=context_fourth_moments(phi),
+        reference_projection=(None if fixed_basis is None
+                              else context_projection_moments(phi, fixed_basis)))
 
 
 def own_row_transported_equations(reference_chromosomes, study_chromosomes, *, transport,
-                                  study_rows, **moments):
-    """One call: own-row exact same-person and composition-corrected
+                                  study_rows, study_fixed_basis=None, **moments):
+    """One call: own-row exact same-person and projection- or composition-corrected
     different-person transport of a prepared reference to one trait.
 
-    ``moments`` are the remaining transferred_chromosome_equations arguments
-    (reference/study residual moments, residual_names, deleted_blocks,
-    expected_chromosomes).
+    ``study_fixed_basis`` (the trait's orthonormal covariate basis on its rows)
+    selects the projection-corrected transport. ``moments`` are the remaining
+    transferred_chromosome_equations arguments (reference/study residual moments,
+    residual_names, deleted_blocks, expected_chromosomes).
     """
     return transferred_chromosome_equations(reference_chromosomes, study_chromosomes,
-        **transport.for_study(study_rows), **moments)
+        **transport.for_study(study_rows, study_fixed_basis), **moments)
 
 
 @dataclass(frozen=True)
@@ -672,7 +718,7 @@ def _chromosome_crossblock_inputs(reference, options, study_n, masses):
 
 def fit_transferred_chromosome_models(
     reference_chromosomes, study_chromosomes, *, models=None, transport=None,
-    study_rows=None, standard_errors=None, rtol=None, **options,
+    study_rows=None, standard_errors=None, rtol=None, study_fixed_basis=None, **options,
 ):
     """Fit one or more models with SNP-block jackknife standard errors.
 
@@ -681,8 +727,10 @@ def fit_transferred_chromosome_models(
     model on them. ``models`` maps a name to the kept coefficient indices
     (default ``{"full": all}``); a restricted model solves ``T[keep, keep]``.
     With ``transport`` (:func:`prepare_chromosome_transport`) and
-    ``study_rows`` the own-row, composition-corrected terms are formed;
-    otherwise ``options`` carry the same-person and different-person inputs
+    ``study_rows`` the own-row, composition-corrected terms are formed, and
+    with ``study_fixed_basis`` too (the trait's orthonormal covariate basis on
+    its rows, for a transport prepared with the reference's fixed basis) the
+    projection-corrected ones; otherwise ``options`` carry the same-person and different-person inputs
     and the reference/trait residual moments, as for
     :func:`transferred_chromosome_equations`.
 
@@ -719,7 +767,9 @@ def fit_transferred_chromosome_models(
         if study_rows is None:
             raise ValueError('transport requires study_rows')
         options = {**{k: v for k, v in options.items() if k != 'reference_same_person'},
-                   **transport.for_study(study_rows)}
+                   **transport.for_study(study_rows, study_fixed_basis)}
+    elif study_fixed_basis is not None:
+        raise ValueError('study_fixed_basis needs a prepared transport and study_rows')
     elif study_rows is not None:
         options = {**options, 'study_rows': study_rows}
     blocks = np.unique(np.concatenate([x.block_ids for x in ref]))

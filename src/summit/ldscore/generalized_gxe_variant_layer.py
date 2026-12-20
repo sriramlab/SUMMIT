@@ -76,13 +76,25 @@ class TargetRestrictionNote(SummitWarning):
     """A target-SNP restriction emptied jackknife blocks, which leave the jackknife."""
 
 
+SAME_PERSON_SHARE = "annotation_weighted_unit_share_v1"
+"""Layer record label: the per-SNP scores are net of the mass share of the same-person matrix D."""
+PROJECTED_SHARE = "annotation_weighted_unit_share_with_projection_v2"
+"""Layer record label: net of the mass share of D + kron(1, H), H the reference's projection term."""
+
+
 def unit_same_person_share(
-    same_person: np.ndarray, source_masses: np.ndarray, residual_rank: int, pair_count: int
+    same_person: np.ndarray,
+    source_masses: np.ndarray,
+    residual_rank: int,
+    pair_count: int,
+    projection_cross: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Same-person part of the rows of one unit of annotation weight, in block-numerator units (K x P x C).
+    """LD-free part of the rows of one unit of annotation weight, in block-numerator units (K x P x C).
 
     ``same_person`` is the reference's mass-normalized matrix D, so a SNP of annotation k with weight 1 carries
-    ``D[(k, t), (l, t')] M_l / r^2`` with M the full source masses and r the residual rank.
+    ``D[(k, t), (l, t')] M_l / r^2`` with M the full source masses and r the residual rank. ``projection_cross``
+    (P x P), the reference's projection term H (summit.context.spec.ContextProjectionMoments), adds the
+    different-person part that does not come from LD, ``H[t, t'] M_l / r^2`` for every annotation pair.
     """
     same = np.asarray(same_person, dtype=np.float64)
     masses = np.asarray(source_masses, dtype=np.float64)
@@ -90,6 +102,11 @@ def unit_same_person_share(
     c = k * int(pair_count)
     if same.shape != (c, c):
         raise ValueError("same-person matrix and masses disagree")
+    if projection_cross is not None:
+        cross = np.asarray(projection_cross, dtype=np.float64)
+        if cross.shape != (int(pair_count),) * 2:
+            raise ValueError("projection term and pair count disagree")
+        same = same + np.kron(np.ones((k, k)), cross)
     columns = np.repeat(masses, int(pair_count))
     return (same * columns[None, :] / float(residual_rank) ** 2).reshape(k, int(pair_count), c)
 
@@ -146,8 +163,13 @@ def build_variant_layer(
     residual_rank: int,
     pair_count: int,
     identifiers: Mapping[str, Sequence[Any]],
+    projection_cross: np.ndarray | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any], dict[str, Any]]:
     """Layer arrays, manifest record and diagnostics from the native run's layer outputs.
+
+    With the reference's projection term ``projection_cross`` the per-SNP scores and the stratum ratios are net of
+    the mass share of D + kron(1, H) instead of D alone (record label :data:`PROJECTED_SHARE`); the difference is of
+    relative order r M_e / n^2, which matters only for small references.
 
     ``intercepts`` (M x K) are the raw entries L_j[(0,0), (l,(0,0))], ``strata`` (M x K, -1 where A_jk = 0) and
     ``edges`` (partitions x K x (S - 1)) the native strata, ``stratum_sums`` (partitions x K x S x P x C) the sums of
@@ -169,7 +191,7 @@ def build_variant_layer(
         raise ValueError("variant identifiers disagree with the native run's chromosomes")
     if np.any((native_strata < 0) != (weights <= 0.0)):
         raise ValueError("native strata disagree with the annotation weights")
-    unit = unit_same_person_share(same_person, masses, residual_rank, p)
+    unit = unit_same_person_share(same_person, masses, residual_rank, p, projection_cross)
     unit_intercepts = unit[:, 0, ::p]
     shares = _weight_shares(weights)
     ldscores = (np.asarray(intercepts, dtype=np.float64) - shares @ unit_intercepts).astype(np.float32)
@@ -246,7 +268,7 @@ def build_variant_layer(
         },
         "ldscores": {
             "entry": "target_pair_00_source_pair_00",
-            "same_person_share": "annotation_weighted_unit_share_v1",
+            "same_person_share": SAME_PERSON_SHARE if projection_cross is None else PROJECTED_SHARE,
             "units": "block_directed_numerator",
         },
         "ratio_matrices": {
@@ -305,6 +327,22 @@ def target_variant_mask(
     return keep, unmatched
 
 
+def layer_unit_share(reference: Any) -> np.ndarray:
+    """:func:`unit_same_person_share` of a reference, with the convention its layer was built with."""
+    p = len(reference.component_index.pair_index)
+    label = reference.manifest["variant_layer"]["ldscores"]["same_person_share"]
+    if label not in (SAME_PERSON_SHARE, PROJECTED_SHARE):
+        raise ValueError(f"unsupported variant layer same-person share {label!r}")
+    cross = None
+    if label == PROJECTED_SHARE:
+        if reference.projection_cross_moments is None:
+            raise ValueError("the variant layer is net of the projection term, which the reference lacks")
+        cross = reference.projection_cross_moments
+    return unit_same_person_share(
+        reference.same_person, reference.source_masses, reference.residual_rank, p, cross
+    )
+
+
 def dropped_target_rows(reference: Any, dropped: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Sum over the dropped SNPs of each block of the layer's rows F_j (J x C x C) and the dropped mass (J x K)."""
     require_layer(reference)
@@ -319,7 +357,7 @@ def dropped_target_rows(reference: Any, dropped: np.ndarray) -> tuple[np.ndarray
     cells = partitions * s_count
     strata = np.asarray(reference.variant_layer_stratum, dtype=np.int64)
     partition = np.asarray(reference.variant_layer_partition, dtype=np.int64)
-    unit = unit_same_person_share(reference.same_person, reference.source_masses, reference.residual_rank, p)
+    unit = layer_unit_share(reference)
     unit_intercepts = unit[:, 0, ::p]
     shares = _weight_shares(weights)
     removal = np.zeros((j, c, c), dtype=np.float64)

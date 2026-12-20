@@ -264,6 +264,7 @@ def test_resolver_priority_warning_and_forced_choices() -> None:
         resolve_study_same_person(same, requested="exact", **common)
     assert SAME_PERSON_TRANSPORTS == (
         "own_rows_exact",
+        "projection_moment_difference",
         "fourth_moment_difference",
         "scaled_legacy",
     )

@@ -11,6 +11,12 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+from summit.context.oracle import DifferentPersonTerms
+from summit.context.spec import (
+    PROJECTION_ARRAY_NAMES,
+    ContextProjectionMoments,
+    context_projection_moments,
+)
 from summit.context.oracle import context_fourth_moments as _context_fourth_moments
 from summit.context.oracle import validate_context_fourth_moments
 from summit.context.oracle import context_second_moments as _context_second_moments
@@ -86,6 +92,7 @@ _OPTIONAL_ARRAY_NAMES = (
     "affine_inverse_scale",
     "context_fourth_moments",
     "context_second_moments",
+    *PROJECTION_ARRAY_NAMES,
     "probe_directed_numerator",
     # The variant layer (summit.ldscore.generalized_gxe_variant_layer) and the
     # target mask of a restricted reference; these keep their own dtypes.
@@ -108,6 +115,12 @@ _TYPED_ARRAY_DTYPES: dict[str, Any] = {**LAYER_ARRAY_DTYPES, "target_mask": TARG
 # the reference contexts (summit.context.oracle.context_fourth_moments).  It is
 # person-summed, so both publication modes may carry it.  Older artifacts lack
 # it; a fit then falls back to another same-person transport.
+# ``projection_cross_moments``, ``projection_same_moments`` (P x P) and
+# ``projection_second_moments`` (Q x Q) are the reference's covariate-projection
+# aggregates (summit.context.spec.ContextProjectionMoments), summed over people
+# and pairs of people; with a trait summary's own they give the
+# projection-corrected transport.  References built before 20 December 2026
+# lack them.
 
 
 def _owned_readonly(value: Any, name: str | None = None) -> np.ndarray:
@@ -445,6 +458,13 @@ def generalized_gxe_block_moments_from_group_sums(
     return block_directed, block_masses, reconstruction_error
 
 
+def _projection_share(terms: DifferentPersonTerms | None) -> tuple[float, float | None]:
+    """``(H_R[0, 0], X_R[0, 0])`` of projection-corrected terms, else ``(0, None)``."""
+    if terms is None or terms.label != "projection_corrected":
+        return 0.0, None
+    return float(terms.projection_intercept), float(terms.pair_mass)
+
+
 def _validate_variant_layer(
     manifest: Mapping[str, Any],
     arrays: Mapping[str, np.ndarray],
@@ -595,6 +615,9 @@ def _validate_reference_structure(
         "affine_inverse_scale": (m,),
         "context_fourth_moments": (len(pairs), len(pairs)),
         "context_second_moments": (len(basis_names), len(basis_names)),
+        "projection_cross_moments": (len(pairs), len(pairs)),
+        "projection_same_moments": (len(pairs), len(pairs)),
+        "projection_second_moments": (len(basis_names), len(basis_names)),
         "source_directed_numerator": (c_count, c_count),
     }
     if "probe_directed_numerator" in arrays:
@@ -658,6 +681,7 @@ def _validate_reference_structure(
             len(basis_names),
             name="generalized reference context_second_moments",
         )
+    ContextProjectionMoments.from_arrays(arrays)  # complete and valid when present
     if not np.allclose(
         np.sum(arrays["block_annotation_mass"], axis=0),
         annotation_masses,
@@ -710,6 +734,9 @@ class GeneralizedGxEVariantReferenceArtifactV1:
     affine_inverse_scale: np.ndarray | None = None
     context_fourth_moments: np.ndarray | None = None
     context_second_moments: np.ndarray | None = None
+    projection_cross_moments: np.ndarray | None = None
+    projection_same_moments: np.ndarray | None = None
+    projection_second_moments: np.ndarray | None = None
     probe_directed_numerator: np.ndarray | None = None
     variant_layer_ldscores: np.ndarray | None = None
     variant_layer_stratum: np.ndarray | None = None
@@ -881,6 +908,11 @@ class GeneralizedGxEVariantReferenceArtifactV1:
         )
 
     @property
+    def context_projection(self) -> ContextProjectionMoments | None:
+        """The reference's covariate-projection moments, or None for older references."""
+        return ContextProjectionMoments.from_arrays(_artifact_arrays(self))
+
+    @property
     def ld_scalars(self) -> np.ndarray:
         """Raw per-block intercept-pair LD scalars (blocks x K x K).
 
@@ -888,7 +920,18 @@ class GeneralizedGxEVariantReferenceArtifactV1:
         block_directed_numerator``, the block masses and the genome-wide
         same-person matrix (summit.context.oracle.intercept_ld_scalars).
         """
+        return self.transport_ld_scalars()
+
+    def transport_ld_scalars(self, terms: DifferentPersonTerms | None = None) -> np.ndarray:
+        """The LD scalars of :attr:`ld_scalars`, net of the projection share when ``terms`` carry one.
+
+        For ``projection_corrected`` terms (summit.context.oracle.DifferentPersonTerms)
+        the intercept numerators also lose the projection share ``H_R[0, 0] m M'``
+        and the scalars are normalized by ``X_R[0, 0]`` instead of ``n (n - 1)``.
+        """
         pair_count = len(self.component_index.pair_index)
+        target = self.annotation_masses
+        source = target if self.target_restriction is None else self.source_masses
         if self.target_restriction is None:
             raw_intercept = raw_same_person_intercept(
                 self.same_person, self.annotation_masses, pair_count=pair_count
@@ -897,29 +940,44 @@ class GeneralizedGxEVariantReferenceArtifactV1:
             # D is normalized by the full masses; the kept rows of annotation
             # a carry its kept share m_a D M_c.
             raw_intercept = self.same_person[::pair_count, ::pair_count] * np.outer(
-                self.annotation_masses, self.source_masses
+                target, source
             )
+        share, pair_mass = _projection_share(terms)
+        if share:
+            raw_intercept = raw_intercept + share * np.outer(target, source)
         return intercept_ld_scalars(
             float(self.residual_rank**2) * self.block_directed_numerator,
             self.block_annotation_mass,
             raw_intercept,
             reference_n=self.n_samples,
             pair_count=pair_count,
+            pair_mass=pair_mass,
         )
 
     @property
     def source_ld_scalars(self) -> np.ndarray | None:
         """Summed raw LD scalars (K x K) over every row, for a target-restricted reference; None otherwise."""
+        return self.transport_source_ld_scalars()
+
+    def transport_source_ld_scalars(
+        self, terms: DifferentPersonTerms | None = None
+    ) -> np.ndarray | None:
+        """:attr:`source_ld_scalars`, net of the projection share as in :meth:`transport_ld_scalars`."""
         if self.target_restriction is None:
             return None
         pair_count = len(self.component_index.pair_index)
         masses = self.source_masses
+        raw_intercept = self.same_person[::pair_count, ::pair_count] * np.outer(masses, masses)
+        share, pair_mass = _projection_share(terms)
+        if share:
+            raw_intercept = raw_intercept + share * np.outer(masses, masses)
         return intercept_ld_scalars(
             float(self.residual_rank**2) * self.source_directed_numerator[None],
             masses[None],
-            self.same_person[::pair_count, ::pair_count] * np.outer(masses, masses),
+            raw_intercept,
             reference_n=self.n_samples,
             pair_count=pair_count,
+            pair_mass=pair_mass,
         )[0]
 
     def verify(self) -> None:
@@ -1145,6 +1203,7 @@ def build_generalized_gxe_variant_reference_from_native_v1(
     mode: str = "summary",
     basis: np.ndarray | None = None,
     variant_identifiers: Mapping[str, Sequence[Any]] | None = None,
+    fixed_basis: np.ndarray | None = None,
 ) -> GeneralizedGxEVariantReferenceArtifactV1:
     """Publishable adapter from the Stage 06 native result, without genotypes.
 
@@ -1155,7 +1214,11 @@ def build_generalized_gxe_variant_reference_from_native_v1(
 
     ``basis`` is the reference's ``N x Q`` context basis on its retained
     samples.  When supplied, its context fourth moments are published so that
-    fits can form the study same-person term from aggregates.
+    fits can form the study same-person term from aggregates.  With
+    ``fixed_basis``, the orthonormal basis of the covariates the build
+    residualized on, the covariate-projection moments are published too
+    (summit.context.spec.ContextProjectionMoments); a fit then carries the
+    reference to a study with the projection-corrected transport.
 
     The block numerators come from the native result's block sums when the
     run accumulated them over the inference blocks (``variant_group_ids``),
@@ -1254,6 +1317,16 @@ def build_generalized_gxe_variant_reference_from_native_v1(
             )
         arrays["context_fourth_moments"] = _context_fourth_moments(values)
         arrays["context_second_moments"] = _context_second_moments(values)
+        if fixed_basis is not None:
+            fixed = np.asarray(fixed_basis, dtype=np.float64)
+            if fixed.shape != (values.shape[0], int(axes["fixed_effects"]["rank"])):
+                raise ValueError(
+                    "reference fixed basis must have one row per retained sample and "
+                    "one column per fixed effect"
+                )
+            arrays.update(context_projection_moments(values, fixed).arrays())
+    elif fixed_basis is not None:
+        raise ValueError("the projection moments need the reference basis too")
     probe_columns = getattr(native_result, "probe_directed_numerator", None)
     if probe_columns is not None:
         arrays["probe_directed_numerator"] = np.asarray(probe_columns)
@@ -1277,6 +1350,7 @@ def build_generalized_gxe_variant_reference_from_native_v1(
             residual_rank=int(axes["fixed_effects"]["residual_rank"]),
             pair_count=len(axes["pairs"]["table"]),
             identifiers=variant_identifiers,
+            projection_cross=arrays.get("projection_cross_moments"),
         )
         arrays.update(layer_arrays)
         arrays["annotations"] = np.asarray(annotations)
@@ -1391,6 +1465,34 @@ def derive_generalized_gxe_reference_v1(
             name: values.get(name)
             for name in (*_REQUIRED_ARRAY_NAMES, *_OPTIONAL_ARRAY_NAMES)
         },
+    )
+
+
+def add_reference_projection_moments_v1(
+    reference: GeneralizedGxEVariantReferenceArtifactV1,
+    basis: np.ndarray,
+    fixed_basis: np.ndarray,
+) -> GeneralizedGxEVariantReferenceArtifactV1:
+    """A copy of ``reference`` with its covariate-projection moments, without genotypes.
+
+    For references built before the build recorded them (20 December 2026).
+    ``basis`` (N x Q) and ``fixed_basis`` (N x r, orthonormal) must be the ones the
+    build used, on its retained samples in order; the basis is checked against
+    the stored context second moments.
+    """
+    values = np.asarray(basis, dtype=np.float64)
+    fixed = np.asarray(fixed_basis, dtype=np.float64)
+    axes = reference.manifest["axes"]
+    if values.shape != (reference.n_samples, len(axes["basis"]["names"])):
+        raise ValueError("basis must have one row per reference sample and one column per basis name")
+    if fixed.shape != (reference.n_samples, int(axes["fixed_effects"]["rank"])):
+        raise ValueError("fixed basis must have one row per reference sample and one column per fixed effect")
+    if reference.context_second_moments is None or not _person_sums_agree(
+        _context_second_moments(values), reference.context_second_moments, reference.n_samples
+    ):
+        raise ValueError("basis does not reproduce the reference's context second moments")
+    return derive_generalized_gxe_reference_v1(
+        reference, arrays=context_projection_moments(values, fixed).arrays()
     )
 
 
@@ -1623,6 +1725,13 @@ def compose_generalized_gxe_variant_references_v1(
                     f"incompatible generalized reference bundles: {name}"
                 )
             arrays[name] = values[0]
+    projections = [artifact.context_projection for artifact, _ in selections]
+    if all(value is not None for value in projections):
+        if any(not value.agrees_with(projections[0]) for value in projections):
+            raise ValueError(
+                "incompatible generalized reference bundles: projection moments"
+            )
+        arrays.update(projections[0].arrays())
     if mode == "composable":
         arrays.update(
             {

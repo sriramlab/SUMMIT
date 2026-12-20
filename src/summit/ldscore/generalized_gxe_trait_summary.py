@@ -27,7 +27,14 @@ from summit.context.oracle import (
 from summit.context import person_level as _person_level
 from summit.context.masses import annotation_masses, group_annotation_masses
 from summit.context.person_level import PersonLevelMoments
-from summit.context.spec import ContextComponentIndex, ContextPairIndex, array_sha256
+from summit.context.spec import (
+    ContextComponentIndex,
+    ContextPairIndex,
+    PROJECTION_ARRAY_NAMES,
+    ContextProjectionMoments,
+    array_sha256,
+    context_projection_moments,
+)
 from summit.context.trait_v1 import ContextualTraitMomentsV1
 
 
@@ -83,6 +90,15 @@ def _person_level_moments(
     return PersonLevelMoments(s_ff, y_fc, w_fh), array_sha256(weights)
 
 
+def _check_projection(value: object, num_basis: int) -> None:
+    if value is None:
+        return
+    if not isinstance(value, ContextProjectionMoments):
+        raise TypeError("context_projection must be ContextProjectionMoments")
+    if value.second.shape != (num_basis, num_basis):
+        raise ValueError("projection moments do not match the context basis")
+
+
 @dataclass(frozen=True)
 class GeneralizedGxEPerVariantTraitStatistics:
     """Per-SNP score, information, and heteroskedastic information rows."""
@@ -105,10 +121,14 @@ class GeneralizedGxEPerVariantTraitStatistics:
     # the pass did not form them.
     person_level: PersonLevelMoments | None = None
     person_level_annotations: str | None = None
+    # The study's covariate-projection moments, for the projection-corrected
+    # transport; None for statistics computed before they were recorded.
+    context_projection: ContextProjectionMoments | None = None
 
     def __post_init__(self) -> None:
         if (self.person_level is None) != (self.person_level_annotations is None):
             raise ValueError("person-level moments need the digest of their annotations")
+        _check_projection(self.context_projection, self.scores.shape[1])
         if self.person_level is not None and (
             not isinstance(self.person_level, PersonLevelMoments)
             or self.person_level.n_traits != self.scores.shape[2]
@@ -242,8 +262,15 @@ class GeneralizedGxETraitSummary:
     # they were formed with.  None means not formed.
     person_level: PersonLevelMoments | None = None
     person_level_annotations: str | None = None
+    # The study's covariate-projection moments (summit.context.spec.
+    # ContextProjectionMoments) for the projection-corrected transport; None
+    # for summaries written before 20 December 2026.
+    context_projection: ContextProjectionMoments | None = None
 
     def __post_init__(self) -> None:
+        _check_projection(
+            self.context_projection, self.component_index.pair_index.num_basis
+        )
         object.__setattr__(self, "group_ids", tuple(self.group_ids))
         if (self.person_level is None) != (self.person_level_annotations is None):
             raise ValueError("person-level moments need the digest of their annotations")
@@ -530,6 +557,7 @@ def generalized_gxe_per_variant_trait_statistics(
         context_second_moments=context_second_moments(phi),
         person_level=person,
         person_level_annotations=digest,
+        context_projection=context_projection_moments(phi, u),
     )
 
 
@@ -546,11 +574,13 @@ def aggregate_generalized_gxe_trait_statistics(
     retain_per_variant: bool = True,
     context_fourth_moments: object | None = None,
     context_second_moments: object | None = None,
+    context_projection: ContextProjectionMoments | None = None,
 ) -> GeneralizedGxETraitSummary:
     """Reduce per-SNP rows to full and block numerators in one linear pass.
 
-    The study context fourth moments are taken from ``statistics`` unless
-    ``context_fourth_moments`` supplies them.
+    The study context and projection moments are taken from ``statistics``
+    unless ``context_fourth_moments``, ``context_second_moments`` or
+    ``context_projection`` supply them.
     """
     if not isinstance(statistics, GeneralizedGxEPerVariantTraitStatistics):
         raise TypeError("statistics must be generalized per-variant statistics")
@@ -656,6 +686,11 @@ def aggregate_generalized_gxe_trait_statistics(
         ),
         person_level=person,
         person_level_annotations=None if person is None else statistics.person_level_annotations,
+        context_projection=(
+            statistics.context_projection
+            if context_projection is None
+            else context_projection
+        ),
     )
 
 
@@ -697,6 +732,7 @@ def reaggregate_generalized_gxe_trait_summary(
         retain_per_variant=retain_per_variant,
         context_fourth_moments=summary.context_fourth_moments,
         context_second_moments=summary.context_second_moments,
+        context_projection=summary.context_projection,
     )
 
 
@@ -1058,6 +1094,7 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
         context_second_moments=context_second_moments(phi),
         person_level=person,
         person_level_annotations=digest,
+        context_projection=context_projection_moments(phi, fixed),
     )
     report: dict[str, object] = {
         "backend": "pgenlib_direct_bed_linear_and_squared_v1",
@@ -1109,6 +1146,9 @@ def write_generalized_gxe_trait_summary(
         "context_fourth_moments_included": summary.context_fourth_moments is not None,
         "context_second_moments_included": summary.context_second_moments is not None,
     }
+    if summary.context_projection is not None:
+        # Declared only when present, so earlier summaries keep their metadata.
+        metadata["context_projection_included"] = True
     if summary.person_level is not None:
         # Declared only when present, so summaries without the person-level
         # aggregates keep the earlier metadata exactly.
@@ -1135,6 +1175,8 @@ def write_generalized_gxe_trait_summary(
         arrays["context_fourth_moments"] = summary.context_fourth_moments
     if summary.context_second_moments is not None:
         arrays["context_second_moments"] = summary.context_second_moments
+    if summary.context_projection is not None:
+        arrays.update(summary.context_projection.arrays())
     if summary.person_level is not None:
         arrays.update(
             {
@@ -1261,6 +1303,21 @@ def load_generalized_gxe_trait_summary(
         second_moments = (
             np.asarray(archive["context_second_moments"]) if second_included else None
         )
+        projection_included = metadata.get("context_projection_included", False)
+        projection_present = set(PROJECTION_ARRAY_NAMES).intersection(archive.files)
+        if not isinstance(projection_included, bool) or (
+            projection_present != set(PROJECTION_ARRAY_NAMES)
+            if projection_included
+            else bool(projection_present)
+        ):
+            raise ValueError(
+                "generalized trait summary projection-moment declaration is invalid"
+            )
+        projection_arrays = (
+            [np.asarray(archive[name]) for name in PROJECTION_ARRAY_NAMES]
+            if projection_included
+            else None
+        )
         person_names = ("person_level_s_ff", "person_level_y_fc", "person_level_w_fh")
         person_method = metadata.get("person_level_method")
         person_present = set(person_names).intersection(archive.files)
@@ -1276,6 +1333,11 @@ def load_generalized_gxe_trait_summary(
             else None
         )
     try:
+        projection = (
+            None
+            if projection_arrays is None
+            else ContextProjectionMoments(*projection_arrays)
+        )
         person_level = None
         if person_arrays is not None:
             person_level = PersonLevelMoments(
@@ -1304,6 +1366,7 @@ def load_generalized_gxe_trait_summary(
                 residual_rank=int(metadata["residual_rank"]),
                 context_fourth_moments=fourth_moments,
                 context_second_moments=second_moments,
+                context_projection=projection,
             )
         summary = GeneralizedGxETraitSummary(
             n_samples=int(metadata["n_samples"]),
@@ -1318,6 +1381,7 @@ def load_generalized_gxe_trait_summary(
             per_variant=per_variant,
             context_fourth_moments=fourth_moments,
             context_second_moments=second_moments,
+            context_projection=projection,
             person_level=person_level,
             person_level_annotations=(
                 None

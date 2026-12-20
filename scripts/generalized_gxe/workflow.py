@@ -655,6 +655,7 @@ def run_reference(
         mode=mode,
         basis=basis,
         variant_identifiers=identifiers,
+        fixed_basis=fixed,
     )
     artifact_path = None
     if output is not None:

@@ -24,11 +24,12 @@ from summit.context import person_level as _person_level
 from summit.context.masses import LEGACY_MASSES_MESSAGE, differ_only_in_rounding
 from summit.context.oracle import (
     DELETED_GRAM_NORMALIZATION_LABEL,
+    DifferentPersonTerms,
     coefficients_to_omegas,
     different_person_correction,
     omegas_to_coefficients,
     resolve_deleted_gram_normalization,
-    resolve_different_person_exposure,
+    resolve_different_person_terms,
     resolve_study_same_person,
 )
 from summit.context.spec import (
@@ -523,9 +524,10 @@ def resolve_generalized_gxe_study_same_person_v1(
     ``study_rows`` are the trait's people as indices into the reference
     sample axis.  With a composable reference (per-person kernel diagonals)
     they give the exact own-row term.  Otherwise the reference and trait
-    context fourth moments give the release-safe summary form.  Without
-    either, the legacy ``(n_S/n_R) D_R`` is kept, with a warning when the
-    sample sizes differ.  ``same_person_transport`` forces one choice.
+    projection moments give the release-safe summary form, or, for artifacts
+    without them, the context fourth moments.  Without either, the legacy
+    ``(n_S/n_R) D_R`` is kept, with a warning when the sample sizes differ.
+    ``same_person_transport`` forces one choice.
     """
     return resolve_study_same_person(
         reference.same_person,
@@ -536,6 +538,8 @@ def resolve_generalized_gxe_study_same_person_v1(
         study_rows=study_rows,
         reference_fourth_moments=reference.context_fourth_moments,
         study_fourth_moments=trait.context_fourth_moments,
+        reference_projection=reference.context_projection,
+        study_projection=trait.context_projection,
         requested=same_person_transport,
         stacklevel=3,
     )
@@ -546,21 +550,27 @@ def resolve_generalized_gxe_different_person_v1(
     trait: GeneralizedGxETraitSummary,
     *,
     different_person_transport: str | None = None,
-) -> tuple[np.ndarray | None, str]:
-    """Return ``(F_S - s F_R, label)`` for the different-person transport.
+    deletion_normalization: str | None = None,
+) -> DifferentPersonTerms:
+    """Resolve the different-person transport (summit.context.oracle.DifferentPersonTerms).
 
-    The composition correction needs the reference's and the trait's context
-    second and fourth moments; the reference's per-block LD scalars are
-    derived from its published block numerators and same-person matrix.
-    Otherwise the legacy scaling is kept, with a warning when the sizes differ.
+    The projection-corrected transport needs both cohorts' projection moments,
+    the composition correction their context second and fourth moments; the
+    reference's per-block LD scalars are derived from its published block
+    numerators and same-person matrix.  Otherwise the legacy scaling is kept.
+    The ``"retained"`` deletion normalization, kept to reproduce fits made
+    before 19 December 2026, also keeps their transport.
     """
-    return resolve_different_person_exposure(
+    retained = resolve_deleted_gram_normalization(deletion_normalization) == "retained"
+    return resolve_different_person_terms(
         reference_n=reference.n_samples,
         study_n=trait.n_samples,
         reference_second_moments=reference.context_second_moments,
         reference_fourth_moments=reference.context_fourth_moments,
         study_second_moments=trait.context_second_moments,
         study_fourth_moments=trait.context_fourth_moments,
+        reference_projection=None if retained else reference.context_projection,
+        study_projection=None if retained else trait.context_projection,
         requested=different_person_transport,
         stacklevel=3,
     )
@@ -598,11 +608,16 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
     deleted_blocks: Sequence[str],
     study_same_person: np.ndarray | None = None,
     same_person_transport: str | None = None,
-    exposure_difference: np.ndarray | None = None,
+    terms: DifferentPersonTerms | None = None,
     ld_scalars: np.ndarray | None = None,
     deletion_normalization: str | None = None,
 ) -> ContextNormalEquations:
-    """Assemble after one enclosing compatibility validation."""
+    """Assemble after one enclosing compatibility validation.
+
+    ``terms`` are the resolved different-person terms (None: legacy scaling)
+    and ``ld_scalars`` the reference's LD scalars for them
+    (``reference.transport_ld_scalars(terms)``), formed once per batch.
+    """
     normalization = resolve_deleted_gram_normalization(deletion_normalization)
     trait_index, _ = _select_trait(trait, trait_selector)
     if isinstance(deleted_blocks, (str, bytes)):
@@ -615,7 +630,7 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
     )
     trait_moments = _trait_moments_after_deleting_blocks(trait, requested)
     correction = None
-    if exposure_difference is not None:
+    if terms is not None and terms.exposure_difference is not None:
         # Drop the deleted blocks' LD scalars; normalize as the deleted
         # reference Gram is: retained target masses on the rows, full source
         # masses on the columns ("retained" uses the retained masses on both).
@@ -624,14 +639,14 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
             dtype=bool,
         )
         correction = different_person_correction(
-            reference.ld_scalars if ld_scalars is None else ld_scalars,
-            exposure_difference,
+            reference.transport_ld_scalars(terms) if ld_scalars is None else ld_scalars,
+            terms.exposure_difference,
             masses=reference_moments.annotation_masses,
             retained=retained,
             source_masses=(
                 reference.source_masses if normalization == "full_source" else None
             ),
-            source_scalars=reference.source_ld_scalars,
+            source_scalars=reference.transport_source_ld_scalars(terms),
         )
     return assemble_contextual_normal_equations_from_moments_v1(
         component_index=reference.component_index,
@@ -644,10 +659,9 @@ def _assemble_generalized_gxe_normal_equations_prevalidated_v1(
         study_same_person=study_same_person,
         same_person_transport=same_person_transport,
         different_person_correction=correction,
-        different_person_transport=(
-            "scaled_legacy" if correction is None else "composition_corrected"
-        ),
+        different_person_transport="scaled_legacy" if terms is None else terms.label,
         target_source=reference.target_restriction is not None,
+        different_person_terms=terms,
     )
 
 
@@ -683,10 +697,15 @@ def assemble_generalized_gxe_normal_equation_batch_v1(
         study_rows=study_rows,
         same_person_transport=same_person_transport,
     )
-    exposure, _ = resolve_generalized_gxe_different_person_v1(
-        reference, trait, different_person_transport=different_person_transport
+    terms = resolve_generalized_gxe_different_person_v1(
+        reference,
+        trait,
+        different_person_transport=different_person_transport,
+        deletion_normalization=normalization,
     )
-    scalars = None if exposure is None else reference.ld_scalars
+    scalars = (
+        None if terms.exposure_difference is None else reference.transport_ld_scalars(terms)
+    )
     return tuple(
         _assemble_generalized_gxe_normal_equations_prevalidated_v1(
             reference,
@@ -695,7 +714,7 @@ def assemble_generalized_gxe_normal_equation_batch_v1(
             deleted_blocks=deleted,
             study_same_person=study_same_person,
             same_person_transport=transport,
-            exposure_difference=exposure,
+            terms=terms,
             ld_scalars=scalars,
             deletion_normalization=normalization,
         )
@@ -1087,10 +1106,11 @@ def fit_generalized_gxe_variant_model_v1(
                 study_rows=study_rows,
                 same_person_transport=same_person_transport,
             )
-            exposure, _ = resolve_generalized_gxe_different_person_v1(
+            terms = resolve_generalized_gxe_different_person_v1(
                 reference,
                 trait,
                 different_person_transport=different_person_transport,
+                deletion_normalization=normalization,
             )
         pair_labels = [
             (entry.q, entry.r)
@@ -1109,7 +1129,8 @@ def fit_generalized_gxe_variant_model_v1(
             reference_n=reference.n_samples,
             study_n=trait.n_samples,
             study_same_person=study_same_person,
-            exposure_difference=exposure,
+            exposure_difference=terms.exposure_difference,
+            different_person_terms=terms,
             transferred_genetic_gram=equations.transferred_genetic_gram,
             jackknife_standard_errors=jackknife_standard_errors,
             standard_errors=standard_errors,

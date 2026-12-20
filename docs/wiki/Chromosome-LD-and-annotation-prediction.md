@@ -62,8 +62,9 @@ moments written without them give every block the same weight.
 
 `transferred_chromosome_equations` keeps the trait's own score, trace and residual moments and transfers the reference
 genetic Gram to the trait's people ([Methods](Methods.md#reference-transfer-and-fitting)) as
-`T_S = D_S + s (T_R - D_R) + kron(L, F_S - s F_R)`. The symbols follow Methods, with L the retained blocks' LD values
-divided by the retained masses on the row side and the full masses on the column side.
+`T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + kron(L, X_S - s X_R)`. The symbols follow Methods, with H
+the projection terms, 1 the K x K matrix of ones and L the retained blocks' LD values divided by the retained masses
+on the row side and the full masses on the column side.
 
 For a reference whose per-person component diagonals were saved, one call does both parts.
 
@@ -71,8 +72,9 @@ For a reference whose per-person component diagonals were saved, one call does b
 from summit.ldscore.generalized_gxe_chromosome import (
     prepare_chromosome_transport, transferred_chromosome_equations)
 
-transport = prepare_chromosome_transport(reference_chunks, diagonals, phi)  # once per reference
-terms = transport.for_study(rows)                                           # once per trait
+transport = prepare_chromosome_transport(reference_chunks, diagonals, phi,
+                                         fixed_basis=fixed)                 # once per reference
+terms = transport.for_study(rows, fixed_rows)                               # once per trait
 equations = transferred_chromosome_equations(
     reference_chunks, trait_chunks, **terms, deleted_blocks=deleted, **moments)
 ```
@@ -81,6 +83,8 @@ equations = transferred_chromosome_equations(
 `deleted` lists the jackknife blocks to delete. `diagonals` maps each chromosome to its `C x N_R` component diagonal,
 normalized by the genome-wide annotation masses. The reference writes it as `global_kernel_diagonal` in its auxiliary
 file `reference_aux.npz`. `phi` is the reference basis and `rows` are the trait's people as reference sample indices.
+`fixed` and `fixed_rows` are the orthonormal covariate bases of the reference and of the trait's people, which give
+the projection terms; without them (`for_study(rows)`) the fit keeps the composition correction alone and warns.
 `moments` are the reference and trait residual moments, `residual_names` and `expected_chromosomes`.
 `own_row_transported_equations` wraps the last two steps for a single system. The genome-wide D_R and D_S use the
 summed diagonals. They therefore include cross-chromosome products.
@@ -93,13 +97,16 @@ The pieces can also be passed separately.
 - Different-person part. Give each chromosome's raw intercept same-person entries, either
   `reference_same_person_intercepts` (a mapping built with `chromosome_same_person_intercept`) or the chunks'
   `same_person_intercept`. Add `reference_second_moments`, `study_second_moments` and the fourth moments.
+  For the projection terms also give `reference_projection` and `study_projection`
+  (`summit.context.spec.context_projection_moments(basis, fixed_basis, rows)` of each group).
   `reduce_chromosome_result` stores `same_person_intercept` (K x K, a sum over people), and
   `combine_chromosome_annotations` carries it. `MaskedTraitBatch` (module
   `summit.ldscore.generalized_gxe_masked_batch`) stores each trait's `context_second_moments` and
   `context_fourth_moments` in the `common` record of the trait.
 
 Without these inputs a part is scaled by sample size alone, and SUMMIT warns when the two sample sizes differ. That
-scaling is biased when missingness depends on the contexts. Pass `same_person_transport="scaled_legacy"` or
+scaling is biased when missingness depends on the contexts. Without the projection moments the different-person part
+keeps the composition correction alone, and SUMMIT warns when the trait's people are not the reference's. Pass `same_person_transport="scaled_legacy"` or
 `different_person_transport="scaled_legacy"` to request it on purpose. The returned equations record both choices.
 Deletions reuse the full study same-person term. The correction drops the deleted blocks' LD values and divides by
 the retained masses on the row side and the full masses on the column side. `deletion_normalization="retained"`

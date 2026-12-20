@@ -784,3 +784,162 @@ def validate_context_second_moments(
         raise ValueError(f"{name} has no intercept mass.")
     result.setflags(write=False)
     return result
+
+
+PROJECTION_ARRAY_NAMES = (
+    "projection_cross_moments",
+    "projection_same_moments",
+    "projection_second_moments",
+)
+"""Names under which artifacts store :class:`ContextProjectionMoments`."""
+
+
+@dataclass(frozen=True)
+class ContextProjectionMoments:
+    """Aggregates of a cohort's covariate projection that a transported fit needs.
+
+    The fit residualizes on ``r`` covariates, ``P = I - UU'`` with ``U`` their
+    orthonormal basis, so a projected kernel of unrelated people has mean
+    ``[P D_p P]_{ii'}`` off its diagonal, where ``D_p`` is the diagonal matrix of
+    the context products ``u_p(i)`` of :func:`context_fourth_moments`.  These
+    means do not shrink with the cohort, and their squared sum over pairs of
+    different people stays of order ``r``, so a reference Gram must not carry
+    them to a study by the ``n_S^2 / n_R^2`` scaling of its LD-driven part.
+
+    ``cross`` (P x P): ``sum_{i != i'} [P D_p P]_{ii'} [P D_s P]_{ii'}``.
+    ``same`` (P x P): ``sum_i [P D_p P]_{ii} [P D_s P]_{ii}``, the projected
+    analogue of the context fourth moments.
+    ``second`` (Q x Q): ``sum_i P_ii phi(i) phi(i)'``, leverage-weighted context
+    second moments.
+
+    All three are summed over people (and pairs of people), so they are as safe
+    to publish as the same-person matrix itself.
+    """
+
+    cross: np.ndarray
+    same: np.ndarray
+    second: np.ndarray
+
+    def __post_init__(self) -> None:
+        second = validate_context_second_moments(
+            self.second, np.asarray(self.second).shape[0], name="projection second moments"
+        )
+        q = second.shape[0]
+        pairs = q * (q + 1) // 2
+        same = validate_context_fourth_moments(
+            self.same, pairs, name="projection same-person moments"
+        )
+        cross = np.array(self.cross, dtype=np.float64, order="C", copy=True)
+        if cross.shape != (pairs, pairs) or not np.all(np.isfinite(cross)):
+            raise ValueError(f"projection cross moments must be a finite {pairs} by {pairs} matrix.")
+        scale = max(float(np.max(np.abs(cross), initial=0.0)), 1.0)
+        if float(np.max(np.abs(cross - cross.T), initial=0.0)) > 1.0e-12 * scale:
+            raise ValueError("projection cross moments must be symmetric.")
+        cross.setflags(write=False)
+        object.__setattr__(self, "cross", cross)
+        object.__setattr__(self, "same", same)
+        object.__setattr__(self, "second", second)
+
+    def arrays(self) -> dict[str, np.ndarray]:
+        """The arrays artifacts store these moments under (:data:`PROJECTION_ARRAY_NAMES`)."""
+        return dict(zip(PROJECTION_ARRAY_NAMES, (self.cross, self.same, self.second)))
+
+    @classmethod
+    def from_arrays(cls, arrays: Mapping[str, Any]) -> "ContextProjectionMoments | None":
+        """Moments stored by :meth:`arrays`; None when none are stored, an error when some are."""
+        present = [name in arrays and arrays[name] is not None for name in PROJECTION_ARRAY_NAMES]
+        if not any(present):
+            return None
+        if not all(present):
+            raise ValueError("projection moments are incomplete")
+        return cls(*(arrays[name] for name in PROJECTION_ARRAY_NAMES))
+
+    def agrees_with(self, other: "ContextProjectionMoments", *, rtol: float = 1.0e-9) -> bool:
+        """Whether two computations describe the same cohort up to rounding."""
+        if not isinstance(other, ContextProjectionMoments):
+            return False
+        for left, right in ((self.cross, other.cross), (self.same, other.same),
+                            (self.second, other.second)):
+            if left.shape != right.shape:
+                return False
+            scale = max(float(np.max(np.abs(left), initial=0.0)), 1.0)
+            if float(np.max(np.abs(left - right), initial=0.0)) > rtol * scale:
+                return False
+        return True
+
+
+def context_projection_moments(
+    basis: object,
+    fixed_basis: object,
+    rows: object | None = None,
+    *,
+    person_chunk: int = 65536,
+) -> ContextProjectionMoments:
+    """Return a cohort's :class:`ContextProjectionMoments`.
+
+    ``basis`` is the ``N x Q`` context basis and ``fixed_basis`` the orthonormal
+    basis ``U`` of the covariates the fit residualizes on, one row per person of
+    the cohort: per row of ``basis[rows]`` when ``rows`` is given.  With
+    ``H_i = |u_i|^2`` and ``S_p = U' D_p U``:
+
+    ``[P D_p P]_{ii} = u_p(i) (1 - 2 H_i) + u_i' S_p u_i``, and
+    ``tr(P D_p P D_s) = sum_i u_p u_s (1 - 2 H_i) + tr(S_p S_s)``;
+
+    ``cross`` is that trace minus ``same``.  The work is ``4 N r^2 P`` flops,
+    in chunks of ``person_chunk`` people.
+    """
+    phi = np.asarray(basis, dtype=np.float64)
+    if phi.ndim != 2 or not np.all(np.isfinite(phi)) or phi.shape[1] < 1:
+        raise ValueError("basis must be a finite 2-dimensional array.")
+    if rows is not None:
+        phi = phi[validate_sample_rows("rows", rows, phi.shape[0])]
+    u = np.asarray(fixed_basis, dtype=np.float64)
+    if u.ndim != 2 or u.shape[0] != phi.shape[0] or not np.all(np.isfinite(u)):
+        raise ValueError("fixed_basis must be a finite matrix with one row per person.")
+    n, r = u.shape
+    if r >= n:
+        raise ValueError("fixed_basis leaves no residual degrees of freedom.")
+    if r and not np.allclose(u.T @ u, np.eye(r), rtol=0.0, atol=1.0e-8):
+        raise ValueError("fixed_basis must have orthonormal columns.")
+    if isinstance(person_chunk, bool) or not isinstance(person_chunk, int) or person_chunk < 1:
+        raise ValueError("person_chunk must be a positive integer.")
+    pairs = ContextPairIndex(phi.shape[1]).entries
+    count = len(pairs)
+    factors = np.asarray([float(pair.kernel_factor) for pair in pairs])
+    left = np.asarray([pair.q for pair in pairs])
+    right = np.asarray([pair.r for pair in pairs])
+
+    def products(start: int, stop: int) -> np.ndarray:
+        block = phi[start:stop]
+        return block[:, left] * block[:, right] * factors
+
+    leverage = np.einsum("ij,ij->i", u, u)
+    keep = 1.0 - leverage
+    s = np.zeros((count, r, r), dtype=np.float64)
+    full = np.zeros((count, count), dtype=np.float64)
+    second = np.zeros((phi.shape[1], phi.shape[1]), dtype=np.float64)
+    for start in range(0, n, person_chunk):
+        stop = min(start + person_chunk, n)
+        d = products(start, stop)
+        block = u[start:stop]
+        full += d.T @ (d * (1.0 - 2.0 * leverage[start:stop])[:, None])
+        second += phi[start:stop].T @ (phi[start:stop] * keep[start:stop, None])
+        for p in range(count):
+            s[p] += block.T @ (block * d[:, p, None])
+    s = 0.5 * (s + np.transpose(s, (0, 2, 1)))
+    flat = s.reshape(count, r * r)
+    full += flat @ flat.T
+    same = np.zeros((count, count), dtype=np.float64)
+    for start in range(0, n, person_chunk):
+        stop = min(start + person_chunk, n)
+        d = products(start, stop)
+        block = u[start:stop]
+        diagonal = d * (1.0 - 2.0 * leverage[start:stop])[:, None]
+        for p in range(count):
+            diagonal[:, p] += np.einsum("ij,ij->i", block @ s[p], block)
+        same += diagonal.T @ diagonal
+    same = 0.5 * (same + same.T)
+    cross = full - same
+    return ContextProjectionMoments(
+        cross=0.5 * (cross + cross.T), same=same, second=0.5 * (second + second.T)
+    )

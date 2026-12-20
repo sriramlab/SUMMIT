@@ -398,16 +398,21 @@ fit.raw_probe_covariance}`, and returns the jackknife part as
 ## Transferring the reference to the trait's people
 
 A reference is computed once in all people of the model, and a trait may be
-measured in only some of them. The fit uses the cross-products of the
-genotype-by-exposure columns among the trait's people, which the reference
-holds for its own people. These cross-products have two parts. The
-same-person part pairs each person with themselves, and the different-person
-part pairs two different people. Both depend on the exposures of the people
-included, and the fit therefore recomputes both for the trait's people
-([Methods](Methods.md#reference-transfer-and-fitting)). Trait summaries record
-the second and fourth moments of the trait's people's exposures. References
-record the same moments for the reference's people when the basis is given,
-as `run_reference` does.
+measured in only some of them, or in a separate group of people of the same
+ancestry. The fit uses the cross-products of the genotype-by-exposure columns
+among the trait's people, which the reference holds for its own people. These
+cross-products have two parts. The same-person part pairs each person with
+themselves, and the different-person part pairs two different people. Both
+depend on the exposures and covariates of the people included, and the fit
+therefore recomputes both for the trait's people
+([Methods](Methods.md#reference-transfer-and-fitting)). Residualizing on
+covariates leaves the different-person part with a term that does not grow
+with the number of people, and the fit carries each group's term exactly
+([Methods](Methods.md#covariate-projection)). Trait summaries record the second
+and fourth moments of the trait's people's exposures and the projection
+moments of their covariates. References record the same moments for the
+reference's people when the basis and covariates are given, as `run_reference`
+does.
 
 For a trait measured in some of the people, pass their FAM row indices
 `rows`, in increasing order, as `row_selection` to `run_trait_batch`, with
@@ -422,21 +427,39 @@ part in `fit.manifest` as `same_person_transport` and
 
 | Reference | Same-person part | Different-person part |
 |---|---|---|
-| `summary`, with exposure moments | recomputed from the fourth moments of both groups of people (`fourth_moment_difference`) | corrected for the trait's exposure distribution (`composition_corrected`) |
-| `composable`, fit with `study_rows=rows` | exact, from each person's stored values (`own_rows_exact`) | corrected for the trait's exposure distribution (`composition_corrected`) |
-| with fourth but without second moments | as above | scaled by sample size, with a warning |
+| `summary` | recomputed from the projected moments of both groups of people (`projection_moment_difference`) | corrected for the trait's exposures and covariates (`projection_corrected`) |
+| `composable`, fit with `study_rows=rows` | exact, from each person's stored values (`own_rows_exact`) | corrected for the trait's exposures and covariates (`projection_corrected`) |
+| built before 20 December 2026, with exposure moments | recomputed from the fourth moments of both groups of people (`fourth_moment_difference`) | corrected for the trait's exposures only (`composition_corrected`), with a warning |
 | without fourth moments | scaled by sample size, with a warning | scaled by sample size, with a warning |
 
 `rows` are the trait's people as indices into the reference's people, as in
 `fit_generalized_gxe_variant_model_v1(reference, trait, study_rows=rows)`.
 The terms scaled by sample size are biased when whether a person is measured
-depends on the exposures.
+depends on the exposures. The composition correction alone is biased when the
+trait's people differ from the reference's in number or covariates, most of
+all for a small reference.
+
+A reference or trait summary written before 20 December 2026 gains the
+projection moments without reading genotypes again, from the basis and the
+orthonormal covariate basis it was computed with:
+
+```python
+from dataclasses import replace
+from summit.context.spec import context_projection_moments
+from summit.ldscore.generalized_gxe_reference_v1 import add_reference_projection_moments_v1
+
+reference = add_reference_projection_moments_v1(reference, basis, fixed)
+trait = replace(trait, context_projection=context_projection_moments(basis[rows], fixed_rows))
+```
+
+Here `fixed` is the reference's covariate basis and `fixed_rows` the trait's,
+as passed to `run_reference` and `run_trait_batch`.
 
 ## Reusing annotation columns
 
 A reference written with `mode="summary"` stores sums over people only. These
-include the same-person matrix and the second and fourth moments of the
-reference's exposures. It stores the per-SNP directional LD scores only with
+include the same-person matrix, the second and fourth moments of the
+reference's exposures and the projection moments of its covariates. It stores the per-SNP directional LD scores only with
 `include_directional_panel=True`, and otherwise only their sums within its
 jackknife blocks, which are then fixed. A reference written with
 `mode="composable"` also keeps the annotation columns, the per-SNP directional
@@ -456,7 +479,7 @@ trait statistics must then use the new blocks. The sources must share the
 ordered people, SNPs, exposure definitions and genotype scaling. Check these
 against the run records of the source references, because files of equal
 dimensions can still differ in them. The composed reference keeps the
-exposure moments when every source carries them.
+exposure and projection moments when every source carries them.
 
 ## SNP classes
 

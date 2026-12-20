@@ -381,43 +381,105 @@ reference records.
 
 SUMMIT computes the Gram matrix T once in a reference of `N_R` people with
 genotypes and contexts, and reuses it for a study of `N_S` people, those
-measured for a trait. The study provides only trait statistics, and it may be
-a subset of the reference. Write D for the same-person part of T, the terms
-that pair each person with themselves, and `O = T - D` for the
-different-person part. Both depend on the contexts of the people included, and
-SUMMIT forms both for the study's people.
+measured for a trait. The study provides only trait statistics. It may be a
+subset of the reference or a separate group of people with the same ancestry,
+and it may have its own covariates. Write D for the same-person part of T, the
+terms that pair each person with themselves, and `O = T - D` for the
+different-person part. Both depend on the contexts and covariates of the people
+included, and SUMMIT forms both for the study's people.
+
+### Covariate projection
+
+Traits and features are residualized on r covariates (the fixed effects, which
+include the context basis), `P = I - U Uᵀ` with U an orthonormal basis of the
+covariates, and `h_i = |u_i|²` is person i's leverage. For a context pair
+t = (q, r), write `μ_t(i) = φ_iq φ_ir` when q = r and `μ_t(i) = 2 φ_iq φ_ir`
+otherwise, and `A_t = P diag(μ_t) P`. With genotypes standardized in the group
+of people, the projected kernel of two different people i ≠ i' has mean
+`A_t[i,i']` for every annotation. Its squared sum over pairs of different
+people is the projection term
 
 ```math
-T_S=D_S+s\,(T_R-D_R)+\Delta_O,\qquad s=\frac{N_S(N_S-1)}{N_R(N_R-1)}.
+\Pi[t,t']=\sum_{i\ne i'}A_t[i,i']\,A_{t'}[i,i'].
 ```
+
+Π does not grow with the number of people. For the intercept pair it is
+`r - Σ_i h_i²`, about r, and for G×E pairs it is larger when the context
+products have heavy tails (squared or quantile-based contexts). The rest of the
+different-person part comes from LD and grows as N². SUMMIT therefore carries
+the projection term of each group of people exactly and scales only the rest,
+
+```math
+T_S=D_S+\mathbf{1}\otimes\Pi_S+s\,(T_R-D_R-\mathbf{1}\otimes\Pi_R)+\Delta_O,
+\qquad s=\frac{\Xi_S[0,0]}{\Xi_R[0,0]},
+```
+
+where **1** is the K × K matrix of ones and Ξ is defined below. Scaling `Π_R`
+with the rest would overstate it in a study larger than the reference and
+understate it in a smaller one, and Π also differs between groups of people
+with different covariates. In simulations with explicit kernels
+(`tests/test_projection_transport.py`), a reference of 150 people carried to a
+study of 500 people with other covariates missed the study's different-person
+part by 0.9 to 2.7 times its size without the projection terms, and by 0.07 to
+0.34 times with them.
+
+Each group of people contributes three projection moments, Π, the projected
+same-person moments `E[t,t'] = Σ_i A_t[i,i] A_t'[i,i]`, and the
+leverage-weighted second moments `Φ2ᴾ = Σ_i (1 - h_i) φ_i φ_iᵀ`. With
+`S_t = Uᵀ diag(μ_t) U`,
+
+```math
+A_t[i,i]=\mu_t(i)(1-2h_i)+u_i^{\mathsf T}S_t u_i,\qquad
+\operatorname{tr}(A_tA_{t'})=\sum_i\mu_t(i)\mu_{t'}(i)(1-2h_i)+\operatorname{tr}(S_tS_{t'}),
+```
+
+and Π is the trace minus E. This costs `4 N r² P` operations. The reference
+build computes the moments from its basis and covariates, and the trait pass
+from the trait's people and covariates. They are sums over people and pairs of
+people.
+
+The transfer treats the covariates as unrelated to the genotypes. Genotype
+principal components computed in the same people are not. Each removes a
+direction of large genotype similarity and lowers the study's Gram by more than
+the formula allows. If the components' eigenvalues sit at the noise edge of
+the genotype similarity matrix, the error in the LD part is about 1.4% with 20
+components in a study of 20,000 people and 0.5% in 50,000 (for 60,000
+effectively independent SNPs). In a simulation with 500 people and three
+in-sample components, the formula overstated the study's Gram by 12%. A study
+small enough for this to matter can build a reference from its own people,
+which is exact.
 
 ### Same-person part
 
-For a context pair t = (q, r), write `μ_t(i) = φ_iq φ_ir` when q = r and
-`μ_t(i) = 2 φ_iq φ_ir` otherwise. Person i's kernel diagonal is
-`γ_(k,t)(i) = μ_t(i) χ_k(i)`, where `χ_k(i)` is the person's projected
-squared-genotype mass for annotation k. For each group of people, write
-`Φ4[t,t'] = Σ_i μ_t(i) μ_t'(i)` for the context fourth moments and
+Person i's kernel diagonal `γ_(k,t)(i)` has mean `A_t[i,i]` over genotypes.
+Write `γ_(k,t)(i) = A_t[i,i] χ_k(i)`, where `χ_k(i)`, with mean 1, is the
+person's relative squared-genotype mass for annotation k. For each group of people,
+write `Φ4[t,t'] = Σ_i μ_t(i) μ_t'(i)` for the context fourth moments and
 `Φ2 = Σ_i φ_i φ_iᵀ` for the second moments. Fits use the first available of
-three terms.
+four terms.
 
 1. **Exact own rows.** With each person's stored diagonals γ (composable
    references) and the study's people given as indices `I_S` into the
    reference's people, `D_S = γ[:, I_S] γ[:, I_S]ᵀ`.
-2. **Fourth-moment difference.** With the fourth moments of both groups,
+2. **Projection-moment difference.** With the projected same-person moments of
+   both groups,
 
    ```math
-   D_S\approx\nu D_R+\eta\otimes(\Phi4_S-\nu\,\Phi4_R),\qquad \nu=N_S/N_R,
+   D_S\approx\nu D_R+\eta\otimes(E_S-\nu E_R),\qquad \nu=E_S[0,0]/E_R[0,0],
    ```
 
-   where `η[k,l] = D_R[(k,0),(l,0)] / Φ4_R[0,0]` uses the intercept pair
-   (0, 0). Because the first basis column is 1, `Φ4_R[0,0] = N_R`. Components
-   are ordered by annotation and then by context pair, and the annotation
-   factor η therefore comes first in the Kronecker product. The form is exact
-   when the study is the reference and unbiased for an exchangeable subset.
-   Otherwise it corrects the difference in context composition. It neglects
-   the weak dependence of χ on the contexts.
-3. **Sample-size scaling** `D_S = ν D_R`, used only when neither input is
+   where `η[k,l] = D_R[(k,0),(l,0)] / E_R[0,0]` uses the intercept pair (0, 0).
+   Components are ordered by annotation and then by context pair, and the
+   annotation factor η therefore comes first in the Kronecker product. The form
+   is exact when the study is the reference and corrects differences in context
+   composition and covariates otherwise. It neglects the weak dependence of χ
+   on the contexts.
+3. **Fourth-moment difference.** For references and trait summaries written
+   before the projection moments were recorded (20 December 2026), the same
+   form with Φ4 in place of E and `ν = N_S/N_R`. Because the first basis column
+   is 1, `Φ4_R[0,0] = N_R`. It ignores the shrinkage of the diagonals by about
+   `1 - 2h_i`.
+4. **Sample-size scaling** `D_S = ν D_R`, used only when none of the inputs is
    available.
 
 The exact term uses diagonals computed with the reference's projection. When
@@ -425,63 +487,87 @@ the covariates are few relative to N, these differ little from the study's.
 
 ### Different-person part
 
-`s O_R` assumes the study is an exchangeable subset of the reference. The
-correction for the study's context composition is the difference form of the
-factorized model (cross-trait mode `factorized_plus_residual`).
+The LD-driven part `s (O_R - 1⊗Π_R)` assumes the study is an exchangeable
+subset of the reference. The correction for the study's context composition is
+the difference form of the factorized model (cross-trait mode
+`factorized_plus_residual`).
 
 ```math
 \Delta_O=\sum_b \ell_b\otimes(\Xi_S-s\,\Xi_R).
 ```
 
-- `Ξ[t,t']` sums `Φ2[q,q'] Φ2[r,r']` over the orientations (q, r) of pair t
-  and (q', r') of pair t', minus `Φ4[t,t']`. It equals the sum over distinct
-  people i ≠ i' of the context products that multiply their kernel entries.
+- `Ξ[t,t']` is the expected weight of the LD-driven kernel entries of distinct
+  people after residualizing, summed with the context products that multiply
+  them. It assumes that the genotype similarity of two people does not depend on
+  their contexts or covariates. Summing over the orientations (q, r) of pair t
+  and (q', r') of pair t',
+
+  ```math
+  \Xi[t,t']=\sum_{(q,r),(q',r')}\Phi_2^{P}[q,q']\,\Phi_2^{P}[r,r']+F-2E,
+  ```
+
+  where, for the products `u = φ_q φ_q'` and `v = φ_r φ_r'`, `F = tr(A_u A_v)`
+  and `E = Σ_i A_u[i,i] A_v[i,i]` are the projection moments `Π + E` and `E`
+  above without their kernel factors. The first term is the leading one.
+  Residualizing scales the LD-driven fluctuation of the kernel entry of people
+  i and i' by about `(1 - h_i)(1 - h_i')`, which is where `Φ2ᴾ` comes from, and
+  F and E, of relative order 1/N, complete the expectation. For the intercept
+  pair `Ξ[0,0] = r_P² + r_P - 2 Σ_i (1 - h_i)²`, with `r_P` the residual rank,
+  which is N(N - 1) without covariates.
 - `ℓ_b`, a K × K matrix, is block b's intercept-pair LD scalar. With
   `Γ^(b)`, the sum of Γ over block b's target SNPs, and the same-person matrix
   in raw units `D_raw[k,l] = D[(k,0),(l,0)] M_k M_l`,
 
   ```math
-  \ell_b[k,l]=\frac{r_P^2\,\Gamma^{(b)}_{(k,0),(l,0)}-\pi_b[k]\,D_{\mathrm{raw}}[k,l]}
-  {N_R(N_R-1)\,m_k m_l},\qquad \pi_b[k]=\frac{M^{(b)}_k}{\sum_{b'} M^{(b')}_k}.
+  \ell_b[k,l]=\frac{r_P^2\,\Gamma^{(b)}_{(k,0),(l,0)}-\pi_b[k]\,\big(D_{\mathrm{raw}}[k,l]+\Pi_R[0,0]\,M_kM_l\big)}
+  {\Xi_R[0,0]\,m_k m_l},\qquad \pi_b[k]=\frac{M^{(b)}_k}{\sum_{b'} M^{(b')}_k}.
   ```
 
-  `M^(b)_k` is the mass of annotation k in block b. The same-person matrix is
-  apportioned to blocks by each row annotation's share of the block. For
-  chromosome references, the sum over blocks and the same-person matrix are
-  per chromosome. `m_k` is the mass of annotation k among the SNPs used, `M_k`
-  in the full fit. In a jackknife deletion the row annotation k uses its
-  retained mass and the column annotation l its full mass.
+  `M^(b)_k` is the mass of annotation k in block b. The same-person matrix and
+  the projection share are apportioned to blocks by each row annotation's share
+  of the block. For chromosome references, the sum over blocks, the same-person
+  matrix and the projection share are per chromosome. `m_k` is the mass of
+  annotation k among the SNPs used, `M_k` in the full fit. In a jackknife
+  deletion the row annotation k uses its retained mass and the column
+  annotation l its full mass.
 
 The correction is exactly zero when the study is the reference
-(`Ξ_S = Ξ_R`, s = 1), and it only corrects the difference in context
-composition. A basis with only the constant column gives `Ξ_S = s Ξ_R` and
-therefore no correction.
+(`Ξ_S = Ξ_R`, s = 1), and the transported Gram is then the reference's. A basis
+with only the constant column gives `Ξ_S = s Ξ_R` and therefore no correction.
+References and trait summaries without projection moments use Φ2 and Φ4 in Ξ,
+`N_R(N_R - 1)` in place of `Ξ_R[0,0]`, no Π terms and
+`s = N_S(N_S - 1)/(N_R(N_R - 1))`.
 
 ### Which terms a fit uses, and the jackknife
 
 Each part uses its corrected form whenever its inputs are present. Otherwise
-the fit keeps the sample-size-scaled term, which is biased when whether a
-person is measured depends on the contexts. It warns
-(`SamePersonTransportWarning`, `DifferentPersonTransportWarning`) when that
-term is used with `N_S ≠ N_R`, unless the caller requested it. Fits record the
-choices as `same_person_transport` (`own_rows_exact`,
-`fourth_moment_difference` or the sample-size scaling `scaled_legacy`) and
-`different_person_transport` (`composition_corrected` or `scaled_legacy`).
+the fit keeps an older term. It warns (`SamePersonTransportWarning`,
+`DifferentPersonTransportWarning`) when it uses the sample-size-scaled terms
+with `N_S ≠ N_R`, or the composition correction without the projection terms
+for a study that is not the reference, unless the caller requested that term.
+Fits record the choices as `same_person_transport` (`own_rows_exact`,
+`projection_moment_difference`, `fourth_moment_difference` or the sample-size
+scaling `scaled_legacy`) and `different_person_transport`
+(`projection_corrected`, `composition_corrected` or `scaled_legacy`).
 
 Jackknife deletions reuse the full study same-person term, as they reuse the
-full reference `D_R`. For the different-person correction each deletion drops
-the deleted blocks' `ℓ_b`, divides the retained numerators by `m_k M_l`, with
-`m_k` the retained and `M_l` the full mass, and symmetrizes the result.
+full reference `D_R`. The projection terms do not depend on the SNPs and are
+the same in every deletion. For the different-person correction each deletion
+drops the deleted blocks' `ℓ_b`, divides the retained numerators by `m_k M_l`,
+with `m_k` the retained and `M_l` the full mass, and symmetrizes the result.
 Equivalently, `ℓ_b` at full masses is multiplied by `M_k/m_k` before
-symmetrizing.
+symmetrizing. The deletion normalization kept to reproduce fits made before 19
+December 2026 (`deletion_normalization="retained"`) also keeps their
+transport.
 
-All inputs are sums over people (D, Φ2, Φ4 and the block numerators), and a
-reference written in summary mode carries them
+All inputs are sums over people (D, Φ2, Φ4, the projection moments and the
+block numerators), and a reference written in summary mode carries them
 ([Multiple environments](Multiple-environments.md#reusing-annotation-columns)).
-The scale factors s and ν use numbers of people in place of the residual
-ranks. Genetic–residual and residual-only moments are computed in the study.
-Traits are projected and normalized in the same way as the features, and the
-small normal equations estimate genetic and residual coefficients jointly.
+The older scale factors s and ν use numbers of people in place of the residual
+ranks, and the projection moments account for the leverages. Genetic–residual
+and residual-only moments are computed in the study. Traits are projected and
+normalized in the same way as the features, and the small normal equations
+estimate genetic and residual coefficients jointly.
 
 ### Fits on some of the SNPs
 
@@ -513,12 +599,14 @@ over simulated traits), so those fits keep the averaged form.
 The kept SNPs' block sums come from the variant layer. Write `X_j` for SNP j's
 P × C directional scores. For each SNP the layer stores its different-person
 intercept LD scores `ℓ_jl` (the entry of target pair (0, 0) and source pair
-(0, 0) of annotation l, less the same-person share), and for each chromosome,
+(0, 0) of annotation l, less the share of D and Π), and for each chromosome,
 annotation k and minor-allele-frequency stratum s the ratio matrices
 `Ξ_s[l] = (Σ_{j∈s} A_jk X_j^diff[:, l]) / (Σ_{j∈s} A_jk ℓ_jl)`, from the
 stratum sums the second pass forms. The layer's row of SNP j is
-`F_j = A_jk (ℓ_j ⊗ Ξ_s + D_k)`, with `D_k` the same-person part per unit of
-annotation weight; summed over a stratum, F_j gives the stratum's total. Where
+`F_j = A_jk (ℓ_j ⊗ Ξ_s + D_k)`, with `D_k` the share per unit of annotation
+weight of the same-person part D and, for references with projection moments,
+of the projection term `1⊗Π`; summed over a stratum, F_j gives the stratum's
+total. Where
 a stratum's LD scores nearly cancel (`|Σ A ℓ| < 0.5 Σ A |ℓ|`, as between SNP
 classes in little LD with each other), the ratio would amplify noise, and the
 stratum's total, less the SNPs' own intercept entries, is apportioned by

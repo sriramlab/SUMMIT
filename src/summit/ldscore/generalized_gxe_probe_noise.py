@@ -41,6 +41,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from summit.context.oracle import (
+    DifferentPersonTerms,
     different_person_correction,
     intercept_ld_scalars,
     raw_same_person_intercept,
@@ -222,6 +223,7 @@ def _transferred_genetic_gram(
     exposure_difference: np.ndarray | None,
     source_masses: np.ndarray | None = None,
     source_directed: np.ndarray | None = None,
+    terms: DifferentPersonTerms | None = None,
 ) -> np.ndarray:
     """The fit's transported genetic Gram as a function of the directed numerator.
 
@@ -230,8 +232,15 @@ def _transferred_genetic_gram(
     scalars of all blocks, whose sum depends on ``D`` alone. ``source_masses``
     (the full masses of a target-restricted reference) normalize the source
     columns and ``source_directed`` is the numerator of every row, as in the
-    restricted Gram (target_source_gram).
+    restricted Gram (target_source_gram). ``terms`` are the fit's resolved
+    different-person terms; for the projection-corrected transport they remove
+    the projection share from the LD scalars and carry the projection terms.
     """
+    if terms is not None:
+        exposure_difference = terms.exposure_difference
+    share, pair_mass = 0.0, None
+    if terms is not None and terms.label == "projection_corrected":
+        share, pair_mass = float(terms.projection_intercept), float(terms.pair_mass)
     rank_squared = float(residual_rank) ** 2
     component_masses = np.repeat(annotation_masses, pair_count)
     if source_masses is None:
@@ -257,11 +266,12 @@ def _transferred_genetic_gram(
         )
     correction = None
     if exposure_difference is not None:
-        sizes = dict(reference_n=reference_n, pair_count=pair_count)
+        sizes = dict(reference_n=reference_n, pair_count=pair_count, pair_mass=pair_mass)
+        source = annotation_masses if source_masses is None else source_masses
         scalars = intercept_ld_scalars(
             rank_squared * directed[None, :, :],
             annotation_masses[None, :],
-            raw_intercept,
+            raw_intercept + share * np.outer(annotation_masses, source),
             **sizes,
         )
         source_scalars = None
@@ -269,7 +279,7 @@ def _transferred_genetic_gram(
             source_scalars = intercept_ld_scalars(
                 rank_squared * source_directed[None, :, :],
                 source_masses[None, :],
-                same_person[::pair_count, ::pair_count]
+                (same_person[::pair_count, ::pair_count] + share)
                 * np.outer(source_masses, source_masses),
                 **sizes,
             )[0]
@@ -284,6 +294,8 @@ def _transferred_genetic_gram(
         study_n=study_n,
         study_same_person=study_same_person,
         different_person_correction=correction,
+        symmetric=source_masses is None,
+        terms=terms,
     )
 
 
@@ -325,6 +337,7 @@ def probe_noise_diagnostic(
     included: bool = False,
     source_masses: np.ndarray | None = None,
     source_directed_numerator: np.ndarray | None = None,
+    different_person_terms: DifferentPersonTerms | None = None,
 ) -> dict[str, Any] | tuple[dict[str, Any], np.ndarray]:
     """Probe SD of every fitted coefficient from the per-column numerators.
 
@@ -340,7 +353,9 @@ def probe_noise_diagnostic(
     masses of a target-restricted reference and ``source_directed_numerator``
     the numerator of its every row (None otherwise); each probe then moves
     the kept and the full numerators alike, and the system stays rows by
-    columns.
+    columns. ``different_person_terms`` are the fit's resolved
+    different-person terms (summit.context.oracle.DifferentPersonTerms), needed
+    to reproduce a projection-corrected Gram.
     """
     columns = np.asarray(probe_directed_numerator, dtype=np.float64)
     directed = np.asarray(directed_numerator, dtype=np.float64)
@@ -360,6 +375,7 @@ def probe_noise_diagnostic(
         study_n=int(study_n),
         study_same_person=study_same_person,
         exposure_difference=exposure_difference,
+        terms=different_person_terms,
         source_masses=(
             None if source_masses is None
             else np.asarray(source_masses, dtype=np.float64)

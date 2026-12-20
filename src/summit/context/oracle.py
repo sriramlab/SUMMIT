@@ -16,7 +16,9 @@ from .masses import annotation_masses
 from .spec import (
     ContextComponentIndex,
     ContextPairIndex,
+    ContextProjectionMoments,
     context_fourth_moments,
+    context_projection_moments,
     context_second_moments,
     owned_readonly_array,
     validate_context_fourth_moments,
@@ -402,6 +404,7 @@ def exact_same_person_matrix(genetic_kernels: object) -> np.ndarray:
 
 SAME_PERSON_TRANSPORTS = (
     "own_rows_exact",
+    "projection_moment_difference",
     "fourth_moment_difference",
     "scaled_legacy",
 )
@@ -409,6 +412,8 @@ SAME_PERSON_TRANSPORTS = (
 
 ``own_rows_exact``: ``D_S = d[:, rows] d[:, rows]'`` from the reference's
 per-person kernel diagonals on the study's own rows.
+``projection_moment_difference``: ``f D_R + kron(c, E_S - f E_R)`` with ``E`` the
+projected same-person moments of :class:`ContextProjectionMoments`.
 ``fourth_moment_difference``: the release-safe summary form
 ``f D_R + kron(c, G_S - f G_R)``.
 ``scaled_legacy``: the historical ``(n_S / n_R) D_R``, which assumes the study
@@ -506,6 +511,44 @@ def approximate_study_same_person(
     return fraction * same + np.kron(scale, difference)
 
 
+def projection_study_same_person(
+    reference_same_person: object,
+    reference_projection: ContextProjectionMoments,
+    study_projection: ContextProjectionMoments,
+    *,
+    annotation_count: int,
+) -> np.ndarray:
+    """Study same-person matrix from the projected moments of both cohorts.
+
+    ``D_S ~ f D_R + kron(c, E_S - f E_R)`` with ``E`` the ``same`` moments of
+    :class:`ContextProjectionMoments`, ``f = E_S[0, 0] / E_R[0, 0]`` and
+    ``c[a, b] = D_R[(a, 0), (b, 0)] / E_R[0, 0]``.  It is
+    :func:`approximate_study_same_person` with the projected kernel diagonals
+    ``[P D_p P]_ii`` in place of the raw context products, which the residual
+    projection shrinks by about ``1 - 2 H_ii``; at ``S = R`` it returns ``D_R``
+    bit for bit.
+    """
+    same = _finite_float64("reference_same_person", reference_same_person, ndim=2)
+    if not isinstance(reference_projection, ContextProjectionMoments) or not isinstance(
+        study_projection, ContextProjectionMoments
+    ):
+        raise TypeError("projection moments must be ContextProjectionMoments.")
+    reference_e, study_e = reference_projection.same, study_projection.same
+    pair_count = reference_e.shape[0]
+    if study_e.shape != reference_e.shape:
+        raise ValueError("Reference and study projection moments disagree.")
+    if (
+        isinstance(annotation_count, bool)
+        or not isinstance(annotation_count, (int, np.integer))
+        or annotation_count < 1
+        or same.shape != (int(annotation_count) * pair_count,) * 2
+    ):
+        raise ValueError("Same-person and projection dimensions disagree.")
+    fraction = float(study_e[0, 0]) / float(reference_e[0, 0])
+    scale = same[::pair_count, ::pair_count] / float(reference_e[0, 0])
+    return fraction * same + np.kron(scale, study_e - fraction * reference_e)
+
+
 def resolve_study_same_person(
     reference_same_person: object,
     *,
@@ -516,6 +559,8 @@ def resolve_study_same_person(
     study_rows: object | None = None,
     reference_fourth_moments: object | None = None,
     study_fourth_moments: object | None = None,
+    reference_projection: ContextProjectionMoments | None = None,
+    study_projection: ContextProjectionMoments | None = None,
     requested: str | None = None,
     stacklevel: int = 2,
 ) -> tuple[np.ndarray | None, str]:
@@ -523,24 +568,31 @@ def resolve_study_same_person(
 
     Returns ``(D_S, transport)``.  The exact own-row term is used when the
     reference kernel diagonals and the study's reference rows are both given,
-    else the fourth-moment difference when both fourth-moment matrices are
-    given, else ``(None, "scaled_legacy")`` (the caller then keeps the
-    historical ``(n_S / n_R) D_R``).  ``requested`` forces one choice and
-    fails when its inputs are missing; an explicit ``"scaled_legacy"`` request
-    suppresses the :class:`SamePersonTransportWarning` that an automatic
-    fallback emits when ``n_S != n_R``.
+    else the projection-moment difference when both cohorts' projection
+    moments are given, else the fourth-moment difference when both
+    fourth-moment matrices are given, else ``(None, "scaled_legacy")`` (the
+    caller then keeps the historical ``(n_S / n_R) D_R``).  ``requested``
+    forces one choice and fails when its inputs are missing; an explicit
+    ``"scaled_legacy"`` request suppresses the
+    :class:`SamePersonTransportWarning` that an automatic fallback emits when
+    ``n_S != n_R``.
     """
     if requested is not None and requested not in SAME_PERSON_TRANSPORTS:
         raise ValueError(
             f"same_person_transport must be one of {SAME_PERSON_TRANSPORTS}."
         )
     exact_ready = component_kernel_diagonal is not None and study_rows is not None
+    projection_ready = reference_projection is not None and study_projection is not None
     summary_ready = (
         reference_fourth_moments is not None and study_fourth_moments is not None
     )
     if requested == "own_rows_exact" and not exact_ready:
         raise ValueError(
             "own_rows_exact requires reference kernel diagonals and study rows."
+        )
+    if requested == "projection_moment_difference" and not projection_ready:
+        raise ValueError(
+            "projection_moment_difference requires both cohorts' projection moments."
         )
     if requested == "fourth_moment_difference" and not summary_ready:
         raise ValueError(
@@ -560,6 +612,16 @@ def resolve_study_same_person(
         if result.shape != same.shape:
             raise ValueError("Kernel diagonals and same-person matrix disagree.")
         return result, "own_rows_exact"
+    if requested in (None, "projection_moment_difference") and projection_ready:
+        return (
+            projection_study_same_person(
+                reference_same_person,
+                reference_projection,
+                study_projection,
+                annotation_count=annotation_count,
+            ),
+            "projection_moment_difference",
+        )
     if requested in (None, "fourth_moment_difference") and summary_ready:
         return (
             approximate_study_same_person(
@@ -587,9 +649,19 @@ def resolve_study_same_person(
     return None, "scaled_legacy"
 
 
-DIFFERENT_PERSON_TRANSPORTS = ("composition_corrected", "scaled_legacy")
+DIFFERENT_PERSON_TRANSPORTS = (
+    "projection_corrected",
+    "composition_corrected",
+    "scaled_legacy",
+)
 """Recorded choices of the different-person part of a transported Gram.
 
+``projection_corrected``: ``kron(1, H_S) + s (O_R - kron(1, H_R)) + kron(L, X_S -
+s X_R)``.  ``H`` are the covariate-projection terms (``cross`` of
+:class:`ContextProjectionMoments`), which do not grow with the cohort and are
+carried exactly; only the LD-driven rest is scaled, by ``s = X_S[0, 0] /
+X_R[0, 0]``, with ``X`` the distinct-person exposure of the leverage-weighted
+moments (:func:`projection_exposure`).  See :func:`resolve_different_person_terms`.
 ``composition_corrected``: ``s O_R + kron(L, F_S - s F_R)``, the scaled
 reference different-person part plus a correction for the study's context
 composition (cross_trait_gram mode ``factorized_plus_residual``).
@@ -599,7 +671,96 @@ exchangeable subset of the reference.  ``s = n_S(n_S-1)/(n_R(n_R-1))``.
 
 
 class DifferentPersonTransportWarning(UserWarning):
-    """The legacy scaled different-person term was used for a different-size study."""
+    """A transported Gram used a different-person term that ignores part of the study's design.
+
+    Emitted when the legacy scaled term is used for a different-size study, and
+    when the composition correction is used without the covariate-projection
+    terms for a study that is not the reference.
+    """
+
+
+@dataclass(frozen=True)
+class DifferentPersonTerms:
+    """The different-person part of a transported Gram, as resolved for one study.
+
+    ``label`` is one of :data:`DIFFERENT_PERSON_TRANSPORTS`.  ``exposure_difference``
+    (P x P) is ``X_S - s X_R`` (``F_S - s F_R`` for ``composition_corrected``),
+    None for ``scaled_legacy``.  ``scale`` is ``s``.  For
+    ``projection_corrected``, ``study_cross`` and ``reference_cross`` are the
+    projection terms ``H_S`` and ``H_R`` (P x P), ``pair_mass`` is ``X_R[0, 0]``,
+    which normalizes the LD scalars in place of ``n_R (n_R - 1)``, and
+    ``projection_intercept`` is ``H_R[0, 0]``, the projection share of a raw
+    intercept numerator per unit of target and source mass.
+    """
+
+    label: str
+    scale: float
+    exposure_difference: np.ndarray | None = None
+    study_cross: np.ndarray | None = None
+    reference_cross: np.ndarray | None = None
+    pair_mass: float | None = None
+    projection_intercept: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.label not in DIFFERENT_PERSON_TRANSPORTS:
+            raise ValueError(
+                f"different-person label must be one of {DIFFERENT_PERSON_TRANSPORTS}."
+            )
+        projected = self.label == "projection_corrected"
+        if (self.exposure_difference is None) != (self.label == "scaled_legacy") or (
+            projected
+            != (self.study_cross is not None and self.reference_cross is not None
+                and self.pair_mass is not None)
+        ):
+            raise ValueError("different-person terms do not match their label.")
+
+    @property
+    def projection(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """``(H_S, H_R)`` for :func:`transfer_reference_gram`, or None."""
+        if self.label != "projection_corrected":
+            return None
+        return self.study_cross, self.reference_cross
+
+
+def projection_exposure(projection: ContextProjectionMoments) -> np.ndarray:
+    """Distinct-person exposure ``X`` of the LD-driven part of a projected Gram.
+
+    With genotype similarity of distinct people independent of their contexts and
+    covariates, the LD-driven different-person part of the Gram is
+    ``ell (x) X`` with, summing over the orientations ``o`` of pair ``t`` and
+    ``o'`` of pair ``t'``,
+
+    ``X[t,t'] = sum_{o,o'} Phi2P[o1,o1'] Phi2P[o2,o2'] + F[(o1,o1'),(o2,o2')]
+    - 2 E[(o1,o1'),(o2,o2')]``,
+
+    where ``Phi2P = sum_i P_ii phi phi'`` and, for products ``u = phi_a phi_b``
+    and ``v = phi_c phi_d``, ``F = tr(P D_u P D_v)`` and
+    ``E = sum_i (P D_u P)_ii (P D_v P)_ii``: the ``cross + same`` and ``same``
+    moments without their kernel factors.  ``X[0,0] = r^2 + r - 2 sum_i P_ii^2``
+    with ``r`` the residual rank.  Without projection it is
+    :func:`distinct_pair_exposure`.
+    """
+    if not isinstance(projection, ContextProjectionMoments):
+        raise TypeError("projection must be ContextProjectionMoments.")
+    second = projection.second
+    q = second.shape[0]
+    pairs = ContextPairIndex(q).entries
+    index = np.empty((q, q), dtype=np.intp)
+    factors = np.empty(len(pairs))
+    orientation = np.zeros((len(pairs), q * q), dtype=np.float64)
+    for pair in pairs:
+        index[pair.q, pair.r] = index[pair.r, pair.q] = pair.index
+        factors[pair.index] = float(pair.kernel_factor)
+        orientation[pair.index, pair.q * q + pair.r] = 1.0
+        orientation[pair.index, pair.r * q + pair.q] = 1.0
+    unit = np.outer(factors, factors)
+    weights = (projection.cross - projection.same) / unit
+    # ordered (o1, o2) by (o1', o2'): F - 2 E at the pairs (o1, o1') and (o2, o2').
+    first = np.repeat(np.arange(q), q)
+    last = np.tile(np.arange(q), q)
+    extra = weights[index[first[:, None], first[None, :]], index[last[:, None], last[None, :]]]
+    result = orientation @ (np.kron(second, second) + extra) @ orientation.T
+    return 0.5 * (result + result.T)
 
 
 def distinct_pair_exposure(second_moments: object, fourth_moments: object) -> np.ndarray:
@@ -636,6 +797,7 @@ def intercept_ld_scalars(
     *,
     reference_n: int,
     pair_count: int,
+    pair_mass: float | None = None,
 ) -> np.ndarray:
     """Per-block intercept-pair LD scalars ``ell_b`` in raw (mass-free) units.
 
@@ -654,6 +816,10 @@ def intercept_ld_scalars(
     must be raw, e.g. ``residual_rank**2 * block_directed`` for chromosome and
     variant-LD-score references.  The "unit" is one chromosome for chromosome
     references and the whole genome for genome-wide references.
+
+    ``pair_mass`` replaces ``n_R (n_R - 1)``; the projection-corrected
+    transport passes ``X_R[0, 0]`` (:class:`DifferentPersonTerms`) together with
+    an intercept that includes the projection share ``H_R[0, 0] m M'``.
     """
     numerators = _finite_float64("block_numerators", block_numerators, ndim=3)
     masses = _finite_float64("block_masses", block_masses, ndim=2)
@@ -684,7 +850,11 @@ def intercept_ld_scalars(
         numerators[:, ::pair_count, ::pair_count]
         - fractions[:, :, None] * intercept[None]
     )
-    return off / (float(reference_n) * (float(reference_n) - 1.0))
+    if pair_mass is None:
+        return off / (float(reference_n) * (float(reference_n) - 1.0))
+    if not np.isfinite(pair_mass) or not float(pair_mass) > 0.0:
+        raise ValueError("pair_mass must be positive.")
+    return off / float(pair_mass)
 
 
 def raw_same_person_intercept(
@@ -861,6 +1031,125 @@ def different_person_correction(
     return np.kron(total, difference)
 
 
+def resolve_different_person_terms(
+    *,
+    reference_n: int,
+    study_n: int,
+    reference_second_moments: object | None = None,
+    reference_fourth_moments: object | None = None,
+    study_second_moments: object | None = None,
+    study_fourth_moments: object | None = None,
+    reference_projection: ContextProjectionMoments | None = None,
+    study_projection: ContextProjectionMoments | None = None,
+    ld_scalars_available: bool = True,
+    requested: str | None = None,
+    stacklevel: int = 2,
+) -> DifferentPersonTerms:
+    """Choose the different-person transport of a study (:class:`DifferentPersonTerms`).
+
+    ``projection_corrected`` needs the reference's per-block LD scalars
+    (``ld_scalars_available``) and both cohorts' projection moments;
+    ``composition_corrected`` the LD scalars and both cohorts' context second and
+    fourth moments.  The first available is used, else ``scaled_legacy``.
+    ``requested`` forces a choice and fails when its inputs are missing.
+
+    Without the projection terms a transported Gram scales the reference's
+    covariate-projection means by ``s`` although they do not grow with the
+    cohort, which biases the fit when the study is not the reference (most of
+    all for small references and for context pairs with heavy-tailed products).
+    An automatic choice of an older transport for such a study therefore emits
+    a :class:`DifferentPersonTransportWarning`.
+    """
+    if requested is not None and requested not in DIFFERENT_PERSON_TRANSPORTS:
+        raise ValueError(
+            f"different_person_transport must be one of {DIFFERENT_PERSON_TRANSPORTS}."
+        )
+    if (
+        isinstance(reference_n, bool)
+        or not isinstance(reference_n, (int, np.integer))
+        or reference_n < 2
+        or isinstance(study_n, bool)
+        or not isinstance(study_n, (int, np.integer))
+        or study_n < 1
+    ):
+        raise ValueError("reference_n must be >= 2 and study_n positive.")
+    projection_ready = (
+        bool(ld_scalars_available)
+        and reference_projection is not None
+        and study_projection is not None
+    )
+    composition_ready = bool(ld_scalars_available) and all(
+        value is not None
+        for value in (
+            reference_second_moments,
+            reference_fourth_moments,
+            study_second_moments,
+            study_fourth_moments,
+        )
+    )
+    if requested == "projection_corrected" and not projection_ready:
+        raise ValueError(
+            "projection_corrected requires reference LD scalars and both cohorts' "
+            "projection moments."
+        )
+    if requested == "composition_corrected" and not composition_ready:
+        raise ValueError(
+            "composition_corrected requires reference LD scalars and both cohorts' "
+            "context second and fourth moments."
+        )
+    if requested in (None, "projection_corrected") and projection_ready:
+        study = projection_exposure(study_projection)
+        reference = projection_exposure(reference_projection)
+        scale = float(study[0, 0]) / float(reference[0, 0])
+        return DifferentPersonTerms(
+            label="projection_corrected",
+            scale=scale,
+            exposure_difference=study - scale * reference,
+            study_cross=study_projection.cross,
+            reference_cross=reference_projection.cross,
+            pair_mass=float(reference[0, 0]),
+            projection_intercept=float(reference_projection.cross[0, 0]),
+        )
+    scale = (float(study_n) * (float(study_n) - 1.0)) / (
+        float(reference_n) * (float(reference_n) - 1.0)
+    )
+    import warnings
+
+    if requested in (None, "composition_corrected") and composition_ready:
+        study_f = distinct_pair_exposure(study_second_moments, study_fourth_moments)
+        reference_f = distinct_pair_exposure(
+            reference_second_moments, reference_fourth_moments
+        )
+        if requested is None and (
+            int(study_n) != int(reference_n)
+            or not np.array_equal(study_f, reference_f)
+        ):
+            warnings.warn(
+                "Transported SUMMIT-GxE Gram uses the composition correction without "
+                "the covariate-projection terms, which scales the reference's "
+                "projection means by n_S^2/n_R^2; it is biased when the study is not "
+                "the reference. Rebuild the reference and the trait summary with "
+                "their fixed-effect bases to record projection moments.",
+                DifferentPersonTransportWarning,
+                stacklevel=stacklevel + 1,
+            )
+        return DifferentPersonTerms(
+            label="composition_corrected",
+            scale=scale,
+            exposure_difference=study_f - scale * reference_f,
+        )
+    if requested is None and int(study_n) != int(reference_n):
+        warnings.warn(
+            "Transported SUMMIT-GxE Gram scales the reference different-person "
+            "term by n_S(n_S-1)/(n_R(n_R-1)); it is biased when the study's "
+            "people are not an exchangeable subset of the reference. Supply "
+            "reference and study context second and fourth moments.",
+            DifferentPersonTransportWarning,
+            stacklevel=stacklevel + 1,
+        )
+    return DifferentPersonTerms(label="scaled_legacy", scale=scale)
+
+
 def resolve_different_person_exposure(
     *,
     reference_n: int,
@@ -873,62 +1162,25 @@ def resolve_different_person_exposure(
     requested: str | None = None,
     stacklevel: int = 2,
 ) -> tuple[np.ndarray | None, str]:
-    """Choose the different-person transport; return ``(F_S - s F_R, label)``.
+    """``(F_S - s F_R, label)`` of the composition-corrected or legacy transport.
 
-    The composition correction needs the reference's per-block LD scalars
-    (``ld_scalars_available``) and both cohorts' context second and fourth
-    moments.  Otherwise ``(None, "scaled_legacy")``, with a
-    :class:`DifferentPersonTransportWarning` when ``n_S != n_R`` unless the
-    legacy term was requested explicitly.  ``requested`` forces a choice.
+    The form used before the projection terms; :func:`resolve_different_person_terms`
+    chooses among every transport.
     """
-    if requested is not None and requested not in DIFFERENT_PERSON_TRANSPORTS:
-        raise ValueError(
-            f"different_person_transport must be one of {DIFFERENT_PERSON_TRANSPORTS}."
-        )
-    ready = bool(ld_scalars_available) and all(
-        value is not None
-        for value in (
-            reference_second_moments,
-            reference_fourth_moments,
-            study_second_moments,
-            study_fourth_moments,
-        )
+    if requested == "projection_corrected":
+        raise ValueError("use resolve_different_person_terms for projection_corrected.")
+    terms = resolve_different_person_terms(
+        reference_n=reference_n,
+        study_n=study_n,
+        reference_second_moments=reference_second_moments,
+        reference_fourth_moments=reference_fourth_moments,
+        study_second_moments=study_second_moments,
+        study_fourth_moments=study_fourth_moments,
+        ld_scalars_available=ld_scalars_available,
+        requested=requested,
+        stacklevel=stacklevel + 1,
     )
-    if requested == "composition_corrected" and not ready:
-        raise ValueError(
-            "composition_corrected requires reference LD scalars and both cohorts' "
-            "context second and fourth moments."
-        )
-    if requested in (None, "composition_corrected") and ready:
-        if (
-            isinstance(reference_n, bool)
-            or not isinstance(reference_n, (int, np.integer))
-            or reference_n < 2
-            or isinstance(study_n, bool)
-            or not isinstance(study_n, (int, np.integer))
-            or study_n < 1
-        ):
-            raise ValueError("reference_n must be >= 2 and study_n positive.")
-        scale = (float(study_n) * (float(study_n) - 1.0)) / (
-            float(reference_n) * (float(reference_n) - 1.0)
-        )
-        study = distinct_pair_exposure(study_second_moments, study_fourth_moments)
-        reference = distinct_pair_exposure(
-            reference_second_moments, reference_fourth_moments
-        )
-        return study - scale * reference, "composition_corrected"
-    if requested is None and int(study_n) != int(reference_n):
-        import warnings
-
-        warnings.warn(
-            "Transported SUMMIT-GxE Gram scales the reference different-person "
-            "term by n_S(n_S-1)/(n_R(n_R-1)); it is biased when the study's "
-            "people are not an exchangeable subset of the reference. Supply "
-            "reference and study context second and fourth moments.",
-            DifferentPersonTransportWarning,
-            stacklevel=stacklevel + 1,
-        )
-    return None, "scaled_legacy"
+    return terms.exposure_difference, terms.label
 
 
 def transfer_reference_gram(
@@ -940,6 +1192,7 @@ def transfer_reference_gram(
     study_same_person: object | None = None,
     different_person_correction: object | None = None,
     symmetric: bool = True,
+    terms: DifferentPersonTerms | None = None,
 ) -> np.ndarray:
     """Transport a reference genetic Gram to a study of ``study_n`` people.
 
@@ -949,6 +1202,13 @@ def transfer_reference_gram(
     ``Delta_O`` is ``different_person_correction`` (see
     :func:`different_person_correction`), else zero. ``symmetric=False``
     keeps the orientation of a :func:`target_source_gram`.
+
+    ``terms`` (:class:`DifferentPersonTerms`) supply ``s``; for the
+    projection-corrected transport they also carry the projection terms, and
+    ``T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + Delta_O``, with
+    the components annotation-major.  The projection mean of an annotation's
+    kernel is ``[P D_p P]`` times its mean per-person genotype mass, which is one
+    for genotypes standardized on the cohort.
     """
     gram = _finite_float64("reference_gram", reference_gram, ndim=2)
     diagonal = _finite_float64("same_person", same_person, ndim=2)
@@ -978,22 +1238,36 @@ def transfer_reference_gram(
             # historical result bit for bit.
             correction = None
     different_scale = study_n * (study_n - 1) / (reference_n * (reference_n - 1))
+    projection = None
+    if terms is not None:
+        if not isinstance(terms, DifferentPersonTerms):
+            raise TypeError("terms must be DifferentPersonTerms.")
+        different_scale = float(terms.scale)
+        projection = terms.projection
+    different = gram - diagonal
+    unchanged = correction is None and different_scale == 1.0
+    if projection is not None:
+        study_cross, reference_cross = projection
+        pair_count = reference_cross.shape[0]
+        if gram.shape[0] % pair_count or study_cross.shape != reference_cross.shape:
+            raise ValueError("Projection terms do not match the Gram's pair axis.")
+        ones = np.ones((gram.shape[0] // pair_count,) * 2)
+        unchanged = unchanged and np.array_equal(study_cross, reference_cross)
+        different = different - np.kron(ones, reference_cross)
     if study_same_person is None:
-        if correction is None and reference_n == study_n:
+        if unchanged and reference_n == study_n:
             return gram.copy()
         same_scale = study_n / reference_n
-        result = same_scale * diagonal + different_scale * (gram - diagonal)
+        result = same_scale * diagonal + different_scale * different
     else:
         study = _finite_float64("study_same_person", study_same_person, ndim=2)
         if study.shape != gram.shape:
             raise ValueError("study_same_person must match the reference Gram shape.")
-        if (
-            correction is None
-            and reference_n == study_n
-            and np.array_equal(study, diagonal)
-        ):
+        if unchanged and reference_n == study_n and np.array_equal(study, diagonal):
             return gram.copy()
-        result = study + different_scale * (gram - diagonal)
+        result = study + different_scale * different
+    if projection is not None:
+        result = result + np.kron(ones, study_cross)
     if correction is not None:
         result = result + correction
     return 0.5 * (result + result.T) if symmetric else result
