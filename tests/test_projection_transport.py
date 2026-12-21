@@ -267,6 +267,29 @@ def test_default_transport_follows_whether_the_study_shares_people() -> None:
         replace(other, scale=0.5)
 
 
+def test_the_reference_is_recognized_across_runs() -> None:
+    """Moments of the same people from another run differ in the last bits and still count as the reference."""
+    reference, *_ = _two_cohorts(0, m=24)
+    phi_r, _, u_r = reference
+    moments = context_projection_moments(phi_r, u_r)
+    n = len(phi_r)
+
+    def label(factor: float) -> str:
+        rerun = replace(moments, cross=moments.cross * factor, same=moments.same * factor)
+        return resolve_different_person_terms(reference_n=n, study_n=n, reference_projection=moments,
+                                              study_projection=rerun).label
+
+    assert label(1.0 + 4e-16) == "projection_corrected"
+    assert label(1.0 + 1e-6) == "factorized"
+    second, fourth = context_second_moments(phi_r), context_fourth_moments(phi_r)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        terms = resolve_different_person_terms(
+            reference_n=n, study_n=n, reference_second_moments=second, reference_fourth_moments=fourth,
+            study_second_moments=second * (1.0 + 4e-16), study_fourth_moments=fourth * (1.0 + 4e-16))
+    assert terms.label == "composition_corrected"
+
+
 def test_projection_same_person_tracks_the_study_term() -> None:
     reference, study, annotations, components = _two_cohorts(1)
     _, same_r = _exact(*reference, annotations, components)

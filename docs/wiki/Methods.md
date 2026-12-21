@@ -445,13 +445,24 @@ terms, by 0.09 to 0.31 times with them and the reference's departure, and by
 0.02 to 0.06 times with the factorized form. With random probes the departure
 of a reference of a few thousand people is mostly probe noise, whose relative
 size grows with the number of SNPs and falls as `N_R^(3/2)`; the factorized
-form keeps only the noise of the intercept-pair entries, the smallest. When
-the covariates or exposures depend on the genotypes, for example through
-genotype principal components among the covariates, part of the departure is
-shared by samples of the same population and design. A reference of tens of
-thousands of such people can then be fitted with
+form keeps only the noise of the intercept-pair entries, the smallest. That
+noise changes mainly the overall scale of the LD part, so it moves h2 and the
+G×E variance together and leaves their ratio, amplification and heterogeneity
+almost unchanged. When the covariates or exposures depend on the genotypes,
+for example through genotype principal components among the covariates, part
+of the departure can be shared by samples of the same population and design
+(the simulation below did not detect such a part). A reference whose probe
+noise is small can then be fitted with
 `different_person_transport="projection_corrected"`, which carries that part
-at the cost of the reference's own fluctuation and probe noise.
+at the cost of the reference's own fluctuation and probe noise. In a simulation
+on six chromosomes (65,405 SNPs), references of 20,000 people departed from
+the factorized form by 1.5% and the two transports gave estimates within 0.11 SD
+of each other, whereas references of 2,000 people departed by 46% and only the
+factorized form worked. With seven times as many SNPs, as in a genome-wide
+array analysis, a reference of 20,000 people departs by about 10%, and the
+corrected form needs on the order of 100,000 people. The probe term of the SEs
+carries this noise, so SEs that grow under `projection_corrected` mean that the
+factorized form is the better choice.
 
 Each group of people contributes three projection moments, Π, the projected
 same-person moments `E[t,t'] = Σ_i A_t[i,i] A_t'[i,i]`, and the
@@ -575,7 +586,9 @@ Each part uses its corrected form whenever its inputs are present. Otherwise
 the fit keeps an older term. With the projection moments of both groups of
 people, the different-person part is factorized for a study of other people
 and keeps the reference's departure for the reference itself (equal sizes and
-identical projection moments) and for a study given by `study_rows`. The fit
+projection moments that agree to 1e-9 of their largest entry, so a trait
+summary computed in another run still counts) and for a study given by
+`study_rows`. The fit
 warns (`SamePersonTransportWarning`, `DifferentPersonTransportWarning`) when it
 uses the sample-size-scaled terms with `N_S ≠ N_R`, or the composition
 correction without the projection terms for a study that is not the reference,

@@ -1077,6 +1077,22 @@ def different_person_correction(
     return np.kron(total, difference)
 
 
+def _same_cohort(study: object, reference: object, *, rtol: float = 1e-9) -> bool:
+    """Whether two cohorts' moments agree up to the order of summation.
+
+    A reference and a trait summary computed over the same people in separate
+    runs (other thread counts or machines) differ in the last bits, whereas
+    moments of different people differ at order ``1/sqrt(n)``.  Entries are
+    compared on the scale of the largest one.
+    """
+    a = np.asarray(study, dtype=np.float64)
+    b = np.asarray(reference, dtype=np.float64)
+    if a.shape != b.shape:
+        return False
+    scale = float(np.max(np.abs(b))) if b.size else 0.0
+    return bool(np.all(np.abs(a - b) <= rtol * scale))
+
+
 def resolve_different_person_terms(
     *,
     reference_n: int,
@@ -1099,7 +1115,8 @@ def resolve_different_person_terms(
     ``composition_corrected`` the LD scalars and both cohorts' context second and
     fourth moments.  With the projection moments the default is
     ``projection_corrected`` when the study is the reference (equal sizes and
-    identical projection moments) or lies within it (``study_within_reference``,
+    projection moments equal up to the order of summation, so a trait summary
+    computed in another run still counts) or lies within it (``study_within_reference``,
     for example a subgroup given by its rows of the reference), and
     ``factorized`` for a study of other people.  Without them the first
     available of the others is used, else ``scaled_legacy``.  ``requested``
@@ -1155,7 +1172,7 @@ def resolve_different_person_terms(
         label = requested
         if label is None:
             itself = int(study_n) == int(reference_n) and all(
-                np.array_equal(getattr(study_projection, name), getattr(reference_projection, name))
+                _same_cohort(getattr(study_projection, name), getattr(reference_projection, name))
                 for name in ("cross", "same", "second")
             )
             label = "projection_corrected" if itself or study_within_reference else "factorized"
@@ -1181,7 +1198,7 @@ def resolve_different_person_terms(
         )
         if requested is None and (
             int(study_n) != int(reference_n)
-            or not np.array_equal(study_f, reference_f)
+            or not _same_cohort(study_f, reference_f)
         ):
             warnings.warn(
                 "Transported SUMMIT-GxE Gram uses the composition correction without "
