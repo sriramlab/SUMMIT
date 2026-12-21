@@ -92,7 +92,8 @@ def source_se(reps, full, weights=None):
 
 def gxe_source(path):
     """Omega (summed over annotation classes) of a SUMMIT generalized GxE fit, its delete-one-block replicates, and the
-    covariances the fit adds to its jackknife (crossblock_covariance, person_level_covariance, probe_covariance)."""
+    covariances the fit adds to its jackknife (crossblock_covariance, person_level_covariance, probe_covariance,
+    normalization_covariance)."""
     from ..context.model import FIT_FILE_ADDED
     from ..context.oracle import coefficients_to_omegas
     from ..context.spec import ContextComponentIndex, ContextPairIndex

@@ -781,15 +781,164 @@ term estimates the first two, the jackknife the third, and the between-block
 term the signal part of the fourth; the rest of the fourth comes from LD across
 block boundaries and vanishes for long blocks. No part is counted twice: in
 simulations the mean of each term matched its exact part to about 1%. The last
-two parts are not estimated. For the genetic rows they come from the
-normalization: the realized genetic variance raises `yᵀy` together with the
-genetic moments, which damps the estimate, while the jackknife holds `yᵀy`
-fixed. They are negative, grow with h² and with `N / M_e`
-(`M_e = N² / tr(K_o²)`), and need a third moment of the LD matrix, which no
-reference stores. They were −3% of the variance of the additive variance at
-`N / M_e ≈ 0.9` and −16% at `N / M_e ≈ 5` with h² = 0.25, so at biobank scale
-the standard errors of h², the residual variance and the intercept-by-exposure
-residual terms are conservative, by about 8% in that case.
+two parts make up the [normalization term](#normalization-term).
+
+### Normalization term
+
+The two parts that no other term estimates, `2 Σ_{i≠l} c_i c_l V_il²` and
+`4 Σ_i c_i (V_o C_o V_o)_ii`, come from LD between the squared phenotypes of
+different people, of pairs of people in the first and of triples in the
+second. For the genetic rows the weights `c_i` average to `−θ/r`, so these
+parts are the variance of normalizing by the realized `yᵀy`. People who share
+genetic similarity raise `yᵀy` together with the genetic moments, which damps
+the estimate, while the jackknife holds `yᵀy` fixed. The term is negative,
+grows with h² and with `N / M_e` (`M_e = N² / tr(K_o²)`), and is largest for
+h², the residual variance and the intercept-by-exposure residual terms.
+
+The fit computes it in the space of the moments. Let m run over the genetic
+components, the residual columns and `yᵀy`, and let
+`B_m = Σ_i K_m(i,i) φ_i φ_iᵀ` (Q × Q), with `K_m` the projected kernel of
+moment m and `φ_i` the context basis of person i. Every residual column is a
+product of two context columns, `κ_qr φ_q φ_r` (κ is 1 on the diagonal and 2
+off it), so `B_m[q,r] = A[m, h(q,r)] / κ_qr` is read from column h(q,r) of
+the normal matrix A. For `yᵀy` the residual traces give
+`Φ2ᴾ = Σ_i P_ii φ_i φ_iᵀ`, the context second moments weighted by the diagonal
+of the covariate projection P. When the rank-reduced residual basis drops a
+product (`φ_1²` of a binary exposure equals `φ_1`), the context fourth moments
+express it through the columns that remain. Write `Ω_a` for the genetic
+covariance of annotation a, `ℓ_ab` for the mean of `K_a(i,l) K_b(i,l)` over
+pairs of different people, and `λ3_abc` for the mean of
+`K_a(i,l) K_b(l,m) K_c(m,i)` over triples of different people. The moments
+then have the covariance
+
+```math
+\Delta_{mm'} = 2\sum_{ab}\ell_{ab}\,\mathrm{tr}(\Omega_a B_m \Omega_b B_{m'})
+        + T_{mm'} + T_{m'm},\qquad
+T_{mm'} = 2\sum_{ac}\lambda_{3,a\,k(m')\,c}\,
+          \big\langle E_{t(m')},\ \Phi_2^P\,\Omega_c B_m \Omega_a\,\Phi_2^P\big\rangle,
+```
+
+where T is zero unless m' is a genetic component, of annotation k(m') and
+context pair t(m'), and `E_t` is the unit matrix of pair t. The covariance of
+the coefficients is `J Δ Jᵀ` with `J = [A⁻¹, −θ/r]`, as for the person-level
+term. `Φ2ᴾ` sits between the three people because their genetic covariance
+reaches the third person through the projection on both sides. The study
+supplies A, θ, the residual traces and the fourth moments, and the reference
+supplies ℓ, from the LD scalars that the fit already uses for the
+different-person intercept, and λ3.
+
+λ3 is a property of the LD in the population, like an LD score. The counts of
+pairs and triples of people are exact factors of the sums it comes from, so it
+does not depend on the sample size, and one reference serves studies of any
+size from the same population, including traits measured on different numbers
+of people. The reference estimates it in the first pass over the genotypes.
+For each chromosome h it keeps the random-vector sketches `V^h = X^h A^{1/2} W`
+of that chromosome apart, forms their Gram over pairs of distinct vectors
+(entries of the same vector are set to zero in every pair of annotations,
+which removes the bias of the squared vector entries), and stores unbiased
+estimates of `tr(K^h_a K^h_b K^h_c)` and `tr(K^h_a K^h_b)` with the exact
+`tr(K^h_a)`. The terms in which a person repeats are removed with every
+diagonal entry replaced by the chromosome mean, which leaves a relative error
+of about 6/N. Triples of SNPs on different chromosomes have no LD, so leaving
+them out removes only their noise. Splitting chromosomes in halves or quarters
+would also lose real three-person terms, 3% and 9% of them in simulations.
+With 128 random vectors and 32 chromosomes the relative standard deviation of
+λ3 was 2.4%.
+
+The noise of λ3 depends on the number of random vectors B and on the LD, not
+on N or M. To first order its relative variance is `18 / (B N_eff)`, with
+`N_eff = (Σ_h tr C_h³)² / Σ_h tr C_h⁶` the effective number of LD blocks
+behind the cubic traces (`C_h = X^hᵀ X^h`), so long-range LD raises it; the
+parts of higher order fall as `1/B²` and `1/B³`. The reference therefore also
+stores, for each random vector, the three-person sums recomputed without it.
+A vector enters the cubic trace only through one diagonal entry of each of the
+three rotations of the matrix product, and the squared sums only through one
+row and column of the Gram, so all B deletions cost two extra B × B products
+per triple of annotations. The term is linear in λ3, so the fit passes these
+delete-one-vector values of λ3 through it, takes the jackknife spread of each
+coefficient's variance, and warns when the noise moves a standard error by
+more than 1%. λ3 is a U-statistic of order three in the vectors, and the
+delete-one jackknife counts its parts of order two and three two and three
+times, so this check errs on the high side. In simulations the jackknife
+standard error was within 2% to 11% of the spread over independent vectors
+when a few LD blocks dominated the cubic traces, where the noise is largest,
+and 20% to 45% above it when many blocks shared them.
+
+A fit on some of the target SNPs ([Fits on some of the
+SNPs](#fits-on-some-of-the-snps)) needs the kernel of the kept SNPs in the
+middle of λ3, the kernel of the moment, and the full kernels outside, those
+of the phenotypic covariance. The three-person sum is linear in its middle
+kernel, so whole chromosomes are kept or dropped exactly. A chromosome that
+loses some SNPs keeps the share of its annotation weight that they carry, and
+the middle mass is the kept mass. This takes the kept SNPs of a chromosome as
+representative of it. In simulations where the dropped SNPs followed MAF or
+LD score, the error of the term was at most 2.3% of the variance of a
+coefficient, and 4.5% when all the dropped SNPs lay in wide blocks of weak LD.
+The kept SNPs are not representative when their LD differs from that of all
+SNPs. The fit compares `ℓ` with the kept SNPs on one side against `ℓ` of all
+SNPs, entry by entry for the entries that carry the LD, and warns when they
+differ by more than 5%, because λ3 of the kept SNPs can then be off by about
+three times as much (ratios of `ℓ` from 0.94 to 1.09 went with ratios of λ3
+from 0.81 to 1.23 in simulations).
+
+The jackknife is the only noisy part of the total. The effective degrees of
+freedom of each standard error are `(B_eff − 1) min(1, v_total/v_jk)²`, with
+`B_eff = 1 / Σ_b w_b²` the effective number of blocks of the size-weighted
+jackknife. A nearly fixed negative term leaves the noise of the jackknife on a
+smaller total. Positive added terms have noise of their own that is not
+estimated, so they do not raise the degrees of freedom. Each estimate is the
+sum of a statistic over pairs of people, whose variance `v_off` the jackknife
+and the between-block term estimate, and a weighted sum of squared
+phenotypes, whose variance `v_diag` is the same-person part plus the
+pairs part of the normalization term. Its variance cannot be below
+`(√v_off − √v_diag)²`, and the fit raises a reported variance to that bound
+when the estimated terms fall below it. The random-vector variance is
+independent of both parts and is added after the bound. A raised variance is
+the smallest consistent with the two parts, so the fit lists the coefficients
+it raised. In simulations the bound applied in up to 1.4% of replicates with
+Gaussian contexts and 3.2% with skewed ones.
+
+The covariate projection also makes squared phenotypes of different people
+correlated by itself, through the off-diagonal entries of `P D P` for the
+per-person variance D. This part has no LD in it and falls on the N×E
+coefficients, where no estimated term sees it. Its share of the variance of
+the N×E moment of residual column h is about
+`ρ_h = 1 − Σ_i d_h(i)² (1 − H_i)² / tr(P D_h P D_h)`, the leverage `H_i` of the
+covariates averaged with weights `d_h(i)²`. It is close to `R / N` for R
+covariates, about 10⁻⁴ in a biobank, and grows when people with high leverage
+carry the column, as with context products among the covariates of a small
+sample. The trait pass stores `Σ_i d_h(i) d_h'(i) (1 − H_i)²` with the residual
+Gram for this. Above 0.01 the fit warns that the N×E standard errors are too
+small, their variances by up to `2 max_h ρ_h`, and above 0.05 it marks them as
+unreliable in `manifest["uncertainty"]["projection_guard"]` (the person-level
+term is also too small there).
+
+`normalization_term="auto"` (the default) adds the term when the reference has
+third moments. References built before 21 December 2026, without a variant
+layer, or composed from several references do not have them, and the fit then
+warns and leaves the term out. `"on"` requires the term and `"off"` leaves it
+out. The fit records it in `manifest["uncertainty"]["normalization"]` and
+returns it as `raw_normalization_covariance`, and the effective degrees of
+freedom as `raw_degrees_of_freedom`.
+
+With dense genotypes the plug-in matched the exact LD part of the variance to
+within 1% to 3% of the exact variance for the intercept rows, with a relative
+error of 4% to 7% over all coefficients and their covariances. In simulations
+with 6,000 people and 2,000 SNPs (`N / M_e ≈ 6.7`, h² = 0.25), the term was
+−17% of the variance of h² and −16% of that of the residual variance. The
+ratio of the root-mean-square standard error to the empirical standard
+deviation fell from 1.07 to 0.99 for h² and from 1.06 to 0.98 for the
+residual variance, and the G×E rows were unchanged. With the degrees of
+freedom above, the coverage of nominal 95% t intervals was 93% to 95%.
+
+The term is derived for Gaussian SNP effects. The jackknife measures the
+spread of the realized effects whatever their distribution, and with sparse
+or heavy-tailed effects the normalization removes a further part of the
+jackknife variance that the term does not contain. The standard errors then
+stay too large. In simulations where a fraction π of SNPs had effects, the
+reported variance over the empirical variance was 0.97 to 1.03 for π = 1,
+1.10 to 1.27 for π = 0.2 (excess kurtosis 12), and 1.20 to 1.90 for π = 0.05
+(excess kurtosis 57).
 
 ### Random-vector variance
 

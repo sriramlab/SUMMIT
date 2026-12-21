@@ -937,6 +937,7 @@ def fit_record(fit: GeneralizedGxEVariantFitResultV1) -> dict[str, Any]:
                 ("crossblock", "raw_crossblock_covariance"),
                 ("person_level", "raw_person_level_covariance"),
                 ("probe", "raw_probe_covariance"),
+                ("normalization", "raw_normalization_covariance"),
             )
             if name in fit.manifest.get("uncertainty", {}).get("added_terms", ())
         },

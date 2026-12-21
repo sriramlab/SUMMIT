@@ -17,6 +17,7 @@ from summit.context.spec import (
     ContextPairIndex,
 )
 from summit.ldscore.generalized_gxe_pass2 import build_pair_product_plan
+from summit.ldscore.generalized_gxe_third_moments import THIRD_MOMENT_ARRAY_NAMES
 from summit.ldscore.generalized_gxe_variant import (
     GeneralizedGxEWorkPlan,
     GlobalVariantProbeSpec,
@@ -87,14 +88,17 @@ class GeneralizedGxENativeResult:
     variant_stratum_edges: Array | None = None
     stratum_directed_numerator: Array | None = None
     variant_partition_ids: Array | None = None
-    # Third moments (planned with the variant layer and at least 3 probes):
+    # Third moments (planned with the variant layer and at least 4 probes):
     # per partition h, unbiased probe estimates of tr(K_a K_b K_c)
     # (partitions x K x K x K) and tr(K_a K_b) (partitions x K x K) from the
     # unprojected pass-1 sketches, and tr(K_a) (partitions x K, exact), with
-    # K_a = X^h diag(A_a) X^h' over the standardized genotypes of h's SNPs.
+    # K_a = X^h diag(A_a) X^h' over the standardized genotypes of h's SNPs;
+    # and the three-person sum over partitions without each probe in turn
+    # (B x K x K x K), for the delete-one-probe jackknife.
     third_moment_cubic: Array | None = None
     third_moment_square: Array | None = None
     third_moment_trace: Array | None = None
+    third_moment_probe_deleted: Array | None = None
 
 
 def generalized_gxe_performance_ledger_from_native(
@@ -864,8 +868,7 @@ class GeneralizedGxENativeBEDExecutor:
             layer["variant_stratum"] = _readonly(np.ascontiguousarray(strata))
         elif raw.get("stratum_directed_numerator") is not None:
             raise RuntimeError("native context published an unrequested variant layer")
-        third: dict[str, Array | None] = dict.fromkeys(
-            ("third_moment_cubic", "third_moment_square", "third_moment_trace"))
+        third: dict[str, Array | None] = dict.fromkeys(THIRD_MOMENT_ARRAY_NAMES)
         if self._third_moments:
             for name in third:
                 third[name] = reshape(name)

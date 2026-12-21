@@ -761,6 +761,7 @@ class GeneralizedGxEVariantReferenceArtifactV1:
     third_moment_cubic: np.ndarray | None = None
     third_moment_square: np.ndarray | None = None
     third_moment_trace: np.ndarray | None = None
+    third_moment_probe_deleted: np.ndarray | None = None
     component_index: ContextComponentIndex = field(init=False)
     scale_plan: None = field(init=False)
     genotype_scale: Mapping[str, str] = field(init=False)

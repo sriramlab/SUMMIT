@@ -238,6 +238,9 @@ def covariance(matrix: object, coefficients: object, residual_rank: int, genetic
     diagnostics = {
         "diagonal_functions": f,
         "same_person_variance_trace": float(np.trace(same)),
+        # Per coefficient, for the floor of the reported variances (summit.context.normalization_term.floor);
+        # the fit removes it before recording the diagnostics.
+        "same_person_variances": [float(value) for value in np.diag(same)],
         "cross_term_variance_trace": float(np.trace(out - same)),
         "minimum_eigenvalue": float(np.linalg.eigvalsh(out)[0]),
     }

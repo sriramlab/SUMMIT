@@ -1285,8 +1285,8 @@ public:
                 "layer and before run"
             );
         }
-        if (probes_ < 3) {
-            throw std::invalid_argument("Third moments need at least 3 probes");
+        if (probes_ < 4) {
+            throw std::invalid_argument("Third moments need at least 4 probes");
         }
         std::vector<char> finished(
             static_cast<size_t>(variant_partition_count_), 0
@@ -1311,14 +1311,16 @@ public:
             static_cast<size_t>(annotations_count_),
             static_cast<size_t>(probes_), "third-moment sketch columns"
         );
-        // The partition sketches, their Gram and one row panel of products.
+        // The partition sketches, their Gram, one row panel of products and
+        // the two rotations of each triple's product (delete-one-probe terms).
+        const size_t probes = static_cast<size_t>(probes_);
         const uint64_t bytes = static_cast<uint64_t>(checked_mul(
             checked_mul(width, static_cast<size_t>(rows_),
                         "third-moment partition sources"),
             sizeof(double), "third-moment partition source bytes"
         )) + static_cast<uint64_t>(checked_mul(
-            checked_mul(width, width + static_cast<size_t>(probes_),
-                        "third-moment Gram"),
+            checked_mul(width, width + probes, "third-moment Gram")
+                + 2U * probes * probes,
             sizeof(double), "third-moment Gram bytes"
         ));
         if (bytes > max_workspace_bytes_) {
@@ -1953,6 +1955,9 @@ private:
     // third_moment_cubic_[h,a,b,c] of tr(K_a K_b K_c) (H x K x K x K) and
     // third_moment_square_[h,a,b] of tr(K_a K_b) (H x K x K), where
     // K_a = X^h diag(A_a) X^h'. third_moment_trace_[h,a] = tr(K_a), exact.
+    // third_moment_deleted_[p,a,b,c] (B x K x K x K) sums over partitions the
+    // three-person sum with probe p deleted, for the delete-one-probe
+    // jackknife of the probe noise.
     bool third_moments_ = false;
     GeneralizedUninitializedDoubleBuffer partition_sources_;
     std::vector<double> partition_gram_;
@@ -1960,6 +1965,8 @@ private:
     std::vector<double> third_moment_cubic_;
     std::vector<double> third_moment_square_;
     std::vector<double> third_moment_trace_;
+    std::vector<double> third_moment_deleted_;
+    std::vector<double> partition_rotation_;
     double third_moment_wall_seconds_ = 0.0;
     double third_moment_cpu_seconds_ = 0.0;
     State state_ = State::constructed;
@@ -2811,6 +2818,9 @@ void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
         third_moment_cubic_.assign(partitions * k * k * k, 0.0);
         third_moment_square_.assign(partitions * k * k, 0.0);
         third_moment_trace_.assign(partitions * k, 0.0);
+        third_moment_deleted_.assign(
+            static_cast<size_t>(probes_) * k * k * k, 0.0
+        );
     }
     directed_.assign(component_square, 0.0);
     symmetric_.assign(component_square, 0.0);
@@ -3751,6 +3761,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass1() {
         partition_sources_.clear();
         std::vector<double>().swap(partition_gram_);
         std::vector<double>().swap(partition_gram_product_);
+        std::vector<double>().swap(partition_rotation_);
     }
 }
 
@@ -3880,21 +3891,51 @@ void GeneralizedGxELDScoreDirectContext::finish_third_moment_partition(
         + static_cast<size_t>(partition) * kk * kk;
     double* cubic_out = third_moment_cubic_.data()
         + static_cast<size_t>(partition) * kk * kk * kk;
+    // Delete-one-probe terms. Same-probe entries are zero, so deleting probe s
+    // removes from sum_pq G~_ab[p,q]^2 its row and column s, and from the
+    // cubic trace the s-th diagonal entries of the three rotations of the
+    // product (no term has two indices equal to s).
+    const size_t bb = static_cast<size_t>(b);
+    std::vector<long double> square_sum(kk * kk, 0.0L);
+    std::vector<long double> square_line(bb * kk * kk, 0.0L);
     for (int left = 0; left < k; ++left) {
         for (int right = left; right < k; ++right) {
             long double sum = 0.0L;
+            long double* line = square_line.data()
+                + (static_cast<size_t>(left) * kk + right) * bb;
             for (int q = 0; q < b; ++q) {
                 for (int p = 0; p < b; ++p) {
                     const long double value =
                         gram[at(left * b + p, right * b + q)];
-                    sum += value * value;
+                    const long double squared = value * value;
+                    sum += squared;
+                    line[p] += squared;
+                    line[q] += squared;
                 }
+            }
+            square_sum[static_cast<size_t>(left) * kk + right] = sum;
+            square_sum[static_cast<size_t>(right) * kk + left] = sum;
+            if (left != right) {
+                std::copy(line, line + bb, square_line.data()
+                    + (static_cast<size_t>(right) * kk + left) * bb);
             }
             const double estimate = static_cast<double>(sum) / pairs;
             square_out[static_cast<size_t>(left) * kk + right] = estimate;
             square_out[static_cast<size_t>(right) * kk + left] = estimate;
         }
     }
+    const double* traces = third_moment_trace_.data()
+        + static_cast<size_t>(partition) * kk;
+    const double people = static_cast<double>(rows_);
+    std::vector<double> chi(kk);
+    for (size_t a = 0; a < kk; ++a) chi[a] = traces[a] / people;
+    const double deleted_pairs = static_cast<double>(b - 1)
+        * static_cast<double>(b - 2);
+    const double deleted_triples = deleted_pairs * static_cast<double>(b - 3);
+    partition_rotation_.resize(2U * bb * bb);
+    double* rotation_bc = partition_rotation_.data();
+    double* rotation_ca = rotation_bc + bb * bb;
+    std::vector<long double> diagonal(bb);
     for (int first = 0; first < k; ++first) {
         for (int second = first; second < k; ++second) {
             // Row panel W = G~_{first,second} G~_{second, second..K-1}.
@@ -3910,8 +3951,10 @@ void GeneralizedGxELDScoreDirectContext::finish_third_moment_partition(
                 panel, b, threads_
             );
             for (int third = second; third < k; ++third) {
-                // tr(W_c G~_ca) = sum_{p,r} W_c[p,r] G~_ac[p,r].
+                // tr(W_c G~_ca) = sum_{p,r} W_c[p,r] G~_ac[p,r]; the p-th
+                // term is the p-th diagonal entry of G~_ab G~_bc G~_ca.
                 long double sum = 0.0L;
+                std::fill(diagonal.begin(), diagonal.end(), 0.0L);
                 for (int r = 0; r < b; ++r) {
                     const double* panel_column = panel
                         + static_cast<size_t>((third - second) * b + r)
@@ -3919,9 +3962,41 @@ void GeneralizedGxELDScoreDirectContext::finish_third_moment_partition(
                     const double* gram_column = gram
                         + at(first * b, third * b + r);
                     for (int p = 0; p < b; ++p) {
-                        sum += static_cast<long double>(panel_column[p])
+                        const long double term =
+                            static_cast<long double>(panel_column[p])
                             * static_cast<long double>(gram_column[p]);
+                        sum += term;
+                        diagonal[static_cast<size_t>(p)] += term;
                     }
+                }
+                // The other rotations: (G~_bc G~_ca) G~_ab and
+                // (G~_ca G~_ab) G~_bc, their diagonals added to the first.
+                dgemm_nn_tiled(
+                    b, b, b, gram + at(second * b, third * b), width,
+                    gram + at(third * b, first * b), width, rotation_bc, b,
+                    threads_
+                );
+                dgemm_nn_tiled(
+                    b, b, b, gram + at(third * b, first * b), width,
+                    gram + at(first * b, second * b), width, rotation_ca, b,
+                    threads_
+                );
+                for (int p = 0; p < b; ++p) {
+                    // (R_bc G~_ab)[p,p] = sum_r R_bc[p,r] G~_ab[r,p] and
+                    // (R_ca G~_bc)[p,p] = sum_r R_ca[p,r] G~_bc[r,p]; column p
+                    // of each block is contiguous over r.
+                    const double* ab_column = gram + at(first * b, second * b + p);
+                    const double* bc_column = gram + at(second * b, third * b + p);
+                    long double term = 0.0L;
+                    for (int r = 0; r < b; ++r) {
+                        const size_t entry = static_cast<size_t>(r) * bb
+                            + static_cast<size_t>(p);
+                        term += static_cast<long double>(rotation_bc[entry])
+                                * static_cast<long double>(ab_column[r])
+                            + static_cast<long double>(rotation_ca[entry])
+                                * static_cast<long double>(bc_column[r]);
+                    }
+                    diagonal[static_cast<size_t>(p)] += term;
                 }
                 const double estimate = static_cast<double>(sum) / triples;
                 const int index[3] = {first, second, third};
@@ -3935,6 +4010,45 @@ void GeneralizedGxELDScoreDirectContext::finish_third_moment_partition(
                             + static_cast<size_t>(index[order[1]])) * kk
                         + static_cast<size_t>(index[order[2]])
                     ] = estimate;
+                }
+                // The partition's three-person sum without probe s, added to
+                // the sums over partitions (every order of the triple).
+                const size_t fa = static_cast<size_t>(first);
+                const size_t fb = static_cast<size_t>(second);
+                const size_t fc = static_cast<size_t>(third);
+                // The distinct orders of the triple (fewer when annotations
+                // repeat), so that each entry is added once.
+                size_t targets[6];
+                int target_count = 0;
+                for (const auto& order : orders) {
+                    const size_t target =
+                        (static_cast<size_t>(index[order[0]]) * kk
+                            + static_cast<size_t>(index[order[1]])) * kk
+                        + static_cast<size_t>(index[order[2]]);
+                    if (std::find(targets, targets + target_count, target)
+                            == targets + target_count) {
+                        targets[target_count++] = target;
+                    }
+                }
+                for (size_t probe = 0; probe < bb; ++probe) {
+                    const auto deleted_square = [&](size_t x, size_t y) {
+                        return static_cast<double>(
+                            square_sum[x * kk + y]
+                            - square_line[(x * kk + y) * bb + probe]
+                        ) / deleted_pairs;
+                    };
+                    const double cubic = static_cast<double>(
+                        sum - diagonal[probe]) / deleted_triples;
+                    const double value = cubic
+                        - chi[fa] * deleted_square(fb, fc)
+                        - chi[fb] * deleted_square(fc, fa)
+                        - chi[fc] * deleted_square(fa, fb)
+                        + 2.0 * people * chi[fa] * chi[fb] * chi[fc];
+                    double* deleted_out = third_moment_deleted_.data()
+                        + probe * kk * kk * kk;
+                    for (int target = 0; target < target_count; ++target) {
+                        deleted_out[targets[target]] += value;
+                    }
                 }
             }
         }
@@ -6736,6 +6850,9 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     shapes["third_moment_trace"] = nb::make_tuple(
         variant_partition_count_, annotations_count_
     );
+    shapes["third_moment_probe_deleted"] = nb::make_tuple(
+        probes_, annotations_count_, annotations_count_, annotations_count_
+    );
 
     nb::dict ledger;
     ledger["planned_reference_genotype_passes"] = 2;
@@ -6880,10 +6997,13 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
         result["third_moment_cubic"] = move_vector(third_moment_cubic_);
         result["third_moment_square"] = move_vector(third_moment_square_);
         result["third_moment_trace"] = move_vector(third_moment_trace_);
+        result["third_moment_probe_deleted"] =
+            move_vector(third_moment_deleted_);
     } else {
         result["third_moment_cubic"] = nb::none();
         result["third_moment_square"] = nb::none();
         result["third_moment_trace"] = nb::none();
+        result["third_moment_probe_deleted"] = nb::none();
     }
     result["directed_numerator"] = move_matrix(
         directed_, static_cast<size_t>(components_),
@@ -7254,9 +7374,11 @@ void GeneralizedGxELDScoreDirectContext::clear_publishable_outputs() noexcept {
     partition_sources_.clear();
     std::vector<double>().swap(partition_gram_);
     std::vector<double>().swap(partition_gram_product_);
+    std::vector<double>().swap(partition_rotation_);
     std::vector<double>().swap(third_moment_cubic_);
     std::vector<double>().swap(third_moment_square_);
     std::vector<double>().swap(third_moment_trace_);
+    std::vector<double>().swap(third_moment_deleted_);
     std::vector<double>().swap(directed_);
     std::vector<double>().swap(symmetric_);
     std::vector<double>().swap(genetic_gram_);

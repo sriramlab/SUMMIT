@@ -607,16 +607,18 @@ def test_probe_covariance_is_added_to_the_standard_errors_by_name(tmp_path: Path
             wf, data, probes=16, seed=77, probe_column_diagnostic=True, target_precision="fp64",
             return_trait=True,
         )
-        off = fit_model(reference.artifact, trait, probe_covariance="off")
+        # The normalization term (on by default) would also enter the totals; this test isolates the probe term.
+        fit = fit_model(reference.artifact, trait, normalization_term="off")
+        off = fit_model(reference.artifact, trait, probe_covariance="off", normalization_term="off")
         plain_reference = dataclasses.replace(reference.artifact, probe_directed_numerator=None)
-        plain = fit_model(plain_reference, trait)
+        plain = fit_model(plain_reference, trait, normalization_term="off")
         with pytest.raises(ValueError, match="per-probe-column numerators"):
             fit_model(plain_reference, trait, probe_covariance="on")
     record = fit.manifest["uncertainty"]["probe"]
     assert record["status"] == "applied" and record["requested"] == "auto" and record["probe_count"] == 16
     assert record["method"] == "delete_one_probe_column_jackknife_v1"
     assert "probe" in fit.manifest["uncertainty"]["added_terms"]
-    assert fit.manifest["uncertainty"]["covariance"].endswith("+ raw_probe_covariance")
+    assert "+ raw_probe_covariance" in fit.manifest["uncertainty"]["covariance"]
     assert fit.manifest["probe_noise"]["added_to_standard_errors"] is True
     record = json.loads(json.dumps(wf.fit_record(fit)))
     assert list(record["added_covariances"]) == fit.manifest["uncertainty"]["added_terms"]
@@ -627,8 +629,8 @@ def test_probe_covariance_is_added_to_the_standard_errors_by_name(tmp_path: Path
     np.testing.assert_array_equal(fit.raw_coefficients, off.raw_coefficients)
     np.testing.assert_allclose(
         fit.raw_covariance,
-        fit.raw_jackknife_covariance + fit.raw_crossblock_covariance + fit.raw_person_level_covariance + probe,
-        rtol=1e-12, atol=1e-15)
+        fit.raw_jackknife_covariance + fit.raw_crossblock_covariance + fit.raw_person_level_covariance + probe
+        + fit.raw_normalization_covariance, rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(fit.raw_covariance - off.raw_covariance, probe, rtol=1e-10, atol=1e-15)
     # blank (NaN) where the total variance is negative (person-level term on this tiny fixture); adding the probe
     # term can only fill a blank in

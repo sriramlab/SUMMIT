@@ -332,13 +332,18 @@ N×E coefficients have no standard error or P value, and the fit warns. Trait
 statistics computed inside the reference step (the fused route) do not have the
 sums.
 
-One part of the variance is in none of these terms: the realized genetic
-variance that enters the normalization `yᵀy` and the residual moments along
-with the genetic moments ([Methods](Methods.md#person-level-variance)). It
-lowers the true variance of `omega_00`, the residual constant and the
+The realized genetic variance also enters the normalization `yᵀy` and the
+residual moments along with the genetic moments, which none of these terms
+see. It lowers the true variance of `omega_00`, the residual constant and the
 intercept-by-exposure residual terms, slightly at N/M_e near 1 (−3% of the
 variance) and by about 16% at N/M_e near 5 with h² = 0.25, as in UK Biobank
-array data, so their standard errors are conservative there.
+array data. The fit adds a normalization term for it from the reference's
+three-person LD moments ([Methods](Methods.md#normalization-term)).
+`normalization_term="auto"` (the default) adds it when the reference has them
+(references built from 21 December 2026 with a variant layer), `"on"` requires
+it and `"off"` leaves it out. Without it these standard errors are
+conservative at biobank scale. The fit also reports effective degrees of
+freedom for t intervals in `raw_degrees_of_freedom`.
 
 The reference uses the same random vectors in every jackknife replicate, so
 the jackknife also misses the error that the random vectors add. When the

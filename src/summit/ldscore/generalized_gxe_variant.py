@@ -408,15 +408,15 @@ class GeneralizedGxEPlanInputs:
     # which the fit estimates the three-person moments of the kernels for
     # its standard errors. Pass 1 then holds one partition's sketches
     # (N x K x B) and their Gram at a time. None resolves to True whenever
-    # there is a variant layer and at least 3 probes.
+    # there is a variant layer and at least 4 probes.
     third_moments: bool | None = None
 
     @property
     def effective_third_moments(self) -> bool:
         """Whether pass 1 forms the third-moment traces: the request, or
-        True with a variant layer and at least 3 probes."""
+        True with a variant layer and at least 4 probes."""
         if self.third_moments is None:
-            return bool(self.variant_layer_strata) and self.num_probes >= 3
+            return bool(self.variant_layer_strata) and self.num_probes >= 4
         return bool(self.third_moments)
 
     @property
@@ -460,8 +460,8 @@ class GeneralizedGxEPlanInputs:
             raise ValueError("variant_layer_strata must be at most 255")
         if self.third_moments is not None and not isinstance(self.third_moments, bool):
             raise TypeError("third_moments must be boolean or None")
-        if self.third_moments and (not self.variant_layer_strata or self.num_probes < 3):
-            raise ValueError("third_moments need the variant layer and at least 3 probes")
+        if self.third_moments and (not self.variant_layer_strata or self.num_probes < 4):
+            raise ValueError("third_moments need the variant layer and at least 4 probes")
         if bool(self.num_traits) != bool(self.num_residual_components):
             raise ValueError("fused trait and residual counts must both be positive or zero")
         if self.fixed_effect_rank >= self.num_samples:
@@ -745,10 +745,18 @@ def _memory_candidate(
             k, inputs.variant_layer_strata, p, c,
         ) + _checked_product("variant layer per-SNP bytes", 12, m, k)
     if inputs.effective_third_moments:
-        # One partition's sketches (N x KB), their Gram and a B x KB panel.
-        memory["third_moment_sketches"] = _checked_product(
-            "third-moment sketch bytes", 8, n, k, b
-        ) + _checked_product("third-moment Gram bytes", 8, k * b, k * b + b)
+        # One partition's sketches (N x KB), their Gram, a B x KB panel and
+        # two B x B rotations; the per-partition traces and the B deleted
+        # three-person sums.
+        memory["third_moment_sketches"] = (
+            _checked_product("third-moment sketch bytes", 8, n, k, b)
+            + _checked_product("third-moment Gram bytes", 8, k * b, k * b + b)
+            + _checked_product("third-moment rotation bytes", 16, b, b)
+            + _checked_product(
+                "third-moment output bytes", 8,
+                inputs.num_variant_partitions + b, k, k, k,
+            )
+        )
     if inputs.target_layout == "symmetric":
         # The symmetric target product reads the base sources V_k and the
         # context products phi_a*phi_c in pass 2. The projected contextual
@@ -1208,10 +1216,16 @@ def plan_generalized_gxe_variant_work(
     directed_aggregation_flops = _checked_product(
         "directed aggregation flops", 2, m, k, k, p, p
     )
+    # Per partition the Gram, then per unordered annotation triple three
+    # B x B products (its share of the panel and the two rotations).
     third_moment_flops = (
         _checked_product(
             "third-moment Gram flops", 2, n, k * b, k * b,
             inputs.num_variant_partitions,
+        )
+        + _checked_product(
+            "third-moment triple flops", 6, b, b, b,
+            k * (k + 1) * (k + 2) // 6, inputs.num_variant_partitions,
         )
         if inputs.effective_third_moments
         else 0

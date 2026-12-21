@@ -133,6 +133,8 @@ def test_stream_matches_the_dense_statistics(tmp_path) -> None:
     assert "person_level_seconds" not in plain_report
     for name in ("scores", "information", "residual_information"):
         np.testing.assert_array_equal(getattr(plain, name), getattr(streamed, name))
+    for name in ("residual_gram", "residual_gram_same_person"):
+        np.testing.assert_allclose(getattr(streamed, name), getattr(dense, name), rtol=1e-12, atol=1e-12)
 
 
 def test_covariance_term_matches_the_direct_sandwich() -> None:

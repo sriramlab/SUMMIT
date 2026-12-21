@@ -20,6 +20,7 @@ from summit.context.fit_v1 import (
     assemble_contextual_normal_equations_from_moments_v1,
 )
 from summit.context import crossblock_signal as _crossblock
+from summit.context import normalization_term as _normalization
 from summit.context import person_level as _person_level
 from summit.context.masses import LEGACY_MASSES_MESSAGE, differ_only_in_rounding
 from summit.context.oracle import (
@@ -55,6 +56,7 @@ from summit.ldscore.generalized_gxe_variant import (
     GENERALIZED_GXE_VARIANT_SCIENTIFIC_CONTRACT,
 )
 from summit.core.jackknife import delete_one as _size_weighted_delete_one
+from summit.ldscore.generalized_gxe_third_moments import three_person_moments
 from summit.ldscore.generalized_gxe_variant_layer import (
     align_generalized_gxe_trait_targets_v1,
     merge_generalized_gxe_reference_blocks_v1,
@@ -791,6 +793,12 @@ class GeneralizedGxEVariantFitResultV1:
     # summit.ldscore.generalized_gxe_probe_noise), zeros when not applied;
     # part of ``raw_covariance``.
     raw_probe_covariance: np.ndarray | None = None
+    # The normalization term (summit.context.normalization_term), zeros when
+    # not applied; part of ``raw_covariance``. ``raw_degrees_of_freedom`` are
+    # the effective degrees of freedom of each standard error for t intervals
+    # (None in results made before the term existed).
+    raw_normalization_covariance: np.ndarray | None = None
+    raw_degrees_of_freedom: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.component_index, ContextComponentIndex):
@@ -804,10 +812,14 @@ class GeneralizedGxEVariantFitResultV1:
         if self.raw_probe_covariance is None:
             object.__setattr__(self, "raw_probe_covariance",
                                np.zeros_like(self.raw_jackknife_covariance))
+        if self.raw_normalization_covariance is None:
+            object.__setattr__(self, "raw_normalization_covariance",
+                               np.zeros_like(self.raw_jackknife_covariance))
         if self.raw_covariance is None:
             object.__setattr__(self, "raw_covariance", np.asarray(
                 self.raw_jackknife_covariance) + np.asarray(self.raw_crossblock_covariance)
-                + np.asarray(self.raw_person_level_covariance) + np.asarray(self.raw_probe_covariance))
+                + np.asarray(self.raw_person_level_covariance) + np.asarray(self.raw_probe_covariance)
+                + np.asarray(self.raw_normalization_covariance))
         if self.raw_jackknife_standard_errors is None:
             object.__setattr__(self, "raw_jackknife_standard_errors", np.sqrt(
                 np.maximum(np.diag(np.asarray(self.raw_jackknife_covariance)), 0.0)))
@@ -835,9 +847,14 @@ class GeneralizedGxEVariantFitResultV1:
             "raw_jackknife_standard_errors",
             "raw_person_level_covariance",
             "raw_probe_covariance",
+            "raw_normalization_covariance",
         ):
             object.__setattr__(
                 self, name, owned_readonly_array(getattr(self, name))
+            )
+        if self.raw_degrees_of_freedom is not None:
+            object.__setattr__(
+                self, "raw_degrees_of_freedom", owned_readonly_array(self.raw_degrees_of_freedom)
             )
         if self.raw_probe_standard_errors is not None:
             object.__setattr__(
@@ -894,6 +911,7 @@ def fit_generalized_gxe_variant_model_v1(
     standard_errors: str | None = None,
     person_level: str | bool | None = None,
     probe_covariance: str | bool | None = None,
+    normalization_term: str | bool | None = None,
     deletion_normalization: str | None = None,
     snps: object | None = None,
     exclude_snps: object | None = None,
@@ -940,13 +958,38 @@ def fit_generalized_gxe_variant_model_v1(
     diagnostic and its note are still reported). A reference without them
     leaves the SEs unchanged and says so in ``manifest["uncertainty"]["probe"]``.
 
+    ``normalization_term`` adds the normalization term
+    (:mod:`summit.context.normalization_term`): the variance that the
+    realized phenotypic variance and the N×E moments get from the genetic
+    similarity of different people, which no SNP-block jackknife sees. It is
+    negative, and largest for the additive variance and the residual variance
+    when the sample is large against the number of effective SNPs. ``"auto"``
+    (the default) applies it when the reference carries third moments
+    (references built from 21 December 2026 with a variant layer) and the
+    trait summary its context moments, ``"on"`` requires it, ``"off"`` leaves
+    it out. The term is derived for Gaussian SNP effects; with sparse or
+    heavy-tailed effects the SEs it gives remain somewhat too large. With it,
+    each reported variance less the probe variance is at least
+    ``(sqrt(v_off) - sqrt(v_diag))^2`` (the off-diagonal and same-person
+    statistics whose sum each estimate is; the floored coefficients are listed
+    in the manifest, and their SEs are the smallest consistent with the two
+    parts), and ``raw_degrees_of_freedom`` gives each SE's effective degrees of
+    freedom for t intervals, ``(B_eff - 1) min(1, v_total / v_jackknife)^2``
+    with ``B_eff`` the effective number of jackknife blocks (the number of
+    blocks when they are equal). The fit warns when the probe noise of the
+    reference's three-person moments moves an SE by more than 1 per cent, when
+    kept target SNPs differ in LD from all SNPs by more than 5 per cent, and
+    when the covariate projection carries enough leverage to make the N×E SEs
+    too small (``manifest["uncertainty"]["projection_guard"]``).
+
     ``raw_covariance`` is the sum of ``raw_jackknife_covariance`` and the
-    added terms ``raw_crossblock_covariance``, ``raw_person_level_covariance``
-    and ``raw_probe_covariance`` (zeros where not applied);
-    ``manifest["uncertainty"]`` records each and lists the applied ones in
-    ``added_terms``. They are different sources: products of SNP effects
-    across blocks, person-level sampling of the N×E moments, and the random
-    probe vectors of the reference.
+    added terms ``raw_crossblock_covariance``, ``raw_person_level_covariance``,
+    ``raw_probe_covariance`` and ``raw_normalization_covariance`` (zeros where
+    not applied); ``manifest["uncertainty"]`` records each and lists the
+    applied ones in ``added_terms``. They are different sources: products of
+    SNP effects across blocks, person-level sampling of the N×E moments, the
+    random probe vectors of the reference, and LD between the squared
+    phenotypes of different people.
 
     Each delete-block system normalizes its Gram with the retained target
     mass on the rows and the full source mass on the columns. By default
@@ -996,6 +1039,7 @@ def fit_generalized_gxe_variant_model_v1(
     requested_standard_errors = _crossblock.resolve_standard_errors(standard_errors)
     requested_person_level = _person_level.resolve(person_level)
     requested_probe = resolve_probe_covariance(probe_covariance)
+    requested_normalization = _normalization.resolve(normalization_term)
     compatibility = validate_generalized_gxe_trait_compatibility_v1(
         reference, trait
     )
@@ -1054,8 +1098,11 @@ def fit_generalized_gxe_variant_model_v1(
     if sizes is None:
         centered = loo - np.mean(loo, axis=0, keepdims=True)
         covariance = (len(groups) - 1.0) / len(groups) * (centered.T @ centered)
+        effective_blocks = float(len(groups))
     else:
-        covariance = _size_weighted_delete_one(raw, loo, sizes).covariance
+        weighted = _size_weighted_delete_one(raw, loo, sizes)
+        covariance = weighted.covariance
+        effective_blocks = float(weighted.n_eff)
     covariance = 0.5 * (covariance + covariance.T)
     covariance_scale = max(
         float(np.max(np.abs(covariance), initial=0.0)), 1.0
@@ -1108,6 +1155,34 @@ def fit_generalized_gxe_variant_model_v1(
             "aggregates); " + _person_level.NOTE + ". Rerun the trait pass with "
             "person_level=True for them.",
             _person_level.PersonLevelUnavailableWarning, stacklevel=2)
+    normalization_covariance = np.zeros_like(covariance)
+    normalization_diagnostics: dict[str, Any] | None = None
+    normalization_checks: dict[str, Any] = {}
+    if requested_normalization == "off":
+        normalization_status = "not_requested"
+    else:
+        reason = _normalization_unavailable_reason(reference, trait)
+        if reason is None:
+            with warnings.catch_warnings():
+                # The assembly above already warned about the transport.
+                warnings.simplefilter("ignore")
+                terms = resolve_generalized_gxe_different_person_v1(
+                    reference, trait, different_person_transport=different_person_transport,
+                    deletion_normalization=normalization)
+            try:
+                inputs, normalization_checks = _normalization_inputs(reference, trait, terms)
+                normalization_covariance, normalization_diagnostics = _normalization.covariance(
+                    equations.matrix, raw, trait.residual_rank, reference.component_index, inputs)
+            except ValueError as exc:
+                reason = str(exc)
+        if reason is None:
+            normalization_status = "applied"
+        elif requested_normalization == "on":
+            raise ValueError(f"normalization_term='on' cannot be formed: {reason}")
+        else:
+            normalization_status = "not_available"
+            warnings.warn(f"Normalization term not applied ({reason}); " + _normalization.NOTE,
+                          _normalization.NormalizationTermUnavailableWarning, stacklevel=2)
 
     def _standard_errors(total: np.ndarray) -> tuple[np.ndarray, int]:
         variance = np.diag(total)
@@ -1123,7 +1198,7 @@ def fit_generalized_gxe_variant_model_v1(
             values[nxe_rows] = np.nan
         return values, negative
 
-    standard_errors, negative = _standard_errors(covariance + added + person)
+    standard_errors, negative = _standard_errors(covariance + added + person + normalization_covariance)
     probe = np.zeros_like(covariance)
     probe_noise: dict[str, Any] | None = None
     probe_standard_errors = None
@@ -1197,11 +1272,41 @@ def fit_generalized_gxe_variant_model_v1(
             "reason": "reference has no per-probe-column numerators",
             "note": None,
         }
-    total_covariance = covariance + added + person + probe
+    total_covariance = covariance + added + person + probe + normalization_covariance
     if probe_status == "applied":
         standard_errors, negative = _standard_errors(total_covariance)
+    same_person_variances = (
+        None if person_diagnostics is None else person_diagnostics.pop("same_person_variances", None))
+    coefficient_names = (*reference.component_index.names, *trait.residual_names)
+    if normalization_status == "applied":
+        normalization_diagnostics.update(normalization_checks)
+        floored_names: list[str] = []
+        if same_person_variances is not None:
+            # Each estimate is the sum of the pairs-of-people statistic (jackknife and between-block
+            # variance) and the weighted squared phenotypes (same-person and two-person variance); the
+            # probe variance is independent of both and stays outside the bound.
+            probe_variance = np.diag(probe)
+            floored, below = _normalization.floor(
+                np.diag(total_covariance) - probe_variance, np.diag(covariance + added),
+                np.asarray(same_person_variances) + normalization_diagnostics["two_person_diagonal"])
+            standard_errors = np.where(below, np.sqrt(floored + probe_variance), standard_errors)
+            floored_names = [coefficient_names[index] for index in np.flatnonzero(below)]
+        # The floor gives the smallest variance consistent with the two parts, so these SEs are optimistic.
+        normalization_diagnostics["floored_variances"] = len(floored_names)
+        normalization_diagnostics["floored_coefficients"] = floored_names
+        _normalization_accuracy(normalization_diagnostics, standard_errors, coefficient_names)
+    degrees_of_freedom = _normalization.degrees_of_freedom(
+        np.diag(covariance), np.square(standard_errors), effective_blocks)
     if person_status == "applied":
-        person_diagnostics["negative_variances"] = negative
+        # Variances still negative after the floor (none when the normalization term applies).
+        person_diagnostics["negative_variances"] = int(np.count_nonzero(np.isnan(standard_errors)))
+    projection_guard = None
+    if person_status == "applied" and getattr(trait, "residual_gram_same_person", None) is not None:
+        projection_guard, message = _normalization.projection_guard(
+            _normalization.projection_shares(trait.residual_gram, trait.residual_gram_same_person),
+            trait.residual_names)
+        if message is not None:
+            warnings.warn(message, _normalization.ProjectionLeverageWarning, stacklevel=2)
     uncertainty = _crossblock.uncertainty_record(
         requested_standard_errors, crossblock_status, crossblock_diagnostics)
     uncertainty["person_level"] = _person_level.record(
@@ -1218,9 +1323,21 @@ def fit_generalized_gxe_variant_model_v1(
         uncertainty["probe"]["note"] = PROBE_COVARIANCE_UNAVAILABLE_NOTE
     if probe_status == "applied":
         uncertainty["covariance"] += " + raw_probe_covariance"
+    uncertainty["normalization"] = _normalization.record(
+        requested_normalization, normalization_status, normalization_diagnostics)
+    # The share of the N×E variances that the covariate projection makes between different people
+    # (summit.context.normalization_term); None without N×E standard errors or with an older trait summary.
+    uncertainty["projection_guard"] = projection_guard
+    if normalization_status == "applied":
+        uncertainty["covariance"] += " + raw_normalization_covariance"
+    uncertainty["degrees_of_freedom"] = {
+        "method": _normalization.DEGREES_OF_FREEDOM_METHOD,
+        "blocks": len(groups),
+        "effective_blocks": effective_blocks,
+    }
     uncertainty["added_terms"] = [name for name, applied in (
         ("crossblock", crossblock_status == "applied"), ("person_level", person_status == "applied"),
-        ("probe", probe_status == "applied")) if applied]
+        ("probe", probe_status == "applied"), ("normalization", normalization_status == "applied")) if applied]
     manifest = {
         "kind": GENERALIZED_GXE_VARIANT_FIT_KIND,
         "schema_version": 1,
@@ -1290,4 +1407,90 @@ def fit_generalized_gxe_variant_model_v1(
         raw_person_level_covariance=person,
         raw_probe_standard_errors=probe_standard_errors,
         raw_probe_covariance=probe,
+        raw_normalization_covariance=normalization_covariance,
+        raw_degrees_of_freedom=degrees_of_freedom,
     )
+
+
+def _normalization_unavailable_reason(
+    reference: GeneralizedGxEVariantReferenceArtifactV1, trait: GeneralizedGxETraitSummary
+) -> str | None:
+    if getattr(reference, "third_moment_cubic", None) is None:
+        return ("the reference has no third moments: it was built before 21 December 2026, without a "
+                "variant layer, or composed from several references")
+    return None
+
+
+def _normalization_inputs(
+    reference: GeneralizedGxEVariantReferenceArtifactV1,
+    trait: GeneralizedGxETraitSummary,
+    terms: DifferentPersonTerms,
+) -> tuple[_normalization.NormalizationInputs, dict[str, Any]]:
+    """The reference's LD constants (distinct pairs from its LD scalars, distinct triples from its third
+    moments, both over every source SNP) and the study's context moments; and the checks of those constants
+    (the probe noise of lam3 and, for a fit on some target SNPs, how the kept SNPs' LD compares with all SNPs')."""
+    masses = reference.source_masses
+    names = tuple(reference.component_index.annotation_names)
+    moments = three_person_moments(reference)
+    diagonal = moments.relative_standard_error[np.arange(len(names)), np.arange(len(names)), np.arange(len(names))]
+    checks: dict[str, Any] = {
+        "third_moment_probes": moments.probes,
+        "third_moment_relative_standard_errors": {name: float(value) for name, value in zip(names, diagonal)},
+        "kept_middle": moments.kept_middle,
+    }
+    if reference.target_restriction is not None:
+        scalars = reference.transport_source_ld_scalars(terms)
+        full = scalars / np.outer(masses, masses)
+        kept_masses = reference.annotation_masses
+        with np.errstate(divide="ignore", invalid="ignore"):
+            kept = np.sum(reference.transport_ld_scalars(terms), axis=0) / np.outer(kept_masses, masses)
+            ratio = kept / full
+        # The entries that carry the LD: at least a tenth of the largest diagonal entry, kept mass present.
+        dominant = (np.abs(full) >= 0.1 * np.max(np.abs(np.diag(full)))) & (kept_masses[:, None] > 0.0)
+        deviation = np.where(dominant & np.isfinite(ratio), np.abs(ratio - 1.0), 0.0)
+        a, b = np.unravel_index(int(np.argmax(deviation)), deviation.shape)
+        checks["kept_ld_ratio"] = {
+            "largest_deviation": float(deviation[a, b]),
+            "entry": [names[a], names[b]],
+            "ratio": float(ratio[a, b]) if dominant[a, b] else 1.0,
+        }
+    else:
+        scalars = np.sum(reference.transport_ld_scalars(terms), axis=0)
+    inputs = _normalization.NormalizationInputs(
+        ell=scalars / np.outer(masses, masses),
+        lam3=moments.value,
+        residual_traces=trait.residual_traces,
+        pairs=_normalization.residual_pairs(trait.residual_names, reference.manifest["axes"]["basis"]["names"]),
+        fourth_moments=trait.context_fourth_moments,
+        lam3_replicates=moments.replicates,
+    )
+    return inputs, checks
+
+
+def _normalization_accuracy(
+    diagnostics: dict[str, Any], standard_errors: np.ndarray, coefficient_names: Sequence[str]
+) -> None:
+    """Record and warn about the accuracy of the applied normalization term: the change in each standard error
+    from the probe noise of lam3 (its variance's probe SE over twice the variance), and the kept SNPs' LD."""
+    spread = diagnostics.pop("variance_probe_standard_errors", None)
+    if spread is not None:
+        variance = np.square(standard_errors)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            effect = np.where(variance > 0.0, spread / (2.0 * variance), np.nan)
+        finite = np.isfinite(effect)
+        largest = float(np.max(effect[finite])) if finite.any() else 0.0
+        where = coefficient_names[int(np.nanargmax(np.where(finite, effect, -np.inf)))] if finite.any() else None
+        diagnostics["third_moment_standard_error_effect"] = {"largest": largest, "coefficient": where}
+        if largest > _normalization.THIRD_MOMENT_EFFECT_LIMIT:
+            warnings.warn(
+                f"The probe noise of the reference's three-person LD moments moves the standard error of {where} "
+                f"by about {largest:.1%} (jackknife over probes, conservative); a reference built with more probes "
+                "reduces it.", _normalization.NormalizationTermAccuracyWarning, stacklevel=3)
+    kept = diagnostics.get("kept_ld_ratio")
+    if kept is not None and kept["largest_deviation"] > _normalization.KEPT_LD_LIMIT:
+        warnings.warn(
+            f"The kept target SNPs differ in LD from all SNPs (LD per unit weight of {kept['entry'][0]} x "
+            f"{kept['entry'][1]} at {kept['ratio']:.2f} of all SNPs'), so the three-person moments of the kept "
+            "SNPs, apportioned by annotation weight within each chromosome, can be off by about three times as "
+            "much; the normalization term carries that error.",
+            _normalization.NormalizationTermAccuracyWarning, stacklevel=3)

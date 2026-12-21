@@ -18,6 +18,26 @@ person's diagonal entry replaced by the partition mean chi[h, a] = tr(K^h_a) / n
 
 and lambda3 = sum_h T3[h] / (M_a M_b M_c n (n - 1) (n - 2)). Triples of SNPs on different chromosomes have no LD, so
 their three-person moments vanish in the population and the per-partition sums drop only their sketch noise.
+
+The cubic estimate is a third-order U-statistic in the B probes. Its first-order part has relative variance about
+18 / (B N_eff), with N_eff = (sum_h tr C_h^3)^2 / sum_h tr C_h^6 the effective number of LD blocks behind the cubic
+traces (long-range LD lowers it); the second- and third-order parts fall as 1 / B^2 and 1 / B^3 and grow with the
+number of LD blocks in a partition, which is why the sums are kept per chromosome (the probes' entries on different
+chromosomes are independent, and so are the partitions' estimates). Pass 1 also stores ``third_moment_probe_deleted``
+(B x K x K x K), the sum over partitions of T3 recomputed without each probe in turn. Probe s enters the cubic trace
+only through the s-th diagonal entries of the three rotations of G_ab G_bc G_ca (same-probe Gram entries are zero, so
+no term holds s twice) and the square sums only through row and column s, so all B deletions cost two extra B x B
+products per triple. Their delete-one jackknife gives the standard error of lambda3. It counts the second- and
+third-order parts two and three times (the Efron-Stein bias), so it is close when a few LD blocks dominate, the case of
+most probe noise, and conservative otherwise.
+
+A fit on some of the target SNPs needs the kept-SNP kernel in the middle (the kernel of the moment) and the full
+kernels outside (those of the phenotypic covariance). The three-person sum is linear in its middle kernel, a sum over
+the middle SNPs j of A_jb tau_j[a, c] with tau_j a per-SNP third-order LD score. The reference keeps each partition's
+sum, not tau_j, so whole partitions are kept or dropped exactly, and a partition that loses some SNPs keeps the share
+of its annotation weight that they carry (its kept SNPs are taken as representative of it). The middle mass is the
+kept mass M_b, the outer masses the full ones. The LD score does not predict tau_j well enough to apportion by it:
+wide blocks of weak LD and tight blocks of strong LD with the same LD scores differ several-fold in tau_j.
 """
 
 from __future__ import annotations
@@ -27,10 +47,18 @@ from typing import Any, Mapping
 
 import numpy as np
 
-THIRD_MOMENT_ARRAY_NAMES = ("third_moment_cubic", "third_moment_square", "third_moment_trace")
+THIRD_MOMENT_ARRAY_NAMES = (
+    "third_moment_cubic",
+    "third_moment_square",
+    "third_moment_trace",
+    "third_moment_probe_deleted",
+)
+# The delete-one-probe jackknife needs B - 3 > 0 probes in every deletion.
+MINIMUM_THIRD_MOMENT_PROBES = 4
 THIRD_MOMENT_SCHEMA = "summit.generalized_gxe.third_moments.v1"
 THIRD_MOMENT_ESTIMATOR = "partition_gram_of_unprojected_pass1_sketches_distinct_probes_v1"
 REPEATED_PERSON_TERMS = "partition_mean_diagonal_v1"
+KEPT_MIDDLE = "kept_partitions_exact_within_partition_by_annotation_weight_v1"
 
 
 def third_moment_record(probes: int) -> dict[str, Any]:
@@ -56,40 +84,71 @@ def validate_third_moments(layer_record: Mapping[str, Any] | None, arrays: Mappi
         return
     if not isinstance(record, Mapping) or record.get("schema") != THIRD_MOMENT_SCHEMA:
         raise ValueError("generalized reference third-moment schema is unsupported")
+    probes = int(record.get("probes", 0))
+    if probes < MINIMUM_THIRD_MOMENT_PROBES:
+        raise ValueError(f"generalized reference third moments need at least {MINIMUM_THIRD_MOMENT_PROBES} probes")
     partitions = len(layer_record["partitions"]["labels"])
     expected = {
         "third_moment_cubic": (partitions, k, k, k),
         "third_moment_square": (partitions, k, k),
         "third_moment_trace": (partitions, k),
+        "third_moment_probe_deleted": (probes, k, k, k),
     }
     for name, shape in expected.items():
         value = np.asarray(arrays[name])
         if value.shape != shape or not np.all(np.isfinite(value)):
             raise ValueError(f"generalized reference array {name!r} is invalid")
-    if int(record.get("probes", 0)) < 3:
-        raise ValueError("generalized reference third moments need at least 3 probes")
 
 
 @dataclass(frozen=True)
 class ThreePersonMoments:
-    """lambda3 (K x K x K, Gram units) and each partition's raw three-person sum T3 (partitions x K x K x K)."""
+    """lambda3 (K x K x K, Gram units; middle index = the kernel of the moment), its delete-one-probe replicates
+    (B x K x K x K, same units), its probe standard error and the relative standard error of the all-SNP lambda3
+    (both K x K x K), each partition's raw three-person sum T3 (partitions x K x K x K, all SNPs), and how a target
+    restriction entered (None without one)."""
 
     value: np.ndarray
+    replicates: np.ndarray
+    standard_error: np.ndarray
+    relative_standard_error: np.ndarray
     partition_sums: np.ndarray
     partitions: tuple[str, ...]
+    probes: int
+    kept_middle: str | None = None
 
 
-def three_person_moments(reference: Any, *, partitions: Any = None) -> ThreePersonMoments | None:
-    """lambda3 of ``reference`` over all its partitions, or over the partition labels in ``partitions``.
+def kept_partition_shares(reference: Any) -> np.ndarray:
+    """The share of each partition's three-person sum that its kept target SNPs carry in the middle kernel
+    (partitions x K, by middle annotation b): the kept annotation weight of the partition over its whole weight, 1 for
+    an intact partition and 0 for a dropped one."""
+    labels = reference.manifest["variant_layer"]["partitions"]["labels"]
+    weights = np.asarray(reference.annotations, dtype=np.float64)
+    partition = np.asarray(reference.variant_layer_partition, dtype=np.int64)
+    kept = np.asarray(reference.target_mask_bool, dtype=np.float64)
+    total = np.zeros((len(labels), weights.shape[1]))
+    retained = np.zeros_like(total)
+    np.add.at(total, partition, weights)
+    np.add.at(retained, partition, weights * kept[:, None])
+    return np.divide(retained, total, out=np.zeros_like(total), where=total > 0.0)
+
+
+def three_person_moments(reference: Any) -> ThreePersonMoments | None:
+    """lambda3 of ``reference`` with its delete-one-probe jackknife standard error.
 
     None when the reference has no third moments (built before 21 December 2026, without a variant layer, or composed
-    from several references).
+    from several references). The deleted sums run over all partitions and all SNPs, so a target restriction keeps
+    the relative standard error of the all-SNP lambda3 (a slight understatement when the restriction drops whole
+    partitions, whose sketch noise then no longer averages with theirs).
     """
     if getattr(reference, "third_moment_cubic", None) is None:
         return None
     labels = tuple(str(label) for label in reference.manifest["variant_layer"]["partitions"]["labels"])
     n = float(reference.n_samples)
-    masses = np.asarray(reference.manifest["axes"]["annotations"]["masses"], dtype=np.float64)
+    # The traces run over every SNP, so they take the full (source) masses, also after a target restriction.
+    source = getattr(reference, "source_masses", None)
+    masses = np.asarray(
+        reference.manifest["axes"]["annotations"]["masses"] if source is None else source, dtype=np.float64
+    )
     cubic = np.asarray(reference.third_moment_cubic, dtype=np.float64)
     square = np.asarray(reference.third_moment_square, dtype=np.float64)
     chi = np.asarray(reference.third_moment_trace, dtype=np.float64) / n
@@ -99,16 +158,36 @@ def three_person_moments(reference: Any, *, partitions: Any = None) -> ThreePers
         + np.einsum("hc,hab->habc", chi, square)
     )
     sums = cubic - repeated + 2.0 * n * np.einsum("ha,hb,hc->habc", chi, chi, chi)
-    if partitions is None:
-        keep = np.ones(len(labels), dtype=bool)
-    else:
-        wanted = {str(label) for label in partitions}
-        unknown = wanted.difference(labels)
-        if unknown:
-            raise ValueError(f"unknown partitions: {sorted(unknown)}")
-        keep = np.array([label in wanted for label in labels])
-    scale = np.einsum("a,b,c->abc", masses, masses, masses) * n * (n - 1.0) * (n - 2.0)
-    value = sums[keep].sum(axis=0) / scale
-    value.setflags(write=False)
-    sums.setflags(write=False)
-    return ThreePersonMoments(value=value, partition_sums=sums, partitions=labels)
+    deleted = np.asarray(reference.third_moment_probe_deleted, dtype=np.float64)
+    probes = deleted.shape[0]
+    full_scale = np.einsum("a,b,c->abc", masses, masses, masses) * n * (n - 1.0) * (n - 2.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        full = np.where(full_scale > 0.0, sums.sum(axis=0) / full_scale, 0.0)
+        replicates = np.where(full_scale > 0.0, deleted / full_scale, 0.0)
+        spread = replicates - replicates.mean(axis=0)
+        full_error = np.sqrt((probes - 1.0) / probes * np.einsum("sabc,sabc->abc", spread, spread))
+        relative = np.where(full != 0.0, full_error / np.abs(full), np.inf)
+    relative = np.where(full_scale > 0.0, relative, 0.0)
+    value, error, kept_middle = full, full_error, None
+    if getattr(reference, "target_restriction", None) is not None:
+        used = sums * kept_partition_shares(reference)[:, None, :, None]
+        middle = np.asarray(reference.annotations, dtype=np.float64)[reference.target_mask_bool].sum(axis=0)
+        scale = np.einsum("a,b,c->abc", masses, middle, masses) * n * (n - 1.0) * (n - 2.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            value = np.where(scale > 0.0, used.sum(axis=0) / scale, 0.0)
+            # Each replicate keeps its relative deviation from the all-SNP lambda3.
+            replicates = np.where(full != 0.0, replicates * (value / full), value)
+        error = np.where(np.isfinite(relative), relative * np.abs(value), full_error)
+        kept_middle = KEPT_MIDDLE
+    for array in (value, replicates, error, relative, sums):
+        array.setflags(write=False)
+    return ThreePersonMoments(
+        value=value,
+        replicates=replicates,
+        standard_error=error,
+        relative_standard_error=relative,
+        partition_sums=sums,
+        partitions=labels,
+        probes=probes,
+        kept_middle=kept_middle,
+    )

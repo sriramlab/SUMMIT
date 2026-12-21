@@ -77,6 +77,14 @@ def test_low_rank_per_variant_statistics_equal_explicit_projected_features() -> 
         rtol=3e-12,
         atol=3e-12,
     )
+    # The residual Gram tr(P D_h P D_h') and its same-person part sum_i d_h d_h' P_ii^2.
+    projection = np.eye(n) - fixed @ fixed.T
+    gram = np.array([[np.trace(projection @ np.diag(residual_basis[:, h]) @ projection
+                               @ np.diag(residual_basis[:, k])) for k in range(residuals)]
+                     for h in range(residuals)])
+    same = residual_basis.T @ (residual_basis * np.diag(projection)[:, None] ** 2)
+    np.testing.assert_allclose(observed.residual_gram, gram, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(observed.residual_gram_same_person, same, rtol=1e-12, atol=1e-12)
 
 
 def test_block_aggregation_retains_exact_per_snp_numerators() -> None:
@@ -178,5 +186,13 @@ def test_hash_free_trait_summary_roundtrip_loads_compact_moments(tmp_path) -> No
         "annotation_masses",
         "group_annotation_masses",
         "group_variant_counts",
+        "residual_gram_same_person",
     ):
         np.testing.assert_array_equal(getattr(loaded, name), getattr(summary, name))
+    np.testing.assert_array_equal(loaded.per_variant.residual_gram_same_person, summary.residual_gram_same_person)
+    # Summaries written before it was recorded load without it.
+    from dataclasses import replace
+
+    older = replace(summary, residual_gram_same_person=None)
+    loaded = load_generalized_gxe_trait_summary(write_generalized_gxe_trait_summary(older, tmp_path / "older"))
+    assert loaded.residual_gram_same_person is None

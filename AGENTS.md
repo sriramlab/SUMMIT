@@ -31,6 +31,23 @@ Before changing generalized contextual/G×E reference code, read
   way (`deletion_normalization="target_source"`, the default of the variant
   and chromosome routes; `"full_source"` averages the orientations as fits on
   19 and 20 December 2026 did). Their residual rows keep the full system's.
+- Pass 1 also keeps per-chromosome third-moment traces of the unprojected
+  sketches (native `configure_third_moments`; Gram over distinct probes, same
+  probe zeroed across annotations). `summit.ldscore.generalized_gxe_third_moments`
+  turns them into the three-person LD moments lambda3, a population constant
+  independent of the sample size; restricted fits keep whole chromosomes
+  exactly and take the kept annotation-weight share of partly kept ones. The
+  fit's normalization term (`summit.context.normalization_term`, the LD part of
+  the variance of the squared phenotypes) needs lambda3, the LD scalars and
+  only the fit's own normal matrix and residual traces; keep the moment
+  kernels' diagonals read from the residual columns (`B_m = A[m, h(q,r)] / kappa`)
+  and `Phi2P` (the y'y row) between the three people. Pass 1 also stores the
+  three-person sums with each probe deleted (`third_moment_probe_deleted`, at
+  least 4 probes); the fit pushes those lambda3 replicates through the term
+  (it is linear in lambda3) to bound each SE's probe error. The floor
+  `max(total - probe, bound) + probe` keeps the probe variance outside the
+  bound. Trait summaries keep `residual_gram_same_person` for the projection
+  guard rho_h on the N×E rows (warn above 0.01, unreliable above 0.05).
 - References and trait summaries record covariate-projection moments
   (`summit.context.spec.ContextProjectionMoments`: the squared projection means
   of different people, the projected same-person moments and leverage-weighted

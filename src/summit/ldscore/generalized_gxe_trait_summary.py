@@ -90,6 +90,17 @@ def _person_level_moments(
     return PersonLevelMoments(s_ff, y_fc, w_fh), array_sha256(weights)
 
 
+def _check_same_person_gram(owner: object, residual_count: int) -> None:
+    """Validate and freeze ``owner.residual_gram_same_person`` (H x H or None)."""
+    value = getattr(owner, "residual_gram_same_person")
+    if value is None:
+        return
+    array = _readonly(value)
+    if array.shape != (residual_count, residual_count) or not np.all(np.isfinite(array)):
+        raise ValueError("residual_gram_same_person must be a finite H by H matrix")
+    object.__setattr__(owner, "residual_gram_same_person", array)
+
+
 def _check_projection(value: object, num_basis: int) -> None:
     if value is None:
         return
@@ -124,11 +135,17 @@ class GeneralizedGxEPerVariantTraitStatistics:
     # The study's covariate-projection moments, for the projection-corrected
     # transport; None for statistics computed before they were recorded.
     context_projection: ContextProjectionMoments | None = None
+    # The same-person part sum_i d_h(i) d_h'(i) (1 - H_i)^2 of residual_gram
+    # (H x H, H_i the covariate leverage); residual_gram minus it is the part
+    # that the covariate projection makes between different people. None for
+    # statistics computed before 21 December 2026.
+    residual_gram_same_person: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         if (self.person_level is None) != (self.person_level_annotations is None):
             raise ValueError("person-level moments need the digest of their annotations")
         _check_projection(self.context_projection, self.scores.shape[1])
+        _check_same_person_gram(self, self.residual_information.shape[2])
         if self.person_level is not None and (
             not isinstance(self.person_level, PersonLevelMoments)
             or self.person_level.n_traits != self.scores.shape[2]
@@ -266,11 +283,15 @@ class GeneralizedGxETraitSummary:
     # ContextProjectionMoments) for the projection-corrected transport; None
     # for summaries written before 20 December 2026.
     context_projection: ContextProjectionMoments | None = None
+    # The same-person part of residual_gram, sum_i d_h(i) d_h'(i) (1 - H_i)^2
+    # (H x H); None for summaries written before 21 December 2026.
+    residual_gram_same_person: np.ndarray | None = None
 
     def __post_init__(self) -> None:
         _check_projection(
             self.context_projection, self.component_index.pair_index.num_basis
         )
+        _check_same_person_gram(self, len(self.residual_names))
         object.__setattr__(self, "group_ids", tuple(self.group_ids))
         if (self.person_level is None) != (self.person_level_annotations is None):
             raise ValueError("person-level moments need the digest of their annotations")
@@ -543,6 +564,8 @@ def generalized_gxe_per_variant_trait_statistics(
                 + np.trace(compressed_residual[h] @ compressed_residual[ell])
             )
             residual_gram[h, ell] = residual_gram[ell, h] = value
+    # Its same-person part: P_ii = 1 - H_i.
+    residual_gram_same_person = d.T @ (d * np.square(1.0 - leverage)[:, None])
 
     return GeneralizedGxEPerVariantTraitStatistics(
         scores=scores,
@@ -558,6 +581,7 @@ def generalized_gxe_per_variant_trait_statistics(
         person_level=person,
         person_level_annotations=digest,
         context_projection=context_projection_moments(phi, u),
+        residual_gram_same_person=residual_gram_same_person,
     )
 
 
@@ -691,6 +715,7 @@ def aggregate_generalized_gxe_trait_statistics(
             if context_projection is None
             else context_projection
         ),
+        residual_gram_same_person=statistics.residual_gram_same_person,
     )
 
 
@@ -941,6 +966,10 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
                 + np.trace(compressed_residual[h] @ compressed_residual[ell])
             )
             residual_gram[h, ell] = residual_gram[ell, h] = value
+    # Its same-person part: P_ii = 1 - H_i.
+    residual_gram_same_person = residual.T @ (
+        residual * np.square(1.0 - leverage)[:, None]
+    )
 
     scores = np.empty((m_count, q_count, l_count), dtype=np.float64)
     information = np.empty((m_count, len(pair_index)), dtype=np.float64)
@@ -1095,6 +1124,7 @@ def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
         person_level=person,
         person_level_annotations=digest,
         context_projection=context_projection_moments(phi, fixed),
+        residual_gram_same_person=residual_gram_same_person,
     )
     report: dict[str, object] = {
         "backend": "pgenlib_direct_bed_linear_and_squared_v1",
@@ -1149,6 +1179,8 @@ def write_generalized_gxe_trait_summary(
     if summary.context_projection is not None:
         # Declared only when present, so earlier summaries keep their metadata.
         metadata["context_projection_included"] = True
+    if summary.residual_gram_same_person is not None:
+        metadata["residual_gram_same_person_included"] = True
     if summary.person_level is not None:
         # Declared only when present, so summaries without the person-level
         # aggregates keep the earlier metadata exactly.
@@ -1177,6 +1209,8 @@ def write_generalized_gxe_trait_summary(
         arrays["context_second_moments"] = summary.context_second_moments
     if summary.context_projection is not None:
         arrays.update(summary.context_projection.arrays())
+    if summary.residual_gram_same_person is not None:
+        arrays["residual_gram_same_person"] = summary.residual_gram_same_person
     if summary.person_level is not None:
         arrays.update(
             {
@@ -1318,6 +1352,16 @@ def load_generalized_gxe_trait_summary(
             if projection_included
             else None
         )
+        same_included = metadata.get("residual_gram_same_person_included", False)
+        if not isinstance(same_included, bool) or same_included != (
+            "residual_gram_same_person" in archive.files
+        ):
+            raise ValueError(
+                "generalized trait summary same-person residual Gram declaration is invalid"
+            )
+        same_gram = (
+            np.asarray(archive["residual_gram_same_person"]) if same_included else None
+        )
         person_names = ("person_level_s_ff", "person_level_y_fc", "person_level_w_fh")
         person_method = metadata.get("person_level_method")
         person_present = set(person_names).intersection(archive.files)
@@ -1367,6 +1411,7 @@ def load_generalized_gxe_trait_summary(
                 context_fourth_moments=fourth_moments,
                 context_second_moments=second_moments,
                 context_projection=projection,
+                residual_gram_same_person=same_gram,
             )
         summary = GeneralizedGxETraitSummary(
             n_samples=int(metadata["n_samples"]),
@@ -1382,6 +1427,7 @@ def load_generalized_gxe_trait_summary(
             context_fourth_moments=fourth_moments,
             context_second_moments=second_moments,
             context_projection=projection,
+            residual_gram_same_person=same_gram,
             person_level=person_level,
             person_level_annotations=(
                 None

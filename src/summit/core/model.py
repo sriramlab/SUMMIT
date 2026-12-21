@@ -60,7 +60,8 @@ SCHEMA = 2                  # the newest schema read and written: named added co
 SCHEMA_CROSSBLOCK_ONLY = 1  # one added slot, ``crossblock``; what a model with no other added term is written as
 ADDED_PREFIX = "added_"
 # The added covariance terms SUMMIT forms, in the order they are summed and shown, with how reports name them.
-ADDED_TERMS = {"crossblock": "between-block", "person_level": "person-level", "probe": "probe (random vectors)"}
+ADDED_TERMS = {"crossblock": "between-block", "person_level": "person-level", "probe": "probe (random vectors)",
+               "normalization": "normalization"}
 SUFFIX = ".model.npz"
 GENETIC_COVARIANCE = "genetic covariance"
 WEIGHT_RULES = ("sizes", "equal")
