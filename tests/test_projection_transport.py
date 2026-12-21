@@ -1,4 +1,4 @@
-"""Projection-corrected transport of SUMMIT-GxE reference Grams.
+"""Projection-corrected and factorized transport of SUMMIT-GxE reference Grams.
 
 A fit residualizes on r covariates, P = I - UU', so the projected kernel of two
 unrelated people has mean [P D_p P]_{ii'}. Its squared sum over pairs of
@@ -7,11 +7,16 @@ size, so it must be carried to a study exactly rather than scaled with the
 LD-driven part:
 
     T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + kron(L, X_S - s X_R).
+
+This is the factorized form D_S + kron(1, H_S) + kron(L, X_S) plus s times the
+reference's departure from it. For a study of other people that departure is
+noise, and the default transport (factorized) leaves it out.
 """
 
 from __future__ import annotations
 
 import warnings
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -89,7 +94,7 @@ def _transported(reference, study, annotations, gram_r, same_r, same_s, label):
         study_second_moments=context_second_moments(phi_s),
         study_fourth_moments=context_fourth_moments(phi_s),
     )
-    if label == "projection_corrected":
+    if label in ("factorized", "projection_corrected"):
         options.update(reference_projection=context_projection_moments(phi_r, u_r),
                        study_projection=context_projection_moments(phi_s, u_s))
     terms = resolve_different_person_terms(reference_n=n_r, study_n=n_s, requested=label, **options)
@@ -197,6 +202,69 @@ def test_projection_transport_tracks_the_study_gram(seed) -> None:
     }
     assert errors["projection_corrected"] < 0.4
     assert errors["projection_corrected"] < 0.4 * errors["composition_corrected"]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_factorized_transport_tracks_the_study_gram_better(seed) -> None:
+    """The reference's departure from the factorized form is its own realized fluctuation, unrelated to the study's.
+
+    Leaving it out (factorized) misses the study's different-person part by 0.02 to 0.06 times its size on these
+    seeds, against 0.09 to 0.31 times with it (projection-corrected).
+    """
+    reference, study, annotations, components = _two_cohorts(seed)
+    gram_r, same_r = _exact(*reference, annotations, components)
+    gram_s, same_s = _exact(*study, annotations, components)
+    scale = np.linalg.norm(gram_s - same_s)
+    errors = {
+        label: np.linalg.norm(_transported(reference, study, annotations, gram_r, same_r, same_s, label) - gram_s)
+        / scale
+        for label in ("factorized", "projection_corrected")
+    }
+    assert errors["factorized"] < 0.1
+    assert errors["factorized"] < 0.5 * errors["projection_corrected"]
+
+
+def test_factorized_transport_uses_only_the_reference_ld_scalars() -> None:
+    """Changing the reference Gram off its intercept-pair entries leaves the factorized transport unchanged."""
+    reference, study, annotations, components = _two_cohorts(4, m=240)
+    gram_r, same_r = _exact(*reference, annotations, components)
+    _, same_s = _exact(*study, annotations, components)
+    noise = np.random.default_rng(0).standard_normal(gram_r.shape) * 0.1 * np.abs(gram_r).max()
+    noise = noise + noise.T
+    noise[::PAIRS, :] = 0.0
+    noise[:, ::PAIRS] = 0.0
+    for label, changes in (("factorized", False), ("projection_corrected", True)):
+        before = _transported(reference, study, annotations, gram_r, same_r, same_s, label)
+        after = _transported(reference, study, annotations, gram_r + noise, same_r, same_s, label)
+        assert (not np.allclose(before, after)) == changes
+    np.testing.assert_allclose(
+        _transported(reference, study, annotations, gram_r + noise, same_r, same_s, "factorized"),
+        _transported(reference, study, annotations, gram_r, same_r, same_s, "factorized"), rtol=1e-12, atol=1e-12)
+
+
+def test_default_transport_follows_whether_the_study_shares_people() -> None:
+    reference, study, *_ = _two_cohorts(0, m=24)
+    (phi_r, _, u_r), (phi_s, _, u_s) = reference, study
+    moments_r, moments_s = context_projection_moments(phi_r, u_r), context_projection_moments(phi_s, u_s)
+    other = resolve_different_person_terms(reference_n=len(phi_r), study_n=len(phi_s), reference_projection=moments_r,
+                                           study_projection=moments_s)
+    assert other.label == "factorized" and other.scale == 0.0 and other.projected
+    np.testing.assert_array_equal(other.exposure_difference, projection_exposure(moments_s))
+    within = resolve_different_person_terms(reference_n=len(phi_r), study_n=len(phi_s), reference_projection=moments_r,
+                                            study_projection=moments_s, study_within_reference=True)
+    assert within.label == "projection_corrected" and within.scale > 0.0
+    assert within.pair_mass == other.pair_mass and within.projection_intercept == other.projection_intercept
+    itself = resolve_different_person_terms(reference_n=len(phi_r), study_n=len(phi_r), reference_projection=moments_r,
+                                            study_projection=moments_r)
+    assert itself.label == "projection_corrected" and itself.scale == 1.0
+    forced = resolve_different_person_terms(reference_n=len(phi_r), study_n=len(phi_r), reference_projection=moments_r,
+                                            study_projection=moments_r, requested="factorized")
+    assert forced.label == "factorized"
+    with pytest.raises(ValueError, match="factorized requires"):
+        resolve_different_person_terms(reference_n=len(phi_r), study_n=len(phi_s), requested="factorized",
+                                       reference_projection=moments_r)
+    with pytest.raises(ValueError, match="do not match"):
+        replace(other, scale=0.5)
 
 
 def test_projection_same_person_tracks_the_study_term() -> None:
@@ -318,11 +386,12 @@ def test_artifacts_carry_the_projection_moments(native, tmp_path) -> None:
     np.testing.assert_array_equal(summary.context_projection.same, trait.context_projection.same)
 
 
-def test_fits_use_the_projection_corrected_transport(native) -> None:
-    """The fit selects the new transport and assembles exactly the formula from the stored moments.
+def test_fits_use_the_factorized_transport_for_other_people(native) -> None:
+    """A study of other people takes the factorized transport, assembled exactly from the stored moments.
 
-    (In a cohort this small the LD-driven part of the Gram dwarfs the projection terms, so accuracy is checked on
-    the explicit kernels above.)
+    The projection-corrected transport, on request, adds s times the reference's departure from the factorized
+    form. (In a cohort this small the LD-driven part of the Gram dwarfs the projection terms, so accuracy is
+    checked on the explicit kernels above.)
     """
     from summit.ldscore.generalized_gxe_fit_v1 import (
         assemble_generalized_gxe_normal_equation_batch_v1,
@@ -334,29 +403,44 @@ def test_fits_use_the_projection_corrected_transport(native) -> None:
         warnings.simplefilter("ignore", UserWarning)
         warnings.simplefilter("error", DifferentPersonTransportWarning)
         fit = fit_generalized_gxe_variant_model_v1(reference, trait)
+        corrected = fit_generalized_gxe_variant_model_v1(
+            reference, trait, different_person_transport="projection_corrected")
         full, deleted = assemble_generalized_gxe_normal_equation_batch_v1(
             reference, trait, deleted_block_sets=((), (reference.block_labels[2],)))
-    assert fit.manifest["different_person_transport"] == "projection_corrected"
+    assert fit.manifest["different_person_transport"] == "factorized"
+    assert corrected.manifest["different_person_transport"] == "projection_corrected"
     assert fit.manifest["same_person_transport"] == "projection_moment_difference"
-    assert np.all(np.isfinite(fit.raw_coefficients))
-    assert deleted.different_person_transport == "projection_corrected"
+    assert np.all(np.isfinite(fit.raw_coefficients)) and np.all(np.isfinite(fit.raw_standard_errors[:6]))
+    assert deleted.different_person_transport == "factorized"
     terms = resolve_different_person_terms(
         reference_n=reference.n_samples, study_n=trait.n_samples,
         reference_projection=reference.context_projection, study_projection=trait.context_projection)
+    assert terms.label == "factorized"
     study_same = projection_study_same_person(
         reference.same_person, reference.context_projection, trait.context_projection, annotation_count=2)
-    correction = different_person_correction(
-        reference.transport_ld_scalars(terms), terms.exposure_difference, masses=reference.annotation_masses)
-    expected = transfer_reference_gram(
-        reference.genetic_gram, reference.same_person, reference_n=reference.n_samples, study_n=trait.n_samples,
-        study_same_person=study_same, different_person_correction=correction, terms=terms)
-    np.testing.assert_allclose(full.transferred_genetic_gram, expected, rtol=1e-13, atol=1e-13 * np.abs(expected).max())
-    np.testing.assert_allclose(fit.transferred_genetic_gram, expected, rtol=1e-13, atol=1e-13 * np.abs(expected).max())
-    # The projection share leaves the LD scalars: their intercept numerators lose H_R[0, 0] m M'.
-    plain, net = reference.ld_scalars, reference.transport_ld_scalars(terms)
     masses = reference.annotation_masses
+    scalars = reference.transport_ld_scalars(terms)
+    expected = (study_same + np.kron(np.ones((2, 2)), trait.context_projection.cross)
+                + different_person_correction(scalars, terms.exposure_difference, masses=masses))
+    expected = 0.5 * (expected + expected.T)  # the full system is symmetric
+    tolerance = dict(rtol=1e-13, atol=1e-13 * np.abs(expected).max())
+    np.testing.assert_allclose(full.transferred_genetic_gram, expected, **tolerance)
+    np.testing.assert_allclose(fit.transferred_genetic_gram, expected, **tolerance)
+    # The projection-corrected transport adds s times the reference's departure from the factorized form.
+    within = resolve_different_person_terms(
+        reference_n=reference.n_samples, study_n=trait.n_samples, study_within_reference=True,
+        reference_projection=reference.context_projection, study_projection=trait.context_projection)
+    exposure_r = projection_exposure(reference.context_projection)
+    departure = (reference.genetic_gram - reference.same_person
+                 - np.kron(np.ones((2, 2)), reference.context_projection.cross)
+                 - different_person_correction(scalars, exposure_r, masses=masses))
+    np.testing.assert_allclose(corrected.transferred_genetic_gram - fit.transferred_genetic_gram,
+                               within.scale * 0.5 * (departure + departure.T), rtol=1e-10,
+                               atol=1e-10 * np.abs(expected).max())
+    # The projection share leaves the LD scalars: their intercept numerators lose H_R[0, 0] m M'.
+    plain = reference.ld_scalars
     np.testing.assert_allclose(
-        net.sum(axis=0) * terms.pair_mass,
+        scalars.sum(axis=0) * terms.pair_mass,
         plain.sum(axis=0) * reference.n_samples * (reference.n_samples - 1)
         - terms.projection_intercept * np.outer(masses, masses),
         rtol=1e-10, atol=1e-10 * np.abs(plain.sum(axis=0)).max() * reference.n_samples**2)
@@ -396,8 +480,6 @@ def test_in_sample_fits_are_unchanged(native) -> None:
 
 
 def test_chromosome_route_projection_transport() -> None:
-    from dataclasses import replace
-
     from test_different_person_transport import _design
 
     from summit.ldscore.generalized_gxe_chromosome import (

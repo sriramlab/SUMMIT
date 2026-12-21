@@ -650,18 +650,30 @@ def resolve_study_same_person(
 
 
 DIFFERENT_PERSON_TRANSPORTS = (
+    "factorized",
     "projection_corrected",
     "composition_corrected",
     "scaled_legacy",
 )
 """Recorded choices of the different-person part of a transported Gram.
 
+``factorized``: ``kron(1, H_S) + kron(L, X_S)``, the expected different-person
+part when the genotype similarity of two people does not depend on their
+contexts and covariates.  ``H`` are the covariate-projection terms (``cross`` of
+:class:`ContextProjectionMoments`), which do not grow with the cohort, ``X`` the
+distinct-person exposure of the leverage-weighted moments
+(:func:`projection_exposure`), both the study's, and ``L`` the reference's
+per-block LD scalars, which come from its intercept-pair entries alone.
 ``projection_corrected``: ``kron(1, H_S) + s (O_R - kron(1, H_R)) + kron(L, X_S -
-s X_R)``.  ``H`` are the covariate-projection terms (``cross`` of
-:class:`ContextProjectionMoments`), which do not grow with the cohort and are
-carried exactly; only the LD-driven rest is scaled, by ``s = X_S[0, 0] /
-X_R[0, 0]``, with ``X`` the distinct-person exposure of the leverage-weighted
-moments (:func:`projection_exposure`).  See :func:`resolve_different_person_terms`.
+s X_R)`` with ``s = X_S[0, 0] / X_R[0, 0]``, which is the factorized part plus
+``s`` times the reference's departure from it, ``O_R - kron(1, H_R) - kron(L,
+X_R)``.  That departure is the realized fluctuation of the reference's pairs
+around their expectation, together with the probe noise of a stochastic
+reference.  It tells about the study's own fluctuation only through the pairs
+the two share, so it belongs in the transport of a study within the reference
+(and of the reference to itself), and only adds noise for a study of other
+people, most of all from a small reference.  See
+:func:`resolve_different_person_terms`.
 ``composition_corrected``: ``s O_R + kron(L, F_S - s F_R)``, the scaled
 reference different-person part plus a correction for the study's context
 composition (cross_trait_gram mode ``factorized_plus_residual``).
@@ -684,9 +696,12 @@ class DifferentPersonTerms:
     """The different-person part of a transported Gram, as resolved for one study.
 
     ``label`` is one of :data:`DIFFERENT_PERSON_TRANSPORTS`.  ``exposure_difference``
-    (P x P) is ``X_S - s X_R`` (``F_S - s F_R`` for ``composition_corrected``),
-    None for ``scaled_legacy``.  ``scale`` is ``s``.  For
-    ``projection_corrected``, ``study_cross`` and ``reference_cross`` are the
+    (P x P) is ``X_S - s X_R`` (``X_S`` for ``factorized``, ``F_S - s F_R`` for
+    ``composition_corrected``), None for ``scaled_legacy``.  ``scale`` is the
+    weight ``s`` on the reference's different-person part (on its departure from
+    the factorized form when the terms are projected), zero for ``factorized``.
+    For the projected labels (``factorized`` and ``projection_corrected``,
+    :attr:`projected`), ``study_cross`` and ``reference_cross`` are the
     projection terms ``H_S`` and ``H_R`` (P x P), ``pair_mass`` is ``X_R[0, 0]``,
     which normalizes the LD scalars in place of ``n_R (n_R - 1)``, and
     ``projection_intercept`` is ``H_R[0, 0]``, the projection share of a raw
@@ -706,18 +721,22 @@ class DifferentPersonTerms:
             raise ValueError(
                 f"different-person label must be one of {DIFFERENT_PERSON_TRANSPORTS}."
             )
-        projected = self.label == "projection_corrected"
         if (self.exposure_difference is None) != (self.label == "scaled_legacy") or (
-            projected
+            self.projected
             != (self.study_cross is not None and self.reference_cross is not None
                 and self.pair_mass is not None)
-        ):
+        ) or (self.label == "factorized" and self.scale != 0.0):
             raise ValueError("different-person terms do not match their label.")
+
+    @property
+    def projected(self) -> bool:
+        """Whether the terms carry the covariate-projection terms and the projected LD scalars."""
+        return self.label in ("factorized", "projection_corrected")
 
     @property
     def projection(self) -> tuple[np.ndarray, np.ndarray] | None:
         """``(H_S, H_R)`` for :func:`transfer_reference_gram`, or None."""
-        if self.label != "projection_corrected":
+        if not self.projected:
             return None
         return self.study_cross, self.reference_cross
 
@@ -1070,15 +1089,21 @@ def resolve_different_person_terms(
     study_projection: ContextProjectionMoments | None = None,
     ld_scalars_available: bool = True,
     requested: str | None = None,
+    study_within_reference: bool = False,
     stacklevel: int = 2,
 ) -> DifferentPersonTerms:
     """Choose the different-person transport of a study (:class:`DifferentPersonTerms`).
 
-    ``projection_corrected`` needs the reference's per-block LD scalars
-    (``ld_scalars_available``) and both cohorts' projection moments;
+    ``factorized`` and ``projection_corrected`` need the reference's per-block LD
+    scalars (``ld_scalars_available``) and both cohorts' projection moments;
     ``composition_corrected`` the LD scalars and both cohorts' context second and
-    fourth moments.  The first available is used, else ``scaled_legacy``.
-    ``requested`` forces a choice and fails when its inputs are missing.
+    fourth moments.  With the projection moments the default is
+    ``projection_corrected`` when the study is the reference (equal sizes and
+    identical projection moments) or lies within it (``study_within_reference``,
+    for example a subgroup given by its rows of the reference), and
+    ``factorized`` for a study of other people.  Without them the first
+    available of the others is used, else ``scaled_legacy``.  ``requested``
+    forces a choice and fails when its inputs are missing.
 
     Without the projection terms a transported Gram scales the reference's
     covariate-projection means by ``s`` although they do not grow with the
@@ -1114,9 +1139,9 @@ def resolve_different_person_terms(
             study_fourth_moments,
         )
     )
-    if requested == "projection_corrected" and not projection_ready:
+    if requested in ("factorized", "projection_corrected") and not projection_ready:
         raise ValueError(
-            "projection_corrected requires reference LD scalars and both cohorts' "
+            f"{requested} requires reference LD scalars and both cohorts' "
             "projection moments."
         )
     if requested == "composition_corrected" and not composition_ready:
@@ -1124,12 +1149,19 @@ def resolve_different_person_terms(
             "composition_corrected requires reference LD scalars and both cohorts' "
             "context second and fourth moments."
         )
-    if requested in (None, "projection_corrected") and projection_ready:
+    if requested in (None, "factorized", "projection_corrected") and projection_ready:
         study = projection_exposure(study_projection)
         reference = projection_exposure(reference_projection)
-        scale = float(study[0, 0]) / float(reference[0, 0])
+        label = requested
+        if label is None:
+            itself = int(study_n) == int(reference_n) and all(
+                np.array_equal(getattr(study_projection, name), getattr(reference_projection, name))
+                for name in ("cross", "same", "second")
+            )
+            label = "projection_corrected" if itself or study_within_reference else "factorized"
+        scale = 0.0 if label == "factorized" else float(study[0, 0]) / float(reference[0, 0])
         return DifferentPersonTerms(
-            label="projection_corrected",
+            label=label,
             scale=scale,
             exposure_difference=study - scale * reference,
             study_cross=study_projection.cross,
@@ -1194,8 +1226,8 @@ def resolve_different_person_exposure(
     The form used before the projection terms; :func:`resolve_different_person_terms`
     chooses among every transport.
     """
-    if requested == "projection_corrected":
-        raise ValueError("use resolve_different_person_terms for projection_corrected.")
+    if requested in ("factorized", "projection_corrected"):
+        raise ValueError(f"use resolve_different_person_terms for {requested}.")
     terms = resolve_different_person_terms(
         reference_n=reference_n,
         study_n=study_n,
@@ -1230,10 +1262,12 @@ def transfer_reference_gram(
     :func:`different_person_correction`), else zero. ``symmetric=False``
     keeps the orientation of a :func:`target_source_gram`.
 
-    ``terms`` (:class:`DifferentPersonTerms`) supply ``s``; for the
-    projection-corrected transport they also carry the projection terms, and
+    ``terms`` (:class:`DifferentPersonTerms`) supply ``s``; projected terms also
+    carry the projection terms, and
     ``T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + Delta_O``, with
-    the components annotation-major.  The projection mean of an annotation's
+    the components annotation-major (``s = 0`` for ``factorized``, which keeps
+    nothing of the reference's different-person part but its LD scalars in
+    ``Delta_O``).  The projection mean of an annotation's
     kernel is ``[P D_p P]`` times its mean per-person genotype mass, which is one
     for genotypes standardized on the cohort.
     """

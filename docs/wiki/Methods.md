@@ -408,22 +408,50 @@ people is the projection term
 Π does not grow with the number of people. For the intercept pair it is
 `r - Σ_i h_i²`, about r, and for G×E pairs it is larger when the context
 products have heavy tails (squared or quantile-based contexts). The rest of the
-different-person part comes from LD and grows as N². SUMMIT therefore carries
-the projection term of each group of people exactly and scales only the rest,
+different-person part comes from LD and grows as N². When the genotype
+similarity of two people does not depend on their contexts or covariates, its
+expectation is the product of LD scalars `ℓ_b` of the SNP blocks and context
+exposures Ξ of the people (both defined below). For a study of other people
+SUMMIT therefore forms the different-person part from the study's projection
+terms and exposures and the reference's LD scalars,
 
 ```math
-T_S=D_S+\mathbf{1}\otimes\Pi_S+s\,(T_R-D_R-\mathbf{1}\otimes\Pi_R)+\Delta_O,
+T_S=D_S+\mathbf{1}\otimes\Pi_S+\sum_b \ell_b\otimes\Xi_S,
+```
+
+where **1** is the K × K matrix of ones. The reference's Gram enters only
+through `ℓ_b`, which uses its intercept-pair entries. Its other
+different-person entries would add only the reference's departure from this
+form, the realized fluctuation of its pairs of people around their expectation
+and, for a reference built with random probes, the probe noise. That departure
+tells about the study's own fluctuation only through the pairs of people the
+two share. The reference fitted to itself, and a study within the reference
+(fitted with `study_rows`), keep it, weighted by the share of pairs,
+
+```math
+T_S=D_S+\mathbf{1}\otimes\Pi_S+\sum_b \ell_b\otimes\Xi_S
++s\,\Big(T_R-D_R-\mathbf{1}\otimes\Pi_R-\sum_b \ell_b\otimes\Xi_R\Big),
 \qquad s=\frac{\Xi_S[0,0]}{\Xi_R[0,0]},
 ```
 
-where **1** is the K × K matrix of ones and Ξ is defined below. Scaling `Π_R`
-with the rest would overstate it in a study larger than the reference and
-understate it in a smaller one, and Π also differs between groups of people
-with different covariates. In simulations with explicit kernels
+which is the reference's own Gram when the study is the reference. Scaling
+`Π_R` with the LD-driven part would overstate it in a study larger than the
+reference and understate it in a smaller one, and Π also differs between groups
+of people with different covariates. In simulations with explicit kernels
 (`tests/test_projection_transport.py`), a reference of 150 people carried to a
-study of 500 people with other covariates missed the study's different-person
-part by 0.9 to 2.7 times its size without the projection terms, and by 0.07 to
-0.34 times with them.
+study of 500 other people with other covariates missed the study's
+different-person part by 0.9 to 2.7 times its size without the projection
+terms, by 0.09 to 0.31 times with them and the reference's departure, and by
+0.02 to 0.06 times with the factorized form. With random probes the departure
+of a reference of a few thousand people is mostly probe noise, whose relative
+size grows with the number of SNPs and falls as `N_R^(3/2)`; the factorized
+form keeps only the noise of the intercept-pair entries, the smallest. When
+the covariates or exposures depend on the genotypes, for example through
+genotype principal components among the covariates, part of the departure is
+shared by samples of the same population and design. A reference of tens of
+thousands of such people can then be fitted with
+`different_person_transport="projection_corrected"`, which carries that part
+at the cost of the reference's own fluctuation and probe noise.
 
 Each group of people contributes three projection moments, Π, the projected
 same-person moments `E[t,t'] = Σ_i A_t[i,i] A_t'[i,i]`, and the
@@ -489,10 +517,11 @@ the covariates are few relative to N, these differ little from the study's.
 
 ### Different-person part
 
-The LD-driven part `s (O_R - 1⊗Π_R)` assumes the study is an exchangeable
-subset of the reference. The correction for the study's context composition is
-the difference form of the factorized model (cross-trait mode
-`factorized_plus_residual`).
+The LD-driven part of a study of other people is `Σ_b ℓ_b ⊗ Ξ_S`, the
+factorized model (cross-trait mode `factorized`). With the reference's
+departure kept, it is written as `s (O_R - 1⊗Π_R) + Δ_O`, the scaled reference
+part plus a correction for the study's context composition (cross-trait mode
+`factorized_plus_residual`),
 
 ```math
 \Delta_O=\sum_b \ell_b\otimes(\Xi_S-s\,\Xi_R).
@@ -543,14 +572,18 @@ References and trait summaries without projection moments use Φ2 and Φ4 in Ξ,
 ### Which terms a fit uses, and the jackknife
 
 Each part uses its corrected form whenever its inputs are present. Otherwise
-the fit keeps an older term. It warns (`SamePersonTransportWarning`,
-`DifferentPersonTransportWarning`) when it uses the sample-size-scaled terms
-with `N_S ≠ N_R`, or the composition correction without the projection terms
-for a study that is not the reference, unless the caller requested that term.
-Fits record the choices as `same_person_transport` (`own_rows_exact`,
-`projection_moment_difference`, `fourth_moment_difference` or the sample-size
-scaling `scaled_legacy`) and `different_person_transport`
-(`projection_corrected`, `composition_corrected` or `scaled_legacy`).
+the fit keeps an older term. With the projection moments of both groups of
+people, the different-person part is factorized for a study of other people
+and keeps the reference's departure for the reference itself (equal sizes and
+identical projection moments) and for a study given by `study_rows`. The fit
+warns (`SamePersonTransportWarning`, `DifferentPersonTransportWarning`) when it
+uses the sample-size-scaled terms with `N_S ≠ N_R`, or the composition
+correction without the projection terms for a study that is not the reference,
+unless the caller requested that term. Fits record the choices as
+`same_person_transport` (`own_rows_exact`, `projection_moment_difference`,
+`fourth_moment_difference` or the sample-size scaling `scaled_legacy`) and
+`different_person_transport` (`factorized`, `projection_corrected`,
+`composition_corrected` or `scaled_legacy`).
 
 Jackknife deletions reuse the full study same-person term, as they reuse the
 full reference `D_R`. The projection terms do not depend on the SNPs and are

@@ -553,15 +553,22 @@ def resolve_generalized_gxe_different_person_v1(
     *,
     different_person_transport: str | None = None,
     deletion_normalization: str | None = None,
+    study_rows: object | None = None,
 ) -> DifferentPersonTerms:
     """Resolve the different-person transport (summit.context.oracle.DifferentPersonTerms).
 
-    The projection-corrected transport needs both cohorts' projection moments,
-    the composition correction their context second and fourth moments; the
-    reference's per-block LD scalars are derived from its published block
-    numerators and same-person matrix.  Otherwise the legacy scaling is kept.
-    The ``"retained"`` deletion normalization, kept to reproduce fits made
-    before 19 December 2026, also keeps their transport.
+    With both cohorts' projection moments, a study of other people takes the
+    factorized transport, ``kron(1, H_S) + kron(L, X_S)``: the study's projection
+    terms and exposures with the reference's LD scalars.  The reference fitted to
+    itself, and a study within it (given by ``study_rows``), take the
+    projection-corrected transport, which also carries the reference's departure
+    from that form (its realized different-person fluctuation and probe noise)
+    for the pairs the two share.  Without projection moments the composition
+    correction needs the context second and fourth moments; the reference's
+    per-block LD scalars are derived from its published block numerators and
+    same-person matrix.  Otherwise the legacy scaling is kept.  The
+    ``"retained"`` deletion normalization, kept to reproduce fits made before 19
+    December 2026, also keeps their transport.
     """
     retained = (
         resolve_deleted_gram_normalization(deletion_normalization, target_source=True)
@@ -577,6 +584,7 @@ def resolve_generalized_gxe_different_person_v1(
         reference_projection=None if retained else reference.context_projection,
         study_projection=None if retained else trait.context_projection,
         requested=different_person_transport,
+        study_within_reference=study_rows is not None,
         stacklevel=3,
     )
 
@@ -729,6 +737,7 @@ def assemble_generalized_gxe_normal_equation_batch_v1(
         trait,
         different_person_transport=different_person_transport,
         deletion_normalization=normalization,
+        study_rows=study_rows,
     )
     scalars = (
         None if terms.exposure_difference is None else reference.transport_ld_scalars(terms)
@@ -923,8 +932,10 @@ def fit_generalized_gxe_variant_model_v1(
     See :func:`resolve_generalized_gxe_study_same_person_v1` for
     ``study_rows`` and ``same_person_transport`` and
     :func:`resolve_generalized_gxe_different_person_v1` for
-    ``different_person_transport``.  Both choices are recorded in the fit
-    manifest.
+    ``different_person_transport``: a trait of other people takes the
+    factorized different-person part, and ``study_rows`` (a trait within the
+    reference) the projection-corrected one.  Both choices are recorded in the
+    fit manifest.
 
     ``standard_errors="crossblock"`` (the default) adds the between-block
     signal covariance of the genetic moments to the jackknife covariance
@@ -1176,7 +1187,7 @@ def fit_generalized_gxe_variant_model_v1(
                 warnings.simplefilter("ignore")
                 terms = resolve_generalized_gxe_different_person_v1(
                     reference, trait, different_person_transport=different_person_transport,
-                    deletion_normalization=normalization)
+                    deletion_normalization=normalization, study_rows=study_rows)
             try:
                 inputs, normalization_checks = _normalization_inputs(reference, trait, terms)
                 normalization_covariance, normalization_diagnostics = _normalization.covariance(
@@ -1227,6 +1238,7 @@ def fit_generalized_gxe_variant_model_v1(
                 trait,
                 different_person_transport=different_person_transport,
                 deletion_normalization=normalization,
+                study_rows=study_rows,
             )
         pair_labels = [
             (entry.q, entry.r)

@@ -593,9 +593,9 @@ def assemble_contextual_normal_equations_from_moments_v1(
     study same-person term, as they reuse the full reference ``D_R``.
     ``different_person_correction`` is this deletion's composition correction
     (summit.context.oracle.different_person_correction), labelled
-    "composition_corrected", or "projection_corrected" together with the
-    ``different_person_terms`` that carry its projection terms and scale;
-    without it the label is "scaled_legacy".
+    "composition_corrected", or "factorized" or "projection_corrected" together
+    with the ``different_person_terms`` that carry their projection terms and
+    scale; without it the label is "scaled_legacy".
     ``target_source`` keeps the rows (kept target SNPs) and columns (every
     source SNP) of a target-restricted Gram apart instead of averaging them
     (summit.context.oracle.target_source_gram).  Such a system may take
@@ -629,16 +629,19 @@ def assemble_contextual_normal_equations_from_moments_v1(
                 f"{different_person_transport!r} requires a different-person correction."
             )
         different_person_transport = "scaled_legacy"
-    elif different_person_transport not in ("composition_corrected", "projection_corrected"):
-        raise ValueError(
-            "A different-person correction requires its composition_corrected or "
-            "projection_corrected label."
-        )
-    if (different_person_transport == "projection_corrected") != (
-        different_person_terms is not None
-        and different_person_terms.label == "projection_corrected"
+    elif different_person_transport not in (
+        "composition_corrected", "factorized", "projection_corrected"
     ):
-        raise ValueError("projection_corrected needs its different-person terms.")
+        raise ValueError(
+            "A different-person correction requires its composition_corrected, "
+            "factorized or projection_corrected label."
+        )
+    if (different_person_transport in ("factorized", "projection_corrected")) != (
+        different_person_terms is not None and different_person_terms.projected
+    ):
+        raise ValueError(
+            f"{different_person_transport} needs its different-person terms."
+        )
     if different_person_terms is not None and (
         different_person_terms.label != different_person_transport
     ):

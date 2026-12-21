@@ -467,8 +467,8 @@ def generalized_gxe_block_moments_from_group_sums(
 
 
 def _projection_share(terms: DifferentPersonTerms | None) -> tuple[float, float | None]:
-    """``(H_R[0, 0], X_R[0, 0])`` of projection-corrected terms, else ``(0, None)``."""
-    if terms is None or terms.label != "projection_corrected":
+    """``(H_R[0, 0], X_R[0, 0])`` of projected terms (factorized or projection-corrected), else ``(0, None)``."""
+    if terms is None or not terms.projected:
         return 0.0, None
     return float(terms.projection_intercept), float(terms.pair_mass)
 
@@ -946,8 +946,8 @@ class GeneralizedGxEVariantReferenceArtifactV1:
     def transport_ld_scalars(self, terms: DifferentPersonTerms | None = None) -> np.ndarray:
         """The LD scalars of :attr:`ld_scalars`, net of the projection share when ``terms`` carry one.
 
-        For ``projection_corrected`` terms (summit.context.oracle.DifferentPersonTerms)
-        the intercept numerators also lose the projection share ``H_R[0, 0] m M'``
+        For projected terms (``factorized`` or ``projection_corrected``,
+        summit.context.oracle.DifferentPersonTerms) the intercept numerators also lose the projection share ``H_R[0, 0] m M'``
         and the scalars are normalized by ``X_R[0, 0]`` instead of ``n (n - 1)``.
         """
         pair_count = len(self.component_index.pair_index)

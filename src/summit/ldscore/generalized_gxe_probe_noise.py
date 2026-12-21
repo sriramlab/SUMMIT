@@ -239,7 +239,7 @@ def _transferred_genetic_gram(
     if terms is not None:
         exposure_difference = terms.exposure_difference
     share, pair_mass = 0.0, None
-    if terms is not None and terms.label == "projection_corrected":
+    if terms is not None and terms.projected:
         share, pair_mass = float(terms.projection_intercept), float(terms.pair_mass)
     rank_squared = float(residual_rank) ** 2
     component_masses = np.repeat(annotation_masses, pair_count)

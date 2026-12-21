@@ -141,7 +141,7 @@ class ChromosomeMoments:
         if intercept is None:
             return None
         pair_mass = None
-        if terms is not None and terms.label == "projection_corrected":
+        if terms is not None and terms.projected:
             masses = self.block_masses.sum(axis=0)
             intercept = np.asarray(intercept, dtype=float) + terms.projection_intercept*np.outer(masses, masses)
             pair_mass = terms.pair_mass
@@ -403,9 +403,13 @@ def transferred_chromosome_equations(
 
     - "projection_corrected" when the intercepts below are available and both
       cohorts' projection moments (``reference_projection``, ``study_projection``;
-      summit.context.spec.ContextProjectionMoments) are given:
+      summit.context.spec.ContextProjectionMoments) are given and the study is
+      within the reference (its own rows give the same-person term) or is the
+      reference:
       ``T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + kron(L, X_S - s X_R)``
       with ``s = X_S[0, 0] / X_R[0, 0]`` (summit.context.oracle.resolve_different_person_terms);
+      "factorized", ``T_S = D_S + kron(1, H_S) + kron(L, X_S)``, for a study of
+      other people;
     - "composition_corrected" when every reference chromosome has its raw
       intercept same-person entries (``reference_same_person_intercepts``, a
       mapping chromosome -> K x K, or the chunks' ``same_person_intercept``)
@@ -501,7 +505,9 @@ def transferred_chromosome_equations(
         study_fourth_moments=study_fourth_moments,
         reference_projection=reference_projection, study_projection=study_projection,
         ld_scalars_available=intercepts is not None,
-        requested=different_person_transport, stacklevel=2)
+        requested=different_person_transport,
+        # Own rows place the study within the reference.
+        study_within_reference=transport == 'own_rows_exact', stacklevel=2)
     correction = None
     if terms.exposure_difference is not None:
         lookup = {str(key): value for key, value in intercepts.items()}

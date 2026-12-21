@@ -434,13 +434,20 @@ part in `fit.manifest` as `same_person_transport` and
 
 | Reference | Same-person part | Different-person part |
 |---|---|---|
-| `summary` | recomputed from the projected moments of both groups of people (`projection_moment_difference`) | corrected for the trait's exposures and covariates (`projection_corrected`) |
-| `composable`, fit with `study_rows=rows` | exact, from each person's stored values (`own_rows_exact`) | corrected for the trait's exposures and covariates (`projection_corrected`) |
+| `summary` | recomputed from the projected moments of both groups of people (`projection_moment_difference`) | the reference's LD with the trait's exposures and covariates (`factorized`) |
+| `summary` or `composable`, fit with `study_rows=rows` | exact for `composable`, from each person's stored values (`own_rows_exact`), else as above | as above, plus the reference's departure from it for the pairs of people the two share (`projection_corrected`) |
 | built before 20 December 2026, with exposure moments | recomputed from the fourth moments of both groups of people (`fourth_moment_difference`) | corrected for the trait's exposures only (`composition_corrected`), with a warning |
 | without fourth moments | scaled by sample size, with a warning | scaled by sample size, with a warning |
 
 `rows` are the trait's people as indices into the reference's people, as in
 `fit_generalized_gxe_variant_model_v1(reference, trait, study_rows=rows)`.
+A reference fitted to its own trait summaries keeps its own Gram exactly. For a
+trait measured in other people the different-person part takes only the
+reference's LD scalars, which come from its intercept-pair entries; its other
+entries would add only noise, the fluctuation of the reference's own pairs of
+people and the noise of its random probes, which is large in references of a
+few thousand people
+([Methods](Methods.md#covariate-projection)).
 The terms scaled by sample size are biased when whether a person is measured
 depends on the exposures. The composition correction alone is biased when the
 trait's people differ from the reference's in number or covariates, most of
