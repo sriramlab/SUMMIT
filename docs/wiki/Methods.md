@@ -368,6 +368,54 @@ people, and the blocks are summed in double precision. Every block is checked
 against a double-precision checksum of its columns, and a column that fails the
 check is computed again in double precision.
 
+Most of the random-vector error of a numerator comes from the terms that pair
+each person with themselves. For source annotation l, vector b gives person i
+the score `z_lb(i) = Σ_j √A_jl x_ij w_jb`, and the numerator of target
+component u = (k, t) and source component v = (l, t') contains
+`(M_k / r²) Σ_i γ_u(i) μ_t'(i) z_lb(i)²`, where `γ_u(i)` is the person's
+kernel diagonal and `μ_t'(i) = φ_q'(i) φ_r'(i)` (doubled when q' ≠ r'). The
+mean of `z_lb(i)²` over the vectors is known exactly, the person's
+squared-genotype mass `s_l(i) = Σ_j A_jl x_ij²`, and its fluctuation does not
+shrink as the different-person signal grows with the number of people. The
+reference subtracts it from the numerator of every vector,
+
+```math
+c_b[u,v]=\frac{M_k}{r^2}\sum_i \gamma_u(i)\,\mu_{t'}(i)\,\big(z_{lb}(i)^2-s_l(i)\big).
+```
+
+This control variate has mean zero for any weights, so the numerators keep
+their mean, and its coefficient is 1, so nothing is fitted to the vectors.
+The corrected numerator estimates the different-person terms from the vectors
+and adds the exact mean of the same-person terms. Pass 2 adds up `s_l(i)` from
+the genotypes it decodes for the kernel diagonals, and the correction is
+formed after pass 2 from the pass-1 sketches and the diagonals. Sums over
+part of the target SNPs (the jackknife blocks, the strata of the variant
+layer, the per-SNP rows) take the share of the mean correction that their
+annotation weights carry: with `β = (AᵀA)⁺ c̄`, SNP j takes
+`δ_j = Σ_k A_jk β_k`, which gives a block its mass share when every SNP has
+one 0/1 annotation, as for the same-person matrix. The control variate is on
+by default (`same_person_control_variate`), and the reference records it in
+its build record; references built before 21 December 2026 do not have it.
+
+In the simulation on six chromosomes described below (65,405 SNPs, 128
+vectors), the per-vector numerators regressed on their correction with slope
+1.01 to 1.02, the best linear coefficient being 1 as above, and the correction
+cut the spread of the per-vector numerators to 0.51 to 0.55 of its size. How
+much of that reaches the estimates depends on the size of the reference,
+because the same-person terms are a smaller part of the error of the
+intercept-pair entries in larger samples. In references of 2,000 people the
+random-vector SD of h2 fell from 0.46 to 0.55 to 0.16 to 0.19 SDs of the
+in-sample estimate, 2.6 to 2.9 times, and that of the G×E variance from 0.09
+to 0.11 to 0.035 to 0.037; two builds with different vectors then differed
+by what the fits' probe term gives. In references of 20,000 people both fell
+1.3 to 1.5 times, h2 from 0.05 to 0.04 SD and the G×E variance from 0.010 to
+0.007 SD, where the random vectors were already a small part of the error.
+The fit of a study of 32,500 people to its own reference keeps the reference's
+departure (below), which carries the noise of all its entries. There the
+random-vector SD of the G×E variance and of its ratio to h2 fell 4.5 to 4.8
+times, from 0.08 to 0.11 SD to 0.02, and their random-vector share of the
+variance from about 1% to under 0.1%.
+
 The random vectors add error that the jackknife over SNP blocks does not see,
 because every replicate uses the same vectors. With B vectors, write `D_b` for
 the directional numerators of vector b and `D` for their mean. The numerators
@@ -455,12 +503,14 @@ of the departure can be shared by samples of the same population and design
 noise is small can then be fitted with
 `different_person_transport="projection_corrected"`, which carries that part
 at the cost of the reference's own fluctuation and probe noise. In a simulation
-on six chromosomes (65,405 SNPs), references of 20,000 people departed from
-the factorized form by 1.5% and the two transports gave estimates within 0.11 SD
-of each other, whereas references of 2,000 people departed by 46% and only the
-factorized form worked. With seven times as many SNPs, as in a genome-wide
-array analysis, a reference of 20,000 people departs by about 10%, and the
-corrected form needs on the order of 100,000 people. The probe term of the SEs
+on six chromosomes (65,405 SNPs), references of 20,000 people built without
+the control variate departed from the factorized form by 1.5% and the two
+transports gave estimates within 0.11 SD of each other, whereas references of
+2,000 people departed by 46% and only the factorized form worked. With the
+control variate the departures were 0.9% and 20% to 24%. With seven times as
+many SNPs, as in a genome-wide array analysis, a reference of 20,000 people
+without the control variate departs by about 10%, and the corrected form then
+needs on the order of 100,000 people. The probe term of the SEs
 carries this noise, so SEs that grow under `projection_corrected` mean that the
 factorized form is the better choice.
 
@@ -894,7 +944,11 @@ of about 6/N. Triples of SNPs on different chromosomes have no LD, so leaving
 them out removes only their noise. Splitting chromosomes in halves or quarters
 would also lose real three-person terms, 3% and 9% of them in simulations.
 With 128 random vectors and 32 chromosomes the relative standard deviation of
-λ3 was 2.4%.
+λ3 was 2.4%. An estimate from the Gram of the genome-wide sketches costs no more
+and keeps LD between chromosomes, but in the same simulations its relative
+standard deviation was 7.6% to 8.7%, three to five times larger, because the
+terms between chromosomes, mostly ones in which a person repeats, add their
+noise and no signal.
 
 The noise of λ3 depends on the number of random vectors B and on the LD, not
 on N or M. To first order its relative variance is `18 / (B N_eff)`, with
@@ -976,11 +1030,15 @@ small, their variances by up to `2 max_h ρ_h`, and above 0.05 it marks them as
 unreliable in `manifest["uncertainty"]["projection_guard"]` (the person-level
 term is also too small there).
 
-`normalization_term="auto"` (the default) adds the term when the reference has
-third moments. References built before 20 December 2026, without a variant
-layer, or composed from several references do not have them, and the fit then
-warns and leaves the term out. `"on"` requires the term and `"off"` leaves it
-out. The fit records it in `manifest["uncertainty"]["normalization"]` and
+The term is an optional refinement. `normalization_term="off"` (the default)
+leaves it out, which keeps the standard errors of h², the residual variance
+and the intercept-by-exposure residual terms somewhat conservative at biobank
+scale. It needs the reference's third moments, which a reference forms only
+when it is built with `third_moments=True`. Because they are summed within
+chromosomes, they leave out LD between chromosomes, which admixed samples
+have, so the term is meant for samples of one ancestry. `"auto"` adds the term
+when the reference has third moments and otherwise warns and leaves it out,
+and `"on"` requires it. The fit records it in `manifest["uncertainty"]["normalization"]` and
 returns it as `raw_normalization_covariance`, and the effective degrees of
 freedom as `raw_degrees_of_freedom`.
 

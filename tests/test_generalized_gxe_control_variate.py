@@ -30,6 +30,7 @@ from generalized_gxe_variant_ldscore_oracle import (
 )
 from summit.context.masses import annotation_masses as exact_annotation_masses
 from summit.ldscore.generalized_gxe_control_variate import (
+    CONTROL_VARIATE_ROW_TILE_ELEMENTS,
     CONTROL_VARIATE_METHOD,
     pair_weights,
     probe_corrections,
@@ -312,3 +313,56 @@ def test_native_correction_does_not_depend_on_threads(tmp_path: Path, singleton:
     )
     np.testing.assert_allclose(plain.directed_numerator - one.directed_numerator, corrections.mean(0), rtol=0,
                                atol=1e-10 * scale)
+
+
+def test_cli_plan_budgets_the_control_variate(capsys):
+    import json
+
+    from summit.ldscore.generalized_gxe_variant_cli import main as reference_main
+
+    def plan(*options):
+        assert reference_main([
+            "plan", "--samples", "300000", "--variants", "450000", "--basis", "10", "--annotations", "4",
+            "--nvecs", "128", "--memory-gib", "64", "--genotype-format", "bed", "--num-threads", "8",
+            "--target-layout", "symmetric", *options,
+        ]) == 0
+        return json.loads(capsys.readouterr().out)["work_plan"]
+
+    default, off = plan(), plan("--no-same-person-control-variate")
+    assert default["tiling"]["same_person_control_variate"] is True
+    assert off["tiling"]["same_person_control_variate"] is False
+    n, m, p, k, b, threads = 300_000, 450_000, 55, 4, 128, 8
+    c = k * p
+    assert default["memory"]["same_person_control_variate"] == 8 * (
+        k * n + (threads + 1) * n * b + (b + 1) * c * c + min(m * p * c, CONTROL_VARIATE_ROW_TILE_ELEMENTS))
+    assert "same_person_control_variate" not in off["memory"]
+    assert default["tiling"]["third_moments"] is False
+    assert plan("--third-moments")["tiling"]["third_moments"] is True
+
+
+def test_panel_is_corrected_in_place_only_when_handed_over():
+    from summit.ldscore.generalized_gxe_control_variate import apply_control_variate
+
+    rng = np.random.default_rng(5)
+    n, m, k, b = 30, 12, 2, 6
+    basis = np.column_stack([np.ones(n), rng.normal(size=n)])
+    pairs = [(0, 0), (0, 1), (1, 1)]
+    p = len(pairs)
+    components = [(a, t) for a in range(k) for t in range(p)]
+    c = len(components)
+    annotations = rng.uniform(0.2, 1.0, size=(m, k))
+    panel = rng.normal(size=(m, p, c))
+    panel.setflags(write=False)
+    kwargs = dict(
+        base_sources=rng.normal(size=(k, n, b)), person_square_mass=rng.uniform(0.5, 2.0, size=(k, n)),
+        component_diagonal=rng.uniform(0.1, 1.0, size=(c, n)), basis=basis, annotations=annotations,
+        pair_table=pairs, component_table=components, annotation_masses=annotations.sum(0), residual_rank=n - 2,
+    )
+    arrays = {"directed_numerator": rng.normal(size=(c, c)), "directional_ldscores": panel}
+    original = panel.copy()
+    copied, _ = apply_control_variate(arrays=arrays, **kwargs)
+    np.testing.assert_array_equal(panel, original)
+    assert copied["directional_ldscores"] is not panel
+    corrected, _ = apply_control_variate(arrays=arrays, panel_in_place=True, **kwargs)
+    assert corrected["directional_ldscores"] is panel
+    np.testing.assert_array_equal(panel, copied["directional_ldscores"])

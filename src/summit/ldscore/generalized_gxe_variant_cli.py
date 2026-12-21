@@ -124,6 +124,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Chromosomes among the SNPs (variant layer); default 22.",
     )
     plan.add_argument(
+        "--same-person-control-variate", action=argparse.BooleanOptionalAction, default=None,
+        help=("Subtract from every random-vector numerator its same-person part and add back its exact mean; on by "
+              "default with the symmetric target layout (--no-same-person-control-variate for references as built "
+              "before 21 December 2026)."),
+    )
+    plan.add_argument(
+        "--third-moments", action="store_true",
+        help=("Budget the third-moment sketches of the optional normalization term (needs the variant layer and at "
+              "least 4 random vectors)."),
+    )
+    plan.add_argument(
         "--mode", choices=("summary", "composable"), default="summary"
     )
 
@@ -183,6 +194,8 @@ def _plan(args: argparse.Namespace) -> dict:
             probe_column_diagnostic=args.probe_column_diagnostic,
             variant_layer_strata=args.variant_strata if args.variant_layer else 0,
             num_variant_partitions=args.num_chromosomes if args.variant_layer else 0,
+            same_person_control_variate=args.same_person_control_variate,
+            third_moments=bool(args.third_moments),
         )
     )
     return {

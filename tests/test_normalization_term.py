@@ -233,7 +233,9 @@ def test_probe_noise_of_lam3_propagates_through_the_term() -> None:
 
 
 def test_resolve_and_record() -> None:
-    assert nt.resolve(None) == "auto" and nt.resolve(True) == "on" and nt.resolve(False) == "off"
+    # Optional: off unless asked for.
+    assert nt.resolve(None) == "off" and nt.resolve(True) == "on" and nt.resolve(False) == "off"
+    assert nt.resolve("auto") == "auto"
     with pytest.raises(ValueError):
         nt.resolve("sometimes")
     entry = nt.record("auto", "applied", {"floored_variances": 0, "diagonal": np.ones(3)})
@@ -312,14 +314,14 @@ def test_fit_applies_and_records_the_term(tmp_path) -> None:
     from summit.context.model import gxe_model
     from summit.ldscore.generalized_gxe_fit_v1 import fit_generalized_gxe_variant_model_v1
 
-    reference, summary = _fit_case(tmp_path, variant_strata=4)
+    reference, summary = _fit_case(tmp_path, variant_strata=4, third_moments=True)
 
     def fit(**options):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             return fit_generalized_gxe_variant_model_v1(reference, summary, probe_covariance="off", **options)
 
-    with_term, without = fit(), fit(normalization_term="off")
+    with_term, without = fit(normalization_term="auto"), fit()
     record = with_term.manifest["uncertainty"]["normalization"]
     assert record["status"] == "applied" and record["method"] == nt.METHOD
     assert "normalization" in with_term.manifest["uncertainty"]["added_terms"]
@@ -357,7 +359,7 @@ def test_fit_applies_and_records_the_term(tmp_path) -> None:
     assert set(guard["shares"]) == set(summary.residual_names)
     assert all(0.0 <= value < 0.5 for value in guard["shares"].values())
     # A fit on some target SNPs puts the kept SNPs in the middle of lam3 and compares their LD with all SNPs'.
-    kept = fit(exclude_snps=np.arange(reference.annotations.shape[0]) % 3 == 0)
+    kept = fit(normalization_term="auto", exclude_snps=np.arange(reference.annotations.shape[0]) % 3 == 0)
     diagnostics = kept.manifest["uncertainty"]["normalization"]["diagnostics"]
     assert diagnostics["kept_middle"] is not None
     assert diagnostics["kept_ld_ratio"]["largest_deviation"] >= 0.0
@@ -370,7 +372,7 @@ def test_negative_variances_are_blank_not_zero(tmp_path, monkeypatch) -> None:
     (and blank degrees of freedom), counted and warned about, never a zero SE."""
     from summit.ldscore.generalized_gxe_fit_v1 import fit_generalized_gxe_variant_model_v1
 
-    reference, summary = _fit_case(tmp_path, variant_strata=4)
+    reference, summary = _fit_case(tmp_path, variant_strata=4, third_moments=True)
     original = nt.covariance
 
     def inflated(*args, **kwargs):
@@ -380,7 +382,8 @@ def test_negative_variances_are_blank_not_zero(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(nt, "covariance", inflated)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        fit = fit_generalized_gxe_variant_model_v1(reference, summary, probe_covariance="off", person_level="off")
+        fit = fit_generalized_gxe_variant_model_v1(reference, summary, probe_covariance="off", person_level="off",
+                                                   normalization_term="auto")
     variance = np.diag(fit.raw_covariance)
     c = len(reference.component_index.names)
     negative = np.flatnonzero(variance[:c] < 0.0)
@@ -403,8 +406,15 @@ def test_references_without_third_moments_leave_it_out(tmp_path) -> None:
 
     bare, summary = _fit_case(tmp_path, variant_layer=False)
     assert bare.third_moment_cubic is None
+    # The default leaves the term out without a warning.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=UserWarning)
+        # Checked first: the most recent filter wins.
+        warnings.simplefilter("error", nt.NormalizationTermUnavailableWarning)
+        default = fit_generalized_gxe_variant_model_v1(bare, summary, probe_covariance="off")
+    assert default.manifest["uncertainty"]["normalization"]["status"] == "not_requested"
     with pytest.warns(nt.NormalizationTermUnavailableWarning, match="third moments"):
-        fit = fit_generalized_gxe_variant_model_v1(bare, summary, probe_covariance="off")
+        fit = fit_generalized_gxe_variant_model_v1(bare, summary, probe_covariance="off", normalization_term="auto")
     assert fit.manifest["uncertainty"]["normalization"]["status"] == "not_available"
     with pytest.raises(ValueError, match="normalization_term='on'"):
         fit_generalized_gxe_variant_model_v1(bare, summary, probe_covariance="off", normalization_term="on")

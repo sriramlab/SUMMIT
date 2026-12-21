@@ -24,7 +24,9 @@ person terms from the vectors plus the exact mean of the same-person terms. The 
 the estimator itself, so the coefficient of the control variate is 1 and nothing is fitted to the vectors.
 
 The correction is formed once, after pass 2, from the pass-1 sketches, the kernel diagonals and the squared-genotype
-masses (each N x K or N x C, the first two already held by the run). Numerators summed over a subset of the target SNPs
+masses (each N x K or N x C, the first two already held by the run). Its products each run on one BLAS thread, and the
+threads of the run share out whole output columns, so given its inputs it gives the same bits for any thread count.
+Numerators summed over a subset of the target SNPs
 (the jackknife blocks, the variant layer's strata and per-SNP rows) take the share of the mean correction that their
 annotation weights carry. With ``beta = (A'A)^+ cbar`` (K x P x C, from the rows of cbar), SNP j's row takes
 ``delta_j = sum_k A_jk beta_k``, so that every sum ``sum_j A_jk delta_j`` over all SNPs is cbar exactly and a sum over a
@@ -36,11 +38,15 @@ and the per-vector numerators lose all of it.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 
 CONTROL_VARIATE_METHOD = "same_person_square_mass_control_variate_v1"
+# Largest tile of per-SNP row corrections formed at once (elements).
+CONTROL_VARIATE_ROW_TILE_ELEMENTS = 2**25
 
 Array = np.ndarray
 
@@ -67,11 +73,14 @@ def probe_corrections(
     component_table: Sequence[Sequence[int]],
     annotation_masses: Array,
     residual_rank: int,
+    threads: int = 1,
 ) -> Array:
     """The control variate of every vector, ``c_b`` (B x C x C, in directed-numerator units).
 
     ``base_sources`` are the unprojected pass-1 sketches z (K x N x B), ``person_square_mass`` the exact s (K x N),
     ``component_diagonal`` the mass-normalized kernel diagonals gamma (C x N), ``basis`` the context basis (N x Q).
+    Column v = (l, t') is ``gamma @ (mu_t' * (z_l^2 - s_l))``, one product on one BLAS thread; ``threads`` columns
+    run at a time, so the result does not depend on the number of threads.
     """
     sources = np.asarray(base_sources, dtype=np.float64)
     squares = np.asarray(person_square_mass, dtype=np.float64)
@@ -89,12 +98,15 @@ def probe_corrections(
         raise ValueError("the basis has the wrong number of people")
     row_scale = masses[components[:, 0]] / float(residual_rank) ** 2
     out = np.empty((b, c, c), dtype=np.float64)
-    for annotation in range(k):
-        # z(i)^2 - s(i), people x vectors: zero mean, products of different SNPs only.
-        deviation = sources[annotation] * sources[annotation] - squares[annotation][:, None]
-        for column in np.flatnonzero(components[:, 0] == annotation):
-            weighted = gamma * mu[components[column, 1]][None, :]
-            out[:, :, column] = (weighted @ deviation).T
+    with threadpool_limits(limits=1, user_api="blas"), ThreadPoolExecutor(max(1, int(threads))) as pool:
+        for annotation in range(k):
+            # z(i)^2 - s(i), people x vectors: zero mean, products of different SNPs only.
+            deviation = sources[annotation] * sources[annotation] - squares[annotation][:, None]
+
+            def column_of(column: int, deviation: Array = deviation) -> None:
+                out[:, :, column] = (gamma @ (mu[components[column, 1]][:, None] * deviation)).T
+
+            list(pool.map(column_of, np.flatnonzero(components[:, 0] == annotation)))
     out *= row_scale[None, :, None]
     return out
 
@@ -204,14 +216,46 @@ def apply_control_variate(
     variant_group_ids: Array | None = None,
     variant_partition_ids: Array | None = None,
     strata_per_annotation: int = 0,
+    threads: int = 1,
+    panel_in_place: bool = False,
 ) -> tuple[dict[str, Array | None], dict[str, Any]]:
     """Corrected copies of every numerator array the native run publishes, and the correction's diagnostics.
 
     ``arrays`` holds ``directed_numerator`` (C x C) and, when present, ``probe_directed_numerator`` (B x C x C),
     ``group_directed_numerator`` (G x C x C), ``directional_ldscores`` (M x P x C), ``variant_intercept`` (M x K),
     ``variant_stratum`` (M x K) and ``stratum_directed_numerator``. ``symmetric_numerator`` and ``genetic_gram`` are
-    recomputed from the corrected directed numerator.
+    recomputed from the corrected directed numerator. Every product runs on one BLAS thread, so given its inputs the
+    correction has the same bits for any ``threads``. With ``panel_in_place`` the caller hands over the per-SNP panel, the
+    largest array, and it is corrected in its own storage (made writeable) rather than copied.
     """
+    with threadpool_limits(limits=1, user_api="blas"):
+        return _apply_control_variate(
+            arrays=arrays, base_sources=base_sources, person_square_mass=person_square_mass,
+            component_diagonal=component_diagonal, basis=basis, annotations=annotations, pair_table=pair_table,
+            component_table=component_table, annotation_masses=annotation_masses, residual_rank=residual_rank,
+            variant_group_ids=variant_group_ids, variant_partition_ids=variant_partition_ids,
+            strata_per_annotation=strata_per_annotation, threads=threads, panel_in_place=panel_in_place,
+        )
+
+
+def _apply_control_variate(
+    *,
+    arrays: Mapping[str, Array | None],
+    base_sources: Array,
+    person_square_mass: Array,
+    component_diagonal: Array,
+    basis: Array,
+    annotations: Array,
+    pair_table: Sequence[Sequence[int]],
+    component_table: Sequence[Sequence[int]],
+    annotation_masses: Array,
+    residual_rank: int,
+    variant_group_ids: Array | None,
+    variant_partition_ids: Array | None,
+    strata_per_annotation: int,
+    threads: int,
+    panel_in_place: bool,
+) -> tuple[dict[str, Array | None], dict[str, Any]]:
     corrections = probe_corrections(
         base_sources=base_sources,
         person_square_mass=person_square_mass,
@@ -221,6 +265,7 @@ def apply_control_variate(
         component_table=component_table,
         annotation_masses=annotation_masses,
         residual_rank=residual_rank,
+        threads=threads,
     )
     pair_count = len(pair_table)
     mean = corrections.mean(axis=0)
@@ -251,8 +296,14 @@ def apply_control_variate(
         )
     panel = arrays.get("directional_ldscores")
     if panel is not None:
-        panel = np.array(panel, dtype=np.float64, copy=True)
-        chunk = 65536
+        if panel_in_place and isinstance(panel, np.ndarray) and panel.dtype == np.float64:
+            try:
+                panel.setflags(write=True)
+            except ValueError:
+                panel = np.array(panel, copy=True)
+        else:
+            panel = np.array(panel, dtype=np.float64, copy=True)
+        chunk = max(1, CONTROL_VARIATE_ROW_TILE_ELEMENTS // max(1, panel.shape[1] * panel.shape[2]))
         for start in range(0, panel.shape[0], chunk):
             stop = min(panel.shape[0], start + chunk)
             panel[start:stop] -= variant_row_corrections(shares, annotations, start, stop)

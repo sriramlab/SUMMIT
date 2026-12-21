@@ -82,6 +82,19 @@ def _order_bound(panel, annotations, block_ids, blocks):
     return 2.0 * gamma[:, None, None] * magnitude
 
 
+def _corrected_order_bound(panel, annotations, block_ids, blocks):
+    """Block sums against the ordered sums of the rows under the control variate.
+
+    The same-person control variate subtracts its share of the mean
+    correction from the native block sums and from each row separately, so
+    the corrected block sums equal the ordered sums of the corrected rows to
+    rounding and no longer bit for bit. Each side adds one rounding of its
+    correction, which is smaller than the rows it corrects; three times the
+    bound of two summation orders covers both.
+    """
+    return 3.0 * _order_bound(panel, annotations, block_ids, blocks)
+
+
 def _threads() -> int:
     from summit import gxeldcore
 
@@ -108,6 +121,10 @@ def _plan(genotype, basis, annotations, *, variant_width, panel, blocks, threads
             rhs_policy="tiled",
             target_layout="symmetric",
             target_precision="fp64",
+            # The native order of the block sums is tested without the
+            # same-person control variate, which corrects the block sums and
+            # the rows separately (see _corrected_order_bound).
+            same_person_control_variate=False,
             write_directional_panel=panel,
             num_inference_blocks=blocks,
         )
@@ -518,12 +535,12 @@ def test_default_reference_has_no_panel_and_fits_like_the_earlier_reduction(
         expected_directed_numerator=summary.directed_numerator,
     )
     np.testing.assert_array_equal(summary.block_annotation_mass, masses)
-    bound = _order_bound(panel, annotations, block_ids, len(block_labels))
+    # The default reference applies the same-person control variate.
+    assert summary.reference_build["same_person_control_variate"] is not None
+    bound = _corrected_order_bound(panel, annotations, block_ids, len(block_labels))
     assert np.all(np.abs(summary.block_directed_numerator - earlier) <= bound)
-    np.testing.assert_array_equal(
-        summary.block_directed_numerator,
-        _ordered_block_sums(panel, annotations, block_ids, len(block_labels)),
-    )
+    ordered = _ordered_block_sums(panel, annotations, block_ids, len(block_labels))
+    assert np.all(np.abs(summary.block_directed_numerator - ordered) <= bound)
     # A fit from the earlier reduction agrees within rounding.
     earlier_reference = dataclasses.replace(summary, block_directed_numerator=earlier)
     with warnings.catch_warnings():
@@ -563,12 +580,10 @@ def test_composable_reference_keeps_the_panel(tmp_path: Path) -> None:
     block_ids, block_labels = axes[0], axes[1]
     assert artifact.publication_mode == "composable"
     assert artifact.directional_ldscores is not None
-    np.testing.assert_array_equal(
-        artifact.block_directed_numerator,
-        _ordered_block_sums(
-            artifact.directional_ldscores, artifact.annotations, block_ids,
-            len(block_labels),
-        ),
+    arguments = (artifact.directional_ldscores, artifact.annotations, block_ids, len(block_labels))
+    assert np.all(
+        np.abs(artifact.block_directed_numerator - _ordered_block_sums(*arguments))
+        <= _corrected_order_bound(*arguments)
     )
 
 
@@ -608,7 +623,8 @@ def test_chromosome_route_reduces_native_block_sums_without_the_panel(
                 preferred_variant_block_width=2, preferred_target_probe_tile_width=4,
                 component_diagonal_sample_tile_width=4, num_traits=2,
                 num_residual_components=3, target_layout="symmetric",
-                target_precision="fp64", write_directional_panel=panel,
+                target_precision="fp64", same_person_control_variate=False,
+                write_directional_panel=panel,
                 num_inference_blocks=0 if panel else int(local_blocks.max()) + 1,
             ))
             descriptors = {

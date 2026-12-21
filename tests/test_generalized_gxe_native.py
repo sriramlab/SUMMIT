@@ -127,6 +127,9 @@ def _plan(
             # These tests hold the native product to the Python FP64
             # reference; the FP32 default is tested in test_generalized_gxe_fp32.
             target_precision="fp64",
+            # The Python reference has no same-person control variate; the
+            # correction is tested in test_generalized_gxe_control_variate.
+            same_person_control_variate=False,
         )
     )
 

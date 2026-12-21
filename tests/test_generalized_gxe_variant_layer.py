@@ -514,9 +514,10 @@ def test_references_without_the_layer_say_so(built) -> None:
         warnings.simplefilter("ignore")
         bare, _ = _reference(wf, data, blocks=BLOCKS, variant_layer=False)
     assert not bare.artifact.has_variant_layer
-    # The layer does not change the other outputs. Its third moments end the pass-1 blocks at chromosome
-    # boundaries, which changes only the order of the sums (same_person does not depend on pass 1).
-    assert built["reference"].third_moment_cubic is not None and bare.artifact.third_moment_cubic is None
+    # The layer does not change the other outputs, and it does not bring third moments, which are built only on
+    # request (test_generalized_gxe_third_moments). Requested, they end the pass-1 blocks at chromosome boundaries,
+    # which changes only the order of the sums (same_person does not depend on pass 1).
+    assert built["reference"].third_moment_cubic is None and bare.artifact.third_moment_cubic is None
     np.testing.assert_array_equal(bare.artifact.same_person, built["reference"].same_person)
     for name in ("block_directed_numerator", "genetic_gram", "probe_directed_numerator"):
         value = getattr(built["reference"], name)

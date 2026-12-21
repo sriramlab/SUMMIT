@@ -149,6 +149,8 @@ def _symmetric_plan(
             target_layout="symmetric",
             target_family_count=context_product_families(basis)[1],
             target_precision=precision,
+            # The ordered Python reference has no same-person control variate.
+            same_person_control_variate=False,
         )
     )
 

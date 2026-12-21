@@ -606,6 +606,7 @@ class GeneralizedGxENativeBEDExecutor:
                 )
             configure_variate()
         self._control_variate = control_variate
+        self._control_variate_threads = threads
         self._control_variate_inputs = (
             {
                 "basis": basis_value,
@@ -677,6 +678,9 @@ class GeneralizedGxENativeBEDExecutor:
             variant_group_ids=self._variant_group_ids,
             variant_partition_ids=self._variant_partition_ids,
             strata_per_annotation=self._variant_strata,
+            threads=self._control_variate_threads,
+            # The panel view is this run's own; it is corrected in place.
+            panel_in_place=True,
         )
         for name, value in corrected.items():
             if value is not None and name != "variant_stratum" and not np.all(np.isfinite(value)):

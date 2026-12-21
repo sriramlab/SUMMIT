@@ -54,7 +54,7 @@ def test_interval_fused_statistics_and_joint_profile(tmp_path, q, k, backend):
             512*2**20, 'bed', fixed_effect_rank=fixed.shape[1], threads=threads,
             preferred_variant_block_width=3, preferred_target_probe_tile_width=4,
             component_diagonal_sample_tile_width=4, num_traits=2, num_residual_components=3,
-            target_layout="symmetric", target_precision="fp64")
+            target_layout="symmetric", target_precision="fp64", same_person_control_variate=False)
         plan = plan_generalized_gxe_variant_work(inputs)
         descriptors = {suffix: os.open(str(prefix)+suffix, os.O_RDONLY) for suffix in ('.bed', '.bim', '.fam')}
         try:

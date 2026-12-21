@@ -122,7 +122,7 @@ def _plan(genotype, basis, annotations, partitions, **options):
         genotype_format="bed", threads=_threads(), preferred_variant_block_width=4, preferred_target_probe_tile_width=4,
         preferred_source_probe_tile_width=5, rhs_policy="tiled", target_layout="symmetric",
         target_precision="fp64", variant_layer_strata=2, num_variant_partitions=int(partitions.max()) + 1,
-        **options))
+        **{"third_moments": True, **options}))
 
 
 @needs_third_moments
@@ -177,7 +177,9 @@ def test_plan_budgets_the_sketches() -> None:
             num_annotations=4, memory_limit_bytes=256 * 1024**3, genotype_format="bed", threads=8,
             target_layout="symmetric"))
 
-    layered = plan(variant_layer_strata=10, num_variant_partitions=22)
+    # Third moments are built only on request.
+    assert plan(variant_layer_strata=10, num_variant_partitions=22).tiling["third_moments"] is False
+    layered = plan(variant_layer_strata=10, num_variant_partitions=22, third_moments=True)
     assert layered.tiling["third_moments"] is True
     assert layered.memory["third_moment_sketches"] == (
         8 * 300_000 * 400 + 8 * 400 * 500 + 16 * 100 * 100 + 8 * (22 + 100) * 4**3)
@@ -187,7 +189,8 @@ def test_plan_budgets_the_sketches() -> None:
     bare = plan()
     assert bare.tiling["third_moments"] is False and "third_moment_sketches" not in bare.memory
     # The jackknife leaves out one of at least four probes.
-    assert plan(variant_layer_strata=10, num_variant_partitions=22, num_probes=3).tiling["third_moments"] is False
+    with pytest.raises(ValueError, match="at least 4 probes"):
+        plan(variant_layer_strata=10, num_variant_partitions=22, num_probes=3, third_moments=True)
     off = plan(variant_layer_strata=10, num_variant_partitions=22, third_moments=False)
     assert off.tiling["third_moments"] is False
     with pytest.raises(ValueError, match="variant layer"):
@@ -398,7 +401,8 @@ def test_references_keep_third_moments(tmp_path: Path) -> None:
     prefix, genotype, basis, fixed, annotations, phenotypes, _ = _ld_case(tmp_path, 9101)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        run, _ = _reference(wf, (prefix, genotype, basis, fixed, annotations, phenotypes), blocks=8, variant_strata=4)
+        run, _ = _reference(wf, (prefix, genotype, basis, fixed, annotations, phenotypes), blocks=8, variant_strata=4,
+                            third_moments=True)
     reference = run.artifact
     record = reference.manifest["variant_layer"]["third_moments"]
     assert record["probes"] == 16

@@ -14,6 +14,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from summit.ldscore.generalized_gxe_control_variate import CONTROL_VARIATE_ROW_TILE_ELEMENTS
+
 GENERALIZED_GXE_VARIANT_REFERENCE_KIND = (
     "summit.generalized_gxe.variant_ldscore_reference"
 )
@@ -872,14 +874,16 @@ def _memory_candidate(
         )
     if inputs.effective_same_person_control_variate:
         # The squared-genotype masses (K x N), and for the correction after
-        # pass 2 the context-weighted kernel diagonals of one pair (C x N),
-        # the B x C x C corrections and their mean. The sketches and the
-        # diagonals it reads are counted above (base_sources and
-        # component_kernel_diagonal).
+        # pass 2 one annotation's z^2 - s (N x B) with one context-weighted
+        # copy per thread, the B x C x C corrections and their mean, and one
+        # tile of per-SNP row corrections (the panel is corrected in place).
+        # The sketches and the diagonals it reads are counted above
+        # (base_sources and component_kernel_diagonal).
         memory["same_person_control_variate"] = (
             _checked_product("squared-genotype mass bytes", 8, k, n)
-            + _checked_product("weighted diagonal bytes", 8, c, n)
+            + _checked_product("square deviation bytes", 8, inputs.threads + 1, n, b)
             + _checked_product("control variate bytes", 8, b + 1, c, c)
+            + 8 * min(_checked_product("row correction elements", m, p, c), CONTROL_VARIATE_ROW_TILE_ELEMENTS)
         )
     if inputs.effective_probe_column_diagnostic:
         # B per-probe C x C numerators, and per target tile the
