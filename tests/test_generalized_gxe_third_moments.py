@@ -322,11 +322,18 @@ def test_kept_middle_moments_follow_the_kept_snps() -> None:
     total = sum(_three_person_sum(*(np.array(v[h]) for v in (cubic, square, trace)), n) for h in range(2))
     noisy = total[None] * (1.0 + 0.01 * rng.normal(size=(5, 1, 1, 1)))
 
-    def reference(kept):
+    partition_masses = np.array([weights[partition == h].sum(axis=0) for h in range(2)])
+
+    def reference(kept, record=True):
+        # As restrict_generalized_gxe_reference_targets_v1 leaves it: zero weight on the dropped SNPs, the partition
+        # weights over all SNPs in the record.
+        restriction = {"source_masses": list(masses)}
+        if record:
+            restriction["source_partition_masses"] = partition_masses.tolist()
         return SimpleNamespace(
             third_moment_cubic=np.array(cubic), third_moment_square=np.array(square),
             third_moment_trace=np.array(trace), third_moment_probe_deleted=noisy, n_samples=n, source_masses=masses,
-            target_restriction={"source_masses": list(masses)}, target_mask_bool=kept, annotations=weights,
+            target_restriction=restriction, target_mask_bool=kept, annotations=weights * kept[:, None],
             variant_layer_ldscores=ldscores.astype(np.float32), variant_layer_partition=partition,
             manifest={"variant_layer": {"partitions": {"labels": ["1", "2"]}},
                       "axes": {"annotations": {"masses": list(weights[kept].sum(axis=0)), "names": ["a0", "a1"]}}})
@@ -341,10 +348,28 @@ def test_kept_middle_moments_follow_the_kept_snps() -> None:
     np.testing.assert_allclose(moments.value, exact(whole), rtol=0.05)
     for kept in (ldscores[:, 0] <= np.quantile(ldscores[:, 0], 0.7), rng.uniform(size=m) < 0.6):
         np.testing.assert_allclose(three_person_moments(reference(kept)).value, exact(kept), rtol=0.12)
-    # The restricted lambda3 keeps the relative standard error of the all-SNP lambda3.
-    np.testing.assert_allclose(moments.standard_error, moments.relative_standard_error * np.abs(moments.value),
-                               rtol=1e-12)
+    with pytest.raises(ValueError, match="weights over all SNPs"):
+        three_person_moments(reference(whole, record=False))
+    # Dropping a whole partition scales the relative standard error of the all-SNP lambda3 by
+    # sqrt(sum_h |T3_h| / |T3_kept|), and the replicates carry the same standard error.
+    sums = np.array([_three_person_sum(*(np.array(v[h]) for v in (cubic, square, trace)), n) for h in range(2)])
+    inflation = np.sqrt(np.abs(sums).sum(axis=0) / np.abs(sums[0]))
+    np.testing.assert_allclose(moments.standard_error,
+                               inflation * moments.relative_standard_error * np.abs(moments.value), rtol=1e-12)
+    spread = moments.replicates - moments.replicates.mean(axis=0)
+    np.testing.assert_allclose(np.sqrt((moments.probes - 1.0) / moments.probes * np.sum(spread ** 2, axis=0)),
+                               moments.standard_error, rtol=1e-10)
     assert np.all(moments.relative_standard_error > 0.0) and np.all(moments.relative_standard_error < 0.1)
+    # A drop within partitions scales it by sqrt(sum_h s_h^2 |T3_h| sum_h |T3_h|) / sum_h s_h |T3_h|, which is 1 when
+    # every partition keeps the same share.
+    alternate = np.arange(m) % 2 == 0
+    every = three_person_moments(reference(alternate))
+    shares = np.array([weights[alternate & (partition == h)].sum(axis=0) / partition_masses[h] for h in range(2)])
+    s, size = shares[:, None, :, None], np.abs(sums)
+    inflation = np.sqrt((s * s * size).sum(axis=0) * size.sum(axis=0)) / (s * size).sum(axis=0)
+    assert np.all(inflation >= 1.0 - 1e-12) and np.all(inflation < 1.1)
+    np.testing.assert_allclose(every.standard_error, inflation * every.relative_standard_error * np.abs(every.value),
+                               rtol=1e-12)
 
 
 @needs_third_moments
@@ -383,6 +408,25 @@ def test_references_keep_third_moments(tmp_path: Path) -> None:
     for derived in (loaded, restricted, merged):
         for name in THIRD_MOMENT_ARRAY_NAMES:
             np.testing.assert_array_equal(getattr(derived, name), getattr(reference, name))
+    # The kept middle shares each partition's sum by its kept annotation weight over its weight over all SNPs, also
+    # after a second restriction and a round trip.
+    sections = [np.arange(SPLIT), np.arange(SPLIT, m)]
+    weights = np.asarray(reference.annotations, dtype=np.float64)
+    whole_masses = np.array([weights[section].sum(axis=0) for section in sections])
+    full_moments = three_person_moments(reference)
+    n = float(reference.n_samples)
+    for drop in (np.arange(m) < 10, (np.arange(m) < 10) | (np.arange(m) >= m - 7)):
+        twice = restrict_generalized_gxe_reference_targets_v1(restricted, exclude_snps=drop)
+        for derived in (twice, load_generalized_gxe_variant_reference_v1(
+                write_generalized_gxe_variant_reference_v1(twice, tmp_path / f"restricted_{int(drop.sum())}"))):
+            np.testing.assert_allclose(derived.target_restriction["source_partition_masses"], whole_masses,
+                                       rtol=1e-12)
+            kept = weights * ~drop[:, None]
+            shares = np.array([kept[section].sum(axis=0) for section in sections]) / whole_masses
+            masses = weights.sum(axis=0)
+            expected = np.einsum("habc,hb->abc", full_moments.partition_sums, shares) / (
+                np.einsum("a,b,c->abc", masses, kept.sum(axis=0), masses) * n * (n - 1.0) * (n - 2.0))
+            np.testing.assert_allclose(three_person_moments(derived).value, expected, rtol=1e-10)
     moments = three_person_moments(reference)
     assert moments.value.shape == (2, 2, 2) and np.all(np.isfinite(moments.value))
     assert moments.probes == 16 and np.all(np.isfinite(moments.standard_error))

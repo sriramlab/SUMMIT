@@ -252,5 +252,6 @@ def record(requested: str, status: str, diagnostics: Mapping[str, Any] | None = 
     entry = {"requested": requested, "status": status,
              "method": METHOD if status == "applied" else None}
     if diagnostics:
-        entry["diagnostics"] = dict(diagnostics)
+        # The per-coefficient same-person variances feed the normalization term's floor, not the manifest.
+        entry["diagnostics"] = {key: value for key, value in diagnostics.items() if key != "same_person_variances"}
     return entry

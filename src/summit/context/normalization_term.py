@@ -307,24 +307,26 @@ def degrees_of_freedom(jackknife_variance: np.ndarray, total_variance: np.ndarra
     ``2 v^2 sum_b w_b^2``. A nearly fixed negative term (the normalization term) leaves the jackknife's noise on a
     smaller total, which lowers the degrees of freedom by the squared ratio. Positive added terms (the person-level
     term) have noise of their own that is not estimated, so they do not raise them above the jackknife's. Blocks
-    with few independent SNPs give fewer degrees of freedom than this."""
+    with few independent SNPs give fewer degrees of freedom than this. At least 1 (as in
+    :func:`summit.core.functions.evaluate`); NaN where the SE is blank or the jackknife variance is zero."""
     jack = np.asarray(jackknife_variance, dtype=np.float64)
     total = np.asarray(total_variance, dtype=np.float64)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where(jack > 0.0, np.minimum(total / jack, 1.0), np.nan)
-    return (float(effective_blocks) - 1.0) * ratio * ratio
+    return np.maximum((float(effective_blocks) - 1.0) * ratio * ratio, 1.0)
 
 
 def floor(total_variance: np.ndarray, off_diagonal_variance: np.ndarray, diagonal_variance: np.ndarray
           ) -> tuple[np.ndarray, np.ndarray]:
     """``v_total >= (sqrt(v_off) - sqrt(v_diag))^2``: each estimate is the sum of the weighted squared phenotypes
     (variance v_diag) and the pairs-of-people statistic (v_off), so its variance cannot be smaller. Returns the
-    floored variances and where the floor bound."""
+    floored variances and where the floor bound; a zero bound (v_off = v_diag) leaves a negative variance negative,
+    since it says nothing about its size."""
     off = np.sqrt(np.maximum(np.asarray(off_diagonal_variance, dtype=np.float64), 0.0))
     diag = np.sqrt(np.maximum(np.asarray(diagonal_variance, dtype=np.float64), 0.0))
     bound = (off - diag) ** 2
     total = np.asarray(total_variance, dtype=np.float64)
-    below = total < bound
+    below = (total < bound) & (bound > 0.0)
     return np.where(below, bound, total), below
 
 

@@ -428,7 +428,8 @@ def restrict_generalized_gxe_reference_targets_v1(
     Gram has the kept SNPs on its rows and every reference SNP on its columns
     (:func:`~summit.context.oracle.target_source_gram`), so it is not symmetric; the same-person matrix and the source side (the LD reference SNPs) are unchanged. A restriction that drops nothing
     returns ``reference`` itself. ``manifest["target_restriction"]`` records the kept fraction of each annotation's
-    weight, the share of each block's sum that the layer approximates and the blocks left empty.
+    weight, the share of each block's sum that the layer approximates, the blocks left empty and each variant-layer
+    partition's annotation weight over all SNPs (``source_partition_masses``, for the kept three-person moments).
     """
     from summit.ldscore.generalized_gxe_reference_v1 import derive_generalized_gxe_reference_v1
 
@@ -483,6 +484,14 @@ def restrict_generalized_gxe_reference_targets_v1(
         # noise of the dropped SNPs is kept (conservative).
         shift = np.asarray(reference.directed_numerator, dtype=np.float64) - directed
         arrays["probe_directed_numerator"] = np.asarray(reference.probe_directed_numerator) - shift[None]
+    # Each variant-layer partition's annotation weight over all SNPs, kept from the first restriction on: the kept
+    # three-person moments share each partition's sum by kept weight over this (third moments, kept middle).
+    if reference.target_restriction is not None:
+        partition_masses = reference.target_restriction.get("source_partition_masses")
+    else:
+        totals = np.zeros((len(reference.manifest["variant_layer"]["partitions"]["labels"]), weights.shape[1]))
+        np.add.at(totals, np.asarray(reference.variant_layer_partition, dtype=np.int64), weights)
+        partition_masses = [[float(value) for value in row] for row in totals]
     live = np.sum(block_masses, axis=1) > 0.0
     emptied = [label for label, alive in zip(reference.block_labels, live) if not alive]
     touched = share > 0.0
@@ -500,6 +509,8 @@ def restrict_generalized_gxe_reference_targets_v1(
         "median_approximated_share": float(np.median(share[touched])) if np.any(touched) else 0.0,
         "emptied_blocks": emptied,
     }
+    if partition_masses is not None:
+        record["source_partition_masses"] = partition_masses
     return derive_generalized_gxe_reference_v1(
         reference, arrays=arrays, masses=masses, manifest_updates={"target_restriction": record}
     )

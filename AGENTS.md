@@ -46,7 +46,12 @@ Before changing generalized contextual/G×E reference code, read
   least 4 probes); the fit pushes those lambda3 replicates through the term
   (it is linear in lambda3) to bound each SE's probe error. The floor
   `max(total - probe, bound) + probe` keeps the probe variance outside the
-  bound. Trait summaries keep `residual_gram_same_person` for the projection
+  bound, and its increments go into `raw_normalization_covariance` so that
+  `raw_covariance` and model files give the fit's SEs; a variance still
+  negative leaves a blank SE (never 0). Target restrictions record
+  `source_partition_masses` (each partition's weight over all SNPs), which
+  the kept-middle lambda3 divides by; restricted references keep only the
+  kept SNPs' weights in `annotations`. Trait summaries keep `residual_gram_same_person` for the projection
   guard rho_h on the N×E rows (warn above 0.01, unreliable above 0.05).
 - References and trait summaries record covariate-projection moments
   (`summit.context.spec.ContextProjectionMoments`: the squared projection means

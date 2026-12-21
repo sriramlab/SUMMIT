@@ -540,6 +540,14 @@ def _validate_variant_layer(
             raise ValueError("generalized reference source masses are invalid")
         if np.any(np.asarray(arrays["annotations"])[mask == 0] != 0.0):
             raise ValueError("dropped target SNPs keep annotation weight")
+        if "source_partition_masses" in restriction:
+            totals = np.asarray(restriction["source_partition_masses"], dtype=np.float64)
+            kept = np.zeros((len(record["partitions"]["labels"]), k))
+            np.add.at(kept, np.asarray(arrays["variant_layer_partition"], dtype=np.int64), arrays["annotations"])
+            if totals.shape != kept.shape or not np.all(np.isfinite(totals)) or np.any(
+                kept > totals * (1.0 + 1e-9) + 1e-12
+            ):
+                raise ValueError("generalized reference source partition masses are invalid")
 
 
 def _validate_reference_structure(

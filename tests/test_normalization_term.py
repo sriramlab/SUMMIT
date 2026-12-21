@@ -242,12 +242,13 @@ def test_resolve_and_record() -> None:
 
 
 def test_floor_and_degrees_of_freedom() -> None:
-    floored, below = nt.floor(np.array([0.5, 0.2, -0.1]), np.array([1.0, 1.0, 1.0]), np.array([0.09, 1.0, 0.0]))
-    np.testing.assert_allclose(floored, [0.5, 0.2, 1.0])
-    np.testing.assert_array_equal(below, [False, False, True])
-    dof = nt.degrees_of_freedom(np.array([1.0, 1.0, 0.0]), np.array([0.5, 3.0, 1.0]), 22.0)
+    floored, below = nt.floor(np.array([0.5, 0.2, -0.1, -0.1]), np.array([1.0, 1.0, 1.0, 1.0]),
+                              np.array([0.09, 1.0, 0.0, 1.0]))
+    np.testing.assert_allclose(floored, [0.5, 0.2, 1.0, -0.1])      # a zero bound leaves the variance negative
+    np.testing.assert_array_equal(below, [False, False, True, False])
+    dof = nt.degrees_of_freedom(np.array([1.0, 1.0, 0.0, 1.0, 1.0]), np.array([0.5, 3.0, 1.0, 0.01, np.nan]), 22.0)
     np.testing.assert_allclose(dof[:2], [21.0 * 0.25, 21.0])
-    assert np.isnan(dof[2])
+    assert np.isnan(dof[2]) and dof[3] == 1.0 and np.isnan(dof[4])    # at least 1, blank with a blank SE
 
 
 def test_projection_share_and_its_guard() -> None:
@@ -332,9 +333,14 @@ def test_fit_applies_and_records_the_term(tmp_path) -> None:
     assert term[0, 0] < 0.0                       # the intercept genetic row of the first annotation
     dof = np.asarray(with_term.raw_degrees_of_freedom)
     blocks = with_term.manifest["uncertainty"]["degrees_of_freedom"]["effective_blocks"]
-    assert np.all(dof[np.isfinite(dof)] <= blocks - 1.0 + 1e-9)
+    assert np.all(dof[np.isfinite(dof)] <= blocks - 1.0 + 1e-9) and np.all(dof[np.isfinite(dof)] >= 1.0)
     model = gxe_model(with_term)
     assert "normalization" in model.added
+    # The floor's increments are part of the normalization term, so the covariance, and the model made from the
+    # fit, give the fit's SEs.
+    se = np.asarray(with_term.raw_standard_errors)
+    np.testing.assert_allclose(np.sqrt(np.diag(with_term.raw_covariance)), se, rtol=1e-9)
+    np.testing.assert_allclose(model.standard_errors(), se, rtol=1e-9)
     # The checks that go with the term.
     diagnostics = record["diagnostics"]
     names = tuple(reference.component_index.annotation_names)
@@ -344,6 +350,7 @@ def test_fit_applies_and_records_the_term(tmp_path) -> None:
     assert np.isfinite(effect["largest"]) and effect["largest"] >= 0.0
     assert effect["coefficient"] in (*reference.component_index.names, *summary.residual_names)
     assert diagnostics["floored_variances"] == len(diagnostics["floored_coefficients"])
+    assert diagnostics["negative_variances"] == 0 and diagnostics["negative_coefficients"] == []
     assert "kept_ld_ratio" not in diagnostics
     guard = with_term.manifest["uncertainty"]["projection_guard"]
     assert guard["status"] in ("ok", "too_small", "unreliable")
@@ -355,6 +362,39 @@ def test_fit_applies_and_records_the_term(tmp_path) -> None:
     assert diagnostics["kept_middle"] is not None
     assert diagnostics["kept_ld_ratio"]["largest_deviation"] >= 0.0
     assert set(diagnostics["kept_ld_ratio"]["entry"]) <= set(names)
+
+
+@pytest.mark.skipif(not _third_moments_available(), reason="needs the native module with third moments")
+def test_negative_variances_are_blank_not_zero(tmp_path, monkeypatch) -> None:
+    """Without the person-level term there is no floor: a variance the added terms make negative leaves a blank SE
+    (and blank degrees of freedom), counted and warned about, never a zero SE."""
+    from summit.ldscore.generalized_gxe_fit_v1 import fit_generalized_gxe_variant_model_v1
+
+    reference, summary = _fit_case(tmp_path, variant_strata=4)
+    original = nt.covariance
+
+    def inflated(*args, **kwargs):
+        term, diagnostics = original(*args, **kwargs)
+        return 1.0e3 * term, diagnostics
+
+    monkeypatch.setattr(nt, "covariance", inflated)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fit = fit_generalized_gxe_variant_model_v1(reference, summary, probe_covariance="off", person_level="off")
+    variance = np.diag(fit.raw_covariance)
+    c = len(reference.component_index.names)
+    negative = np.flatnonzero(variance[:c] < 0.0)
+    assert negative.size > 0
+    se = np.asarray(fit.raw_standard_errors)
+    assert np.all(np.isnan(se[negative])) and np.all(np.isnan(np.asarray(fit.raw_degrees_of_freedom)[negative]))
+    assert np.all(se[:c][variance[:c] >= 0.0] >= 0.0)
+    diagnostics = fit.manifest["uncertainty"]["normalization"]["diagnostics"]
+    names = (*reference.component_index.names, *summary.residual_names)
+    named = [names.index(name) for name in diagnostics["negative_coefficients"]]
+    assert diagnostics["negative_variances"] == len(named)
+    assert set(negative) <= set(named) and np.all(variance[named] < 0.0) and np.all(np.isnan(se[named]))
+    assert any(issubclass(w.category, nt.NormalizationTermAccuracyWarning) and "left blank" in str(w.message)
+               for w in caught)
 
 
 @pytest.mark.skipif(not _third_moments_available(), reason="needs the native module with third moments")

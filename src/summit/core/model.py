@@ -344,7 +344,10 @@ class Model:
         return cov if added is None else cov + added
 
     def standard_errors(self) -> np.ndarray:
-        return np.sqrt(np.clip(np.diag(self.covariance()), 0.0, None))
+        """SEs from :meth:`covariance`; NaN where the added terms make a variance negative (as in a function's SE)."""
+        variance = np.diag(self.covariance())
+        with np.errstate(invalid="ignore"):
+            return np.where(variance >= 0.0, np.sqrt(np.maximum(variance, 0.0)), np.nan)
 
     def group_values(self, name: str, theta: np.ndarray | None = None) -> np.ndarray:
         return self.groups[name].values(self.estimate if theta is None else theta)

@@ -870,8 +870,15 @@ middle of λ3, the kernel of the moment, and the full kernels outside, those
 of the phenotypic covariance. The three-person sum is linear in its middle
 kernel, so whole chromosomes are kept or dropped exactly. A chromosome that
 loses some SNPs keeps the share of its annotation weight that they carry, and
-the middle mass is the kept mass. This takes the kept SNPs of a chromosome as
-representative of it. In simulations where the dropped SNPs followed MAF or
+the middle mass is the kept mass. The restricted reference records each
+chromosome's annotation weight over all SNPs for this, since it keeps the
+weights of the kept SNPs only. This takes the kept SNPs of a chromosome as
+representative of it. The random-vector noise of λ3 then comes mostly from
+the kept chromosomes, so the fit scales the relative standard error of λ3 of
+all SNPs by `√(Σ_h s_h² |T_h| Σ_h |T_h|) / Σ_h s_h |T_h|`, for the kept share
+`s_h` and three-person sum `T_h` of chromosome h. The factor is 1 when every
+chromosome keeps the same share and `√(1/f)` when a fraction f of the sums is
+kept in whole chromosomes. In simulations where the dropped SNPs followed MAF or
 LD score, the error of the term was at most 2.3% of the variance of a
 coefficient, and 4.5% when all the dropped SNPs lay in wide blocks of weak LD.
 The kept SNPs are not representative when their LD differs from that of all
@@ -882,7 +889,8 @@ three times as much (ratios of `ℓ` from 0.94 to 1.09 went with ratios of λ3
 from 0.81 to 1.23 in simulations).
 
 The jackknife is the only noisy part of the total. The effective degrees of
-freedom of each standard error are `(B_eff − 1) min(1, v_total/v_jk)²`, with
+freedom of each standard error are `(B_eff − 1) min(1, v_total/v_jk)²`, at
+least 1, with
 `B_eff = 1 / Σ_b w_b²` the effective number of blocks of the size-weighted
 jackknife. A nearly fixed negative term leaves the noise of the jackknife on a
 smaller total. Positive added terms have noise of their own that is not
@@ -892,10 +900,14 @@ and the between-block term estimate, and a weighted sum of squared
 phenotypes, whose variance `v_diag` is the same-person part plus the
 pairs part of the normalization term. Its variance cannot be below
 `(√v_off − √v_diag)²`, and the fit raises a reported variance to that bound
-when the estimated terms fall below it. The random-vector variance is
+when the estimated terms fall below it. The increase is added to the
+normalization term, so the covariance of the coefficients, and a model file
+made from the fit, give the same standard errors. The random-vector variance is
 independent of both parts and is added after the bound. A raised variance is
 the smallest consistent with the two parts, so the fit lists the coefficients
-it raised. In simulations the bound applied in up to 1.4% of replicates with
+it raised. Without the person-level aggregates there is no bound, and a
+variance that the added terms make negative leaves the standard error blank,
+with a warning, rather than zero. In simulations the bound applied in up to 1.4% of replicates with
 Gaussian contexts and 3.2% with skewed ones.
 
 The covariate projection also makes squared phenotypes of different people

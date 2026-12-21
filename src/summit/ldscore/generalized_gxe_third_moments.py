@@ -77,6 +77,9 @@ def validate_third_moments(layer_record: Mapping[str, Any] | None, arrays: Mappi
     present = set(THIRD_MOMENT_ARRAY_NAMES).intersection(arrays)
     record = None if layer_record is None else layer_record.get("third_moments")
     if present and present != set(THIRD_MOMENT_ARRAY_NAMES):
+        if set(THIRD_MOMENT_ARRAY_NAMES) - present == {"third_moment_probe_deleted"}:
+            raise ValueError("generalized reference third moments lack their delete-one-probe sums (a development "
+                             "build before 21 December 2026); rebuild the reference")
         raise ValueError("generalized reference third moments are incomplete")
     if bool(present) != (record is not None):
         raise ValueError("generalized reference third moments and their record disagree")
@@ -119,16 +122,22 @@ class ThreePersonMoments:
 
 def kept_partition_shares(reference: Any) -> np.ndarray:
     """The share of each partition's three-person sum that its kept target SNPs carry in the middle kernel
-    (partitions x K, by middle annotation b): the kept annotation weight of the partition over its whole weight, 1 for
-    an intact partition and 0 for a dropped one."""
+    (partitions x K, by middle annotation b): the kept annotation weight of the partition over its weight over all
+    SNPs, 1 for an intact partition and 0 for a dropped one. A restricted reference stores the kept weights only, so
+    the weights over all SNPs come from its restriction record (``source_partition_masses``)."""
     labels = reference.manifest["variant_layer"]["partitions"]["labels"]
     weights = np.asarray(reference.annotations, dtype=np.float64)
     partition = np.asarray(reference.variant_layer_partition, dtype=np.int64)
     kept = np.asarray(reference.target_mask_bool, dtype=np.float64)
-    total = np.zeros((len(labels), weights.shape[1]))
-    retained = np.zeros_like(total)
-    np.add.at(total, partition, weights)
+    retained = np.zeros((len(labels), weights.shape[1]))
     np.add.at(retained, partition, weights * kept[:, None])
+    restriction = getattr(reference, "target_restriction", None) or {}
+    if "source_partition_masses" not in restriction:
+        raise ValueError("the restricted reference does not record its partitions' weights over all SNPs; restrict "
+                         "the unrestricted reference again")
+    total = np.asarray(restriction["source_partition_masses"], dtype=np.float64)
+    if total.shape != retained.shape or np.any(retained > total * (1.0 + 1e-9) + 1e-12):
+        raise ValueError("the restriction record's partition weights do not match the reference")
     return np.divide(retained, total, out=np.zeros_like(total), where=total > 0.0)
 
 
@@ -136,9 +145,11 @@ def three_person_moments(reference: Any) -> ThreePersonMoments | None:
     """lambda3 of ``reference`` with its delete-one-probe jackknife standard error.
 
     None when the reference has no third moments (built before 21 December 2026, without a variant layer, or composed
-    from several references). The deleted sums run over all partitions and all SNPs, so a target restriction keeps
-    the relative standard error of the all-SNP lambda3 (a slight understatement when the restriction drops whole
-    partitions, whose sketch noise then no longer averages with theirs).
+    from several references). The deleted sums run over all partitions and all SNPs. A target restriction keeps
+    their relative deviations from the all-SNP lambda3, scaled by
+    f = sqrt(sum_h s_h^2 |T3_h| sum_h |T3_h|) / sum_h s_h |T3_h| for kept shares s_h, which is 1 for a restriction that
+    keeps the same share of every partition and sqrt(1 / kept fraction) for one that drops whole partitions (taking
+    each partition's noise variance as proportional to its sum).
     """
     if getattr(reference, "third_moment_cubic", None) is None:
         return None
@@ -170,14 +181,17 @@ def three_person_moments(reference: Any) -> ThreePersonMoments | None:
     relative = np.where(full_scale > 0.0, relative, 0.0)
     value, error, kept_middle = full, full_error, None
     if getattr(reference, "target_restriction", None) is not None:
-        used = sums * kept_partition_shares(reference)[:, None, :, None]
+        shares = kept_partition_shares(reference)[:, None, :, None]
         middle = np.asarray(reference.annotations, dtype=np.float64)[reference.target_mask_bool].sum(axis=0)
         scale = np.einsum("a,b,c->abc", masses, middle, masses) * n * (n - 1.0) * (n - 2.0)
+        size = np.abs(sums)
         with np.errstate(divide="ignore", invalid="ignore"):
-            value = np.where(scale > 0.0, used.sum(axis=0) / scale, 0.0)
-            # Each replicate keeps its relative deviation from the all-SNP lambda3.
-            replicates = np.where(full != 0.0, replicates * (value / full), value)
-        error = np.where(np.isfinite(relative), relative * np.abs(value), full_error)
+            value = np.where(scale > 0.0, (sums * shares).sum(axis=0) / scale, 0.0)
+            inflation = np.sqrt((shares * shares * size).sum(axis=0) * size.sum(axis=0)) / (shares * size).sum(axis=0)
+            inflation = np.where(np.isfinite(inflation), inflation, 1.0)
+            # Each replicate keeps its relative deviation from the all-SNP lambda3, scaled by the inflation.
+            replicates = np.where(full != 0.0, value * (1.0 + inflation * (replicates / full - 1.0)), value)
+        error = np.where(np.isfinite(relative), relative * inflation * np.abs(value), full_error)
         kept_middle = KEPT_MIDDLE
     for array in (value, replicates, error, relative, sums):
         array.setflags(write=False)

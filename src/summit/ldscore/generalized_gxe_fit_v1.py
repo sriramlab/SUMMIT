@@ -793,8 +793,9 @@ class GeneralizedGxEVariantFitResultV1:
     # summit.ldscore.generalized_gxe_probe_noise), zeros when not applied;
     # part of ``raw_covariance``.
     raw_probe_covariance: np.ndarray | None = None
-    # The normalization term (summit.context.normalization_term), zeros when
-    # not applied; part of ``raw_covariance``. ``raw_degrees_of_freedom`` are
+    # The normalization term (summit.context.normalization_term) with the
+    # floor's diagonal increments, zeros when not applied; part of
+    # ``raw_covariance``. ``raw_degrees_of_freedom`` are
     # the effective degrees of freedom of each standard error for t intervals
     # (None in results made before the term existed).
     raw_normalization_covariance: np.ndarray | None = None
@@ -972,12 +973,16 @@ def fit_generalized_gxe_variant_model_v1(
     each reported variance less the probe variance is at least
     ``(sqrt(v_off) - sqrt(v_diag))^2`` (the off-diagonal and same-person
     statistics whose sum each estimate is; the floored coefficients are listed
-    in the manifest, and their SEs are the smallest consistent with the two
-    parts), and ``raw_degrees_of_freedom`` gives each SE's effective degrees of
-    freedom for t intervals, ``(B_eff - 1) min(1, v_total / v_jackknife)^2``
-    with ``B_eff`` the effective number of jackknife blocks (the number of
-    blocks when they are equal). The fit warns when the probe noise of the
-    reference's three-person moments moves an SE by more than 1 per cent, when
+    in the manifest, their SEs are the smallest consistent with the two parts,
+    and the increments are part of ``raw_normalization_covariance``), and
+    ``raw_degrees_of_freedom`` gives each SE's effective degrees of freedom for
+    t intervals, ``(B_eff - 1) min(1, v_total / v_jackknife)^2`` and at least
+    1, with ``B_eff`` the effective number of jackknife blocks (the number of
+    blocks when they are equal). A variance that stays negative (possible
+    without the person-level term, which gives the bound) leaves a blank SE
+    and degrees of freedom, with a warning, and is counted in the manifest.
+    The fit warns when the probe noise of the reference's three-person
+    moments moves an SE by more than 1 per cent, when
     kept target SNPs differ in LD from all SNPs by more than 5 per cent, and
     when the covariate projection carries enough leverage to make the N×E SEs
     too small (``manifest["uncertainty"]["projection_guard"]``).
@@ -1184,21 +1189,23 @@ def fit_generalized_gxe_variant_model_v1(
             warnings.warn(f"Normalization term not applied ({reason}); " + _normalization.NOTE,
                           _normalization.NormalizationTermUnavailableWarning, stacklevel=2)
 
-    def _standard_errors(total: np.ndarray) -> tuple[np.ndarray, int]:
-        variance = np.diag(total)
-        values = np.sqrt(np.maximum(variance, 0.0))
-        negative = 0
-        if person_status == "applied":
-            below = variance < 0.0
-            values[below] = np.nan
-            negative = int(np.count_nonzero(below))
-        else:
-            nxe_rows = c + np.flatnonzero(~_person_level.constant_residual_columns(
-                trait.residual_traces, trait.residual_gram, trait.residual_rank))
-            values[nxe_rows] = np.nan
-        return values, negative
+    blank_rows = np.zeros(len(raw), dtype=bool)
+    if person_status != "applied":
+        # Without the person-level term the N×E SEs miss their same-person variance, so they stay blank.
+        blank_rows[c + np.flatnonzero(~_person_level.constant_residual_columns(
+            trait.residual_traces, trait.residual_gram, trait.residual_rank))] = True
 
-    standard_errors, negative = _standard_errors(covariance + added + person + normalization_covariance)
+    def _standard_errors(*parts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """SEs from the sum of the covariance parts, and the rows whose variance is negative beyond rounding (blank
+        SEs, never zero)."""
+        variance = np.sum([np.diag(part) for part in parts], axis=0)
+        size = np.sum([np.abs(np.diag(part)) for part in parts], axis=0)
+        negative = variance < -1.0e-12 * size
+        values = np.sqrt(np.maximum(variance, 0.0))
+        values[negative | blank_rows] = np.nan
+        return values, negative & ~blank_rows
+
+    standard_errors, negative = _standard_errors(covariance, added, person, normalization_covariance)
     probe = np.zeros_like(covariance)
     probe_noise: dict[str, Any] | None = None
     probe_standard_errors = None
@@ -1274,7 +1281,7 @@ def fit_generalized_gxe_variant_model_v1(
         }
     total_covariance = covariance + added + person + probe + normalization_covariance
     if probe_status == "applied":
-        standard_errors, negative = _standard_errors(total_covariance)
+        standard_errors, negative = _standard_errors(covariance, added, person, probe, normalization_covariance)
     same_person_variances = (
         None if person_diagnostics is None else person_diagnostics.pop("same_person_variances", None))
     coefficient_names = (*reference.component_index.names, *trait.residual_names)
@@ -1286,20 +1293,38 @@ def fit_generalized_gxe_variant_model_v1(
             # variance) and the weighted squared phenotypes (same-person and two-person variance); the
             # probe variance is independent of both and stays outside the bound.
             probe_variance = np.diag(probe)
+            unfloored = np.diag(total_covariance) - probe_variance
             floored, below = _normalization.floor(
-                np.diag(total_covariance) - probe_variance, np.diag(covariance + added),
+                unfloored, np.diag(covariance + added),
                 np.asarray(same_person_variances) + normalization_diagnostics["two_person_diagonal"])
-            standard_errors = np.where(below, np.sqrt(floored + probe_variance), standard_errors)
+            # The floor caps how far the normalization term lowers each variance; its increments join that term,
+            # so the covariance (and a model made from the fit) gives these SEs.
+            increment = np.diag(np.where(below, floored - unfloored, 0.0))
+            normalization_covariance = normalization_covariance + increment
+            total_covariance = total_covariance + increment
+            standard_errors, negative = _standard_errors(covariance, added, person, probe, normalization_covariance)
             floored_names = [coefficient_names[index] for index in np.flatnonzero(below)]
         # The floor gives the smallest variance consistent with the two parts, so these SEs are optimistic.
         normalization_diagnostics["floored_variances"] = len(floored_names)
         normalization_diagnostics["floored_coefficients"] = floored_names
         _normalization_accuracy(normalization_diagnostics, standard_errors, coefficient_names)
+    negative_names = [coefficient_names[index] for index in np.flatnonzero(negative)]
+    if negative_names:
+        warnings.warn(
+            f"The variance of {', '.join(negative_names)} is negative (the added terms outweigh the jackknife "
+            "variance), so the standard error is left blank"
+            + ("; the person-level aggregates of the trait pass would bound it."
+               if person_status != "applied" and normalization_status == "applied" else "."),
+            _normalization.NormalizationTermAccuracyWarning if normalization_status == "applied"
+            else RuntimeWarning, stacklevel=2)
     degrees_of_freedom = _normalization.degrees_of_freedom(
         np.diag(covariance), np.square(standard_errors), effective_blocks)
+    if normalization_status == "applied":
+        normalization_diagnostics["negative_variances"] = len(negative_names)
+        normalization_diagnostics["negative_coefficients"] = negative_names
     if person_status == "applied":
-        # Variances still negative after the floor (none when the normalization term applies).
-        person_diagnostics["negative_variances"] = int(np.count_nonzero(np.isnan(standard_errors)))
+        # Variances still negative after the floor (rare when the normalization term applies).
+        person_diagnostics["negative_variances"] = len(negative_names)
     projection_guard = None
     if person_status == "applied" and getattr(trait, "residual_gram_same_person", None) is not None:
         projection_guard, message = _normalization.projection_guard(
