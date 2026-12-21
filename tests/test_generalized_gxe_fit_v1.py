@@ -340,15 +340,24 @@ def test_every_deleted_fit_matches_direct_frozen_row_assembly(
 ) -> None:
     reference, trait = _synthetic_pair(monkeypatch)
     result = fit_generalized_gxe_variant_model_v1(reference, trait)
+    averaged = fit_generalized_gxe_variant_model_v1(
+        reference, trait, deletion_normalization="full_source"
+    )
     legacy = fit_generalized_gxe_variant_model_v1(
         reference, trait, deletion_normalization="retained"
     )
     np.testing.assert_array_equal(legacy.raw_coefficients, result.raw_coefficients)
+    np.testing.assert_array_equal(averaged.raw_coefficients, result.raw_coefficients)
     axes = reference.manifest["axes"]
     component_annotations = np.asarray(
         [entry[0] for entry in axes["components"]["table"]], dtype=np.int64
     )
     full_masses = reference.annotation_masses
+    source_masses = full_masses[component_annotations]
+    everything = reference.directed_numerator / np.outer(source_masses, source_masses)
+    full_genetic_residual = trait.full_moments.genetic_residual
+    rank2 = float(reference.residual_rank**2)
+    c = len(reference.component_index)
     for index, block in enumerate(reference.block_labels):
         retained_masses = full_masses - reference.block_annotation_mass[index]
         directed = (
@@ -356,50 +365,68 @@ def test_every_deleted_fit_matches_direct_frozen_row_assembly(
             - reference.block_directed_numerator[index]
         )
         component_masses = retained_masses[component_annotations]
-        source_masses = full_masses[component_annotations]
         # Retained target rows, every source column: rows keep the retained
-        # mass, columns the full mass; then the symmetric average.
+        # mass, columns the full mass. By default the replicate keeps this
+        # orientation and adds the full numerator's antisymmetric noise;
+        # "full_source" takes the symmetric average.
         oriented = directed / np.outer(component_masses, source_masses)
-        direct_gram = (
-            float(reference.residual_rank**2) * 0.5 * (oriented + oriented.T)
-        )
+        direct_gram = rank2 * (oriented + 0.5 * (everything.T - everything))
+        averaged_gram = rank2 * 0.5 * (oriented + oriented.T)
         legacy_gram = (
-            float(reference.residual_rank**2)
+            rank2
             * 0.5 * (directed + directed.T)
             / np.outer(component_masses, component_masses)
         )
         trait_moments = _trait_moments_after_deleting_blocks(trait, (block,))
-        transferred = transfer_reference_gram(
-            direct_gram,
-            reference.same_person,
-            reference_n=reference.n_samples,
-            study_n=trait.n_samples,
-        )
-        c = len(reference.component_index)
-        matrix = np.block(
-            [
-                [transferred, trait_moments.genetic_residual],
-                [
-                    trait_moments.genetic_residual.T,
-                    trait_moments.residual_gram,
-                ],
-            ]
-        )
         rhs = np.concatenate(
             (trait_moments.genetic_rhs[:, 0], trait_moments.residual_rhs[:, 0])
         )
-        expected = np.linalg.solve(0.5 * (matrix + matrix.T), rhs)
+
+        def replicate(gram: np.ndarray, symmetric: bool) -> np.ndarray:
+            transferred = transfer_reference_gram(
+                gram,
+                reference.same_person,
+                reference_n=reference.n_samples,
+                study_n=trait.n_samples,
+                symmetric=symmetric,
+            )
+            # The residual rows do not involve the target SNPs; a directed
+            # replicate keeps the full system's.
+            lower = trait_moments.genetic_residual if symmetric else full_genetic_residual
+            matrix = np.block(
+                [
+                    [transferred, trait_moments.genetic_residual],
+                    [lower.T, trait_moments.residual_gram],
+                ]
+            )
+            return np.linalg.solve(0.5 * (matrix + matrix.T) if symmetric else matrix, rhs)
+
         np.testing.assert_allclose(
-            result.raw_loo_coefficients[index],
-            expected,
+            averaged.raw_loo_coefficients[index],
+            replicate(averaged_gram, True),
             rtol=2.0e-14,
             atol=2.0e-14,
+        )
+        np.testing.assert_allclose(
+            result.raw_loo_coefficients[index],
+            replicate(direct_gram, False),
+            rtol=1.0e-11,
+            atol=1.0e-13,
         )
         equations = assemble_generalized_gxe_normal_equations_v1(
             reference, trait, deleted_blocks=(block,)
         )
+        assert equations.target_source
         np.testing.assert_allclose(
-            equations.reference_genetic_gram, direct_gram, rtol=1e-15, atol=0
+            equations.reference_genetic_gram, direct_gram, rtol=1e-14, atol=0
+        )
+        np.testing.assert_array_equal(equations.matrix[c:, :c], full_genetic_residual.T)
+        averaged_equations = assemble_generalized_gxe_normal_equations_v1(
+            reference, trait, deleted_blocks=(block,), deletion_normalization="full_source"
+        )
+        assert not averaged_equations.target_source
+        np.testing.assert_allclose(
+            averaged_equations.reference_genetic_gram, averaged_gram, rtol=1e-15, atol=0
         )
         old_equations = assemble_generalized_gxe_normal_equations_v1(
             reference, trait, deleted_blocks=(block,), deletion_normalization="retained"
@@ -411,6 +438,9 @@ def test_every_deleted_fit_matches_direct_frozen_row_assembly(
         "reuse_full_same_person_v1"
     )
     assert result.manifest["deleted_gram_normalization"] == (
+        "retained_target_rows_full_source_columns_directed_v3"
+    )
+    assert averaged.manifest["deleted_gram_normalization"] == (
         "retained_target_rows_full_source_columns_v2"
     )
     assert legacy.manifest["deleted_gram_normalization"] == (

@@ -41,9 +41,11 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from summit.context.oracle import (
+    DifferentPersonTerms,
     different_person_correction,
     intercept_ld_scalars,
     raw_same_person_intercept,
+    target_source_gram,
     transfer_reference_gram,
 )
 
@@ -219,34 +221,71 @@ def _transferred_genetic_gram(
     study_n: int,
     study_same_person: np.ndarray | None,
     exposure_difference: np.ndarray | None,
+    source_masses: np.ndarray | None = None,
+    source_directed: np.ndarray | None = None,
+    terms: DifferentPersonTerms | None = None,
 ) -> np.ndarray:
     """The fit's transported genetic Gram as a function of the directed numerator.
 
     Mirrors the full (no deleted block) assembly: the reference Gram
     ``r^2 sym(D) / (m m')`` and, with the composition correction, the LD
-    scalars of all blocks, whose sum depends on ``D`` alone.
+    scalars of all blocks, whose sum depends on ``D`` alone. ``source_masses``
+    (the full masses of a target-restricted reference) normalize the source
+    columns and ``source_directed`` is the numerator of every row, as in the
+    restricted Gram (target_source_gram). ``terms`` are the fit's resolved
+    different-person terms; for the projection-corrected transport they remove
+    the projection share from the LD scalars and carry the projection terms.
     """
+    if terms is not None:
+        exposure_difference = terms.exposure_difference
+    share, pair_mass = 0.0, None
+    if terms is not None and terms.label == "projection_corrected":
+        share, pair_mass = float(terms.projection_intercept), float(terms.pair_mass)
     rank_squared = float(residual_rank) ** 2
     component_masses = np.repeat(annotation_masses, pair_count)
-    gram = (
-        rank_squared
-        * 0.5
-        * (directed + directed.T)
-        / np.outer(component_masses, component_masses)
-    )
+    if source_masses is None:
+        gram = (
+            rank_squared
+            * 0.5
+            * (directed + directed.T)
+            / np.outer(component_masses, component_masses)
+        )
+        raw_intercept = raw_same_person_intercept(
+            same_person, annotation_masses, pair_count=pair_count
+        )
+    else:
+        gram = target_source_gram(
+            directed,
+            component_masses,
+            np.repeat(source_masses, pair_count),
+            source_directed,
+            scale=rank_squared,
+        )
+        raw_intercept = same_person[::pair_count, ::pair_count] * np.outer(
+            annotation_masses, source_masses
+        )
     correction = None
     if exposure_difference is not None:
+        sizes = dict(reference_n=reference_n, pair_count=pair_count, pair_mass=pair_mass)
+        source = annotation_masses if source_masses is None else source_masses
         scalars = intercept_ld_scalars(
             rank_squared * directed[None, :, :],
             annotation_masses[None, :],
-            raw_same_person_intercept(
-                same_person, annotation_masses, pair_count=pair_count
-            ),
-            reference_n=reference_n,
-            pair_count=pair_count,
+            raw_intercept + share * np.outer(annotation_masses, source),
+            **sizes,
         )
+        source_scalars = None
+        if source_masses is not None:
+            source_scalars = intercept_ld_scalars(
+                rank_squared * source_directed[None, :, :],
+                source_masses[None, :],
+                (same_person[::pair_count, ::pair_count] + share)
+                * np.outer(source_masses, source_masses),
+                **sizes,
+            )[0]
         correction = different_person_correction(
-            scalars, exposure_difference, masses=annotation_masses
+            scalars, exposure_difference, masses=annotation_masses,
+            source_masses=source_masses, source_scalars=source_scalars,
         )
     return transfer_reference_gram(
         gram,
@@ -255,6 +294,8 @@ def _transferred_genetic_gram(
         study_n=study_n,
         study_same_person=study_same_person,
         different_person_correction=correction,
+        symmetric=source_masses is None,
+        terms=terms,
     )
 
 
@@ -294,6 +335,9 @@ def probe_noise_diagnostic(
     note_share: float = PROBE_NOISE_NOTE_SHARE,
     return_covariance: bool = False,
     included: bool = False,
+    source_masses: np.ndarray | None = None,
+    source_directed_numerator: np.ndarray | None = None,
+    different_person_terms: DifferentPersonTerms | None = None,
 ) -> dict[str, Any] | tuple[dict[str, Any], np.ndarray]:
     """Probe SD of every fitted coefficient from the per-column numerators.
 
@@ -305,7 +349,13 @@ def probe_noise_diagnostic(
     delete-one-probe jackknife, (C + H) square), which the fit adds to its
     standard errors. ``included`` says the fit's standard errors include it,
     which changes only the wording of the note; the shares are always of the
-    variance without it (``standard_errors``).
+    variance without it (``standard_errors``). ``source_masses`` are the full
+    masses of a target-restricted reference and ``source_directed_numerator``
+    the numerator of its every row (None otherwise); each probe then moves
+    the kept and the full numerators alike, and the system stays rows by
+    columns. ``different_person_terms`` are the fit's resolved
+    different-person terms (summit.context.oracle.DifferentPersonTerms), needed
+    to reproduce a projection-corrected Gram.
     """
     columns = np.asarray(probe_directed_numerator, dtype=np.float64)
     directed = np.asarray(directed_numerator, dtype=np.float64)
@@ -325,8 +375,25 @@ def probe_noise_diagnostic(
         study_n=int(study_n),
         study_same_person=study_same_person,
         exposure_difference=exposure_difference,
+        terms=different_person_terms,
+        source_masses=(
+            None if source_masses is None
+            else np.asarray(source_masses, dtype=np.float64)
+        ),
     )
-    base = _transferred_genetic_gram(directed, **arguments)
+    restricted = source_masses is not None
+    every_row = (
+        np.asarray(source_directed_numerator, dtype=np.float64) if restricted else None
+    )
+
+    def transferred(numerator: np.ndarray) -> np.ndarray:
+        if not restricted:
+            return _transferred_genetic_gram(numerator, **arguments)
+        return _transferred_genetic_gram(
+            numerator, source_directed=every_row + (numerator - directed), **arguments
+        )
+
+    base = transferred(directed)
     reproduction = float(
         np.max(np.abs(base - transferred_genetic_gram))
         / max(float(np.max(np.abs(transferred_genetic_gram))), 1e-300)
@@ -341,8 +408,9 @@ def probe_noise_diagnostic(
     perturbation = np.zeros((matrix.shape[0], probes), dtype=np.float64)
     deleted = np.empty((probes, matrix.shape[0]), dtype=np.float64)
     for probe in range(probes):
-        changed = _transferred_genetic_gram(columns[probe], **arguments) - base
-        changed = 0.5 * (changed + changed.T)
+        changed = transferred(columns[probe]) - base
+        if not restricted:
+            changed = 0.5 * (changed + changed.T)
         perturbation[:c, probe] = changed @ genetic
         # Delete-one-probe system: D_(-b) - D = -(D_b - D) / (B - 1), and
         # the transported Gram is affine in D.

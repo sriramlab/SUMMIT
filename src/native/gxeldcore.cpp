@@ -16236,6 +16236,12 @@ NB_MODULE(gxeldcore, module) {
              &GeneralizedGxELDScoreDirectContext::configure_variant_outputs,
              nb::arg("publish_directional_panel"),
              nb::arg("variant_group_ids"), nb::arg("group_count"))
+        .def("configure_variant_layer",
+             &GeneralizedGxELDScoreDirectContext::configure_variant_layer,
+             nb::arg("variant_partition_ids"), nb::arg("partition_count"),
+             nb::arg("strata_per_annotation"))
+        .def("configure_third_moments",
+             &GeneralizedGxELDScoreDirectContext::configure_third_moments)
         .def("info", &GeneralizedGxELDScoreDirectContext::info)
         .def("progress", &GeneralizedGxELDScoreDirectContext::progress)
         .def(

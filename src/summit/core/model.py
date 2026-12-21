@@ -60,7 +60,8 @@ SCHEMA = 2                  # the newest schema read and written: named added co
 SCHEMA_CROSSBLOCK_ONLY = 1  # one added slot, ``crossblock``; what a model with no other added term is written as
 ADDED_PREFIX = "added_"
 # The added covariance terms SUMMIT forms, in the order they are summed and shown, with how reports name them.
-ADDED_TERMS = {"crossblock": "between-block", "person_level": "person-level", "probe": "probe (random vectors)"}
+ADDED_TERMS = {"crossblock": "between-block", "person_level": "person-level", "probe": "probe (random vectors)",
+               "normalization": "normalization"}
 SUFFIX = ".model.npz"
 GENETIC_COVARIANCE = "genetic covariance"
 WEIGHT_RULES = ("sizes", "equal")
@@ -343,7 +344,10 @@ class Model:
         return cov if added is None else cov + added
 
     def standard_errors(self) -> np.ndarray:
-        return np.sqrt(np.clip(np.diag(self.covariance()), 0.0, None))
+        """SEs from :meth:`covariance`; NaN where the added terms make a variance negative (as in a function's SE)."""
+        variance = np.diag(self.covariance())
+        with np.errstate(invalid="ignore"):
+            return np.where(variance >= 0.0, np.sqrt(np.maximum(variance, 0.0)), np.nan)
 
     def group_values(self, name: str, theta: np.ndarray | None = None) -> np.ndarray:
         return self.groups[name].values(self.estimate if theta is None else theta)

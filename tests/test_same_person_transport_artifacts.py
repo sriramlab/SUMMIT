@@ -640,13 +640,17 @@ def test_deleted_systems_reuse_the_full_study_same_person_term() -> None:
         # The different-person correction drops the deleted block's LD scalar
         # and, like the deleted Gram, divides the retained target rows by this
         # deletion's retained masses and the source columns by the full ones.
+        # A replicate is rows by columns, and so are its LD scalars.
+        directed = bool(deleted)
         correction = different_person_correction(
             reference.ld_scalars,
             exposure,
             masses=moments.annotation_masses,
             retained=np.asarray([label not in deleted for label in labels]),
             source_masses=reference.annotation_masses,
+            source_scalars=reference.ld_scalars.sum(axis=0) if directed else None,
         )
+        assert system.target_source == directed
         np.testing.assert_array_equal(
             system.transferred_genetic_gram,
             transfer_reference_gram(
@@ -656,6 +660,7 @@ def test_deleted_systems_reuse_the_full_study_same_person_term() -> None:
                 study_n=trait.n_samples,
                 study_same_person=study_same,
                 different_person_correction=correction,
+                symmetric=not directed,
             ),
         )
 

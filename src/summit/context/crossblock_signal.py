@@ -118,6 +118,7 @@ def block_traces_from_ld_scalars(
     study_n: int,
     *,
     block_ids: Sequence[int] | None = None,
+    source_masses: object | None = None,
 ) -> np.ndarray:
     """Convert raw intercept LD scalars to abar (blocks x K x K).
 
@@ -126,6 +127,9 @@ def block_traces_from_ld_scalars(
     trace of block x is ``n_S (n_S - 1) ell_x / (M M')`` with the full
     annotation masses M, so abar_x = ``(n_S - 1) ell_x / (M M')``. With
     ``block_ids`` (one per row), rows sharing a jackknife block are summed.
+    For a target-restricted reference ``annotation_masses`` are the kept
+    masses m and ``source_masses`` the full ones, and abar_x is
+    ``(n_S - 1) sym(ell_x / (m M'))``, as its Gram is normalized.
     """
     scalars = _finite("ld_scalars", ld_scalars, 3)
     masses = _finite("annotation_masses", annotation_masses, 1)
@@ -139,6 +143,13 @@ def block_traces_from_ld_scalars(
         summed = np.zeros((len(labels),) + scalars.shape[1:])
         np.add.at(summed, inverse, scalars)
         scalars = summed
+    if source_masses is not None:
+        source = _finite("source_masses", source_masses, 1)
+        if source.shape != masses.shape or np.any(source <= 0.0):
+            raise ValueError("source_masses must be positive and match annotation_masses")
+        if not np.array_equal(source, masses):
+            directed = scalars / np.outer(masses, source)[None]
+            return (float(study_n) - 1.0) * 0.5 * (directed + np.swapaxes(directed, 1, 2))
     return (float(study_n) - 1.0) * scalars / np.outer(masses, masses)[None]
 
 

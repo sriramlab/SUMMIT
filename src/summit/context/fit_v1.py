@@ -38,6 +38,7 @@ from .fit import (
 from .oracle import (
     DIFFERENT_PERSON_TRANSPORTS,
     SAME_PERSON_TRANSPORTS,
+    DifferentPersonTerms,
     coefficients_to_omegas,
     context_covariance_surface,
     different_person_correction,
@@ -581,6 +582,9 @@ def assemble_contextual_normal_equations_from_moments_v1(
     same_person_transport: str | None = None,
     different_person_correction: np.ndarray | None = None,
     different_person_transport: str | None = None,
+    target_source: bool = False,
+    different_person_terms: DifferentPersonTerms | None = None,
+    full_genetic_residual: np.ndarray | None = None,
 ) -> ContextNormalEquations:
     """Assemble the shared population-transfer system from compact moments.
 
@@ -589,7 +593,15 @@ def assemble_contextual_normal_equations_from_moments_v1(
     study same-person term, as they reuse the full reference ``D_R``.
     ``different_person_correction`` is this deletion's composition correction
     (summit.context.oracle.different_person_correction), labelled
-    "composition_corrected"; without it the label is "scaled_legacy".
+    "composition_corrected", or "projection_corrected" together with the
+    ``different_person_terms`` that carry its projection terms and scale;
+    without it the label is "scaled_legacy".
+    ``target_source`` keeps the rows (kept target SNPs) and columns (every
+    source SNP) of a target-restricted Gram apart instead of averaging them
+    (summit.context.oracle.target_source_gram).  Such a system may take
+    ``full_genetic_residual`` (C x H), the genetic-residual traces of the full
+    kernels, for its residual rows: the residual moments do not involve the
+    target SNPs, so their expectations use every SNP.
     """
     requested = tuple(deleted_groups)
     if array_sha256(reference_moments.annotation_masses) != array_sha256(
@@ -602,10 +614,14 @@ def assemble_contextual_normal_equations_from_moments_v1(
                 f"{same_person_transport!r} requires a study same-person matrix."
             )
         same_person_transport = "scaled_legacy"
-    elif same_person_transport not in ("own_rows_exact", "fourth_moment_difference"):
+    elif same_person_transport not in (
+        "own_rows_exact",
+        "projection_moment_difference",
+        "fourth_moment_difference",
+    ):
         raise ValueError(
-            "A study same-person matrix requires its own_rows_exact or "
-            "fourth_moment_difference label."
+            "A study same-person matrix requires its own_rows_exact, "
+            "projection_moment_difference or fourth_moment_difference label."
         )
     if different_person_correction is None:
         if different_person_transport not in (None, "scaled_legacy"):
@@ -613,10 +629,20 @@ def assemble_contextual_normal_equations_from_moments_v1(
                 f"{different_person_transport!r} requires a different-person correction."
             )
         different_person_transport = "scaled_legacy"
-    elif different_person_transport != "composition_corrected":
+    elif different_person_transport not in ("composition_corrected", "projection_corrected"):
         raise ValueError(
-            "A different-person correction requires its composition_corrected label."
+            "A different-person correction requires its composition_corrected or "
+            "projection_corrected label."
         )
+    if (different_person_transport == "projection_corrected") != (
+        different_person_terms is not None
+        and different_person_terms.label == "projection_corrected"
+    ):
+        raise ValueError("projection_corrected needs its different-person terms.")
+    if different_person_terms is not None and (
+        different_person_terms.label != different_person_transport
+    ):
+        raise ValueError("different-person terms disagree with their label.")
     transferred = transfer_reference_gram(
         reference_moments.gram,
         reference_moments.same_person,
@@ -624,6 +650,8 @@ def assemble_contextual_normal_equations_from_moments_v1(
         study_n=trait.n_samples,
         study_same_person=study_same_person,
         different_person_correction=different_person_correction,
+        symmetric=not target_source,
+        terms=different_person_terms,
     )
     c = len(component_index)
     h = len(trait.residual_names)
@@ -632,7 +660,15 @@ def assemble_contextual_normal_equations_from_moments_v1(
     matrix[:c, c:] = trait_moments.genetic_residual
     matrix[c:, :c] = trait_moments.genetic_residual.T
     matrix[c:, c:] = trait_moments.residual_gram
-    matrix = 0.5 * (matrix + matrix.T)
+    if full_genetic_residual is not None:
+        full_traces = np.asarray(full_genetic_residual, dtype=np.float64)
+        if not target_source or full_traces.shape != (c, h):
+            raise ValueError(
+                "full_genetic_residual needs a target_source system and shape C x H."
+            )
+        matrix[c:, :c] = full_traces.T
+    if not target_source:
+        matrix = 0.5 * (matrix + matrix.T)
     rhs = np.concatenate(
         (
             trait_moments.genetic_rhs[:, trait_index],
@@ -654,6 +690,7 @@ def assemble_contextual_normal_equations_from_moments_v1(
         transferred_genetic_gram=transferred,
         reference_n=reference_n,
         study_n=trait.n_samples,
+        target_source=target_source,
         same_person_transport=same_person_transport,
         different_person_transport=different_person_transport,
     )

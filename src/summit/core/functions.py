@@ -305,6 +305,10 @@ def evaluate(function: Function, models: Sequence[Model], names: Sequence[str], 
         denominator = sum(v * v / d for v, d in zip(var_parts, df_parts))
         df = var_jk * var_jk / denominator if denominator > 0 else min(df_parts)
         df = max(float(df), 1.0)
+    if var_jk > 0 and 0 < var_jk + var_all < var_jk:
+        # Added terms that lower the variance (person-level cross terms, the normalization term) are nearly fixed,
+        # so the jackknife's noise sits on a smaller total (summit.context.normalization_term.degrees_of_freedom).
+        df = max(float(df) * ((var_jk + var_all) / var_jk) ** 2, 1.0)
     n_eff = float(min(n_eff_parts))
     if len(sets) == 1 and len(sets[0]) > 1:
         blocks = "paired by block (" + ", ".join(names[i] for i in sets[0]) + ")"

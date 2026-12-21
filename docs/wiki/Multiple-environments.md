@@ -235,6 +235,57 @@ the same scaling, exposures and fixed effects. For binary traits,
 only with the reference it was prepared with
 ([Generalized G×E PCGC](Generalized-GxE-PCGC.md)).
 
+## Fitting on some of the SNPs
+
+A fit can leave out target SNPs that a study lacks, that fail its quality
+control or that an analysis excludes, such as the MHC region. Give their IDs
+(as in the BIM file) or a boolean mask over the reference's SNPs.
+
+```python
+fit = fit_generalized_gxe_variant_model_v1(
+    reference, trait, trait_selector="ldl", exclude_snps=missing_ids,
+)
+# or keep only these SNPs
+fit = fit_generalized_gxe_variant_model_v1(reference, trait, snps=study_ids)
+```
+
+As in LD score regression, only the SNPs whose statistics enter the fit
+change. Heritability stays defined over the reference's SNPs, and the LD
+scores of the SNPs that remain still count every reference SNP, including
+the ones left out. IDs that the reference does not have are ignored and
+counted in `fit.manifest["target_matching"]`.
+
+The reference needs its variant layer, a small per-SNP table that
+`run_reference` stores by default (`variant_layer=False` leaves it out). It
+holds, for each SNP, K intercept LD scores and a minor-allele-frequency
+stratum, and for each chromosome, SNP class and stratum a few small matrices.
+For 450,000 SNPs, 10 basis columns and 4 classes it adds about 60 MB to the
+reference file and nothing noticeable to the run. `summit reference plan`
+budgets it (`--no-variant-layer`, `--variant-strata`, `--chromosomes`), and
+`summit reference inspect` reports it. A reference built without it says so
+when a fit asks to drop SNPs.
+
+The trait summary must cover the same SNPs. One made on all SNPs is summed
+again over the kept SNPs from its per-SNP statistics, which is exact, but its
+person-level sums belong to all SNPs, so the N×E coefficients then get no
+standard error. Passing the same `snps` or `exclude_snps` to
+`run_trait_batch` forms the trait statistics on the kept SNPs, with every
+term of the standard errors.
+
+The jackknife keeps the reference's blocks, each weighted by the SNPs it
+keeps; a block left without SNPs leaves the jackknife, with a
+`TargetRestrictionNote`. `jackknife_blocks` merges blocks for any fit: a
+number of blocks (runs of whole consecutive blocks), `"chromosome"`, or one
+label per block. Merging is exact, because it adds the stored block sums.
+
+`restrict_generalized_gxe_reference_targets_v1(reference, exclude_snps=...)`
+and `merge_generalized_gxe_reference_blocks_v1(reference, "chromosome")`
+(module `summit.ldscore.generalized_gxe_variant_layer`) return the restricted
+or merged reference, which can be written and reused like any other. A fit
+without these options is unchanged. How the reference sums of the kept SNPs
+are formed, and why their normal equations are not symmetric, is described in
+[Methods](Methods.md#fits-on-some-of-the-snps).
+
 ## Outputs and standard errors
 
 The fit's fields start with `raw_` because they hold the estimates as
@@ -281,13 +332,18 @@ N×E coefficients have no standard error or P value, and the fit warns. Trait
 statistics computed inside the reference step (the fused route) do not have the
 sums.
 
-One part of the variance is in none of these terms: the realized genetic
-variance that enters the normalization `yᵀy` and the residual moments along
-with the genetic moments ([Methods](Methods.md#person-level-variance)). It
-lowers the true variance of `omega_00`, the residual constant and the
+The realized genetic variance also enters the normalization `yᵀy` and the
+residual moments along with the genetic moments, which none of these terms
+see. It lowers the true variance of `omega_00`, the residual constant and the
 intercept-by-exposure residual terms, slightly at N/M_e near 1 (−3% of the
 variance) and by about 16% at N/M_e near 5 with h² = 0.25, as in UK Biobank
-array data, so their standard errors are conservative there.
+array data. The fit adds a normalization term for it from the reference's
+three-person LD moments ([Methods](Methods.md#normalization-term)).
+`normalization_term="auto"` (the default) adds it when the reference has them
+(references built from 20 December 2026 with a variant layer), `"on"` requires
+it and `"off"` leaves it out. Without it these standard errors are
+conservative at biobank scale. The fit also reports effective degrees of
+freedom for t intervals in `raw_degrees_of_freedom`.
 
 The reference uses the same random vectors in every jackknife replicate, so
 the jackknife also misses the error that the random vectors add. When the
@@ -347,16 +403,21 @@ fit.raw_probe_covariance}`, and returns the jackknife part as
 ## Transferring the reference to the trait's people
 
 A reference is computed once in all people of the model, and a trait may be
-measured in only some of them. The fit uses the cross-products of the
-genotype-by-exposure columns among the trait's people, which the reference
-holds for its own people. These cross-products have two parts. The
-same-person part pairs each person with themselves, and the different-person
-part pairs two different people. Both depend on the exposures of the people
-included, and the fit therefore recomputes both for the trait's people
-([Methods](Methods.md#reference-transfer-and-fitting)). Trait summaries record
-the second and fourth moments of the trait's people's exposures. References
-record the same moments for the reference's people when the basis is given,
-as `run_reference` does.
+measured in only some of them, or in a separate group of people of the same
+ancestry. The fit uses the cross-products of the genotype-by-exposure columns
+among the trait's people, which the reference holds for its own people. These
+cross-products have two parts. The same-person part pairs each person with
+themselves, and the different-person part pairs two different people. Both
+depend on the exposures and covariates of the people included, and the fit
+therefore recomputes both for the trait's people
+([Methods](Methods.md#reference-transfer-and-fitting)). Residualizing on
+covariates leaves the different-person part with a term that does not grow
+with the number of people, and the fit carries each group's term exactly
+([Methods](Methods.md#covariate-projection)). Trait summaries record the second
+and fourth moments of the trait's people's exposures and the projection
+moments of their covariates. References record the same moments for the
+reference's people when the basis and covariates are given, as `run_reference`
+does.
 
 For a trait measured in some of the people, pass their FAM row indices
 `rows`, in increasing order, as `row_selection` to `run_trait_batch`, with
@@ -371,21 +432,39 @@ part in `fit.manifest` as `same_person_transport` and
 
 | Reference | Same-person part | Different-person part |
 |---|---|---|
-| `summary`, with exposure moments | recomputed from the fourth moments of both groups of people (`fourth_moment_difference`) | corrected for the trait's exposure distribution (`composition_corrected`) |
-| `composable`, fit with `study_rows=rows` | exact, from each person's stored values (`own_rows_exact`) | corrected for the trait's exposure distribution (`composition_corrected`) |
-| with fourth but without second moments | as above | scaled by sample size, with a warning |
+| `summary` | recomputed from the projected moments of both groups of people (`projection_moment_difference`) | corrected for the trait's exposures and covariates (`projection_corrected`) |
+| `composable`, fit with `study_rows=rows` | exact, from each person's stored values (`own_rows_exact`) | corrected for the trait's exposures and covariates (`projection_corrected`) |
+| built before 20 December 2026, with exposure moments | recomputed from the fourth moments of both groups of people (`fourth_moment_difference`) | corrected for the trait's exposures only (`composition_corrected`), with a warning |
 | without fourth moments | scaled by sample size, with a warning | scaled by sample size, with a warning |
 
 `rows` are the trait's people as indices into the reference's people, as in
 `fit_generalized_gxe_variant_model_v1(reference, trait, study_rows=rows)`.
 The terms scaled by sample size are biased when whether a person is measured
-depends on the exposures.
+depends on the exposures. The composition correction alone is biased when the
+trait's people differ from the reference's in number or covariates, most of
+all for a small reference.
+
+A reference or trait summary written before 20 December 2026 gains the
+projection moments without reading genotypes again, from the basis and the
+orthonormal covariate basis it was computed with:
+
+```python
+from dataclasses import replace
+from summit.context.spec import context_projection_moments
+from summit.ldscore.generalized_gxe_reference_v1 import add_reference_projection_moments_v1
+
+reference = add_reference_projection_moments_v1(reference, basis, fixed)
+trait = replace(trait, context_projection=context_projection_moments(basis[rows], fixed_rows))
+```
+
+Here `fixed` is the reference's covariate basis and `fixed_rows` the trait's,
+as passed to `run_reference` and `run_trait_batch`.
 
 ## Reusing annotation columns
 
 A reference written with `mode="summary"` stores sums over people only. These
-include the same-person matrix and the second and fourth moments of the
-reference's exposures. It stores the per-SNP directional LD scores only with
+include the same-person matrix, the second and fourth moments of the
+reference's exposures and the projection moments of its covariates. It stores the per-SNP directional LD scores only with
 `include_directional_panel=True`, and otherwise only their sums within its
 jackknife blocks, which are then fixed. A reference written with
 `mode="composable"` also keeps the annotation columns, the per-SNP directional
@@ -405,7 +484,7 @@ trait statistics must then use the new blocks. The sources must share the
 ordered people, SNPs, exposure definitions and genotype scaling. Check these
 against the run records of the source references, because files of equal
 dimensions can still differ in them. The composed reference keeps the
-exposure moments when every source carries them.
+exposure and projection moments when every source carries them.
 
 ## SNP classes
 

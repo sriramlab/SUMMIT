@@ -334,6 +334,15 @@ def native_global_variant_probes(
     )
 
 
+_VARIANT_IDENTIFIER_BYTES = 32
+"""Planned bytes per SNP for the variant layer's identifiers (ID, alleles,
+position, chromosome); the stored size depends on the ID and allele lengths."""
+
+DEFAULT_VARIANT_LAYER_STRATA = 10
+"""Minor-allele-frequency strata per chromosome and annotation in the variant
+layer."""
+
+
 @dataclass(frozen=True)
 class GeneralizedGxEPlanInputs:
     num_samples: int
@@ -359,6 +368,13 @@ class GeneralizedGxEPlanInputs:
     # Jackknife blocks whose sums of the per-SNP rows (J x C x C) the native
     # executor accumulates during pass 2; 0 accumulates none.
     num_inference_blocks: int = 0
+    # The variant layer that lets a fit drop target SNPs: per SNP and
+    # annotation an intercept LD score and a minor-allele-frequency stratum,
+    # and the sums of the per-SNP rows within variant_layer_strata strata per
+    # partition (chromosome) and annotation, (partitions x K x S) x P x C
+    # during pass 2. 0 forms no layer.
+    variant_layer_strata: int = 0
+    num_variant_partitions: int = 0
     output_storage_bytes: int = 8
     component_diagonal_sample_tile_width: int = 1024
     write_composable_payload: bool = False
@@ -387,6 +403,21 @@ class GeneralizedGxEPlanInputs:
     # SNPs, so its size does not grow with M) for the fit's probe variance.
     # None resolves to True for the symmetric layout, the only one that has it.
     probe_column_diagnostic: bool | None = None
+    # Per partition of the variant layer, the third-moment traces of the
+    # unprojected pass-1 sketches (partitions x K^3, x K^2 and x K), from
+    # which the fit estimates the three-person moments of the kernels for
+    # its standard errors. Pass 1 then holds one partition's sketches
+    # (N x K x B) and their Gram at a time. None resolves to True whenever
+    # there is a variant layer and at least 4 probes.
+    third_moments: bool | None = None
+
+    @property
+    def effective_third_moments(self) -> bool:
+        """Whether pass 1 forms the third-moment traces: the request, or
+        True with a variant layer and at least 4 probes."""
+        if self.third_moments is None:
+            return bool(self.variant_layer_strata) and self.num_probes >= 4
+        return bool(self.third_moments)
 
     @property
     def effective_target_precision(self) -> str:
@@ -420,8 +451,17 @@ class GeneralizedGxEPlanInputs:
         _require_positive_int(
             "fixed_effect_rank", self.fixed_effect_rank, allow_zero=True
         )
-        for name in ("num_traits", "num_residual_components", "num_inference_blocks"):
+        for name in ("num_traits", "num_residual_components", "num_inference_blocks",
+                     "variant_layer_strata", "num_variant_partitions"):
             _require_positive_int(name, getattr(self, name), allow_zero=True)
+        if bool(self.variant_layer_strata) != bool(self.num_variant_partitions):
+            raise ValueError("variant_layer_strata and num_variant_partitions must both be positive or zero")
+        if self.variant_layer_strata > 255:
+            raise ValueError("variant_layer_strata must be at most 255")
+        if self.third_moments is not None and not isinstance(self.third_moments, bool):
+            raise TypeError("third_moments must be boolean or None")
+        if self.third_moments and (not self.variant_layer_strata or self.num_probes < 4):
+            raise ValueError("third_moments need the variant layer and at least 4 probes")
         if bool(self.num_traits) != bool(self.num_residual_components):
             raise ValueError("fused trait and residual counts must both be positive or zero")
         if self.fixed_effect_rank >= self.num_samples:
@@ -698,6 +738,25 @@ def _memory_candidate(
             c,
             c,
         )
+    if inputs.variant_layer_strata:
+        # Stratum sums (FP64), per-SNP intercepts (FP64) and strata (int32).
+        memory["variant_layer"] = _checked_product(
+            "variant layer stratum sum bytes", 8, inputs.num_variant_partitions,
+            k, inputs.variant_layer_strata, p, c,
+        ) + _checked_product("variant layer per-SNP bytes", 12, m, k)
+    if inputs.effective_third_moments:
+        # One partition's sketches (N x KB), their Gram, a B x KB panel and
+        # two B x B rotations; the per-partition traces and the B deleted
+        # three-person sums.
+        memory["third_moment_sketches"] = (
+            _checked_product("third-moment sketch bytes", 8, n, k, b)
+            + _checked_product("third-moment Gram bytes", 8, k * b, k * b + b)
+            + _checked_product("third-moment rotation bytes", 16, b, b)
+            + _checked_product(
+                "third-moment output bytes", 8,
+                inputs.num_variant_partitions + b, k, k, k,
+            )
+        )
     if inputs.target_layout == "symmetric":
         # The symmetric target product reads the base sources V_k and the
         # context products phi_a*phi_c in pass 2. The projected contextual
@@ -905,6 +964,21 @@ def plan_generalized_gxe_variant_work(
         c,
         c,
     )
+    if inputs.variant_layer_strata:
+        # Intercept LD scores (float32) and strata (uint8) per SNP and
+        # annotation, the ratio matrices (float32, partitions x K x S x K x P
+        # x P), the annotations (FP64, also kept by composable references) and
+        # about _VARIANT_IDENTIFIER_BYTES of identifiers per SNP.
+        output_size += _checked_product("variant layer per-SNP output bytes", 5, m, k)
+        output_size += _checked_product(
+            "variant layer ratio output bytes", 4, inputs.num_variant_partitions,
+            k, inputs.variant_layer_strata, k, p, p,
+        )
+        output_size += _checked_product(
+            "variant layer identifier output bytes", _VARIANT_IDENTIFIER_BYTES, m
+        )
+        if not inputs.write_composable_payload:
+            output_size += _checked_product("variant layer annotation output bytes", 8, m, k)
     if inputs.write_composable_payload:
         output_size += _checked_product(
             "composable annotation output bytes", 8, m, k
@@ -1142,6 +1216,20 @@ def plan_generalized_gxe_variant_work(
     directed_aggregation_flops = _checked_product(
         "directed aggregation flops", 2, m, k, k, p, p
     )
+    # Per partition the Gram, then per unordered annotation triple three
+    # B x B products (its share of the panel and the two rotations).
+    third_moment_flops = (
+        _checked_product(
+            "third-moment Gram flops", 2, n, k * b, k * b,
+            inputs.num_variant_partitions,
+        )
+        + _checked_product(
+            "third-moment triple flops", 6, b, b, b,
+            k * (k + 1) * (k + 2) // 6, inputs.num_variant_partitions,
+        )
+        if inputs.effective_third_moments
+        else 0
+    )
     total_estimated_flops = sum(
         (
             pass1_flops,
@@ -1151,6 +1239,7 @@ def plan_generalized_gxe_variant_work(
             component_annotation_flops,
             pair_reduction_flops,
             directed_aggregation_flops,
+            third_moment_flops,
             target_correction_flops,
         )
     )
@@ -1188,6 +1277,9 @@ def plan_generalized_gxe_variant_work(
                if inputs.num_traits else {}),
             **({"J": inputs.num_inference_blocks}
                if inputs.num_inference_blocks else {}),
+            **({"S": inputs.variant_layer_strata,
+                "partitions": inputs.num_variant_partitions}
+               if inputs.variant_layer_strata else {}),
         },
         work={
             "pass1_flops": pass1_flops,
@@ -1201,6 +1293,7 @@ def plan_generalized_gxe_variant_work(
             "pair_reduction_product_terms": reduction_terms,
             "pair_reduction_flops": pair_reduction_flops,
             "directed_aggregation_flops": directed_aggregation_flops,
+            "third_moment_flops": third_moment_flops,
             "total_estimated_flops": total_estimated_flops,
             "pass1_rhs_products": pass1_rhs_products,
             "pass2_rhs_products": pass2_rhs_products,
@@ -1240,6 +1333,7 @@ def plan_generalized_gxe_variant_work(
                 else None
             ),
             "probe_column_diagnostic": inputs.effective_probe_column_diagnostic,
+            "third_moments": inputs.effective_third_moments,
             "directional_panel": inputs.write_directional_panel,
         },
         descriptor={

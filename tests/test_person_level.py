@@ -133,6 +133,8 @@ def test_stream_matches_the_dense_statistics(tmp_path) -> None:
     assert "person_level_seconds" not in plain_report
     for name in ("scores", "information", "residual_information"):
         np.testing.assert_array_equal(getattr(plain, name), getattr(streamed, name))
+    for name in ("residual_gram", "residual_gram_same_person"):
+        np.testing.assert_allclose(getattr(streamed, name), getattr(dense, name), rtol=1e-12, atol=1e-12)
 
 
 def test_covariance_term_matches_the_direct_sandwich() -> None:
@@ -178,6 +180,12 @@ def test_covariance_term_matches_the_direct_sandwich() -> None:
     j = np.column_stack([np.linalg.inv(a), -theta / r])
     np.testing.assert_allclose(cov, j @ s @ j.T, rtol=1e-9, atol=1e-12 * np.max(np.abs(cov)))
     assert diagnostics["diagonal_functions"] == 4
+    # The same-person variances (for the normalization term's floor) stay out of the manifest record.
+    jd = j @ np.vstack([psi_d, np.zeros((0, n))])
+    np.testing.assert_allclose(diagnostics["same_person_variances"], np.sum(jd * jd, axis=1), rtol=1e-9,
+                               atol=1e-12 * np.max(np.abs(cov)))
+    entry = person_level.record("auto", "applied", diagnostics)
+    assert "same_person_variances" not in entry["diagnostics"] and entry["diagnostics"]["diagonal_functions"] == 4
 
 
 def test_constant_residual_columns() -> None:

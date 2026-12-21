@@ -76,6 +76,13 @@ def _fit_parts(fit: Any) -> dict:
         if probe_record.get("status") == "not_available":
             notes.append("the fit's standard errors leave out the probe variance: " + str(
                 probe_record.get("note") or "the reference has no per-probe-column numerators"))
+        normalization_record = uncertainty.get("normalization") or {}
+        normalization_applied = normalization_record.get("status") == "applied"
+        if normalization_record.get("status") == "not_available":
+            notes.append("the fit's standard errors leave out the normalization term, so those of the additive "
+                         "and residual variances are too large when the sample is large against the number of "
+                         "effective SNPs; references built with third moments (variant layer, December 2026) "
+                         "give it")
         added = {}
         if applied:
             added["crossblock"] = np.asarray(fit.raw_crossblock_covariance)
@@ -83,6 +90,8 @@ def _fit_parts(fit: Any) -> dict:
             added["person_level"] = np.asarray(fit.raw_person_level_covariance)
         if probe_applied:
             added["probe"] = np.asarray(fit.raw_probe_covariance)
+        if normalization_applied:
+            added["normalization"] = np.asarray(fit.raw_normalization_covariance)
         return dict(
             made_from="SUMMIT-GxE fit (fit_generalized_gxe_variant_model_v1)",
             coefficients=fit.raw_coefficients, loo=fit.raw_loo_coefficients,
@@ -233,9 +242,10 @@ def write_model(path: str | os.PathLike, fit: Any, *, reference: Any = None, tra
 # --------------------------------------------------------------------------------- fit.npz of the propagate recipe
 FIT_FILE_KEYS = ("omega", "coefficients")
 # The covariances a fit.npz may carry besides the jackknife, by added-term name (summit.core.model.ADDED_TERMS); the
-# fit's raw_crossblock_covariance, raw_person_level_covariance and raw_probe_covariance saved under these keys.
+# fit's raw_crossblock_covariance, raw_person_level_covariance, raw_probe_covariance and raw_normalization_covariance
+# saved under these keys.
 FIT_FILE_ADDED = {"crossblock": "crossblock_covariance", "person_level": "person_level_covariance",
-                  "probe": "probe_covariance"}
+                  "probe": "probe_covariance", "normalization": "normalization_covariance"}
 
 
 def is_fit_file(path: str | os.PathLike) -> bool:
@@ -252,8 +262,8 @@ def is_fit_file(path: str | os.PathLike) -> bool:
 
 def model_from_fit_file(path: str | os.PathLike, *, basis_names: Sequence[str] | None = None) -> Model:
     """The model of a SUMMIT-GxE ``fit.npz`` written for propagate's ``gxe:`` source (omega, coefficients,
-    loo_coefficients and optionally crossblock_covariance, person_level_covariance and probe_covariance, the fit's
-    added terms; FIT_FILE_ADDED). The file holds no names: SNP classes are class0, class1, ...
+    loo_coefficients and optionally crossblock_covariance, person_level_covariance, probe_covariance and
+    normalization_covariance, the fit's added terms; FIT_FILE_ADDED). The file holds no names: SNP classes are class0, class1, ...
     as in the gxe: source, features f0, f1, ... unless ``basis_names`` is given, residual terms r0, r1, ...."""
     from .oracle import coefficients_to_omegas
     from .spec import ContextComponentIndex, ContextPairIndex
