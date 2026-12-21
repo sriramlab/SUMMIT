@@ -138,7 +138,7 @@ class GeneralizedGxEPerVariantTraitStatistics:
     # The same-person part sum_i d_h(i) d_h'(i) (1 - H_i)^2 of residual_gram
     # (H x H, H_i the covariate leverage); residual_gram minus it is the part
     # that the covariate projection makes between different people. None for
-    # statistics computed before 21 December 2026.
+    # statistics computed before 20 December 2026.
     residual_gram_same_person: np.ndarray | None = None
 
     def __post_init__(self) -> None:
@@ -284,7 +284,7 @@ class GeneralizedGxETraitSummary:
     # for summaries written before 20 December 2026.
     context_projection: ContextProjectionMoments | None = None
     # The same-person part of residual_gram, sum_i d_h(i) d_h'(i) (1 - H_i)^2
-    # (H x H); None for summaries written before 21 December 2026.
+    # (H x H); None for summaries written before 20 December 2026.
     residual_gram_same_person: np.ndarray | None = None
 
     def __post_init__(self) -> None:

@@ -966,7 +966,7 @@ def fit_generalized_gxe_variant_model_v1(
     negative, and largest for the additive variance and the residual variance
     when the sample is large against the number of effective SNPs. ``"auto"``
     (the default) applies it when the reference carries third moments
-    (references built from 21 December 2026 with a variant layer) and the
+    (references built from 20 December 2026 with a variant layer) and the
     trait summary its context moments, ``"on"`` requires it, ``"off"`` leaves
     it out. The term is derived for Gaussian SNP effects; with sparse or
     heavy-tailed effects the SEs it gives remain somewhat too large. With it,
@@ -1441,7 +1441,7 @@ def _normalization_unavailable_reason(
     reference: GeneralizedGxEVariantReferenceArtifactV1, trait: GeneralizedGxETraitSummary
 ) -> str | None:
     if getattr(reference, "third_moment_cubic", None) is None:
-        return ("the reference has no third moments: it was built before 21 December 2026, without a "
+        return ("the reference has no third moments: it was built before 20 December 2026, without a "
                 "variant layer, or composed from several references")
     return None
 

@@ -79,7 +79,7 @@ def validate_third_moments(layer_record: Mapping[str, Any] | None, arrays: Mappi
     if present and present != set(THIRD_MOMENT_ARRAY_NAMES):
         if set(THIRD_MOMENT_ARRAY_NAMES) - present == {"third_moment_probe_deleted"}:
             raise ValueError("generalized reference third moments lack their delete-one-probe sums (a development "
-                             "build before 21 December 2026); rebuild the reference")
+                             "build of 20 December 2026); rebuild the reference")
         raise ValueError("generalized reference third moments are incomplete")
     if bool(present) != (record is not None):
         raise ValueError("generalized reference third moments and their record disagree")
@@ -144,7 +144,7 @@ def kept_partition_shares(reference: Any) -> np.ndarray:
 def three_person_moments(reference: Any) -> ThreePersonMoments | None:
     """lambda3 of ``reference`` with its delete-one-probe jackknife standard error.
 
-    None when the reference has no third moments (built before 21 December 2026, without a variant layer, or composed
+    None when the reference has no third moments (built before 20 December 2026, without a variant layer, or composed
     from several references). The deleted sums run over all partitions and all SNPs. A target restriction keeps
     their relative deviations from the all-SNP lambda3, scaled by
     f = sqrt(sum_h s_h^2 |T3_h| sum_h |T3_h|) / sum_h s_h |T3_h| for kept shares s_h, which is 1 for a restriction that

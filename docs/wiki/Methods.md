@@ -926,7 +926,7 @@ unreliable in `manifest["uncertainty"]["projection_guard"]` (the person-level
 term is also too small there).
 
 `normalization_term="auto"` (the default) adds the term when the reference has
-third moments. References built before 21 December 2026, without a variant
+third moments. References built before 20 December 2026, without a variant
 layer, or composed from several references do not have them, and the fit then
 warns and leaves the term out. `"on"` requires the term and `"off"` leaves it
 out. The fit records it in `manifest["uncertainty"]["normalization"]` and

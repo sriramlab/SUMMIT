@@ -340,7 +340,7 @@ variance) and by about 16% at N/M_e near 5 with h² = 0.25, as in UK Biobank
 array data. The fit adds a normalization term for it from the reference's
 three-person LD moments ([Methods](Methods.md#normalization-term)).
 `normalization_term="auto"` (the default) adds it when the reference has them
-(references built from 21 December 2026 with a variant layer), `"on"` requires
+(references built from 20 December 2026 with a variant layer), `"on"` requires
 it and `"off"` leaves it out. Without it these standard errors are
 conservative at biobank scale. The fit also reports effective degrees of
 freedom for t intervals in `raw_degrees_of_freedom`.
