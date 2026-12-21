@@ -1390,7 +1390,16 @@ def build_generalized_gxe_variant_reference_from_native_v1(
         target_person_chunk=int(chunk) if precision == "fp32" else None,
         probe_column_diagnostic=probe_columns is not None,
         target_accumulation=telemetry.get("target_accumulation"),
+        same_person_control_variate=(
+            (telemetry.get("same_person_control_variate") or {}).get("method")
+        ),
     )
+    if telemetry.get("same_person_control_variate"):
+        build_record["same_person_control_variate_diagnostics"] = {
+            name: value
+            for name, value in dict(telemetry["same_person_control_variate"]).items()
+            if name != "method"
+        }
     if precision == "fp32":
         fp32 = dict(telemetry.get("fp32_target", {}))
         build_record["fp32_integrity"] = {
@@ -1612,6 +1621,11 @@ def compose_generalized_gxe_variant_references_v1(
             != first.reference_build.get("target_precision")
         ):
             mismatches.append("target_precision")
+        if (
+            artifact.reference_build.get("same_person_control_variate")
+            != first.reference_build.get("same_person_control_variate")
+        ):
+            mismatches.append("same_person_control_variate")
         if (artifact.affine_mean is None) != (first.affine_mean is None):
             mismatches.append("genotype_affine_presence")
         if artifact.affine_mean is not None and (

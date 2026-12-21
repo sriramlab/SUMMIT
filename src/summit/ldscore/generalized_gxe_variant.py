@@ -405,19 +405,33 @@ class GeneralizedGxEPlanInputs:
     probe_column_diagnostic: bool | None = None
     # Per partition of the variant layer, the third-moment traces of the
     # unprojected pass-1 sketches (partitions x K^3, x K^2 and x K), from
-    # which the fit estimates the three-person moments of the kernels for
-    # its standard errors. Pass 1 then holds one partition's sketches
-    # (N x K x B) and their Gram at a time. None resolves to True whenever
-    # there is a variant layer and at least 4 probes.
+    # which a fit can estimate the three-person moments of the kernels for
+    # the optional normalization term of its standard errors. Pass 1 then
+    # holds one partition's sketches (N x K x B) and their Gram at a time.
+    # Optional: None resolves to False; True needs a variant layer and at
+    # least 4 probes.
     third_moments: bool | None = None
+    # Subtract from every random-vector numerator the fluctuation of its
+    # same-person terms, whose mean is known exactly
+    # (summit.ldscore.generalized_gxe_control_variate). The run then keeps
+    # the pass-1 sketches through pass 2 and adds up each person's
+    # squared-genotype mass. None resolves to True for the symmetric layout
+    # of the native executor and to False for the ordered layout of the
+    # Python reference executors, which do not form it.
+    same_person_control_variate: bool | None = None
 
     @property
     def effective_third_moments(self) -> bool:
-        """Whether pass 1 forms the third-moment traces: the request, or
-        True with a variant layer and at least 4 probes."""
-        if self.third_moments is None:
-            return bool(self.variant_layer_strata) and self.num_probes >= 4
+        """Whether pass 1 forms the third-moment traces: only on request."""
         return bool(self.third_moments)
+
+    @property
+    def effective_same_person_control_variate(self) -> bool:
+        """Whether the numerators take the same-person control variate: the
+        request, or True for the symmetric (native) layout."""
+        if self.same_person_control_variate is None:
+            return self.target_layout == "symmetric"
+        return bool(self.same_person_control_variate)
 
     @property
     def effective_target_precision(self) -> str:
@@ -462,6 +476,14 @@ class GeneralizedGxEPlanInputs:
             raise TypeError("third_moments must be boolean or None")
         if self.third_moments and (not self.variant_layer_strata or self.num_probes < 4):
             raise ValueError("third_moments need the variant layer and at least 4 probes")
+        if self.same_person_control_variate is not None and not isinstance(
+            self.same_person_control_variate, bool
+        ):
+            raise TypeError("same_person_control_variate must be boolean or None")
+        if self.same_person_control_variate and self.target_layout != "symmetric":
+            raise ValueError(
+                "the same-person control variate is formed by the native executor, which needs the symmetric layout"
+            )
         if bool(self.num_traits) != bool(self.num_residual_components):
             raise ValueError("fused trait and residual counts must both be positive or zero")
         if self.fixed_effect_rank >= self.num_samples:
@@ -847,6 +869,17 @@ def _memory_candidate(
         )
         memory["component_diagonal_annotation_columns"] = _checked_product(
             "component diagonal annotation column bytes", 8, k, v
+        )
+    if inputs.effective_same_person_control_variate:
+        # The squared-genotype masses (K x N), and for the correction after
+        # pass 2 the context-weighted kernel diagonals of one pair (C x N),
+        # the B x C x C corrections and their mean. The sketches and the
+        # diagonals it reads are counted above (base_sources and
+        # component_kernel_diagonal).
+        memory["same_person_control_variate"] = (
+            _checked_product("squared-genotype mass bytes", 8, k, n)
+            + _checked_product("weighted diagonal bytes", 8, c, n)
+            + _checked_product("control variate bytes", 8, b + 1, c, c)
         )
     if inputs.effective_probe_column_diagnostic:
         # B per-probe C x C numerators, and per target tile the
@@ -1334,6 +1367,7 @@ def plan_generalized_gxe_variant_work(
             ),
             "probe_column_diagnostic": inputs.effective_probe_column_diagnostic,
             "third_moments": inputs.effective_third_moments,
+            "same_person_control_variate": inputs.effective_same_person_control_variate,
             "directional_panel": inputs.write_directional_panel,
         },
         descriptor={

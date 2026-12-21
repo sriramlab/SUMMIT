@@ -1,5 +1,8 @@
 """Normalization term of the G×E standard errors: the LD part of the same-person statistics (N).
 
+An optional refinement, off by default: it needs a reference built with third moments, and without it the standard
+errors of the additive and residual variances are somewhat conservative.
+
 The coefficients of a fit are, to first order, quadratic forms ``y' C_j y`` of the phenotype normalized to
 ``y'y = r``, with ``C_j = sum_m J_jm K_m - (theta_j / r) P``. Each splits into a weighted sum of squared phenotypes
 ``sum_i c_j(i) y_i^2`` (from the normalization, the N×E moments and the kernel diagonals) and a sum over pairs of
@@ -55,7 +58,8 @@ from summit.context.spec import ContextComponentIndex
 
 METHOD = "plug_in_ld_moments_of_the_diagonal_statistics_v1"
 CHOICES = ("auto", "on", "off")
-DEFAULT = "auto"
+# Optional: the term needs the reference's third moments, which references form only on request.
+DEFAULT = "off"
 NOTE = ("the standard errors leave out the LD part of the variance of the normalization and N×E moments, which "
         "makes those of the additive and residual variances too large when the sample is large against the number "
         "of effective SNPs")
@@ -84,7 +88,7 @@ class ProjectionLeverageWarning(UserWarning):
 
 
 def resolve(value: object) -> str:
-    """Validate a ``normalization_term`` choice (None selects the default, "auto")."""
+    """Validate a ``normalization_term`` choice (None selects the default, "off")."""
     if value is None:
         return DEFAULT
     if isinstance(value, bool):

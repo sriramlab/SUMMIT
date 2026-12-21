@@ -1,0 +1,314 @@
+"""The same-person control variate of the reference's random-vector numerators.
+
+(summit.ldscore.generalized_gxe_control_variate). The NumPy checks hold the correction to explicit kernels: the corrected
+numerator of each vector is the different-person part estimated from the vector plus the exact mean of the same-person
+part, it is unbiased, and it is less noisy. The native checks compare a run with the correction against the same run
+without it (same probes), whose difference must be exactly the correction computed here from the run's own sketches,
+kernel diagonals and the genotypes.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+from bed_reader import to_bed
+
+from generalized_gxe_variant_ldscore_oracle import (
+    assemble_from_directional,
+    component_map,
+    contextual_features,
+    normalized_kernels,
+    orientations,
+    orthonormalize,
+    pair_order,
+    pass1_sources,
+    pass2_cross_sketches,
+    randomized_directional_products,
+)
+from summit.context.masses import annotation_masses as exact_annotation_masses
+from summit.ldscore.generalized_gxe_control_variate import (
+    CONTROL_VARIATE_METHOD,
+    pair_weights,
+    probe_corrections,
+    subset_corrections,
+    variant_shares,
+)
+from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor
+from summit.ldscore.generalized_gxe_variant import (
+    GeneralizedGxEPlanInputs,
+    GlobalVariantProbeSpec,
+    plan_generalized_gxe_variant_work,
+)
+
+
+def _toy(seed: int, n: int = 40, m: int = 30, q: int = 3, k: int = 2):
+    rng = np.random.default_rng(seed)
+    raw = rng.binomial(2, rng.uniform(0.1, 0.5, m), size=(n, m)).astype(float)
+    genotype = raw - raw.mean(0)
+    genotype /= np.sqrt((genotype * genotype).sum(0) / (n - 1))
+    environment = rng.normal(size=n)
+    basis = np.column_stack([np.ones(n), environment, 0.3 * environment**2 + rng.normal(size=n)])[:, :q]
+    fixed = orthonormalize(np.column_stack([np.ones(n), rng.normal(size=n)]))
+    annotations = rng.uniform(0.1, 1.4, size=(m, k))
+    return rng, genotype, basis, fixed, annotations
+
+
+def _per_probe_directed(genotype, basis, fixed, annotations, probes):
+    residual_rank = genotype.shape[0] - fixed.shape[1]
+    pairs = pair_order(basis.shape[1])
+    base, sources = pass1_sources(genotype, basis, fixed, annotations, probes)
+    out = []
+    for probe in range(probes.shape[1]):
+        cross = pass2_cross_sketches(genotype, basis, sources[..., probe:probe + 1], residual_rank)
+        scores = randomized_directional_products(cross, pairs)
+        out.append(assemble_from_directional(scores, annotations, residual_rank, pairs).directed_numerator)
+    return base, np.asarray(out)
+
+
+def _explicit_parts(genotype, basis, fixed, annotations):
+    pairs = pair_order(basis.shape[1])
+    features = contextual_features(genotype, basis, fixed)
+    kernels, masses, component_annotation, component_pair = normalized_kernels(features, annotations, pairs)
+    squares = np.stack([(annotations[:, a][None, :] * genotype * genotype).sum(1) for a in range(annotations.shape[1])])
+    components = np.column_stack([component_annotation, component_pair])
+    return pairs, kernels, masses, components, squares
+
+
+def _weight_matrix(basis, kernel, pair):
+    out = np.zeros_like(kernel)
+    for q, r in orientations(pair):
+        out += basis[:, q][:, None] * kernel * basis[:, r][None, :]
+    return out
+
+
+def test_corrected_numerator_is_the_different_person_estimate_plus_the_exact_same_person_mean():
+    _rng, genotype, basis, fixed, annotations = _toy(5)
+    rng = np.random.default_rng(11)
+    probes = rng.choice([-1.0, 1.0], size=(genotype.shape[1], 6))
+    base, directed = _per_probe_directed(genotype, basis, fixed, annotations, probes)
+    pairs, kernels, masses, components, squares = _explicit_parts(genotype, basis, fixed, annotations)
+    residual_rank = genotype.shape[0] - fixed.shape[1]
+    gamma = np.diagonal(kernels, axis1=1, axis2=2)
+    corrections = probe_corrections(
+        base_sources=base, person_square_mass=squares, component_diagonal=gamma, basis=basis,
+        pair_table=pairs, component_table=components, annotation_masses=masses, residual_rank=residual_rank,
+    )
+    mu = pair_weights(basis, pairs)
+    for u in range(kernels.shape[0]):
+        for v in range(kernels.shape[0]):
+            annotation, pair = components[v]
+            weight = _weight_matrix(basis, kernels[u], pairs[pair])
+            np.testing.assert_allclose(np.diag(weight), gamma[u] * mu[pair], rtol=1e-12, atol=1e-12)
+            scale = masses[components[u, 0]] / residual_rank**2
+            for probe in range(probes.shape[1]):
+                z = base[annotation][:, probe]
+                different = z @ weight @ z - np.sum(np.diag(weight) * z * z)
+                expected = scale * (different + np.sum(np.diag(weight) * squares[annotation]))
+                np.testing.assert_allclose(
+                    directed[probe, u, v] - corrections[probe, u, v], expected,
+                    rtol=1e-11, atol=1e-11 * abs(scale * (z @ weight @ z)),
+                )
+
+
+def test_corrected_numerators_are_unbiased_and_less_noisy():
+    _rng, genotype, basis, fixed, annotations = _toy(7, n=60, m=24, q=2, k=1)
+    pairs, kernels, masses, components, squares = _explicit_parts(genotype, basis, fixed, annotations)
+    residual_rank = genotype.shape[0] - fixed.shape[1]
+    exact = np.empty((kernels.shape[0], kernels.shape[0]))
+    for u in range(kernels.shape[0]):
+        for v in range(kernels.shape[0]):
+            annotation, pair = components[v]
+            weight = _weight_matrix(basis, kernels[u], pairs[pair])
+            kernel = genotype @ (annotations[:, annotation][:, None] * genotype.T)
+            exact[u, v] = masses[components[u, 0]] / residual_rank**2 * np.sum(weight * kernel)
+    rng = np.random.default_rng(3)
+    probes = rng.choice([-1.0, 1.0], size=(genotype.shape[1], 1500))
+    base, directed = _per_probe_directed(genotype, basis, fixed, annotations, probes)
+    corrections = probe_corrections(
+        base_sources=base, person_square_mass=squares,
+        component_diagonal=np.diagonal(kernels, axis1=1, axis2=2), basis=basis, pair_table=pairs,
+        component_table=components, annotation_masses=masses, residual_rank=residual_rank,
+    )
+    corrected = directed - corrections
+    # The mean of the corrections is the mean of a zero-mean variable: its z statistics are standard normal.
+    z = corrections.mean(0) / (corrections.std(0, ddof=1) / np.sqrt(corrections.shape[0]))
+    assert np.sqrt(np.mean(z**2)) < 1.6 and np.max(np.abs(z)) < 4.5
+    z = (corrected.mean(0) - exact) / (corrected.std(0, ddof=1) / np.sqrt(corrected.shape[0]))
+    assert np.sqrt(np.mean(z**2)) < 1.6 and np.max(np.abs(z)) < 4.5
+    assert np.linalg.norm(corrected.std(0)) < 0.7 * np.linalg.norm(directed.std(0))
+
+
+def test_variant_shares_sum_to_the_mean_correction_and_split_by_block_weight():
+    rng = np.random.default_rng(1)
+    annotations = rng.uniform(0.0, 1.0, size=(50, 3))
+    mean = rng.normal(size=(3 * 2, 5))
+    shares = variant_shares(mean, annotations, 2)
+    rows = (annotations @ shares.reshape(3, -1)).reshape(50, 2, 5)
+    total = np.einsum("jk,jtv->ktv", annotations, rows).reshape(6, 5)
+    np.testing.assert_allclose(total, mean, rtol=1e-12, atol=1e-12)
+    blocks = np.repeat(np.arange(5), 10)
+    per_block = subset_corrections(shares, annotations, blocks, 5)
+    np.testing.assert_allclose(per_block.sum(0), mean, rtol=1e-12, atol=1e-12)
+    for block in range(5):
+        member = blocks == block
+        direct = np.einsum("jk,jtv->ktv", annotations[member], rows[member]).reshape(6, 5)
+        np.testing.assert_allclose(per_block[block], direct, rtol=1e-12, atol=1e-12)
+    # 0/1 annotations, one per SNP: a block takes its mass share of each row.
+    singleton = np.zeros((50, 3))
+    singleton[np.arange(50), rng.integers(0, 3, 50)] = 1.0
+    shares = variant_shares(mean, singleton, 2)
+    per_block = subset_corrections(shares, singleton, blocks, 5)
+    for block in range(5):
+        fraction = singleton[blocks == block].sum(0) / singleton.sum(0)
+        np.testing.assert_allclose(per_block[block], np.repeat(fraction, 2)[:, None] * mean, rtol=1e-12, atol=1e-12)
+
+
+def test_plan_defaults():
+    common = dict(num_samples=100, num_variants=50, num_basis=2, num_annotations=1, num_probes=8,
+                  memory_limit_bytes=1 << 30, genotype_format="bed")
+    symmetric = GeneralizedGxEPlanInputs(**common, target_layout="symmetric")
+    ordered = GeneralizedGxEPlanInputs(**common)
+    assert symmetric.effective_same_person_control_variate
+    assert not ordered.effective_same_person_control_variate
+    assert not symmetric.effective_third_moments
+    with pytest.raises(ValueError):
+        GeneralizedGxEPlanInputs(**common, same_person_control_variate=True)
+    plan = plan_generalized_gxe_variant_work(symmetric)
+    assert plan.tiling["same_person_control_variate"] is True
+    assert "same_person_control_variate" in plan.memory
+
+
+def _native_fixture(tmp_path: Path, seed: int, n: int = 70, m: int = 48, q: int = 3, k: int = 2,
+                    singleton: bool = False):
+    rng = np.random.default_rng(seed)
+    raw = rng.binomial(2, rng.uniform(0.1, 0.5, m), size=(n, m)).astype(np.float64)
+    raw[3, 5] = np.nan
+    raw[11, 20] = np.nan
+    prefix = tmp_path / f"cv_{seed}"
+    to_bed(str(prefix) + ".bed", raw)
+    means = np.nanmean(raw, axis=0)
+    genotype = np.where(np.isnan(raw), means, raw) - means
+    genotype *= np.sqrt((n - 1) / np.sum(genotype * genotype, axis=0))
+    environment = rng.normal(size=n)
+    basis = np.column_stack([np.ones(n), environment, 0.4 * environment**2 + rng.normal(size=n)])[:, :q]
+    fixed = orthonormalize(np.column_stack([np.ones(n), rng.normal(size=n)]))
+    annotations = rng.uniform(0.1, 1.4, size=(m, k))
+    annotations[rng.random(size=(m, k)) < 0.3] = 0.0
+    annotations[annotations.sum(1) == 0.0, 0] = 1.0
+    if singleton:
+        # One annotation per SNP, the native executor's grouped fast path.
+        annotations = np.zeros((m, k))
+        annotations[np.arange(m), rng.integers(0, k, m)] = 1.0
+    blocks = np.repeat(np.arange(4), m // 4)
+    return prefix, genotype, basis, fixed, annotations, blocks
+
+
+def _run_native(prefix, basis, fixed, annotations, blocks, *, control_variate, backend="dense", threads=1,
+                strata=0, partitions=None):
+    from summit import gxeldcore
+
+    n, q = basis.shape
+    m, k = annotations.shape
+    probes = 9
+    plan = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
+        num_samples=n, num_variants=m, num_basis=q, num_annotations=k, num_probes=probes,
+        memory_limit_bytes=512 * 1024**2, genotype_format="bed", fixed_effect_rank=fixed.shape[1],
+        threads=threads, preferred_variant_block_width=16, target_layout="symmetric",
+        target_precision="fp64", write_directional_panel=True, num_inference_blocks=int(blocks.max()) + 1,
+        variant_layer_strata=strata, num_variant_partitions=(int(partitions.max()) + 1 if strata else 0),
+        same_person_control_variate=control_variate,
+    ))
+    configured = int(gxeldcore.configured_blas_threads())
+    descriptors = {suffix: os.open(str(prefix) + suffix, os.O_RDONLY) for suffix in (".bed", ".bim", ".fam")}
+    try:
+        return GeneralizedGxENativeBEDExecutor(
+            stable_descriptors=descriptors, row_selection=None, ddof=1, basis=basis, fixed_effect_basis=fixed,
+            annotations=annotations, annotation_names=tuple(f"a{index}" for index in range(k)),
+            annotation_masses=exact_annotation_masses(annotations),
+            probe_spec=GlobalVariantProbeSpec(root_seed=17, probe_offset=0, probe_count=probes),
+            work_plan=plan, same_person_sample_tile_width=16,
+            threads=configured if configured > 0 else threads,
+            retain_base_sources=True, publish_component_kernel_diagonal=True, backend=backend,
+            publish_directional_panel=True, variant_group_ids=blocks, variant_group_count=int(blocks.max()) + 1,
+            variant_partition_ids=partitions, variant_strata=strata,
+        ).execute()
+    finally:
+        for descriptor in descriptors.values():
+            os.close(descriptor)
+
+
+@pytest.mark.parametrize("backend", ["dense", "packed"])
+def test_native_correction_is_the_difference_from_the_uncorrected_run(tmp_path: Path, backend: str):
+    prefix, genotype, basis, fixed, annotations, blocks = _native_fixture(tmp_path, 23)
+    partitions = np.repeat(np.arange(2), annotations.shape[0] // 2)
+    plain = _run_native(prefix, basis, fixed, annotations, blocks, control_variate=False, backend=backend,
+                        strata=3, partitions=partitions)
+    corrected = _run_native(prefix, basis, fixed, annotations, blocks, control_variate=True, backend=backend,
+                            strata=3, partitions=partitions)
+    assert plain.telemetry["same_person_control_variate"] is None
+    record = corrected.telemetry["same_person_control_variate"]
+    assert record["method"] == CONTROL_VARIATE_METHOD and record["probe_sd_ratio"] < 1.0
+    # Everything the correction does not touch is bitwise the same.
+    for name in ("same_person", "component_kernel_diagonal", "base_sources", "affine_mean"):
+        np.testing.assert_array_equal(getattr(plain, name), getattr(corrected, name))
+    pairs = plain.pair_table
+    squares = np.stack([(annotations[:, a][None, :] * genotype * genotype).sum(1) for a in range(annotations.shape[1])])
+    corrections = probe_corrections(
+        base_sources=plain.base_sources, person_square_mass=squares,
+        component_diagonal=plain.component_kernel_diagonal, basis=basis, pair_table=pairs,
+        component_table=plain.component_table, annotation_masses=plain.annotation_masses,
+        residual_rank=plain.residual_rank,
+    )
+    scale = np.max(np.abs(plain.probe_directed_numerator))
+    np.testing.assert_allclose(
+        plain.probe_directed_numerator - corrected.probe_directed_numerator, corrections, rtol=0, atol=1e-10 * scale
+    )
+    mean = corrections.mean(0)
+    np.testing.assert_allclose(plain.directed_numerator - corrected.directed_numerator, mean, rtol=0,
+                               atol=1e-10 * scale)
+    np.testing.assert_allclose(corrected.probe_directed_numerator.mean(0), corrected.directed_numerator, rtol=0,
+                               atol=1e-10 * scale)
+    np.testing.assert_allclose(corrected.symmetric_numerator,
+                               0.5 * (corrected.directed_numerator + corrected.directed_numerator.T), rtol=1e-13)
+    # Block sums, per-SNP rows, intercepts and strata take shares that add up to the mean correction.
+    np.testing.assert_allclose(corrected.group_directed_numerator.sum(0), corrected.directed_numerator, rtol=0,
+                               atol=1e-10 * scale)
+    k, p = annotations.shape[1], len(pairs)
+    from_rows = np.einsum("jk,jtv->ktv", annotations, corrected.directional_ldscores).reshape(k * p, -1)
+    np.testing.assert_allclose(from_rows, corrected.directed_numerator, rtol=0, atol=1e-10 * scale)
+    shares = variant_shares(mean, annotations, p)
+    np.testing.assert_allclose(
+        plain.group_directed_numerator - corrected.group_directed_numerator,
+        subset_corrections(shares, annotations, blocks, int(blocks.max()) + 1), rtol=0, atol=1e-10 * scale,
+    )
+    np.testing.assert_allclose(
+        corrected.variant_intercept, corrected.directional_ldscores[:, 0, np.arange(k) * p], rtol=0,
+        atol=1e-10 * scale,
+    )
+    strata_total = corrected.stratum_directed_numerator.reshape(-1, k, 3, p, k * p).sum(axis=(0, 2))
+    np.testing.assert_allclose(strata_total.reshape(k * p, -1), corrected.directed_numerator, rtol=0,
+                               atol=1e-10 * scale)
+
+
+@pytest.mark.parametrize("singleton", [False, True])
+def test_native_correction_does_not_depend_on_threads(tmp_path: Path, singleton: bool):
+    prefix, genotype, basis, fixed, annotations, blocks = _native_fixture(tmp_path, 29, singleton=singleton)
+    one = _run_native(prefix, basis, fixed, annotations, blocks, control_variate=True, threads=1)
+    two = _run_native(prefix, basis, fixed, annotations, blocks, control_variate=True, threads=2)
+    scale = np.max(np.abs(one.probe_directed_numerator))
+    np.testing.assert_allclose(one.directed_numerator, two.directed_numerator, rtol=0, atol=1e-12 * scale)
+    np.testing.assert_allclose(one.group_directed_numerator, two.group_directed_numerator, rtol=0,
+                               atol=1e-12 * scale)
+    plain = _run_native(prefix, basis, fixed, annotations, blocks, control_variate=False, threads=1)
+    squares = np.stack([(annotations[:, a][None, :] * genotype * genotype).sum(1) for a in range(annotations.shape[1])])
+    corrections = probe_corrections(
+        base_sources=plain.base_sources, person_square_mass=squares,
+        component_diagonal=plain.component_kernel_diagonal, basis=basis, pair_table=plain.pair_table,
+        component_table=plain.component_table, annotation_masses=plain.annotation_masses,
+        residual_rank=plain.residual_rank,
+    )
+    np.testing.assert_allclose(plain.directed_numerator - one.directed_numerator, corrections.mean(0), rtol=0,
+                               atol=1e-10 * scale)

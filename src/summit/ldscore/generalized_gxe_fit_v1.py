@@ -975,11 +975,11 @@ def fit_generalized_gxe_variant_model_v1(
     realized phenotypic variance and the N×E moments get from the genetic
     similarity of different people, which no SNP-block jackknife sees. It is
     negative, and largest for the additive variance and the residual variance
-    when the sample is large against the number of effective SNPs. ``"auto"``
-    (the default) applies it when the reference carries third moments
-    (references built from 20 December 2026 with a variant layer) and the
-    trait summary its context moments, ``"on"`` requires it, ``"off"`` leaves
-    it out. The term is derived for Gaussian SNP effects; with sparse or
+    when the sample is large against the number of effective SNPs. It is an
+    optional refinement: ``"off"`` (the default) leaves it out, which keeps
+    those standard errors somewhat conservative; ``"auto"`` applies it when
+    the reference carries third moments (built with ``third_moments=True``)
+    and the trait summary its context moments; ``"on"`` requires it. The term is derived for Gaussian SNP effects; with sparse or
     heavy-tailed effects the SEs it gives remain somewhat too large. With it,
     each reported variance less the probe variance is at least
     ``(sqrt(v_off) - sqrt(v_diag))^2`` (the off-diagonal and same-person

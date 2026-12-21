@@ -465,6 +465,8 @@ def run_reference(
     probe_column_diagnostic: bool = True,
     variant_layer: bool = True,
     variant_strata: int = DEFAULT_VARIANT_LAYER_STRATA,
+    third_moments: bool = False,
+    same_person_control_variate: bool = True,
 ) -> ReferenceRun:
     """Build the generalized GxE reference with the native executor.
 
@@ -487,6 +489,13 @@ def run_reference(
     scores, a minor-allele-frequency stratum (``variant_strata`` per
     chromosome and annotation) and its identifiers, and per stratum ratio
     exposure matrices, formed in the same pass.
+
+    ``same_person_control_variate`` (default) subtracts from every
+    random-vector numerator the fluctuation of its same-person terms, whose
+    mean is known exactly (summit.ldscore.generalized_gxe_control_variate);
+    False reproduces references built before 21 December 2026.
+    ``third_moments`` also forms the per-chromosome third moments that the
+    optional normalization term of the fit's standard errors needs.
     """
     if mode not in {"summary", "composable"}:
         raise ValueError("mode must be 'summary' or 'composable'")
@@ -515,7 +524,7 @@ def run_reference(
                 "with read_plink_axes, or pass variant_layer=False"
             )
         partitions, _ = partition_ids_of(axes.chromosomes)
-        if np.any(np.diff(partitions) < 0):
+        if third_moments and np.any(np.diff(partitions) < 0):
             # Third moments hold one chromosome's sketches at a time.
             warnings.warn(
                 "the SNPs of each chromosome are not contiguous, so the reference omits the third "
@@ -563,11 +572,12 @@ def run_reference(
             num_variant_partitions=(
                 int(partitions.max()) + 1 if partitions is not None else 0
             ),
-            third_moments=(
-                False
-                if partitions is not None and np.any(np.diff(partitions) < 0)
-                else None
+            third_moments=bool(
+                third_moments
+                and partitions is not None
+                and not np.any(np.diff(partitions) < 0)
             ),
+            same_person_control_variate=same_person_control_variate,
         )
     )
     descriptors = _open_descriptors(axes.prefix)

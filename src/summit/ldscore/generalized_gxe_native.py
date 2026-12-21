@@ -17,6 +17,7 @@ from summit.context.spec import (
     ContextPairIndex,
 )
 from summit.ldscore.generalized_gxe_pass2 import build_pair_product_plan
+from summit.ldscore.generalized_gxe_control_variate import apply_control_variate
 from summit.ldscore.generalized_gxe_third_moments import THIRD_MOMENT_ARRAY_NAMES
 from summit.ldscore.generalized_gxe_variant import (
     GeneralizedGxEWorkPlan,
@@ -385,6 +386,7 @@ class GeneralizedGxENativeBEDExecutor:
                 "target_person_chunk", int(tiling["target_person_chunk"])
             )
         probe_column_diagnostic = bool(tiling.get("probe_column_diagnostic", False))
+        control_variate = bool(tiling.get("same_person_control_variate", False))
         _, family_count = context_product_families(basis_value)
         if family_count > int(tiling["target_family_count"]):
             raise ValueError(
@@ -537,8 +539,10 @@ class GeneralizedGxENativeBEDExecutor:
             decode_threads=decode_threads,
             threads=threads,
             retain_base_sources=retain_base_sources,
+            # The control variate reads the diagonals; they leave the result
+            # unless the caller asked for them.
             publish_component_kernel_diagonal=(
-                publish_component_kernel_diagonal
+                publish_component_kernel_diagonal or control_variate
             ),
             retain_contextual_sources=retain_contextual_sources,
             dense_blas_hybrid=backend == "dense",
@@ -591,6 +595,28 @@ class GeneralizedGxENativeBEDExecutor:
                     "rebuild the native module"
                 )
             configure_third()
+        if control_variate:
+            configure_variate = getattr(
+                self._context, "configure_same_person_control_variate", None
+            )
+            if configure_variate is None:
+                raise RuntimeError(
+                    "loaded native extension cannot form the same-person "
+                    "control variate; rebuild the native module"
+                )
+            configure_variate()
+        self._control_variate = control_variate
+        self._control_variate_inputs = (
+            {
+                "basis": basis_value,
+                "annotations": annotation_value,
+                "masses": masses,
+                "pairs": pair_table,
+                "components": component_table,
+            }
+            if control_variate
+            else None
+        )
         self._third_moments = third_moments
         self._variant_strata = variant_strata
         self._variant_partition_ids = partition_ids
@@ -613,6 +639,49 @@ class GeneralizedGxENativeBEDExecutor:
         self._variant_block_width = int(
             work_plan.tiling["variant_block_width"]
         )
+
+    def _apply_control_variate(
+        self,
+        raw: Mapping[str, Any],
+        shapes: Mapping[str, tuple[int, ...]],
+        *,
+        residual_rank: int,
+        component_diagonal: Array,
+        arrays: Mapping[str, Array | None],
+    ) -> tuple[dict[str, Array | None], dict[str, Any]]:
+        """Subtract the same-person control variate from every numerator
+        (summit.ldscore.generalized_gxe_control_variate)."""
+        inputs = self._control_variate_inputs
+        k, b, n = shapes["control_variate_sources"]
+        sources = np.asarray(raw["control_variate_sources"], dtype=np.float64)
+        squares = np.asarray(raw["person_square_mass"], dtype=np.float64)
+        if sources.size != k * b * n or squares.size != k * n:
+            raise RuntimeError("native control-variate inputs have the wrong element count")
+        # The sketches are stored annotation x probe x person; the view puts
+        # them in the documented annotation x person x probe order.
+        sources = sources.reshape(k, b, n).transpose(0, 2, 1)
+        squares = squares.reshape(k, n)
+        if not (np.all(np.isfinite(sources)) and np.all(np.isfinite(squares))):
+            raise RuntimeError("native control-variate inputs are nonfinite")
+        corrected, diagnostics = apply_control_variate(
+            arrays=arrays,
+            base_sources=sources,
+            person_square_mass=squares,
+            component_diagonal=np.asarray(component_diagonal, dtype=np.float64),
+            basis=inputs["basis"],
+            annotations=inputs["annotations"],
+            pair_table=inputs["pairs"],
+            component_table=inputs["components"],
+            annotation_masses=inputs["masses"],
+            residual_rank=residual_rank,
+            variant_group_ids=self._variant_group_ids,
+            variant_partition_ids=self._variant_partition_ids,
+            strata_per_annotation=self._variant_strata,
+        )
+        for name, value in corrected.items():
+            if value is not None and name != "variant_stratum" and not np.all(np.isfinite(value)):
+                raise RuntimeError(f"corrected {name} is nonfinite")
+        return corrected, diagnostics
 
     def info(self) -> Mapping[str, Any]:
         return MappingProxyType(dict(self._context.info()))
@@ -824,7 +893,7 @@ class GeneralizedGxENativeBEDExecutor:
                 )
             contextual = None
         component_diagonal: Array | None
-        if self._publish_component_kernel_diagonal:
+        if self._publish_component_kernel_diagonal or self._control_variate:
             component_diagonal = reshape("component_kernel_diagonal")
         else:
             if raw["component_kernel_diagonal"] is not None:
@@ -960,6 +1029,48 @@ class GeneralizedGxENativeBEDExecutor:
             raise RuntimeError(
                 "native context published unrequested per-probe numerators"
             )
+        if self._control_variate:
+            corrected, variate = self._apply_control_variate(
+                raw,
+                shapes,
+                residual_rank=int(raw["residual_rank"]),
+                component_diagonal=component_diagonal,
+                arrays={
+                    "directed_numerator": directed,
+                    "probe_directed_numerator": probe_directed,
+                    "group_directed_numerator": group_directed,
+                    "directional_ldscores": directional,
+                    "variant_intercept": layer["variant_intercept"],
+                    "variant_stratum": layer["variant_stratum"],
+                    "stratum_directed_numerator": layer["stratum_directed_numerator"],
+                },
+            )
+            directed = _readonly(np.ascontiguousarray(corrected["directed_numerator"]))
+            symmetric = _readonly(np.ascontiguousarray(corrected["symmetric_numerator"]))
+            gram = _readonly(np.ascontiguousarray(corrected["genetic_gram"]))
+            for name in ("probe_directed_numerator", "group_directed_numerator", "directional_ldscores"):
+                if corrected.get(name) is not None:
+                    value = _readonly(np.ascontiguousarray(corrected[name]))
+                    if name == "probe_directed_numerator":
+                        probe_directed = value
+                    elif name == "group_directed_numerator":
+                        group_directed = value
+                    else:
+                        directional = value
+            for name in ("variant_intercept", "stratum_directed_numerator"):
+                if corrected.get(name) is not None:
+                    layer[name] = _readonly(np.ascontiguousarray(corrected[name]))
+            # The asymmetry of the directed numerator is random-vector noise; report that of the corrected one.
+            asymmetry = float(np.max(np.abs(directed - directed.T), initial=0.0))
+            telemetry["presymmetry_absolute_error"] = asymmetry
+            telemetry["presymmetry_relative_error"] = asymmetry / max(
+                1.0, float(np.max(np.abs(directed), initial=0.0))
+            )
+            telemetry["same_person_control_variate"] = variate
+            if not self._publish_component_kernel_diagonal:
+                component_diagonal = None
+        else:
+            telemetry["same_person_control_variate"] = None
         scores = information = None
         if self._trait_count:
             m, q, p = (self._dimensions[key] for key in ("M", "Q", "P"))

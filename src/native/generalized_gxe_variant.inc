@@ -1058,6 +1058,7 @@ public:
         result["target_precision"] = target_fp32_ ? "fp32" : "fp64";
         result["target_person_chunk"] = target_person_chunk_;
         result["probe_column_diagnostic"] = probe_column_diagnostic_;
+        result["same_person_control_variate"] = control_variate_;
         result["directional_panel_published"] = publish_directional_panel_;
         result["variant_group_count"] = variant_group_count_;
         result["variant_layer_strata"] = variant_layer_strata_;
@@ -1329,6 +1330,24 @@ public:
             );
         }
         third_moments_ = true;
+    }
+
+    // The same-person control variate (summit.ldscore.
+    // generalized_gxe_control_variate) needs, after pass 2, the pass-1
+    // sketches and each person's squared-genotype mass per annotation,
+    // s_k(i) = sum_j A_jk x_ij^2, which pass 2 adds up from the genotypes it
+    // decodes for the kernel diagonals. Configuring it keeps the sketches
+    // through pass 2 and publishes both (the sketches in their internal
+    // annotation x probe x sample layout, without a copy).
+    void configure_same_person_control_variate() {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ != State::constructed || control_variate_) {
+            throw std::runtime_error(
+                "The same-person control variate must be configured once, "
+                "before run"
+            );
+        }
+        control_variate_ = true;
     }
 
     nb::dict run() {
@@ -1630,6 +1649,20 @@ private:
         );
     }
 
+    // Hands a buffer's storage to NumPy without a copy; the buffer is left
+    // empty.
+    static nb_numpy_vec1<double> move_buffer(
+        GeneralizedUninitializedDoubleBuffer& source
+    ) {
+        auto* storage = new GeneralizedUninitializedDoubleBuffer();
+        std::swap(*storage, source);
+        const size_t elements = storage->size();
+        nb::capsule owner(storage, [](void* pointer) noexcept {
+            delete static_cast<GeneralizedUninitializedDoubleBuffer*>(pointer);
+        });
+        return nb_numpy_vec1<double>(storage->data(), {elements}, owner);
+    }
+
     nb_numpy_vec1<double> copy_base_sources_for_publication() const {
         double* destination = nullptr;
         auto result = make_owned_numpy_vec1<double>(
@@ -1922,6 +1955,10 @@ private:
     double probe_diagnostic_wall_seconds_ = 0.0;
     double probe_diagnostic_cpu_seconds_ = 0.0;
     double probe_directed_mean_relative_error_ = 0.0;
+    // Same-person control variate (configure_same_person_control_variate):
+    // person_square_mass_[k * n + i] = sum_j A_jk x_ij^2 (K x n).
+    bool control_variate_ = false;
+    std::vector<double> person_square_mass_;
     // What pass 2 keeps of the per-SNP rows (configure_variant_outputs).
     // group_directed_ is G x C x C with row annotation*P + target pair, like
     // directed_; each cell adds its variants' weighted values one at a time
@@ -2758,6 +2795,14 @@ void GeneralizedGxELDScoreDirectContext::initialize_outputs() {
     }
     component_kernel_diagonal_.assign(component_sample_elements, 0.0);
     same_person_.assign(component_square, 0.0);
+    if (control_variate_) {
+        person_square_mass_.assign(checked_mul(
+            static_cast<size_t>(annotations_count_),
+            static_cast<size_t>(rows_), "generalized person square mass"
+        ), 0.0);
+    } else {
+        std::vector<double>().swap(person_square_mass_);
+    }
     // The M x P x C panel is the largest output; it is allocated only when
     // it is published. The group sums are all the fit needs.
     if (publish_directional_panel_) {
@@ -4270,7 +4315,7 @@ void GeneralizedGxELDScoreDirectContext::seal_sources() {
     std::vector<double>().swap(sqrt_annotation_values_);
     // Pass 2 forms its right-hand sides from the base sources unless they
     // were precomputed at this barrier.
-    if (precompute_rhs_ && !retain_base_sources_) {
+    if (precompute_rhs_ && !retain_base_sources_ && !control_variate_) {
         base_sources_.clear();
     }
 }
@@ -4686,6 +4731,40 @@ void GeneralizedGxELDScoreDirectContext::accumulate_component_kernel_diagonal(
                                 + static_cast<size_t>(position)
                             ] = 0.0;
                         }
+                    }
+                }
+            }
+        }
+
+        if (control_variate_) {
+            // s_k(i) += sum_j A_jk x_ij^2 over the block's variants, each
+            // person's sum formed by one thread in the tile's variant order.
+            const int annotation_count = annotations_count_;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_)
+#endif
+            for (int sample = 0; sample < sample_width; ++sample) {
+                const size_t global_sample =
+                    static_cast<size_t>(sample_start + sample);
+                const double* const values = genotype_tile.data()
+                    + static_cast<size_t>(sample)
+                        * static_cast<size_t>(width);
+                for (int position = 0; position < width; ++position) {
+                    const int variant = order == nullptr
+                        ? position : order[position];
+                    const double square = values[position] * values[position];
+                    const double* const weights = annotation_values_.data()
+                        + static_cast<size_t>(start + variant)
+                            * static_cast<size_t>(annotation_count);
+                    for (int annotation = 0; annotation < annotation_count;
+                         ++annotation) {
+                        const double weight = weights[annotation];
+                        if (weight == 0.0) continue;
+                        person_square_mass_[
+                            static_cast<size_t>(annotation)
+                                * static_cast<size_t>(rows_)
+                            + global_sample
+                        ] += weight * square;
                     }
                 }
             }
@@ -6617,7 +6696,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
     precomputed_rhs_.reset();
     std::vector<double>().swap(fixed_coefficients_);
     std::vector<double>().swap(context_products_);
-    if (!retain_base_sources_) {
+    if (!retain_base_sources_ && !control_variate_) {
         base_sources_.clear();
     }
 }
@@ -6819,6 +6898,12 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     shapes["component_kernel_diagonal"] = nb::make_tuple(
         components_, rows_
     );
+    shapes["control_variate_sources"] = nb::make_tuple(
+        annotations_count_, probes_, rows_
+    );
+    shapes["person_square_mass"] = nb::make_tuple(
+        annotations_count_, rows_
+    );
     shapes["directional_ldscores"] = nb::make_tuple(
         variants_, pairs_, components_
     );
@@ -6936,6 +7021,8 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
             + trait_scores_.size() + trait_residual_information_.size()
             + probe_directed_.size()
             + (retain_base_sources_ ? base_sources_.size() : 0U)
+            + (control_variate_
+                   ? base_sources_.size() + person_square_mass_.size() : 0U)
         ),
         static_cast<uint64_t>(sizeof(double)),
         "generalized published output bytes"
@@ -6946,9 +7033,21 @@ nb::dict GeneralizedGxELDScoreDirectContext::publish_result() {
     result["shapes"] = std::move(shapes);
     if (retain_base_sources_) {
         result["base_sources"] = copy_base_sources_for_publication();
-        base_sources_.clear();
+        if (!control_variate_) {
+            base_sources_.clear();
+        }
     } else {
         result["base_sources"] = nb::none();
+    }
+    if (control_variate_) {
+        result["control_variate_sources"] = move_buffer(base_sources_);
+        result["person_square_mass"] = move_matrix(
+            person_square_mass_, static_cast<size_t>(annotations_count_),
+            static_cast<size_t>(rows_)
+        );
+    } else {
+        result["control_variate_sources"] = nb::none();
+        result["person_square_mass"] = nb::none();
     }
     if (retain_contextual_sources_) {
         result["contextual_sources"] =
@@ -7364,6 +7463,7 @@ void GeneralizedGxELDScoreDirectContext::clear_publishable_outputs() noexcept {
     contextual_sources_.clear();
     std::vector<double>().swap(weighted_fixed_);
     std::vector<double>().swap(component_kernel_diagonal_);
+    std::vector<double>().swap(person_square_mass_);
     std::vector<double>().swap(same_person_);
     std::vector<double>().swap(directional_);
     std::vector<double>().swap(group_directed_);

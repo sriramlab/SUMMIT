@@ -65,6 +65,7 @@ LEGACY_REFERENCE_BUILD = {
     "target_accumulation": "fp64_dgemm_v1",
     "target_person_chunk": None,
     "probe_column_diagnostic": False,
+    "same_person_control_variate": None,
     "recorded": False,
 }
 
@@ -86,8 +87,13 @@ def reference_build_record(
     target_person_chunk: int | None,
     probe_column_diagnostic: bool,
     target_accumulation: str | None = None,
+    same_person_control_variate: str | None = None,
 ) -> dict[str, Any]:
-    """The manifest record of how the reference's Gram was estimated."""
+    """The manifest record of how the reference's Gram was estimated.
+
+    ``same_person_control_variate`` names the control variate subtracted from the random-vector numerators
+    (summit.ldscore.generalized_gxe_control_variate), None for references built without it.
+    """
     if target_precision not in {"fp64", "fp32"}:
         raise ValueError("target_precision must be 'fp64' or 'fp32'")
     if target_precision == "fp32":
@@ -120,6 +126,9 @@ def reference_build_record(
             int(target_person_chunk) if target_precision == "fp32" else None
         ),
         "probe_column_diagnostic": bool(probe_column_diagnostic),
+        "same_person_control_variate": (
+            str(same_person_control_variate) if same_person_control_variate is not None else None
+        ),
         "recorded": True,
     }
 
