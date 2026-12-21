@@ -92,6 +92,13 @@ def deleted_sums(genotype, annotations, signs, partitions):
     return out
 
 
+def _threads() -> int:
+    # The native BLAS runtime keeps the thread count of its first use in the process (pytest runs every file in one).
+    from test_generalized_gxe_aggregate_reference import _threads as configured
+
+    return configured()
+
+
 def _executor(prefix, basis, fixed, annotations, probes, plan, partitions, backend):
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
     descriptors = {suffix: os.open(str(prefix) + suffix, flags) for suffix in (".bed", ".bim", ".fam")}
@@ -100,7 +107,7 @@ def _executor(prefix, basis, fixed, annotations, probes, plan, partitions, backe
             stable_descriptors=descriptors, row_selection=None, ddof=1, basis=basis, fixed_effect_basis=fixed,
             annotations=annotations, annotation_names=tuple(f"a{index}" for index in range(annotations.shape[1])),
             annotation_masses=exact_annotation_masses(annotations), probe_spec=probes, work_plan=plan,
-            probe_tile_width=4, source_probe_tile_width=5, same_person_sample_tile_width=4, threads=1,
+            probe_tile_width=4, source_probe_tile_width=5, same_person_sample_tile_width=4, threads=_threads(),
             backend=backend, variant_partition_ids=partitions, variant_strata=2,
         ).execute()
     finally:
@@ -112,7 +119,7 @@ def _plan(genotype, basis, annotations, partitions, **options):
     return plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
         num_samples=genotype.shape[0], num_variants=genotype.shape[1], num_basis=basis.shape[1],
         num_annotations=annotations.shape[1], num_probes=13, memory_limit_bytes=512 * 1024**2,
-        genotype_format="bed", threads=1, preferred_variant_block_width=4, preferred_target_probe_tile_width=4,
+        genotype_format="bed", threads=_threads(), preferred_variant_block_width=4, preferred_target_probe_tile_width=4,
         preferred_source_probe_tile_width=5, rhs_policy="tiled", target_layout="symmetric",
         target_precision="fp64", variant_layer_strata=2, num_variant_partitions=int(partitions.max()) + 1,
         **options))

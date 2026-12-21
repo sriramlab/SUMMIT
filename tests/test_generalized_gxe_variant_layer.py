@@ -41,7 +41,7 @@ from summit.ldscore.generalized_gxe_variant_layer import (
     restrict_generalized_gxe_reference_targets_v1,
     unit_same_person_share,
 )
-from test_generalized_gxe_aggregate_reference import _native_available, _ordered_block_sums, _reference, _workflow
+from test_generalized_gxe_aggregate_reference import _native_available, _ordered_block_sums, _reference, _threads, _workflow
 from test_generalized_gxe_fp32 import needs_fp32
 
 
@@ -503,7 +503,7 @@ def test_fp32_layer_agrees_with_fp64(tmp_path: Path) -> None:
             runs[precision] = wf.run_reference(
                 axes=wf.read_plink_axes(prefix), basis=basis, basis_names=("c0", "c1", "c2"), fixed=fixed,
                 annotations=annotations, annotation_names=("a", "b"), inference_block_ids=block_ids,
-                inference_block_labels=labels, residual_names=residual_names, probes=16, seed=91, threads=1,
+                inference_block_labels=labels, residual_names=residual_names, probes=16, seed=91, threads=_threads(),
                 memory_bytes=1024**3, native_module=gxeldcore, variant_block_width=40, target_precision=precision,
             ).artifact
     a, b = runs["fp32"], runs["fp64"]

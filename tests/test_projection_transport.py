@@ -260,6 +260,7 @@ def _native_case(tmp_path: Path):
                                                                covariates[:, :2] * e[:, :1]]))[0])
 
     from summit import gxeldcore
+    from test_generalized_gxe_aggregate_reference import _threads
 
     def reference(rows, fixed_basis):
         with warnings.catch_warnings():
@@ -268,7 +269,7 @@ def _native_case(tmp_path: Path):
                 axes=wf.read_plink_axes(prefix), basis=np.asfortranarray(basis[rows]), basis_names=("c0", "c1", "c2"),
                 fixed=fixed_basis, annotations=annotations, annotation_names=("a", "b"),
                 inference_block_ids=block_ids, inference_block_labels=labels, residual_names=residual_names,
-                probes=32, seed=17, threads=1, memory_bytes=1024**3, native_module=gxeldcore,
+                probes=32, seed=17, threads=_threads(), memory_bytes=1024**3, native_module=gxeldcore,
                 row_selection=rows, variant_block_width=40,
             )
 
