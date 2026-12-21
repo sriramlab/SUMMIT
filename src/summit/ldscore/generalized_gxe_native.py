@@ -607,6 +607,7 @@ class GeneralizedGxENativeBEDExecutor:
             configure_variate()
         self._control_variate = control_variate
         self._control_variate_threads = threads
+        self._control_variate_ddof = ddof
         self._control_variate_inputs = (
             {
                 "basis": basis_value,
@@ -664,6 +665,17 @@ class GeneralizedGxENativeBEDExecutor:
         squares = squares.reshape(k, n)
         if not (np.all(np.isfinite(sources)) and np.all(np.isfinite(squares))):
             raise RuntimeError("native control-variate inputs are nonfinite")
+        # Every standardized column has squared norm n - ddof, so each
+        # annotation's squared-genotype masses add up to (n - ddof) sum_j A_jk.
+        expected = (n - self._control_variate_ddof) * np.asarray(inputs["annotations"], dtype=np.float64).sum(axis=0)
+        observed = squares.sum(axis=1)
+        square_mass_error = float(np.max(
+            np.abs(observed - expected) / np.maximum(np.abs(expected), 1e-300), initial=0.0
+        ))
+        if not square_mass_error <= 1e-9:
+            raise RuntimeError(
+                f"native squared-genotype masses disagree with the column norms (relative error {square_mass_error:.3g})"
+            )
         corrected, diagnostics = apply_control_variate(
             arrays=arrays,
             base_sources=sources,
@@ -685,6 +697,7 @@ class GeneralizedGxENativeBEDExecutor:
         for name, value in corrected.items():
             if value is not None and name != "variant_stratum" and not np.all(np.isfinite(value)):
                 raise RuntimeError(f"corrected {name} is nonfinite")
+        diagnostics["square_mass_relative_error"] = square_mass_error
         return corrected, diagnostics
 
     def info(self) -> Mapping[str, Any]:

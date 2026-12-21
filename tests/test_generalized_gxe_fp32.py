@@ -94,6 +94,10 @@ def _plan(
             target_precision=precision,
             target_person_chunk=chunk,
             probe_column_diagnostic=diagnostic,
+            # Fixed, so that keeping the per-probe numerators changes nothing:
+            # by default the control variate, which fits its coefficients on
+            # them, is on only when they are kept.
+            same_person_control_variate=False,
         )
     )
 

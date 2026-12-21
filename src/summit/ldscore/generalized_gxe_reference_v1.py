@@ -1830,11 +1830,34 @@ def compose_generalized_gxe_variant_references_v1(
         mode=mode,
         # The composed Gram comes from the sources' directional panels, which
         # are probe averages; per-probe numerators do not compose.
-        reference_build={
-            **first.reference_build,
-            "probe_column_diagnostic": False,
-        },
+        reference_build=_composed_reference_build(
+            [artifact for artifact, _names in selections]
+        ),
     )
+
+
+def _composed_reference_build(
+    artifacts: Sequence[GeneralizedGxEVariantReferenceArtifactV1],
+) -> dict[str, Any]:
+    """Build record of a composition: the first source's, with per-source diagnostics.
+
+    The sources agree on the probe design, precision and control variate
+    (checked above).  Each corrected its own numerators, so the control-variate
+    diagnostics belong to the sources and are listed one per source.
+    """
+    record = {
+        **artifacts[0].reference_build,
+        "probe_column_diagnostic": False,
+    }
+    record.pop("same_person_control_variate_diagnostics", None)
+    if record.get("same_person_control_variate"):
+        record["same_person_control_variate_source_diagnostics"] = [
+            dict(artifact.reference_build.get(
+                "same_person_control_variate_diagnostics", {}
+            ))
+            for artifact in artifacts
+        ]
+    return record
 
 
 def reference_moments_after_deleting_variant_blocks_v1(

@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from summit.ldscore.generalized_gxe_control_variate import CONTROL_VARIATE_ROW_TILE_ELEMENTS
+from summit.ldscore.generalized_gxe_control_variate import CONTROL_VARIATE_ROW_TILE_ELEMENTS, MIN_FITTED_PROBES
 
 GENERALIZED_GXE_VARIANT_REFERENCE_KIND = (
     "summit.generalized_gxe.variant_ldscore_reference"
@@ -430,9 +430,17 @@ class GeneralizedGxEPlanInputs:
     @property
     def effective_same_person_control_variate(self) -> bool:
         """Whether the numerators take the same-person control variate: the
-        request, or True for the symmetric (native) layout."""
+        request, or True for the symmetric (native) layout when the per-probe
+        numerators, on which its coefficients are fitted, are kept. Composable
+        references leave it out by default: each part would be corrected on
+        its own, and the composition would no longer equal a joint build."""
         if self.same_person_control_variate is None:
-            return self.target_layout == "symmetric"
+            return (
+                self.target_layout == "symmetric"
+                and self.effective_probe_column_diagnostic
+                and not self.write_composable_payload
+                and self.num_probes >= MIN_FITTED_PROBES
+            )
         return bool(self.same_person_control_variate)
 
     @property
@@ -485,6 +493,13 @@ class GeneralizedGxEPlanInputs:
         if self.same_person_control_variate and self.target_layout != "symmetric":
             raise ValueError(
                 "the same-person control variate is formed by the native executor, which needs the symmetric layout"
+            )
+        if self.same_person_control_variate and (
+            self.probe_column_diagnostic is False or self.num_probes < MIN_FITTED_PROBES
+        ):
+            raise ValueError(
+                "the same-person control variate fits its coefficients on the per-probe numerators of at least "
+                f"{MIN_FITTED_PROBES} probes; keep them (probe_column_diagnostic)"
             )
         if bool(self.num_traits) != bool(self.num_residual_components):
             raise ValueError("fused trait and residual counts must both be positive or zero")
@@ -875,7 +890,8 @@ def _memory_candidate(
     if inputs.effective_same_person_control_variate:
         # The squared-genotype masses (K x N), and for the correction after
         # pass 2 one annotation's z^2 - s (N x B) with one context-weighted
-        # copy per thread, the B x C x C corrections and their mean, and one
+        # copy per thread, the B x C x C corrections, their fitted
+        # coefficients and their mean, and one
         # tile of per-SNP row corrections (the panel is corrected in place).
         # The sketches and the diagonals it reads are counted above
         # (base_sources and component_kernel_diagonal).
@@ -883,6 +899,9 @@ def _memory_candidate(
             _checked_product("squared-genotype mass bytes", 8, k, n)
             + _checked_product("square deviation bytes", 8, inputs.threads + 1, n, b)
             + _checked_product("control variate bytes", 8, b + 1, c, c)
+            # The leave-one-vector-out coefficients: centred copies, sums and
+            # the fitted corrections (B x C x C each).
+            + _checked_product("control variate coefficient bytes", 8, 4, b, c, c)
             + 8 * min(_checked_product("row correction elements", m, p, c), CONTROL_VARIATE_ROW_TILE_ELEMENTS)
         )
     if inputs.effective_probe_column_diagnostic:

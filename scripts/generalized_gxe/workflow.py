@@ -466,7 +466,7 @@ def run_reference(
     variant_layer: bool = True,
     variant_strata: int = DEFAULT_VARIANT_LAYER_STRATA,
     third_moments: bool = False,
-    same_person_control_variate: bool = True,
+    same_person_control_variate: bool | None = None,
 ) -> ReferenceRun:
     """Build the generalized GxE reference with the native executor.
 
@@ -490,10 +490,13 @@ def run_reference(
     chromosome and annotation) and its identifiers, and per stratum ratio
     exposure matrices, formed in the same pass.
 
-    ``same_person_control_variate`` (default) subtracts from every
-    random-vector numerator the fluctuation of its same-person terms, whose
-    mean is known exactly (summit.ldscore.generalized_gxe_control_variate);
-    False reproduces references built before 21 December 2026.
+    ``same_person_control_variate`` subtracts from every random-vector
+    numerator the fluctuation of its same-person terms, whose mean is known
+    exactly, with a coefficient fitted per entry on the other vectors
+    (summit.ldscore.generalized_gxe_control_variate). It is on by default
+    (None) except in composable mode, where each part would be corrected on
+    its own and a composition would no longer equal a joint build; False
+    reproduces references built before 21 December 2026.
     ``third_moments`` also forms the per-chromosome third moments that the
     optional normalization term of the fit's standard errors needs.
     """

@@ -368,53 +368,83 @@ people, and the blocks are summed in double precision. Every block is checked
 against a double-precision checksum of its columns, and a column that fails the
 check is computed again in double precision.
 
-Most of the random-vector error of a numerator comes from the terms that pair
-each person with themselves. For source annotation l, vector b gives person i
-the score `z_lb(i) = Σ_j √A_jl x_ij w_jb`, and the numerator of target
-component u = (k, t) and source component v = (l, t') contains
+When the number of people is small against the effective number of
+independent SNPs, much of the random-vector error of a numerator comes from the
+terms that pair each person with themselves. For source annotation l, vector b
+gives person i the score `z_lb(i) = Σ_j √A_jl x_ij w_jb`, and the numerator of
+target component u = (k, t) and source component v = (l, t') contains
 `(M_k / r²) Σ_i γ_u(i) μ_t'(i) z_lb(i)²`, where `γ_u(i)` is the person's
 kernel diagonal and `μ_t'(i) = φ_q'(i) φ_r'(i)` (doubled when q' ≠ r'). The
 mean of `z_lb(i)²` over the vectors is known exactly, the person's
 squared-genotype mass `s_l(i) = Σ_j A_jl x_ij²`, and its fluctuation does not
-shrink as the different-person signal grows with the number of people. The
-reference subtracts it from the numerator of every vector,
+shrink as the different-person signal grows with the number of people. Its
+deviation from that mean,
 
 ```math
-c_b[u,v]=\frac{M_k}{r^2}\sum_i \gamma_u(i)\,\mu_{t'}(i)\,\big(z_{lb}(i)^2-s_l(i)\big).
+c_b[u,v]=\frac{M_k}{r^2}\sum_i \gamma_u(i)\,\mu_{t'}(i)\,\big(z_{lb}(i)^2-s_l(i)\big),
 ```
 
-This control variate has mean zero for any weights, so the numerators keep
-their mean, and its coefficient is 1, so nothing is fitted to the vectors.
-The corrected numerator estimates the different-person terms from the vectors
-and adds the exact mean of the same-person terms. Pass 2 adds up `s_l(i)` from
-the genotypes it decodes for the kernel diagonals, and the correction is
-formed after pass 2 from the pass-1 sketches and the diagonals. Sums over
-part of the target SNPs (the jackknife blocks, the strata of the variant
-layer, the per-SNP rows) take the share of the mean correction that their
-annotation weights carry: with `β = (AᵀA)⁺ c̄`, SNP j takes
-`δ_j = Σ_k A_jk β_k`, which gives a block its mass share when every SNP has
-one 0/1 annotation, as for the same-person matrix. The control variate is on
-by default (`same_person_control_variate`), and the reference records it in
-its build record; references built before 21 December 2026 do not have it.
+has mean zero for any weights, so any multiple of it can be subtracted without
+changing the mean of the numerator. With coefficient 1 the corrected numerator
+estimates the different-person terms from the vectors and adds the exact mean
+of the same-person terms. That coefficient is the best one only when the
+number of people N is small against the effective number of SNPs `M_e` of the
+source class: the different-person terms share products of SNP pairs with
+`c_b`, so that without LD the best coefficient of the intercept-pair entries is
+about `1 + 2N/M_e`, while some G×E entries of a large sample are best corrected
+by less than 1 and could end up noisier with coefficient 1 than without the
+correction. Each entry therefore takes its own coefficient, the least-squares
+slope of the numerator on `c` over the other B − 1 vectors,
+
+```math
+\beta_{(-b)}[u,v]=\frac{\sum_{b'\ne b}\big(c_{b'}-\bar c_{(-b)}\big)\big(D_{b'}-\bar D_{(-b)}\big)}{\sum_{b'\ne b}\big(c_{b'}-\bar c_{(-b)}\big)^2},
+\qquad D_b\to D_b-\beta_{(-b)}\,c_b .
+```
+
+The vectors are independent, so the coefficient of vector b does not depend
+on `c_b`, and the correction keeps mean zero exactly. Fitting a coefficient
+on B − 1 vectors costs about 1/B of the variance it removes, and the corrected
+per-vector numerators still give the probe variance below. Pass 2 adds up
+`s_l(i)` from the genotypes it decodes for the kernel diagonals (each
+annotation's sum is `(N − 1)` times its mass, which the reference checks), and
+the correction is formed after pass 2 from the pass-1 sketches, the diagonals
+and the per-vector numerators. Sums over part of the target SNPs (the
+jackknife blocks, the strata of the variant layer, the per-SNP rows) take the
+share of the mean correction `c̄` that their annotation weights carry: with
+`η = (AᵀA)⁺ c̄`, SNP j takes `δ_j = Σ_k A_jk η_k`, which gives a block its
+mass share when every SNP has one 0/1 annotation, as for the same-person
+matrix. With continuous or overlapping annotations the split follows the
+annotation weights rather than the squared-genotype masses, and a block's share
+can differ from its mass share by a few percent of the mean correction, itself
+a few percent of the numerator; the jackknife sees this as a small error of the
+block sums. The control variate is on by default (`same_person_control_variate`)
+when the per-vector numerators are kept, except for composable references:
+their parts would each be corrected on their own, and a composition would no
+longer equal a joint build. The reference records it in its build record,
+with a summary of its coefficients; references built before 21 December 2026
+do not have it.
 
 In the simulation on six chromosomes described below (65,405 SNPs, 128
-vectors), the per-vector numerators regressed on their correction with slope
-1.01 to 1.02, the best linear coefficient being 1 as above, and the correction
-cut the spread of the per-vector numerators to 0.51 to 0.55 of its size. How
-much of that reaches the estimates depends on the size of the reference,
-because the same-person terms are a smaller part of the error of the
-intercept-pair entries in larger samples. In references of 2,000 people the
-random-vector SD of h2 fell from 0.46 to 0.55 to 0.16 to 0.19 SDs of the
-in-sample estimate, 2.6 to 2.9 times, and that of the G×E variance from 0.09
-to 0.11 to 0.035 to 0.037; two builds with different vectors then differed
-by what the fits' probe term gives. In references of 20,000 people both fell
-1.3 to 1.5 times, h2 from 0.05 to 0.04 SD and the G×E variance from 0.010 to
-0.007 SD, where the random vectors were already a small part of the error.
-The fit of a study of 32,500 people to its own reference keeps the reference's
-departure (below), which carries the noise of all its entries. There the
-random-vector SD of the G×E variance and of its ratio to h2 fell 4.5 to 4.8
-times, from 0.08 to 0.11 SD to 0.02, and their random-vector share of the
-variance from about 1% to under 0.1%.
+vectors), the coefficients of the intercept-pair entries had medians of 1.1 in
+references of 2,000 people, 1.5 in references of 20,000 and 1.9 in a study of
+32,500, rising with N/M_e as above, and those of all entries had a median of
+1.01 to 1.08 (5% to 95%: 0.91 to 2.2). The correction cut the spread of the
+per-vector numerators of the intercept-pair entries to 0.43 to 0.55 of its
+size; with coefficient 1 it had cut them to 0.49 to 0.55 at 2,000 people but
+only to 0.93 to 0.96 at 20,000 and 32,500. In references of 2,000 people the
+random-vector SD of h2 fell 2.7 to 3.2 times, from 0.44 to 0.55 SDs of the
+in-sample estimate to 0.15 to 0.18, and that of the G×E variance from 0.09 to
+0.11 to 0.03; coefficient 1 alone gave most of this (the fitted coefficients
+another 1.0 to 1.16 times). In references of 20,000 people h2 fell from 0.05
+to 0.02 SD and the G×E variance from 0.010 to 0.004 SD, 2.4 to 2.8 times,
+where coefficient 1 had given 1.3 to 1.5 times. The fit of a study of 32,500
+people to its own reference keeps the reference's departure (below), which
+carries the noise of all its entries. There the random-vector SD of h2 fell
+2.8 times, from 0.05 to 0.02 SD, and that of the G×E variance and its ratio to
+h2 4.8 to 5.4 times, from 0.08 to 0.11 SD to 0.02, their random-vector share
+of the variance from about 1% to under 0.1%. Two builds with different
+vectors differed by what the fits' probe terms give (root mean square z 0.8,
+about 1 for h2 and the G×E variance).
 
 The random vectors add error that the jackknife over SNP blocks does not see,
 because every replicate uses the same vectors. With B vectors, write `D_b` for

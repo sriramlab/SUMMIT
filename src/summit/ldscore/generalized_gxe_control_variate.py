@@ -12,28 +12,33 @@ numerator with the full kernel X diag(A_l) X' in place of z z'. The diagonal of 
 ``W_uv(i, i) = gamma_u(i) mu_t'(i)``, with gamma_u(i) = K_u(i, i) the person's kernel diagonal (the rows of the exact
 same-person matrix) and ``mu_t'(i) = phi_q'(i) phi_r'(i)``, doubled when q' != r'. So each vector carries the same-person
 term ``(M_k / r^2) sum_i gamma_u(i) mu_t'(i) z_lb(i)^2``, whose mean is known exactly: E z_lb(i)^2 = s_l(i), the person's
-squared-genotype mass ``s_l(i) = sum_j A_jl x_ij^2``. Its fluctuation is the largest part of the random-vector noise of a
-reference (it does not shrink with the number of people as the different-person signal grows), and the control variate
-removes it,
+squared-genotype mass ``s_l(i) = sum_j A_jl x_ij^2``. Its fluctuation is a large part of the random-vector noise when
+the number of people N is small against the effective number of independent SNPs M_e of the source class (it does not
+shrink with N as the different-person signal grows), and the control variate removes it,
 
-    c_b[u, v] = (M_k / r^2) sum_i gamma_u(i) mu_t'(i) (z_lb(i)^2 - s_l(i)),     D_b  ->  D_b - c_b.
+    c_b[u, v] = (M_k / r^2) sum_i gamma_u(i) mu_t'(i) (z_lb(i)^2 - s_l(i)),     D_b  ->  D_b - beta c_b.
 
-c_b has mean zero for any weights, so the corrected numerators keep their mean, and with Rademacher signs
-z_lb(i)^2 - s_l(i) holds only products of different SNPs: the corrected numerator is the estimate of the different-
-person terms from the vectors plus the exact mean of the same-person terms. The weights gamma_u and mu_t' are those of
-the estimator itself, so the coefficient of the control variate is 1 and nothing is fitted to the vectors.
+c_b has mean zero for any weights, and with Rademacher signs z_lb(i)^2 - s_l(i) holds only products of different SNPs.
+With beta = 1 the corrected numerator is the estimate of the different-person terms from the vectors plus the exact mean
+of the same-person terms. That coefficient is the best one only when N << M_e: the different-person terms share the
+products of SNP pairs with c_b, and for the intercept-pair entries the best coefficient is about 1 + 2 N / M_e without
+LD, while some G x E entries of a large sample are best corrected with less than 1. Each entry (u, v) therefore takes
+its own coefficient, the least-squares slope of D on c over the other B - 1 vectors, ``beta_(-b) = S_cD / S_cc``
+(fitted_corrections). The vectors are independent, so beta_(-b) is independent of c_b and the correction keeps mean
+zero exactly; the corrected per-vector numerators stay nearly independent, so their spread still gives the probe
+variance. Fitting a coefficient on B - 1 vectors costs about 1/B of the variance it removes.
 
 The correction is formed once, after pass 2, from the pass-1 sketches, the kernel diagonals and the squared-genotype
 masses (each N x K or N x C, the first two already held by the run). Its products each run on one BLAS thread, and the
 threads of the run share out whole output columns, so given its inputs it gives the same bits for any thread count.
 Numerators summed over a subset of the target SNPs
 (the jackknife blocks, the variant layer's strata and per-SNP rows) take the share of the mean correction that their
-annotation weights carry. With ``beta = (A'A)^+ cbar`` (K x P x C, from the rows of cbar), SNP j's row takes
-``delta_j = sum_k A_jk beta_k``, so that every sum ``sum_j A_jk delta_j`` over all SNPs is cbar exactly and a sum over a
-block g is ``(A_g' A_g) beta``, the block's annotation share of cbar (its mass share for 0/1 annotations, as for the
-same-person matrix). The share of a block differs from the block's own term by the fluctuation of its people's kernel
-diagonals around their mean share, so the jackknife replicates keep a small part of this noise; the full numerators
-and the per-vector numerators lose all of it.
+annotation weights carry. With ``eta = (A'A)^+ cbar`` (K x P x C, from the rows of cbar, the mean of the fitted
+corrections), SNP j's row takes ``delta_j = sum_k A_jk eta_k``, so that every sum ``sum_j A_jk delta_j`` over all SNPs
+is cbar exactly and a sum over a block g is ``(A_g' A_g) eta``, the block's annotation share of cbar (its mass share
+for 0/1 annotations, as for the same-person matrix). The share of a block differs from the block's own term by the
+fluctuation of its people's kernel diagonals around their mean share, so the jackknife replicates keep a small part of
+this noise; the full numerators and the per-vector numerators take the whole correction.
 """
 
 from __future__ import annotations
@@ -44,7 +49,9 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-CONTROL_VARIATE_METHOD = "same_person_square_mass_control_variate_v1"
+CONTROL_VARIATE_METHOD = "same_person_square_mass_control_variate_v2"
+# The coefficients are fitted on the other vectors when there are at least this many.
+MIN_FITTED_PROBES = 4
 # Largest tile of per-SNP row corrections formed at once (elements).
 CONTROL_VARIATE_ROW_TILE_ELEMENTS = 2**25
 
@@ -111,8 +118,46 @@ def probe_corrections(
     return out
 
 
+def fitted_corrections(probe_directed: Array, corrections: Array) -> tuple[Array, Array]:
+    """Each vector's correction ``beta_(-b) c_b`` with the coefficient of every entry fitted on the other vectors.
+
+    ``probe_directed`` are the uncorrected per-vector numerators D_b and ``corrections`` the unit-coefficient c_b
+    (both B x C x C). For entry (u, v), ``beta_(-b) = S_cD / S_cc`` from the centred sums over the B - 1 vectors other
+    than b, the least-squares coefficient of D on c. The vectors are independent, so beta_(-b) is independent of c_b,
+    whose mean is zero, and the correction keeps mean zero for any data. Returns the corrections and the coefficients
+    (B x C x C each). An entry whose c is zero on every vector takes coefficient 0; one whose leave-one-out sum of
+    squares vanishes (a single vector carries all of c) takes 1.
+    """
+    d = np.asarray(probe_directed, dtype=np.float64)
+    c = np.asarray(corrections, dtype=np.float64)
+    if d.shape != c.shape or d.ndim != 3:
+        raise ValueError("per-vector numerators and corrections disagree in shape")
+    b = c.shape[0]
+    if b < MIN_FITTED_PROBES:
+        raise ValueError(f"fitted coefficients need at least {MIN_FITTED_PROBES} vectors")
+    centred_c = c - c.mean(axis=0)
+    centred_d = d - d.mean(axis=0)
+    total_cc = np.sum(centred_c * centred_c, axis=0)
+    total_cd = np.sum(centred_c * centred_d, axis=0)
+    factor = b / (b - 1.0)
+    # Leaving out vector b: S_cc(-b) = sum cc - b/(b-1) cc_b^2, S_cD(-b) = sum cD - b/(b-1) cc_b cD_b.
+    numerator = centred_c * centred_d
+    numerator *= -factor
+    numerator += total_cd
+    del centred_d
+    denominator = centred_c * centred_c
+    denominator *= -factor
+    denominator += total_cc
+    del centred_c
+    usable = denominator > 1e-12 * total_cc
+    coefficients = np.where(total_cc > 0.0, 1.0, 0.0) * np.ones_like(denominator)
+    np.divide(numerator, denominator, out=coefficients, where=usable)
+    del numerator, denominator
+    return coefficients * c, coefficients
+
+
 def variant_shares(mean_correction: Array, annotations: Array, pair_count: int) -> Array:
-    """``beta`` (K x P x C) with ``sum_j A_jk sum_k' A_jk' beta_k' = cbar_k`` for every annotation k."""
+    """``eta`` (K x P x C) with ``sum_j A_jk sum_k' A_jk' eta_k' = cbar_k`` for every annotation k."""
     cbar = np.asarray(mean_correction, dtype=np.float64)
     weights = np.asarray(annotations, dtype=np.float64)
     k = weights.shape[1]
@@ -168,18 +213,26 @@ def variant_row_corrections(shares: Array, annotations: Array, start: int = 0, s
 
 
 def correction_diagnostics(
-    *, directed: Array, probe_directed: Array | None, corrections: Array, pair_count: int
+    *,
+    directed: Array,
+    probe_directed: Array | None,
+    corrections: Array,
+    pair_count: int,
+    coefficients: Array | None = None,
 ) -> dict[str, Any]:
     """Size of the correction and how much it shrinks the spread of the per-vector numerators.
 
-    ``probe_sd_ratio`` is the Frobenius norm of the per-vector deviations from their mean after the correction over
-    the norm before it (the factor by which the random-vector standard errors fall), over all entries and over the
-    intercept-pair entries (target and source pair (0, 0)), the ones the factorized transport uses.
+    ``intercept_probe_sd_ratio`` is the Frobenius norm of the per-vector deviations from their mean after the
+    correction over the norm before it for the intercept-pair entries (target and source pair (0, 0)), the ones the
+    factorized transport uses; ``probe_sd_ratio`` is the same over all entries, which the G x E entries dominate.
+    With fitted coefficients, their median, minimum and maximum (mean over the vectors) over the intercept-pair
+    entries and their median and 5% and 95% points over all entries.
     """
     corrections = np.asarray(corrections, dtype=np.float64)
     mean = corrections.mean(axis=0)
     record: dict[str, Any] = {
         "method": CONTROL_VARIATE_METHOD,
+        "coefficient": "unit" if coefficients is None else "leave_one_vector_out",
         "probes": int(corrections.shape[0]),
         "mean_correction_relative": float(
             np.linalg.norm(mean) / max(np.linalg.norm(np.asarray(directed, dtype=np.float64)), 1e-300)
@@ -198,6 +251,15 @@ def correction_diagnostics(
     record["intercept_probe_sd_ratio"] = float(
         np.linalg.norm(sub_after) / max(np.linalg.norm(sub_before), 1e-300)
     )
+    if coefficients is not None:
+        entry = np.asarray(coefficients, dtype=np.float64).mean(axis=0)
+        sub = entry[np.ix_(intercept, intercept)]
+        record["intercept_coefficient"] = {
+            "median": float(np.median(sub)), "minimum": float(np.min(sub)), "maximum": float(np.max(sub)),
+        }
+        record["coefficient_quantiles"] = {
+            name: float(value) for name, value in zip(("p05", "median", "p95"), np.quantile(entry, [0.05, 0.5, 0.95]))
+        }
     return record
 
 
@@ -218,6 +280,7 @@ def apply_control_variate(
     strata_per_annotation: int = 0,
     threads: int = 1,
     panel_in_place: bool = False,
+    coefficient: str = "fitted",
 ) -> tuple[dict[str, Array | None], dict[str, Any]]:
     """Corrected copies of every numerator array the native run publishes, and the correction's diagnostics.
 
@@ -226,7 +289,8 @@ def apply_control_variate(
     ``variant_stratum`` (M x K) and ``stratum_directed_numerator``. ``symmetric_numerator`` and ``genetic_gram`` are
     recomputed from the corrected directed numerator. Every product runs on one BLAS thread, so given its inputs the
     correction has the same bits for any ``threads``. With ``panel_in_place`` the caller hands over the per-SNP panel, the
-    largest array, and it is corrected in its own storage (made writeable) rather than copied.
+    largest array, and it is corrected in its own storage (made writeable) rather than copied. ``coefficient`` is
+    "fitted" (each entry's coefficient fitted on the other vectors, which needs the per-vector numerators) or "unit".
     """
     with threadpool_limits(limits=1, user_api="blas"):
         return _apply_control_variate(
@@ -235,6 +299,7 @@ def apply_control_variate(
             component_table=component_table, annotation_masses=annotation_masses, residual_rank=residual_rank,
             variant_group_ids=variant_group_ids, variant_partition_ids=variant_partition_ids,
             strata_per_annotation=strata_per_annotation, threads=threads, panel_in_place=panel_in_place,
+            coefficient=coefficient,
         )
 
 
@@ -255,6 +320,7 @@ def _apply_control_variate(
     strata_per_annotation: int,
     threads: int,
     panel_in_place: bool,
+    coefficient: str,
 ) -> tuple[dict[str, Array | None], dict[str, Any]]:
     corrections = probe_corrections(
         base_sources=base_sources,
@@ -268,13 +334,22 @@ def _apply_control_variate(
         threads=threads,
     )
     pair_count = len(pair_table)
-    mean = corrections.mean(axis=0)
     out: dict[str, Array | None] = dict(arrays)
     directed = np.asarray(arrays["directed_numerator"], dtype=np.float64)
     probe = arrays.get("probe_directed_numerator")
+    coefficients = None
+    if coefficient == "fitted":
+        if probe is None:
+            raise ValueError("fitted coefficients need the per-vector numerators")
+        corrections, coefficients = fitted_corrections(probe, corrections)
+    elif coefficient != "unit":
+        raise ValueError("coefficient must be 'fitted' or 'unit'")
+    mean = corrections.mean(axis=0)
     diagnostics = correction_diagnostics(
-        directed=directed, probe_directed=probe, corrections=corrections, pair_count=pair_count
+        directed=directed, probe_directed=probe, corrections=corrections, pair_count=pair_count,
+        coefficients=coefficients,
     )
+    del coefficients
     corrected = directed - mean
     out["directed_numerator"] = corrected
     out["symmetric_numerator"] = 0.5 * (corrected + corrected.T)

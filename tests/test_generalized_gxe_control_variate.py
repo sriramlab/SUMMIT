@@ -1,8 +1,9 @@
 """The same-person control variate of the reference's random-vector numerators.
 
-(summit.ldscore.generalized_gxe_control_variate). The NumPy checks hold the correction to explicit kernels: the corrected
-numerator of each vector is the different-person part estimated from the vector plus the exact mean of the same-person
-part, it is unbiased, and it is less noisy. The native checks compare a run with the correction against the same run
+(summit.ldscore.generalized_gxe_control_variate). The NumPy checks hold the correction to explicit kernels: with
+coefficient 1 the corrected numerator of each vector is the different-person part estimated from the vector plus the
+exact mean of the same-person part; it is unbiased and less noisy, and the coefficients fitted on the other vectors
+keep the mean and remove more of the noise. The native checks compare a run with the correction against the same run
 without it (same probes), whose difference must be exactly the correction computed here from the run's own sketches,
 kernel diagonals and the genotypes.
 """
@@ -32,6 +33,8 @@ from summit.context.masses import annotation_masses as exact_annotation_masses
 from summit.ldscore.generalized_gxe_control_variate import (
     CONTROL_VARIATE_ROW_TILE_ELEMENTS,
     CONTROL_VARIATE_METHOD,
+    MIN_FITTED_PROBES,
+    fitted_corrections,
     pair_weights,
     probe_corrections,
     subset_corrections,
@@ -140,6 +143,37 @@ def test_corrected_numerators_are_unbiased_and_less_noisy():
     z = (corrected.mean(0) - exact) / (corrected.std(0, ddof=1) / np.sqrt(corrected.shape[0]))
     assert np.sqrt(np.mean(z**2)) < 1.6 and np.max(np.abs(z)) < 4.5
     assert np.linalg.norm(corrected.std(0)) < 0.7 * np.linalg.norm(directed.std(0))
+    # N = 60 people against 24 SNPs: the intercept entry's best coefficient is well above 1, and the coefficients
+    # fitted on the other vectors keep the mean and remove more of the noise than coefficient 1.
+    effective, coefficients = fitted_corrections(directed, corrections)
+    fitted = directed - effective
+    z = (fitted.mean(0) - exact) / (fitted.std(0, ddof=1) / np.sqrt(fitted.shape[0]))
+    assert np.sqrt(np.mean(z**2)) < 1.6 and np.max(np.abs(z)) < 4.5
+    assert coefficients[:, 0, 0].mean() > 1.5
+    assert np.all(fitted.var(0) <= 1.02 * corrected.var(0))
+    assert fitted[:, 0, 0].var() < 0.8 * corrected[:, 0, 0].var()
+
+
+def test_fitted_coefficients_are_the_leave_one_out_slopes():
+    rng = np.random.default_rng(13)
+    b, c = 9, 3
+    corrections = rng.normal(size=(b, c, c))
+    directed = 2.0 + 1.7 * corrections + 0.3 * rng.normal(size=(b, c, c))
+    corrections[:, 2, 1] = 0.0                       # an entry the correction does not reach
+    effective, coefficients = fitted_corrections(directed, corrections)
+    for probe in range(b):
+        others = np.delete(np.arange(b), probe)
+        for u in range(c):
+            for v in range(c):
+                x, y = corrections[others, u, v], directed[others, u, v]
+                if np.all(x == 0.0):
+                    expected = 0.0
+                else:
+                    expected = np.sum((x - x.mean()) * (y - y.mean())) / np.sum((x - x.mean()) ** 2)
+                np.testing.assert_allclose(coefficients[probe, u, v], expected, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(effective, coefficients * corrections, rtol=0, atol=0)
+    with pytest.raises(ValueError, match="at least"):
+        fitted_corrections(directed[:MIN_FITTED_PROBES - 1], corrections[:MIN_FITTED_PROBES - 1])
 
 
 def test_variant_shares_sum_to_the_mean_correction_and_split_by_block_weight():
@@ -180,6 +214,21 @@ def test_plan_defaults():
     plan = plan_generalized_gxe_variant_work(symmetric)
     assert plan.tiling["same_person_control_variate"] is True
     assert "same_person_control_variate" in plan.memory
+    # Off by default for composable references, without the per-probe numerators, or with too few probes; an explicit
+    # request in the last two cases is refused.
+    assert not GeneralizedGxEPlanInputs(**common, target_layout="symmetric",
+                                        write_composable_payload=True).effective_same_person_control_variate
+    assert GeneralizedGxEPlanInputs(**common, target_layout="symmetric", write_composable_payload=True,
+                                    same_person_control_variate=True).effective_same_person_control_variate
+    assert not GeneralizedGxEPlanInputs(**common, target_layout="symmetric",
+                                        probe_column_diagnostic=False).effective_same_person_control_variate
+    few = {**common, "num_probes": MIN_FITTED_PROBES - 1}
+    assert not GeneralizedGxEPlanInputs(**few, target_layout="symmetric").effective_same_person_control_variate
+    with pytest.raises(ValueError, match="per-probe numerators"):
+        GeneralizedGxEPlanInputs(**common, target_layout="symmetric", probe_column_diagnostic=False,
+                                 same_person_control_variate=True)
+    with pytest.raises(ValueError, match="per-probe numerators"):
+        GeneralizedGxEPlanInputs(**few, target_layout="symmetric", same_person_control_variate=True)
 
 
 def _native_fixture(tmp_path: Path, seed: int, n: int = 70, m: int = 48, q: int = 3, k: int = 2,
@@ -208,7 +257,7 @@ def _native_fixture(tmp_path: Path, seed: int, n: int = 70, m: int = 48, q: int 
 
 
 def _run_native(prefix, basis, fixed, annotations, blocks, *, control_variate, backend="dense", threads=1,
-                strata=0, partitions=None):
+                strata=0, partitions=None, precision="fp64", retain=True):
     from summit import gxeldcore
 
     n, q = basis.shape
@@ -218,7 +267,7 @@ def _run_native(prefix, basis, fixed, annotations, blocks, *, control_variate, b
         num_samples=n, num_variants=m, num_basis=q, num_annotations=k, num_probes=probes,
         memory_limit_bytes=512 * 1024**2, genotype_format="bed", fixed_effect_rank=fixed.shape[1],
         threads=threads, preferred_variant_block_width=16, target_layout="symmetric",
-        target_precision="fp64", write_directional_panel=True, num_inference_blocks=int(blocks.max()) + 1,
+        target_precision=precision, write_directional_panel=True, num_inference_blocks=int(blocks.max()) + 1,
         variant_layer_strata=strata, num_variant_partitions=(int(partitions.max()) + 1 if strata else 0),
         same_person_control_variate=control_variate,
     ))
@@ -232,7 +281,7 @@ def _run_native(prefix, basis, fixed, annotations, blocks, *, control_variate, b
             probe_spec=GlobalVariantProbeSpec(root_seed=17, probe_offset=0, probe_count=probes),
             work_plan=plan, same_person_sample_tile_width=16,
             threads=configured if configured > 0 else threads,
-            retain_base_sources=True, publish_component_kernel_diagonal=True, backend=backend,
+            retain_base_sources=retain, publish_component_kernel_diagonal=retain, backend=backend,
             publish_directional_panel=True, variant_group_ids=blocks, variant_group_count=int(blocks.max()) + 1,
             variant_partition_ids=partitions, variant_strata=strata,
         ).execute()
@@ -252,6 +301,7 @@ def test_native_correction_is_the_difference_from_the_uncorrected_run(tmp_path: 
     assert plain.telemetry["same_person_control_variate"] is None
     record = corrected.telemetry["same_person_control_variate"]
     assert record["method"] == CONTROL_VARIATE_METHOD and record["probe_sd_ratio"] < 1.0
+    assert record["coefficient"] == "leave_one_vector_out" and record["square_mass_relative_error"] < 1e-12
     # Everything the correction does not touch is bitwise the same.
     for name in ("same_person", "component_kernel_diagonal", "base_sources", "affine_mean"):
         np.testing.assert_array_equal(getattr(plain, name), getattr(corrected, name))
@@ -263,6 +313,7 @@ def test_native_correction_is_the_difference_from_the_uncorrected_run(tmp_path: 
         component_table=plain.component_table, annotation_masses=plain.annotation_masses,
         residual_rank=plain.residual_rank,
     )
+    corrections, _ = fitted_corrections(plain.probe_directed_numerator, corrections)
     scale = np.max(np.abs(plain.probe_directed_numerator))
     np.testing.assert_allclose(
         plain.probe_directed_numerator - corrected.probe_directed_numerator, corrections, rtol=0, atol=1e-10 * scale
@@ -311,8 +362,27 @@ def test_native_correction_does_not_depend_on_threads(tmp_path: Path, singleton:
         component_table=plain.component_table, annotation_masses=plain.annotation_masses,
         residual_rank=plain.residual_rank,
     )
+    corrections, _ = fitted_corrections(plain.probe_directed_numerator, corrections)
     np.testing.assert_allclose(plain.directed_numerator - one.directed_numerator, corrections.mean(0), rtol=0,
                                atol=1e-10 * scale)
+
+
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_production_path_matches_the_retained_run(tmp_path: Path, precision: str):
+    # The reference builder keeps neither the sketches nor the diagonals; the correction reads the native copies.
+    prefix, genotype, basis, fixed, annotations, blocks = _native_fixture(tmp_path, 31)
+    try:
+        kept = _run_native(prefix, basis, fixed, annotations, blocks, control_variate=True, precision=precision)
+    except (ValueError, RuntimeError) as error:
+        if precision == "fp32":
+            pytest.skip(f"no single-precision target product here: {error}")
+        raise
+    lean = _run_native(prefix, basis, fixed, annotations, blocks, control_variate=True, precision=precision,
+                       retain=False)
+    assert lean.base_sources is None and lean.component_kernel_diagonal is None
+    for name in ("directed_numerator", "probe_directed_numerator", "group_directed_numerator",
+                 "directional_ldscores", "genetic_gram"):
+        np.testing.assert_array_equal(getattr(lean, name), getattr(kept, name))
 
 
 def test_cli_plan_budgets_the_control_variate(capsys):
@@ -334,7 +404,8 @@ def test_cli_plan_budgets_the_control_variate(capsys):
     n, m, p, k, b, threads = 300_000, 450_000, 55, 4, 128, 8
     c = k * p
     assert default["memory"]["same_person_control_variate"] == 8 * (
-        k * n + (threads + 1) * n * b + (b + 1) * c * c + min(m * p * c, CONTROL_VARIATE_ROW_TILE_ELEMENTS))
+        k * n + (threads + 1) * n * b + (b + 1) * c * c + 4 * b * c * c
+        + min(m * p * c, CONTROL_VARIATE_ROW_TILE_ELEMENTS))
     assert "same_person_control_variate" not in off["memory"]
     assert default["tiling"]["third_moments"] is False
     assert plan("--third-moments")["tiling"]["third_moments"] is True
@@ -360,9 +431,30 @@ def test_panel_is_corrected_in_place_only_when_handed_over():
     )
     arrays = {"directed_numerator": rng.normal(size=(c, c)), "directional_ldscores": panel}
     original = panel.copy()
+    kwargs["coefficient"] = "unit"
     copied, _ = apply_control_variate(arrays=arrays, **kwargs)
     np.testing.assert_array_equal(panel, original)
     assert copied["directional_ldscores"] is not panel
     corrected, _ = apply_control_variate(arrays=arrays, panel_in_place=True, **kwargs)
     assert corrected["directional_ldscores"] is panel
     np.testing.assert_array_equal(panel, copied["directional_ldscores"])
+
+
+def test_composed_build_record_lists_each_source_diagnostics():
+    from types import SimpleNamespace
+
+    from summit.ldscore.generalized_gxe_reference_v1 import _composed_reference_build
+
+    def source(ratio):
+        return SimpleNamespace(reference_build={
+            "probe_count": 8, "probe_column_diagnostic": True,
+            "same_person_control_variate": "method",
+            "same_person_control_variate_diagnostics": {"probe_sd_ratio": ratio},
+        })
+
+    record = _composed_reference_build([source(0.5), source(0.7)])
+    assert record["probe_column_diagnostic"] is False
+    assert "same_person_control_variate_diagnostics" not in record
+    assert [d["probe_sd_ratio"] for d in record["same_person_control_variate_source_diagnostics"]] == [0.5, 0.7]
+    plain = _composed_reference_build([SimpleNamespace(reference_build={"probe_count": 8})])
+    assert "same_person_control_variate_source_diagnostics" not in plain
