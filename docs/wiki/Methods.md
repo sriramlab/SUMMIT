@@ -611,7 +611,12 @@ explicit kernels and 14 to 28 blocks, the averaged replicates overstated the
 variance by about 1% for disjoint classes and by 18% to 41% for a base class
 with an overlapping, clustered annotation, and the rows-by-columns replicates
 removed the excess (`tests/test_deletion_normalization.py` checks that they
-return the generating coefficients exactly).
+return the generating coefficients exactly). The replicates enter the
+jackknife with equal weights when the blocks are balanced (sizes within one
+SNP) and otherwise with the size-weighted delete-one formula of
+`summit.core.jackknife`, each block weighted by the target SNPs it holds in the
+fit, as for a fit on some of the target SNPs. `fit.manifest["jackknife_weighting"]`
+records which.
 
 The kept SNPs' block sums come from the variant layer. Write `X_j` for SNP j's
 P × C directional scores. For each SNP the layer stores its different-person

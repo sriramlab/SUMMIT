@@ -443,6 +443,47 @@ def test_emptied_blocks_leave_the_jackknife(built) -> None:
             restrict_generalized_gxe_reference_targets_v1(reference, exclude_snps=annotations[:, 1] > 0)
 
 
+def test_unequal_blocks_take_the_size_weighted_jackknife(built) -> None:
+    """Blocks equal only within each chromosome (four of 25 SNPs, four of 15) use the size-weighted delete-one
+    jackknife of summit.core.jackknife; the balanced blocks of the fixture keep equal weights."""
+    from summit import gxeldcore
+    from summit.core.jackknife import delete_one
+
+    wf = built["wf"]
+    prefix, _, basis, fixed, annotations, phenotypes = built["data"]
+    block_ids = np.concatenate([np.arange(SPLIT) * 4 // SPLIT, 4 + np.arange(M - SPLIT) * 4 // (M - SPLIT)])
+    labels = tuple(f"block_{index}" for index in range(8))
+    residual, residual_names, _ = wf.symmetric_context_residual_basis(basis)
+    names = tuple(f"annotation_{index}" for index in range(annotations.shape[1]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        run = wf.run_reference(
+            axes=wf.read_plink_axes(prefix), basis=basis,
+            basis_names=tuple(f"context_{index}" for index in range(basis.shape[1])), fixed=fixed,
+            annotations=annotations, annotation_names=names, inference_block_ids=block_ids,
+            inference_block_labels=labels, residual_names=residual_names, probes=16, seed=91, threads=_threads(),
+            memory_bytes=1024**3, native_module=gxeldcore, variant_block_width=M // 4, target_precision="fp64")
+        summary, _, _ = wf.run_trait_batch(
+            axes=wf.read_plink_axes(prefix), reference_run=run, basis=basis, fixed=fixed, annotations=annotations,
+            annotation_names=names, inference_block_ids=block_ids, inference_block_labels=labels,
+            phenotypes=phenotypes, trait_names=("trait",), residual_basis=residual, residual_names=residual_names)
+    fit = _quiet_fit(run.artifact, summary)
+    assert fit.manifest["jackknife_weighting"] == "size_weighted_delete_one_v1"
+    sizes = np.bincount(block_ids)
+    assert sizes.tolist() == [25] * 4 + [15] * 4
+    expected = delete_one(fit.raw_coefficients, fit.raw_loo_coefficients, sizes)
+    np.testing.assert_allclose(fit.raw_jackknife_covariance, expected.covariance, rtol=1e-10,
+                               atol=1e-14 * np.max(np.abs(expected.covariance)))
+    assert fit.manifest["uncertainty"]["degrees_of_freedom"]["effective_blocks"] == pytest.approx(expected.n_eff)
+    assert expected.n_eff < 8
+    balanced = _quiet_fit(built["reference"], built["summary"])
+    assert balanced.manifest["jackknife_weighting"] == "equal_weight_delete_one_v1"
+    loo = balanced.raw_loo_coefficients
+    centered = loo - loo.mean(axis=0)
+    np.testing.assert_allclose(balanced.raw_jackknife_covariance, (BLOCKS - 1) / BLOCKS * centered.T @ centered,
+                               rtol=1e-12, atol=0)
+
+
 # --------------------------------------------------------- files and options
 
 

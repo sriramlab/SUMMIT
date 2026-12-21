@@ -1068,10 +1068,13 @@ def fit_generalized_gxe_variant_model_v1(
     if len(groups) < 2:
         raise ValueError("every-block jackknife requires at least two blocks")
     counts = reference.group_variant_counts
-    if not matched and (np.any(counts <= 0) or int(np.max(counts) - np.min(counts)) > 1):
-        raise ValueError(
-            "every-block equal-weight jackknife requires balanced nonempty blocks"
-        )
+    if not matched:
+        if np.any(counts <= 0):
+            raise ValueError("every-block jackknife requires nonempty blocks")
+        if int(np.max(counts) - np.min(counts)) > 1:
+            # Blocks of unequal size, such as equal blocks within each chromosome, take the size-weighted
+            # delete-one formula that restricted fits use; balanced blocks keep equal weights.
+            sizes = np.asarray(counts, dtype=np.int64)
     assembled = assemble_generalized_gxe_normal_equation_batch_v1(
         reference,
         trait,
@@ -1371,6 +1374,8 @@ def fit_generalized_gxe_variant_model_v1(
         "selected_trait_id": trait_id,
         "selected_trait_index": trait_index,
         "jackknife_method": GENERALIZED_GXE_VARIANT_JACKKNIFE_METHOD,
+        # Equal weights for balanced blocks; otherwise block sizes (kept target SNPs, or all SNPs of unequal blocks).
+        "jackknife_weighting": "equal_weight_delete_one_v1" if sizes is None else "size_weighted_delete_one_v1",
         "same_person_jackknife": "reuse_full_same_person_v1",
         "same_person_transport": equations.same_person_transport,
         "different_person_transport": equations.different_person_transport,

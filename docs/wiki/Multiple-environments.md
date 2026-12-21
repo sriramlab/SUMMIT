@@ -101,7 +101,9 @@ inputs as follows.
 - **SNP classes and blocks.** One column of ones gives a single class of SNPs
   ([SNP classes](#snp-classes)). `balanced_inference_block_ids(M, 200)`
   assigns 200 contiguous jackknife blocks in BIM order whose sizes differ by
-  at most one SNP, and the fit requires such balanced blocks. The passes over
+  at most one SNP. Other contiguous blocks, for example blocks of equal size
+  within each chromosome, also work, and the fit then weights the jackknife
+  by block size (`fit.manifest["jackknife_weighting"]`). The passes over
   the genotypes compute per-SNP directional LD scores that do not depend on
   the blocks. `run_reference` adds them to the sums of these blocks as the
   second pass computes them and keeps only the sums, and the trait step and
