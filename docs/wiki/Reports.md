@@ -25,7 +25,7 @@ below. The schema number identifies the layout of the directory.
 
 ```text
 gwas/traits.sumstats: summary statistics (schema 1), aggregate statistics only
-made by summit 1.0.1: summit sumstats, 2026-12-18T23:09:24+00:00
+made by summit 1.1.0: summit sumstats, 2026-12-18T23:09:24+00:00
 status: validated
 genotypes: 2048 variants; 512 samples in the files, 512 analyzed
 covariates: cov1, cov2
