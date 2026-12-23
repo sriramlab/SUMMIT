@@ -216,7 +216,7 @@ def test_plan_takes_its_width_from_the_device():
 
 def test_blocks_in_flight_write_into_memory_that_is_still_there(tmp_path):
     """When one device fails, the other finishes its block. The arrays it writes must not have been freed. A process of
-    its own gives freed arrays back to the system at once (MALLOC_MMAP_THRESHOLD_), and looks the address up."""
+    its own gives freed arrays back to the system at once (MALLOC_MMAP_THRESHOLD_), and looks their addresses up."""
     script = f"""
 import pathlib, sys, time
 sys.path[:0] = {sys.path!r}
@@ -227,19 +227,21 @@ from summit.ldscore.generalized_gxe_device import _Worker
 
 whole = _Worker.target
 def target(self, start, packed, record):
-    if start == 16:
+    if start == 4096:
         raise ProductError("a wrong product")
-    if start == 32:
+    if start == 8192:
         time.sleep(0.5)
         for name in ("magnitude", "result"):
-            at = self.out[name].ctypes.data
-            ranges = [line.split()[0].split("-") for line in open("/proc/self/maps")]
-            print(name, any(int(a, 16) <= at < int(b, 16) for a, b in ranges), flush=True)
+            values = self.out[name]
+            first = values.ctypes.data
+            ranges = [[int(end, 16) for end in line.split()[0].split("-")] for line in open("/proc/self/maps")]
+            held = sum(max(0, min(b, first + values.nbytes) - max(a, first)) for a, b in ranges)
+            print(name, held == values.nbytes, flush=True)
         return
     whole(self, start, packed, record)
 _Worker.target = target
 try:
-    T._run(T._case(pathlib.Path({str(tmp_path)!r}), 53, m=1024), ("cpu", "cpu"))
+    T._run(T._case(pathlib.Path({str(tmp_path)!r}), 53, m=65536), ("cpu", "cpu"), width=4096)
 except ProductError as error:
     print(error)
 """

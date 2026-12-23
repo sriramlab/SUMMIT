@@ -298,7 +298,7 @@ class Products:
         return np.empty(shape, dtype=kind)
 
     def _place(self, values, kind):
-        return np.array(values, dtype=kind, order="C", ndmin=2, copy=True)
+        return np.array(np.reshape(values, (len(values), -1)), dtype=kind, order="C", copy=True)
 
     def _load(self, packed: np.ndarray, order):
         from .. import gwldcore
