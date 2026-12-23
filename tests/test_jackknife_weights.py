@@ -13,7 +13,7 @@ from summit.core.jackknife import delete_one, delete_one_covariance, delete_one_
 def test_unequal_blocks_are_those_differing_by_more_than_one_snp():
     assert not unequal(None)
     assert not unequal([5, 6, 6, 5])
-    assert not unequal([0, 7, 7])                      # empty blocks do not count
+    assert unequal([0, 7, 7])                          # the weighted formula leaves the empty block out
     assert unequal([5, 7])
     assert unequal([36021, 6793])
 
@@ -126,3 +126,27 @@ def test_classic_gxe_fit_weights_blocks_and_records_their_sizes(tmp_path, monkey
     given = np.isfinite(reported)
     np.testing.assert_allclose(model.standard_errors()[:k][given], reported[given], rtol=1e-12)
     np.testing.assert_allclose(model.block_weights, sizes / sizes.sum(), rtol=1e-12)
+
+
+def test_a_block_without_weighted_variants_leaves_the_jackknife():
+    """Its deletion deletes nothing: every fit then has the standard errors of the other blocks."""
+    from summit.context.annotations import _jackknife_covariance
+    from summit.core.jackknife import weighted_block_sizes
+
+    weights = np.array([[1.0, 0.0], [0.0, 0.5], [0.0, 0.0], [0.0, 0.0], [2.0, 1.0], [1.0, 1.0]])
+    np.testing.assert_array_equal(weighted_block_sizes(weights, np.array([0, 0, 1, 1, 2, 2]), 3), [2, 0, 2])
+    with pytest.raises(ValueError, match="two blocks"):
+        weighted_block_sizes(weights, np.array([0, 0, 1, 1, 0, 0]), 2)
+    rng = np.random.default_rng(4)
+    full = rng.normal(size=2)
+    reps = full + 0.1 * rng.normal(size=(6, 2))
+    whole = _jackknife_covariance(np.insert(reps, 3, full, axis=0), full, np.array([5, 5, 5, 0, 5, 5, 5]))
+    np.testing.assert_allclose(whole, _jackknife_covariance(reps, full, np.full(6, 5)), rtol=1e-10)
+
+    counts = ([30, 0, 55], [12, 200])
+    fit = _chromosome_fit(counts)[1]["full"]
+    keep = np.concatenate(counts) > 0
+    np.testing.assert_allclose(
+        fit.jackknife_covariance,
+        delete_one(fit.coefficients, fit.loo_coefficients[keep], np.concatenate(counts)[keep]).covariance,
+        rtol=1e-10, atol=1e-14)

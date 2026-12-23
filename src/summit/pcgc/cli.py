@@ -103,7 +103,10 @@ def population_scale(path, source):
     if tuple(table.A1) != source.variants.counted or tuple(table.A2) != source.variants.other:
         raise ValueError("population scale A1/A2 must match the genotype reader's counted/other alleles (BED A1; PGEN REF)")
     identity = file_digest(path)
-    return GenotypeScale(table.MEAN.to_numpy(dtype=float), table.INV_SD.to_numpy(dtype=float),
+    mean, inverse_scale = table.MEAN.to_numpy(dtype=float), table.INV_SD.to_numpy(dtype=float)
+    # A SNP without population variation has no finite 1/SD. It gets weight 0 (population_varying_weights).
+    inverse_scale = np.where((mean == 0) | (mean == 2), 1.0, inverse_scale)
+    return GenotypeScale(mean, inverse_scale,
         source.variants.identity, canonical_sha256({"declared_population_scale": identity}),
         {"population_scale": True, "source_sha256": identity, "estimation": "externally_supplied"}, ddof=0)
 

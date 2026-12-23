@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from summit.context.fixed import thin_rank_revealing_fixed_effect_basis
-from summit.core.jackknife import delete_one_covariance, unequal
+from summit.core.jackknife import weighted_block_sizes
 from summit.context.oracle import (
     DELETED_GRAM_NORMALIZATION_LABEL, resolve_deleted_gram_normalization, retained_target_gram,
     validate_annotations, residual_moments_low_rank)
@@ -394,6 +394,7 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0, deletion_
     """
     normalization = resolve_deleted_gram_normalization(deletion_normalization)
     from .summary import normal_equations
+    from summit.context.annotations import _jackknife_covariance
     from summit.context.fit import ContextNormalEquations, solve_context_normal_equations
     if reference.metadata["definition_hash"] != summary.metadata.get("definition_hash"):
         raise ValueError("reference and trait summary definitions disagree")
@@ -403,6 +404,7 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0, deletion_
     labels = np.unique(blocks)
     if len(labels) < 2 or np.any(labels < 0):
         raise ValueError("at least two nonnegative nonempty blocks required")
+    sizes = weighted_block_sizes(reference.weights, np.searchsorted(labels, blocks), len(labels))
     rows = np.asarray(q_rows)
     c = reference.weights.shape[1]
     if rows.shape != (*reference.weights.shape, len(summary.trait_names)):
@@ -438,12 +440,7 @@ def block_jackknife(reference, summary, q_rows, block_ids, *, trait=0, deletion_
             values.append(np.full(len(summary.component_names), np.nan))
             failures.append(str(exc))
     values = np.asarray(values)
-    sizes = np.bincount(np.searchsorted(labels, blocks), minlength=len(labels))
-    if unequal(sizes):
-        covariance = delete_one_covariance(solve_context_normal_equations(full).coefficients, values, sizes)
-    else:
-        centered = values - values.mean(axis=0)
-        covariance = (len(values)-1)/len(values) * centered.T @ centered
+    covariance = _jackknife_covariance(values, solve_context_normal_equations(full).coefficients, sizes)
     return dict(method=("frozen_full_genome_variant_ldscore_delete_block_v2" if normalization == "full_source"
                         else "frozen_full_genome_variant_ldscore_delete_block_v1"),
                 deleted_gram_normalization=(DELETED_GRAM_NORMALIZATION_LABEL if normalization == "full_source"

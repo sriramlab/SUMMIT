@@ -174,7 +174,7 @@ def test_deletions_preserve_full_genome_parameter_and_arbitrary_block_labels():
         fit = fit_moments(m, block_ids=labels)
         np.testing.assert_allclose(fit['jackknife_replicates'], expected, atol=1e-12)
         assert fit['conditional_total_standard_error'] < 1e-12
-    with pytest.raises(ValueError, match='two nonempty'):
+    with pytest.raises(ValueError, match='two blocks'):
         fit_moments(m, block_ids=np.zeros(len(a), dtype=int))
 
 

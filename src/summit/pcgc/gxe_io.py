@@ -10,7 +10,7 @@ from summit.context.spec import array_sha256, canonical_sha256, canonical_json, 
 from summit.prediction.spec import VariantAxis
 from summit.ldscore.generalized_gxe_reference_v1 import _strict_json_loads
 from .gxe import GxEMoments, prepare_gxe_moments, prepare_gxe_external, SCALE_CONTRACT
-from .genotype import scaled_file_operator
+from .genotype import population_varying_weights, scaled_file_operator
 
 KIND = "summit.pcgc.context_moments"
 CONTRACT = "unprojected_population_scaled_context_offdiagonal_pcgc_v1"
@@ -268,6 +268,7 @@ def prepare_gxe_from_source(source, scale, rows, risk, annotations, contexts, *,
     if reference_source is not None and genotype_covariates is not None and reference_genotype_covariates is None:
         raise ValueError("external PC-adjusted analysis requires aligned reference genotype covariates")
     op = scaled_file_operator(source, scale, rows, variant_indices=variant_indices, **common)
+    annotations, flat = population_varying_weights(annotations, annotation_names, scale, variant_indices)
     adjustment_bytes = 0
     if genotype_covariates is not None:
         from .ancestry import AncestryAdjustedOperator
@@ -296,6 +297,8 @@ def prepare_gxe_from_source(source, scale, rows, risk, annotations, contexts, *,
     else:
         moments, diagnostics = prepare_gxe_moments(op, annotations, risk, contexts, method,
                                                    liability_sd=liability_sd, **common, **options)
+    if flat:
+        diagnostics["variants_without_population_variation"] = flat
     if adjustment_bytes:
         diagnostics["genotype_ancestry_adjustment"] = op.diagnostics
         diagnostics["ancestry_workspace_bytes"] = adjustment_bytes

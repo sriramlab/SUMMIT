@@ -150,18 +150,29 @@ def delete_one_se(full: np.ndarray, replicates: np.ndarray, sizes: np.ndarray) -
     return np.sqrt(np.sum(w * w / (1.0 - w) * (pseudo - center) ** 2, axis=0))
 
 
+def weighted_block_sizes(weights: np.ndarray, block_index: np.ndarray, n_blocks: int) -> np.ndarray:
+    """SNPs of each block that have weight in some annotation (SNPs x annotations).
+
+    The other SNPs count in no sum of the fit, so deleting them deletes nothing. A block of size 0 leaves the jackknife.
+    """
+    sizes = np.bincount(np.asarray(block_index)[np.any(np.asarray(weights) > 0, axis=1)], minlength=n_blocks)
+    if np.count_nonzero(sizes) < 2:
+        raise ValueError("the jackknife needs at least two blocks that hold a SNP with weight")
+    return sizes
+
+
 def unequal(sizes) -> bool:
     """Whether the size-weighted jackknife differs from the equal-weight one for these block sizes.
 
-    False when no sizes are given or the nonempty blocks hold the same number of SNPs up to one (an even split of n SNPs
-    into B contiguous blocks), where callers keep the equal-weight formula (B - 1) / B sum_b (theta_b - mean)^2 that the
-    weighted formula then equals up to rounding.
+    False when no sizes are given or the blocks hold the same number of SNPs up to one (an even split of n SNPs into B
+    contiguous blocks), where callers keep the equal-weight formula (B - 1) / B sum_b (theta_b - mean)^2 that the
+    weighted formula then equals up to rounding. True when a block is empty: the equal-weight formula would count its
+    replicate, and the weighted one leaves it out.
     """
     if sizes is None:
         return False
     sizes = np.asarray(sizes, dtype=np.float64).ravel()
-    sizes = sizes[sizes > 0]
-    return bool(sizes.size > 1 and float(sizes.max() - sizes.min()) > 1.0)
+    return bool(sizes.size > 1 and (np.any(sizes == 0) or float(sizes.max() - sizes.min()) > 1.0))
 
 
 def delete_one_covariance(full: np.ndarray, replicates: np.ndarray, sizes: np.ndarray) -> np.ndarray:

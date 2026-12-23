@@ -6,8 +6,9 @@ docs/wiki/Generalized-GxE-PCGC.md for scale, sampling and reference assumptions.
 from dataclasses import dataclass
 import numpy as np
 
-from summit.context.spec import ContextPairIndex, array_sha256
 from summit.context.annotations import _jackknife_covariance
+from summit.context.spec import ContextPairIndex, array_sha256
+from summit.core.jackknife import weighted_block_sizes
 from summit.ldscore.generalized_gxe_reference_v1 import reduce_generalized_gxe_reference_for_inference
 from summit.sumstats.binary import finite_array, readonly
 from .moments import annotations_array, solve, FROZEN_JACKKNIFE
@@ -312,9 +313,9 @@ def fit_gxe(moments, *, block_ids=None,native=True,threads=None):
         ids = original_ids = np.asarray(block_ids)
         if ids.dtype.kind not in "iu" or ids.shape != (len(moments.annotations),):
             raise ValueError("block IDs must be integers on the SNP axis")
-        labels, ids, sizes = np.unique(ids, return_inverse=True, return_counts=True)
-        if len(labels) < 2:
-            raise ValueError("jackknife requires at least two nonempty blocks")
+        labels, ids = np.unique(ids, return_inverse=True)
+        sizes = weighted_block_sizes(moments.annotations, ids, len(labels))
+        blocks = int(np.count_nonzero(sizes))
         directed, raw_rhs, mass = moments.raw_equations()
         bd, bm, reconstruction = moments.block_sums(ids, tuple(map(str, labels)), directed)
         br = np.empty((len(labels), moments.component_count))
@@ -338,7 +339,7 @@ def fit_gxe(moments, *, block_ids=None,native=True,threads=None):
                       population_genetic_variance_se=variance_se,
                       population_heritability_se=variance_se/denominator,
                       jackknife_replicates=np.asarray(replicates).tolist(),
-                      jackknife_blocks=len(labels), jackknife_block_sizes=sizes.tolist(),
+                      jackknife_blocks=blocks, jackknife_block_sizes=sizes.tolist(),
                       jackknife_method=FROZEN_JACKKNIFE,
                       jackknife_reconstruction_error=float(reconstruction),
                       uncertainty_conditioning="fixed_risks_liability_sd_population_metric_genotype_scale_reference_probes",
@@ -352,7 +353,7 @@ def fit_gxe(moments, *, block_ids=None,native=True,threads=None):
             result["crossblock_status"] = "not_applied_inference_blocks_differ_from_preparation_blocks"
         elif crossblock is not None:
             from .crossblock import calibrated_covariance, METHOD as CROSSBLOCK_METHOD, CALIBRATION_STATUS, CALIBRATION_NOTE
-            between, nuisance, details = calibrated_covariance(moments, theta, H, bd, len(labels))
+            between, nuisance, details = calibrated_covariance(moments, theta, H, bd, blocks)
             total = covariance+between+nuisance
             total = (total+total.T)/2
             details["minimum_covariance_eigenvalue"] = float(np.linalg.eigvalsh(total).min())

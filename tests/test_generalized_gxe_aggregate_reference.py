@@ -699,6 +699,8 @@ def test_chromosome_route_reduces_native_block_sums_without_the_panel(
             "block_variant_counts",
         ):
             np.testing.assert_array_equal(getattr(current, name), getattr(earlier, name))
+        np.testing.assert_array_equal(current.block_variant_counts,
+                                      np.bincount(local_blocks[np.any(a > 0, axis=1)], minlength=len(current.block_ids)))
         # Block IDs that disagree with the native groups are refused.
         with pytest.raises(ValueError, match="other blocks"):
             reduce_chromosome_result(

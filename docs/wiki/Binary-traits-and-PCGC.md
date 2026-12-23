@@ -115,10 +115,17 @@ same = (freq.ALT.to_numpy() == bim.A1.to_numpy()) & (freq.REF.to_numpy() == bim.
 swap = (freq.REF.to_numpy() == bim.A1.to_numpy()) & (freq.ALT.to_numpy() == bim.A2.to_numpy())
 assert (same | swap).all(), "allele codes differ between the frequency file and the genotypes"
 f = np.where(same, freq.ALT_FREQS, 1 - freq.ALT_FREQS)          # population frequency of A1
-assert ((f > 0) & (f < 1)).all(), "remove SNPs that are monomorphic in the population"
+varies = (f > 0) & (f < 1)
+sd = np.sqrt(np.where(varies, 2 * f * (1 - f), 1))
 pd.DataFrame({"SNP": bim.SNP, "A1": bim.A1, "A2": bim.A2, "MEAN": 2 * f,
-              "INV_SD": 1 / np.sqrt(2 * f * (1 - f))}).to_csv("population_scale.tsv", sep="\t", index=False)
+              "INV_SD": 1 / sd}).to_csv("population_scale.tsv", sep="\t", index=False)
 ```
+
+Keep every SNP in the table. A SNP that does not vary in the population sample
+has `MEAN` 0 or 2 and cannot be standardized. SUMMIT ignores its `INV_SD`,
+gives it weight 0 in every annotation, and keeps its row. The estimates are
+those of the other SNPs. The number of such SNPs is
+`variants_without_population_variation` in the diagnostics.
 
 For PGEN input, read the SNPs and alleles from the study's `.pvar` file in
 place of the `.bim` file, with `REF` as A1 and `ALT` as A2.
@@ -225,7 +232,8 @@ All methods report SNP-block jackknife SEs for the annotation components and
 totals. Binary fits use 200 contiguous SNP blocks by default, and `--njack`
 sets another number of at least two and at most the number of SNPs. Order
 the genotypes by chromosome and position, with blocks large enough to contain
-local LD. The jackknife holds the risk fit, prevalence, population scales and
+local LD. A block's size is the number of its SNPs that have weight in some
+annotation. The jackknife holds the risk fit, prevalence, population scales and
 reference probes fixed. Its SEs therefore exclude the uncertainty in those
 quantities.
 

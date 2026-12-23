@@ -6,6 +6,7 @@ import numpy as np
 
 from summit.context.oracle import symmetric_rank_diagnostics
 from summit.context.annotations import _jackknife_covariance
+from summit.core.jackknife import weighted_block_sizes
 from summit.ldscore.generalized_gxe_reference_v1 import reduce_generalized_gxe_reference_for_inference
 from summit.sumstats.binary import finite_array, readonly
 
@@ -151,10 +152,9 @@ def fit_moments(moments, *, block_ids=None):
         ids = np.asarray(block_ids)
         if ids.dtype.kind not in "iu" or ids.shape != moments.rhs_rows.shape:
             raise ValueError("jackknife block IDs must be integers on the variant axis")
-        labels, ids, sizes = np.unique(ids, return_inverse=True, return_counts=True)
+        labels, ids = np.unique(ids, return_inverse=True)
         count = len(labels)
-        if count < 2:
-            raise ValueError("jackknife needs at least two nonempty blocks")
+        sizes = weighted_block_sizes(moments.annotations, ids, count)
         mass = moments.annotations.sum(axis=0)
         # Recover the already-computed full sums from their normalization.
         directed = matrix*np.outer(mass, mass)/moments.n_samples**2
@@ -189,7 +189,7 @@ def fit_moments(moments, *, block_ids=None):
         result.update({
             "uncertainty_status": "estimated",
             "jackknife_method": FROZEN_JACKKNIFE,
-            "jackknife_blocks": count,
+            "jackknife_blocks": int(np.count_nonzero(sizes)),
             "conditional_jackknife_covariance": covariance.tolist(),
             "marginal_jackknife_covariance": (covariance/(1+moments.covariate_variance)**2).tolist(),
             "conditional_standard_errors": np.sqrt(np.maximum(0, covariance.diagonal())).tolist(),

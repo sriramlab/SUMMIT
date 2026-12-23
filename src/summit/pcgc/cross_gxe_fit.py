@@ -1,8 +1,9 @@
 """Directed joint fits and conditional SNP-block/reference-draw uncertainty."""
 from time import perf_counter
 import numpy as np
-from .cross_gxe import _resident_bytes
 from summit.context.annotations import _jackknife_covariance
+from summit.core.jackknife import weighted_block_sizes
+from .cross_gxe import _resident_bytes
 from summit.ldscore.generalized_gxe_reference_v1 import reduce_generalized_gxe_reference_for_inference
 from .moments import solve
 
@@ -181,8 +182,7 @@ def fit_cross_gxe(moments, *, block_ids=None, memory_bytes=None, confidence=.95,
         if ids.dtype.kind not in "iu" or ids.shape != (len(a),):
             raise ValueError("SNP block IDs must be integers on the common variant axis")
         labels,ids = np.unique(ids,return_inverse=True)
-        if len(labels) < 2:
-            raise ValueError("at least two nonempty SNP blocks are required")
+        sizes = weighted_block_sizes(a,ids,len(labels))
     plan=plan_cross_fit(moments,0 if labels is None else len(labels),memory_bytes)
     results, point, deleted, mc_actions = {}, [], [], []
     offset = 0
@@ -236,7 +236,7 @@ def fit_cross_gxe(moments, *, block_ids=None, memory_bytes=None, confidence=.95,
     result=dict(kind="summit.pcgc.cross_context_fit",schema_version=1,fit_memory_plan=plan,
         traits=list(moments.traits),pairs=results,components=point.tolist(),
         reference_mc_covariance=mc.tolist(),estimates_constrained=False,
-        reference_probe_count=len(actions),jackknife_block_count=0 if labels is None else len(labels),
+        reference_probe_count=len(actions),jackknife_block_count=0 if labels is None else int(np.count_nonzero(sizes)),
         confidence_level=float(confidence),
         uncertainty_status="reference_mc_only",
         uncertainty_limitations=[
@@ -254,12 +254,12 @@ def fit_cross_gxe(moments, *, block_ids=None, memory_bytes=None, confidence=.95,
     if labels is not None:
         block_mass=np.column_stack([np.bincount(ids,weights=column,minlength=len(labels)) for column in a.T])
         result["block_diagnostics"]=dict(
-            count=len(labels),few_blocks=len(labels)<30,
+            count=int(np.count_nonzero(sizes)),few_blocks=bool(np.count_nonzero(sizes)<30),
             annotation_occupied_blocks=np.sum(block_mass>0,axis=0).tolist(),
             annotation_maximum_mass_fraction=np.max(block_mass/a.sum(0),axis=0).tolist(),
             maximum_variant_fraction=float(np.bincount(ids).max()/len(ids)))
         loo=np.concatenate(deleted,axis=1)
-        snp=_jackknife_covariance(loo,point,np.bincount(ids,minlength=len(labels)))
+        snp=_jackknife_covariance(loo,point,sizes)
         covariance+=snp
         result.update(snp_block_covariance=snp.tolist(),jackknife_replicates=loo.tolist(),
             jackknife_labels=labels.tolist(),

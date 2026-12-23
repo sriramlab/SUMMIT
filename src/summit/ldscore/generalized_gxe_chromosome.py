@@ -34,7 +34,7 @@ CHROMOSOME_LD_POLICY = "within_chromosome_residual_profile_global_mass_v1"
 # Optional raw intercept-pair same-person entries of one chromosome (K x K,
 # mass-free).  With block_directed and block_masses they give the per-block
 # LD scalars of the different-person transport.  Older artifacts lack them.
-# block_variant_counts are the SNPs of each block, which weight the jackknife
+# block_variant_counts are the SNPs of each block that have weight, which weight the jackknife
 # over unequal blocks; older artifacts lack them and use equal weights.
 _OPTIONAL_CHROMOSOME_ARRAYS = ("same_person_intercept", "block_variant_counts")
 
@@ -124,8 +124,8 @@ class ChromosomeMoments:
             object.__setattr__(self, 'same_person_intercept', owned_readonly_array(value))
         if self.block_variant_counts is not None:
             counts = np.asarray(self.block_variant_counts)
-            if counts.shape != (b,) or counts.dtype.kind not in 'iu' or np.any(counts < 1):
-                raise ValueError("block_variant_counts must be positive integers, one per block")
+            if counts.shape != (b,) or counts.dtype.kind not in 'iu' or np.any(counts < 0):
+                raise ValueError("block_variant_counts must be nonnegative integers, one per block")
             object.__setattr__(self, 'block_variant_counts', owned_readonly_array(counts, dtype=np.int64))
 
     def ld_scalars(self, same_person_intercept=None, *, terms=None):
@@ -225,7 +225,8 @@ panel; otherwise the panel is reduced here.
         str(chromosome), cohort_identity, tuple(annotation_names), tuple(trait_names), q,
         result.component_kernel_diagonal.shape[1],
         result.residual_rank, labels, masses, directed, rhs, cross,
-        (same_intercept+same_intercept.T)/2, (stops - starts).astype(np.int64))
+        (same_intercept+same_intercept.T)/2,
+        np.bincount(local_blocks[np.any(a > 0, axis=1)], minlength=b))
 
 
 def combine_chromosome_annotations(chunk, weights, annotation_names):

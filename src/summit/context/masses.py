@@ -110,8 +110,13 @@ def without_variation(mean: object, inverse_scale: object) -> np.ndarray:
 def weights_of_varying_variants(annotations: object, mean: object, inverse_scale: object) -> np.ndarray:
     """The annotations with weight 0 for the variants `without_variation`. Their standardized columns are 0, so they
     keep their rows and count in no mass. The input itself is returned when every weighted variant varies."""
+    return weights_without(annotations, without_variation(mean, inverse_scale))
+
+
+def weights_without(annotations: object, flat: np.ndarray) -> np.ndarray:
+    """The annotations with weight 0 in the rows ``flat`` (one truth value per variant); the input itself when those
+    rows have no weight."""
     weights = np.asarray(annotations, dtype=np.float64)
-    flat = without_variation(mean, inverse_scale)
     if flat.shape != weights.shape[:1]:
         raise ValueError("annotations and the reference's standardization have different variants")
     if not np.any(weights[flat]):

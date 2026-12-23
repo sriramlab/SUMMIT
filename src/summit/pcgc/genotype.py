@@ -1,6 +1,7 @@
 """Reuse SUMMIT's descriptor-owned BED/PGEN readers and affine scaling."""
 import numpy as np
 
+from summit.context.masses import weights_without
 from summit.context.spec import canonical_sha256
 from summit.ldscore.generalized_gxe_pass1 import MatureSequentialGenotypeOperator
 from summit.prediction.genotype import StandardizedBlock, native_module
@@ -28,6 +29,22 @@ def accumulate_relatedness(genotype,annotations,partners,relatedness,*,nn,native
         products = np.asfortranarray(x[rows]*x[other[first:last]])
         values[first:last] += nn.matmul(products,a)
     return bool(np.all(np.count_nonzero(a,axis=1)<=1))
+
+
+def population_varying_weights(annotations, annotation_names, scale, variant_indices=None):
+    """Annotation weights for the PCGC equations, and the number of variants that they set to 0.
+
+    A variant with population mean 0 or 2 has no population variance, so its genotype cannot be standardized and it
+    explains none of the population's liability variance. It keeps its row and has weight 0 in every annotation.
+    """
+    mean = scale.mean if variant_indices is None else scale.mean[np.asarray(variant_indices)]
+    flat = (mean == 0) | (mean == 2)
+    weights = weights_without(annotations, flat)
+    empty = [str(name) for name, before, after in zip(annotation_names, np.any(np.asarray(annotations) > 0, axis=0),
+                                                      np.any(weights > 0, axis=0)) if before and not after]
+    if empty:
+        raise ValueError(f"no SNP of the annotation(s) {', '.join(empty)} varies in the population (MEAN is 0 or 2)")
+    return weights, int(np.count_nonzero(flat))
 
 
 def scaled_file_operator(source, scale, rows, *, block_size=256, threads=1, native=True, variant_indices=None):
@@ -100,6 +117,7 @@ def prepare_from_source(source, scale, rows, risk, annotations, *, annotation_na
         raise ValueError("pcgc-ld requires an explicit external reference; other methods use the study")
     common = dict(block_size=block_size, threads=threads, native=native)
     operator = scaled_file_operator(source, scale, rows, variant_indices=variant_indices, **common)
+    annotations, flat = population_varying_weights(annotations, annotation_names, scale, variant_indices)
     if method == "pcgc-ld":
         if set(source.samples[i] for i in rows) & set(reference_source.samples):
             raise ValueError("external population reference must not overlap the ascertained study")
@@ -132,6 +150,8 @@ def prepare_from_source(source, scale, rows, risk, annotations, *, annotation_na
                            reference_execution=reference_provenance(dict(common, **options)))
     else:
         moments, diagnostics = prepare_moments(operator, annotations, risk, method, **common, **options)
+    if flat:
+        diagnostics["variants_without_population_variation"] = flat
     axis = source.variants if variant_indices is None else source.variants.subset(variant_indices)
     return make_artifact(moments, variant_axis=axis, annotation_names=annotation_names,
                          sample_identity=canonical_sha256({"samples": [source.samples[i] for i in rows]}),

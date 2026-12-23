@@ -128,7 +128,7 @@ def load_cross_artifacts(sumstats,ldscores,*,memory_bytes=None):
 
 def prepare_cross_from_source(source,scale,traits,annotations,*,genotype_covariates=None,
                               variant_indices=None,threads=1,native=True,block_size=256,**options):
-    from .genotype import scaled_file_operator
+    from .genotype import population_varying_weights,scaled_file_operator
     needed=set().union(*(set(t.samples) for t in traits))
     if not needed <= set(source.samples):
         raise ValueError("trait contains a participant absent from the genotype source")
@@ -136,6 +136,8 @@ def prepare_cross_from_source(source,scale,traits,annotations,*,genotype_covaria
     master=tuple(source.samples[i] for i in rows)
     operator=scaled_file_operator(source,scale,rows,variant_indices=variant_indices,
                                   threads=threads,native=native,block_size=block_size)
+    names=[str(k+1) for k in range(np.asarray(annotations).shape[1])]
+    annotations,flat=population_varying_weights(annotations,names,scale,variant_indices)
     extra=0
     if genotype_covariates is not None:
         from .ancestry import AncestryAdjustedOperator
@@ -144,6 +146,8 @@ def prepare_cross_from_source(source,scale,traits,annotations,*,genotype_covaria
     moments=prepare_cross_gxe(operator,annotations,traits,master,threads=threads,native=native,
                              block_size=block_size,extra_bytes=extra,**options)
     moments.identity["genotype_descriptors"]=operator.descriptor_record
+    if flat:
+        moments.diagnostics["variants_without_population_variation"]=flat
     if genotype_covariates is not None:
         moments.identity["genotype_ancestry_adjustment"]=operator.diagnostics
     return moments
