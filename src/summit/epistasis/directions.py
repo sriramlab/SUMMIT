@@ -126,7 +126,7 @@ def train_direction(
     from summit.prediction.batch import plan_prediction
     from summit.prediction.api import fit_prediction
     from .models import target_design
-    from .prepare import fit_scale
+    from .prepare import fit_scale, require_variation, weights_of_varying
 
     path = Path(manifest).resolve()
     spec = json.loads(path.read_text())
@@ -205,8 +205,7 @@ def train_direction(
         if spec["target"] in set(source.variants.ids[i] for i in variants):
             raise ValueError("training direction must exclude the target locus")
         # Scale only the fitted background; target/local reads use a separate
-        # common study scale. This wrapper currently requires the input axis
-        # to have passed the same polymorphism checks as epistasis preparation.
+        # common study scale.
         scale = fit_scale(
             source,
             rows,
@@ -214,6 +213,7 @@ def train_direction(
             block_size=block_size,
             memory_bytes=memory_bytes,
         )
+        require_variation([spec["target"]], source.variants, scale)
         cov = None
         structure_names = []
         if spec.get("covariates"):
@@ -231,7 +231,7 @@ def train_direction(
             components=[
                 dict(name="interaction", target=spec["target"], background="all")
             ],
-            annotations={"all": np.ones(len(source.variants.ids))},
+            annotations=weights_of_varying({"all": np.ones(len(source.variants.ids))}, scale),
             additive_annotations=["all"],
             covariates=cov,
             local_variants=spec.get("local_variants", ()),

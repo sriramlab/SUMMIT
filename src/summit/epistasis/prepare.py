@@ -33,7 +33,8 @@ def fit_scale(source, rows, *, method="hwe", block_size=256, threads=1,
               memory_bytes=2**30):
     """Use the shared missingness/mean machinery; declare HWE or empirical scale.
 
-    Monomorphic/all-missing variants must be excluded explicitly before fitting.
+    A variant whose calls are all the same, or all missing, has scale 1 and a
+    standardized column of zeros (``weights_of_varying`` gives it weight 0).
     The first implementation requires one ordered full variant axis.
     """
     if method not in ("hwe", "empirical"):
@@ -41,13 +42,29 @@ def fit_scale(source, rows, *, method="hwe", block_size=256, threads=1,
     scale = estimate_scale(source, rows, np.arange(len(source.variants.ids)),
                            block_size=block_size, threads=threads, memory_bytes=memory_bytes)
     variance = scale.mean * (1 - scale.mean / 2)
-    if np.any(variance <= 0):
-        raise ValueError("remove monomorphic/all-missing variants from the input axis")
     if method == "empirical":
         return scale
-    return GenotypeScale(scale.mean, 1 / np.sqrt(variance), scale.variant_identity,
+    return GenotypeScale(scale.mean, 1 / np.sqrt(np.where(variance > 0, variance, 1.0)), scale.variant_identity,
                          scale.sample_identity, {"method": "study_mean_imputed_hwe",
                          "source": source.identity}, ddof=0)
+
+
+def weights_of_varying(annotations, scale):
+    """Named SNP weights, 0 for the variants that do not vary among the people of ``scale``."""
+    varies = (scale.mean > 0) & (scale.mean < 2)
+    result = {name: np.where(varies, weight, 0.0) for name, weight in annotations.items()}
+    empty = [name for name, weight in result.items() if not np.any(weight > 0)]
+    if empty:
+        raise ValueError(f"no variant of the annotation(s) {', '.join(empty)} varies among the analysed people")
+    return result
+
+
+def require_variation(names, variants, scale):
+    """The loci that a test names must vary among the people of ``scale``."""
+    lookup = {v: i for i, v in enumerate(variants.ids)}
+    fixed = [name for name in dict.fromkeys(names) if name in lookup and not 0 < scale.mean[lookup[name]] < 2]
+    if fixed:
+        raise ValueError(f"{', '.join(fixed)} cannot be tested: the genotype does not vary among the analysed people")
 
 
 @dataclass(frozen=True)

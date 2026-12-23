@@ -118,7 +118,9 @@ Paths are relative to the manifest.
 | `local_variants`, `dominance_variants` | SNPs whose additive and dominance effects enter the mean model; the pair loci enter in any case |
 | `save_reference` | also writes the cohort reference `<id>.cohort-reference.npz`, the per-person design that `prepare-traits` reuses |
 
-Remove monomorphic and all-missing markers before preparation.
+Keep every marker. One that does not vary among the analysed people, or has no
+call, gets annotation weight 0. It can be neither a target nor part of a tested
+pair.
 
 ```bash
 summit epistasis --step prepare pairs.json --out results/pairs \

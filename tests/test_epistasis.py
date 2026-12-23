@@ -299,6 +299,51 @@ def test_pair_artifacts_and_common_effect_cohort_combination(tmp_path):
             second.pair_ids, second.trait_names, dict(second.metadata, overlap_contract="unknown"))])
 
 
+def test_markers_without_variation_change_no_estimate(tmp_path):
+    """Markers that nobody, everybody, or no call carries, added to the file: the same exact moments and fits."""
+    pytest.importorskip("summit.gxeldcore")
+    import json
+    from bed_reader import to_bed
+    from epistasis_helpers import entrypoint as main
+    n, m = 80, 12
+    rng = np.random.default_rng(822)
+    raw, ids = rng.binomial(2, .4, (n, m)).astype(float), [str(i) for i in range(n)]
+    added = np.array([[0., 2., np.nan]]) * np.ones((n, 1))
+    (tmp_path/"samples.tsv").write_text("FID IID\n"+"".join(f"{i} {i}\n" for i in ids))
+    (tmp_path/"pheno.tsv").write_text("FID IID a\n"+"".join(f"{i} {i} {v}\n" for i, v in zip(ids, rng.normal(size=n))))
+    jobs = [dict(id="v0", additive_annotations=["all"], components=[dict(name="epi", target="v0", background="all")]),
+            dict(id="pairs", additive_annotations=["all"], pairs=[["v0", "v2"], ["v0", "v3"]],
+                 inference=dict(method="linear_exact", main_effects="all_genotypes"))]
+
+    def fits(name, genotypes, jobs):
+        size = genotypes.shape[1]
+        to_bed(tmp_path/f"{name}.bed", genotypes, properties=dict(fid=ids, iid=ids, sid=[f"v{i}" for i in range(size)],
+            chromosome=["1"]*size, bp_position=np.arange(1, size+1), allele_1=["A"]*size, allele_2=["G"]*size))
+        (tmp_path/f"{name}.json").write_text(json.dumps(dict(kind="summit.epistasis.prepare", schema_version=1,
+            genotypes={"geno": f"{name}.bed"}, samples="samples.tsv", annotations={},
+            phenotypes={"file": "pheno.tsv", "columns": ["a"], "unit": "simulation_units"}, jobs=jobs)))
+        assert main(["epistasis", "prepare", str(tmp_path/f"{name}.json"), "--out", str(tmp_path/name), "--exact"]) == 0
+        out = []
+        for summary in ("v0.epistasis.npz", "pairs.linear-score.npz"):
+            assert main(["epistasis", "fit", str(tmp_path/name/summary), "--out", str(tmp_path/f"{name}.fit")]) == 0
+            out.append(json.loads((tmp_path/f"{name}.fit").read_text())["fits"][0])
+            (tmp_path/f"{name}.fit").unlink()
+        return out
+
+    def numbers(value):
+        if isinstance(value, dict):
+            return [x for key in sorted(value) for x in numbers(value[key])]
+        if isinstance(value, list):
+            return [x for item in value for x in numbers(item)]
+        return [value] if isinstance(value, (int, float)) and not isinstance(value, bool) else []
+    for whole, fewer in zip(fits("whole", np.column_stack([raw, added]), jobs), fits("fewer", raw, jobs)):
+        assert len(numbers(fewer)) > 5
+        np.testing.assert_allclose(numbers(whole), numbers(fewer), rtol=1e-8, atol=1e-10)
+    with pytest.raises((ValueError, SystemExit)):
+        fits("target", np.column_stack([raw, added]),
+             [dict(id="v0", additive_annotations=["all"], components=[dict(name="epi", target="v12", background="all")])])
+
+
 def test_cli_manifest_native_preparation_and_inference(tmp_path):
     try:
         from summit import gxeldcore

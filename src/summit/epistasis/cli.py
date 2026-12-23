@@ -312,7 +312,7 @@ def main(argv=None):
     from summit.prediction._validation import closed
     from summit.prediction.artifacts import read_json
     from .models import annotation_weights, target_design
-    from .prepare import SelectedStudy, fit_scale
+    from .prepare import SelectedStudy, fit_scale, require_variation, weights_of_varying
     from .summary import write_summary
 
     path = args.manifest.resolve()
@@ -548,7 +548,7 @@ def main(argv=None):
                 else 0
             ),
         )
-        annotations = annotation_weights(source.variants.ids, spec["annotations"])
+        annotations = weights_of_varying(annotation_weights(source.variants.ids, spec["annotations"]), scale)
         base_bytes = (
             y.nbytes
             + (0 if cov is None else cov.nbytes)
@@ -587,6 +587,8 @@ def main(argv=None):
                 trans_record = validate_trans_job(
                     job, source.variants, annotations, frozen_scores
                 )
+            require_variation([c["target"] for c in job.get("components", ()) if "target" in c]
+                              + [v for pair in job.get("pairs", ()) for v in pair], source.variants, scale)
             local = list(job.get("local_variants", ()))
             dominance = list(job.get("dominance_variants", ()))
             if strata is not None and "pairs" in job:
