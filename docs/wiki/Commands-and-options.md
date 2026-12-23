@@ -18,9 +18,10 @@ the previous form ([below](#options-of-the-previous-form)).
 | Command | Makes | Reads participant data |
 |---|---|---|
 | [`summit ldscore`](LD-scores.md) | LD scores | genotypes, and contexts or covariates where needed |
-| [`summit ldmatrix`](LD-matrices.md) | regional LD matrices for fine-mapping | panel genotypes |
+| [`summit ldmatrix`](LD-matrices.md) | regional LD matrices for fine-mapping | genotypes, phenotypes and covariates; panel genotypes with `admixed` |
 | [`summit sumstats`](Summary-statistics.md) | summary statistics | genotypes, phenotypes and covariates |
 | [`summit fit`](Heritability-and-genetic-correlation.md) | h², rg, G×E variance components, liability-scale PCGC fits, cross-quantile matrices | none, unless given `--geno` and `--pheno`, or `--pheno-rg`; with `quantile`, the rank-based phenotype files |
+| [`summit finemap`](Fine-mapping.md) | inclusion probabilities and credible sets of a region | none |
 | [`summit propagate`](Propagate.md) | the genetic covariance of derived phenotypes | the target sample's phenotypes in `--step loadings` |
 | [`summit report`](Reports.md) | descriptions of SUMMIT outputs and cross-quantile tests | none |
 | [`summit pgs`](Polygenic-scores.md) | polygenic-score weights and scores | genotypes; the scores are participant-level |
@@ -55,6 +56,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--crossblock-se auto\|on\|off` | between-block signal term of the standard errors of `summit fit gxe` (default `auto`: added when the reference carries its per-block LD scalars; `off` keeps the SNP-block jackknife alone) ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
 | `--seed N` | random seed |
 | `--block-size N` | variants per genotype block |
+| `--device NAME` | where genotype products run, `cpu` (default), `cuda`, `cuda:0,1` or `auto` ([GPUs](Installation.md#gpus)) |
 
 ## Running options
 

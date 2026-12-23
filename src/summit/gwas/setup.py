@@ -17,6 +17,7 @@ import numpy as np
 from ..core import design as core_design
 from ..core import genotype as core_genotype
 from ..core import tables as core_tables
+from ..core.cohort import read_cohort
 from . import families as families_mod
 
 
@@ -80,33 +81,10 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     """binary: False (linear model only), True (the logistic model too for every trait coded 0/1 or 1/2), or the
     names of the traits that get it. families: {family name: trait names} for other registered score-test families
     (every trait keeps its linear model too)."""
-    files = core_genotype.resolve_genotypes(geno, "summit sumstats")
-    bim = core_genotype.read_variants(files)
-    fid, iid = core_genotype.read_samples(files)
-    n_fam = fid.size
-    ph = core_tables.read_table(pheno, columns=traits, missing=missing, label="--pheno")
-    trait_names = list(ph.columns)
-    if not trait_names:
-        raise core_tables.TableError(f"{ph.source} has no trait columns")
-    Y_all, counts = ph.align(fid, iid)
-    if log:
-        log.info(f"phenotypes: {len(trait_names)} trait(s); {counts['matched']} of {ph.n_rows} people are in the "
-                 f"genotype files")
-    if covar is not None:
-        cv = core_tables.read_table(covar, columns=covariates, categorical=categorical, missing=missing,
-                                    label="--covar")
-        C_all, ccounts = cv.align(fid, iid)
-        cov_names = cv.columns
-        if log:
-            log.info(f"covariates: {len(cov_names)} column(s); {ccounts['matched']} of {cv.n_rows} people are in the "
-                     f"genotype files")
-    else:
-        C_all = np.empty((n_fam, 0))
-        cov_names = ()
-    use = np.all(np.isfinite(C_all), axis=1) & np.any(np.isfinite(Y_all), axis=1)
-    if keep is not None:
-        use &= core_tables.keep_mask(core_tables.read_keep(keep), fid, iid)
-    rows0 = np.flatnonzero(use)
+    cohort = read_cohort(geno, pheno, traits, covar, covariates, categorical, keep, missing, log, "summit sumstats")
+    files, bim, n_fam, trait_names, cov_names = (cohort.files, cohort.bim, cohort.n_fam, cohort.traits,
+                                                 cohort.covariates)
+    ph, Y_all, C_all, rows0 = cohort.table, cohort.Y, cohort.C, cohort.rows
     if rows0.size < 10:
         raise core_tables.TableError(f"only {rows0.size} people have every covariate and at least one trait")
     model_of = {}

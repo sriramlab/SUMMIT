@@ -32,6 +32,7 @@ import numpy as np
 
 STANDARD, FINE = 3, 5
 PERSON_CHUNK = 65536                    # people per matrix product (a multiple of 16)
+RARE = 0.1                              # share of people below which a row of genotypes counts as rare
 _LOW = 0x55                             # the low bit of each two-bit code
 
 
@@ -206,31 +207,25 @@ class Products:
         return self._square_sums(block, table, np.asarray(weights, dtype=np.float64))
 
     def gram(self, first: Block, second: Block | None = None):
-        """g_j'g_k for every variant j of `first` and k of `second` (default: `first`), from exact integer counts."""
+        """g_j'g_k for every variant j of `first` and k of `second` (default: `first`), from exact integer counts.
+
+        With x = 0 at a missing call and m its indicator, the sum over people called at both of (x_j - a_j)(x_k - b_k) is
+        x_j'x_k - n a_j b_k + b_k x_j'm_k + a_j m_j'x_k + a_j b_k m_j'm_k."""
         xp = self.xp
         second = first if second is None else second
+        gaps = [np.flatnonzero(block.observed < self.n) for block in (first, second)]
+        counts = self._count_products(first, second, *gaps).astype(xp.float64)
         a, b = xp.asarray(first.mean), xp.asarray(second.mean)
-        both = self._count_products(first, second, False, False).astype(xp.float64)
-        # Observed-call sums, written with the missing-call planes, which are empty for most variants.
-        alleles_a, alleles_b = a * xp.asarray(first.observed), b * xp.asarray(second.observed)
-        out = both - self.n * xp.outer(a, b)
-        gap_a = bool((first.observed < self.n).any())
-        gap_b = bool((second.observed < self.n).any())
-        if gap_a or gap_b:
-            lost_a = xp.asarray(self.n - first.observed, dtype=xp.float64)
-            lost_b = xp.asarray(self.n - second.observed, dtype=xp.float64)
-            x_missing = (self._count_products(first, second, False, True).astype(xp.float64) if gap_b
-                         else xp.zeros_like(out))
-            missing_x = (self._count_products(first, second, True, False).astype(xp.float64) if gap_a
-                         else xp.zeros_like(out))
-            joint = (self._count_products(first, second, True, True).astype(xp.float64) if gap_a and gap_b
-                     else xp.zeros_like(out))
-            # sum over people observed at both of (x_j - a_j)(x_k - b_k); x is 0 at a missing call
-            out = (both - (alleles_a[:, None] - x_missing) * b[None, :] - a[:, None] * (alleles_b[None, :] - missing_x)
-                   + xp.outer(a, b) * (self.n - lost_a[:, None] - lost_b[None, :] + joint))
-        return out * xp.asarray(first.inverse_sd)[:, None] * xp.asarray(second.inverse_sd)[None, :]
+        out = counts[: first.width, : second.width] - self.n * xp.outer(a, b)
+        rows, cols = (xp.asarray(index) for index in gaps)
+        if gaps[1].size:
+            out[:, cols] += counts[: first.width, second.width:] * b[cols]
+        if gaps[0].size:
+            out[rows] += counts[first.width:, : second.width] * a[rows, None]
+        if gaps[0].size and gaps[1].size:
+            out[rows[:, None], cols] += counts[first.width:, second.width:] * xp.outer(a[rows], b[cols])
+        return out * xp.asarray(first.inverse_sd)[:, None] * xp.asarray(second.inverse_sd)
 
-    # -------------------------------------------------------------------------------- the word, for both devices
     def _units(self, columns: Columns, s0: int, s1: int):
         """The value of one unit of the words of columns (s, f), s0 <= s < s1."""
         xp = self.xp
@@ -256,6 +251,10 @@ class Products:
 
     def finish(self) -> None:
         """Wait for the work queued on the device."""
+
+    def free_memory(self) -> int:
+        """Bytes free on the device; 0 on the CPU, where blocks held for later only repeat what the caller has."""
+        return 0
 
     def to_host(self, values, out: np.ndarray | None = None) -> np.ndarray:
         """`values` as a NumPy array, written into `out` when given."""
@@ -289,10 +288,11 @@ class Products:
             else np.unpackbits(bits, axis=1).sum(axis=1, dtype=np.int64)
         return count(low & ~high), count(high & ~low), count(~(low | high) & _LOW)
 
-    def _plane(self, block: Block, start: int, stop: int, lo: int, hi: int, missing: bool, kind):
-        """Allele counts, or missing calls as 0/1, of variants start..stop-1 and people lo..hi-1 (lo % 4 == 0)."""
-        table = self._absent if missing else self._allele
-        return table[block.packed[start:stop, lo // 4: (hi + 3) // 4]].reshape(stop - start, -1)[:, : hi - lo].astype(kind)
+    def _plane(self, table, block: Block, variants, lo: int, hi: int, kind):
+        """Rows `variants` (positions or a slice) for people lo..hi-1 (lo % 4 == 0): allele counts with the table
+        self._allele, missing calls as 0 or 1 with self._absent."""
+        codes = block.packed[variants, lo // 4: (hi + 3) // 4]
+        return table[codes].reshape(codes.shape[0], 4 * codes.shape[1])[:, : hi - lo].astype(kind)
 
     def _words(self, columns: Columns, s0: int, s1: int, lo: int, hi: int):
         """The integers q of people lo..hi-1, columns in the order (s, f), as float64."""
@@ -313,8 +313,8 @@ class Products:
         step = min([self.chunk] + [1 << (52 - word_bits(c.digits)) for c, _, _ in requests])
         for lo in range(0, self.n, step):
             hi = min(self.n, lo + step)
-            x = self._plane(block, 0, width, lo, hi, False, np.float64)
-            m = self._plane(block, 0, width, lo, hi, True, np.float64) if gaps else None
+            x = self._plane(self._allele, block, slice(None), lo, hi, np.float64)
+            m = self._plane(self._absent, block, slice(None), lo, hi, np.float64) if gaps else None
             for (c, s0, s1), (product, column_sum, missing_sum) in zip(requests, sums):
                 q = self._words(c, s0, s1, lo, hi)
                 product += (q @ x.T).astype(np.int64)
@@ -334,9 +334,8 @@ class Products:
             step = 1 << (52 - word_bits(FINE))
             for a in range(0, len(listed), step):
                 part = listed[a: a + step]
-                plane = table[block.packed[part, lo // 4: (hi + 3) // 4]].reshape(len(part), -1)[:, : hi - lo]
                 total += (words[:, offset + a: offset + a + len(part)].astype(np.float64)
-                          @ plane.astype(np.float64)).astype(np.int64)
+                          @ self._plane(table, block, part, lo, hi, np.float64)).astype(np.int64)
         return total.astype(np.float64) * unit[:, None]
 
     def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
@@ -348,14 +347,30 @@ class Products:
                 out[k] += weights[k, j] * value
         return out
 
-    def _count_products(self, first: Block, second: Block, missing_first: bool, missing_second: bool):
-        out = np.zeros((first.width, second.width), np.int64)
-        for lo in range(0, self.n, self.chunk):                          # sums up to 4 * 65,536, exact in float32
-            hi = min(self.n, lo + self.chunk)
-            a = self._plane(first, 0, first.width, lo, hi, missing_first, np.float32)
-            b = (a if second is first and missing_first == missing_second
-                 else self._plane(second, 0, second.width, lo, hi, missing_second, np.float32))
-            out += (a @ b.T).astype(np.int64)
+    def _count_products(self, first: Block, second: Block, gaps_first: np.ndarray, gaps_second: np.ndarray):
+        """Integer products over people of the rows [allele counts; missing calls of the variants `gaps`] of each block.
+
+        The kernel walks over the people who differ from a row's usual genotype, so of each pair the row that differs at
+        fewer people should come first: rare rows against everything, then the rest."""
+        from .. import gwldcore
+
+        def rows(block, gaps):
+            usual = np.maximum(self.n - block.heterozygous - block.homozygous, block.homozygous)
+            differ = np.concatenate([self.n - usual, (self.n - block.observed)[gaps]])
+            return np.concatenate([2 * np.arange(block.width), 2 * gaps + 1]).astype(np.int64), differ < RARE * self.n
+
+        def multiply(a, rows_a, b, rows_b):
+            part = np.empty((rows_a.size, rows_b.size), np.int32)
+            gwldcore.carrier_products(a.packed, rows_a, b.packed, rows_b, part)
+            return part
+
+        rows_a, rare_a = rows(first, gaps_first)
+        rows_b, rare_b = (rows_a, rare_a) if second is first else rows(second, gaps_second)
+        out = np.empty((rows_a.size, rows_b.size), np.int32)
+        out[rare_a] = multiply(first, rows_a[rare_a], second, rows_b)
+        out[np.ix_(~rare_a, rare_b)] = (out[np.ix_(rare_a, ~rare_a)] if second is first
+                                        else multiply(second, rows_b[rare_b], first, rows_a[~rare_a])).T
+        out[np.ix_(~rare_a, ~rare_b)] = multiply(first, rows_a[~rare_a], second, rows_b[~rare_b])
         return out
 
 

@@ -9,6 +9,7 @@ Start with [Installation](wiki/Installation.md) and [Quick start](wiki/Quick-sta
 - [`summit ldmatrix`](wiki/LD-matrices.md)
 - [`summit sumstats`](wiki/Summary-statistics.md)
 - [`summit fit`](wiki/Heritability-and-genetic-correlation.md)
+- [`summit finemap`](wiki/Fine-mapping.md)
 - [`summit propagate`](wiki/Propagate.md)
 - [`summit report`](wiki/Reports.md)
 - [`summit pgs`](wiki/Polygenic-scores.md)

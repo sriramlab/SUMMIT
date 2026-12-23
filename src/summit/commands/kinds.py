@@ -602,6 +602,53 @@ def _participant(d: dict) -> str:
     return PARTICIPANT_LEVEL
 
 
+# ------------------------------------------------------------------------------------------------ regions
+def _is_region_file(suffix: str, kind: str):
+    def detect(path: Path) -> bool:
+        if not (path.name.endswith(suffix) and path.is_file()):
+            return False
+        try:
+            return json.loads(path.read_text()).get("summit_file") == kind
+        except (ValueError, AttributeError):
+            return False
+    return detect
+
+
+def _describe_region_file(path: Path) -> dict:
+    return {"path": str(path), "kind": "region", **json.loads(path.read_text())}
+
+
+def _show_ldmatrix(d: dict, out) -> int:
+    print(f"{d['path']}: LD matrix of {d['region']}, {d['n_snps']} variants, {d['people']} people, aggregate statistics only",
+          file=out)
+    print(f"made by summit {d['summit_version']}, {d['created']}; {d['covariate_columns']} covariate columns including the "
+          "intercept", file=out)
+    print(f"traits: {', '.join(d['traits']) or 'none'}", file=out)
+    for why, count in d["variants_left_out"].items():
+        print(f"left out: {count} variant(s), {why}", file=out)
+    return 0
+
+
+def _show_finemap(d: dict, out) -> int:
+    print(f"{d['path']}: fine-mapping of {d['ld']}, made by summit {d['summit_version']}, {d['created']}", file=out)
+    for t in d["traits"]:
+        print(f"{t['trait']}: {t['variants']} variants, {t['people']} people, {t['model']}; {t['effects']} effect(s) with "
+              f"evidence, residual variance {t['residual_variance']:.3f}", file=out)
+        if "background_scale" in t:
+            print(f"  background {t['background_scale']:.2f} times the genome-wide prediction; {t['sets_without_background']} "
+                  "credible set(s) without it", file=out)
+        if "why_one_effect" in t:
+            print(f"  one effect only, because {t['why_one_effect']}", file=out)
+    return 0 if all(t["converged"] for t in d["traits"]) else 1
+
+
+def _ldmatrix_counts(d: dict) -> list[Count]:
+    counts = [Count("people", d["people"])]
+    for trait, cases in d.get("cases", {}).items():
+        counts += [Count(f"{trait} cases", cases), Count(f"{trait} controls", d["people"] - cases)]
+    return counts
+
+
 # ------------------------------------------------------------------------------------------------ registry
 def _register() -> None:
     register(Kind("sumstats", "summit sumstats output (PREFIX.sumstats)", _is_bundle, describe_sumstats,
@@ -629,6 +676,10 @@ def _register() -> None:
                          read_as="an rg replicate dump"))
     register(_model_kind("gxe-fit", "G×E fit (OUT.gxe.fit.json)", _is_gxe_fit_json, _load_gxe_fit,
                          read_as="a G×E fit"))
+    register(Kind("ldmatrix", "LD matrix of a region (OUT.matrix.json)", _is_region_file(".matrix.json", "ldmatrix"),
+                  _describe_region_file, _show_ldmatrix, counts=_ldmatrix_counts))
+    register(Kind("finemap", "fine-mapping of a region (OUT.finemap.json)", _is_region_file(".finemap.json", "finemap"),
+                  _describe_region_file, _show_finemap))
     register(Kind("epistasis-direction", "frozen interaction direction (summit epistasis train-direction, "
                   "direction.json)", _is_direction, _describe_direction, _show_direction, content=_direction_content,
                   counts=_direction_counts))

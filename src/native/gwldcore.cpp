@@ -3504,6 +3504,140 @@ static void pack_calls(nb::ndarray<const int8_t, nb::shape<-1, -1>, nb::c_contig
     }
 }
 
+// Transpose an 8 x 8 matrix of bytes held in eight little-endian words.
+static inline void transpose_bytes(uint64_t w[8]) {
+    for (int i = 0; i < 4; ++i) {
+        const uint64_t t = ((w[i] >> 32) ^ w[i + 4]) & 0x00000000ffffffffULL;
+        w[i + 4] ^= t; w[i] ^= t << 32;
+    }
+    for (int i = 0; i < 8; i += (i & 1) ? 3 : 1) {
+        const uint64_t t = ((w[i] >> 16) ^ w[i + 2]) & 0x0000ffff0000ffffULL;
+        w[i + 2] ^= t; w[i] ^= t << 16;
+    }
+    for (int i = 0; i < 8; i += 2) {
+        const uint64_t t = ((w[i] >> 8) ^ w[i + 1]) & 0x00ff00ff00ff00ffULL;
+        w[i + 1] ^= t; w[i] ^= t << 8;
+    }
+}
+
+// Sums over people of the products of rows of a and rows of b, two blocks of PLINK codes (code 3 pads the last byte).
+// Row 2j is the allele counts of variant j (0 at a missing call), row 2j + 1 its missing calls as 0 or 1. A row of a is
+// read as a constant (0, or 2 when most people carry two copies) plus its values at the other people, so the work is
+// the number of those people times the rows of b: meant for rows of a that are constant for most people.
+static void carrier_products(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> a,
+                             nb::ndarray<const int64_t, nb::shape<-1>, nb::c_contig, nb::device::cpu> rows_a,
+                             nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> b,
+                             nb::ndarray<const int64_t, nb::shape<-1>, nb::c_contig, nb::device::cpu> rows_b,
+                             nb::ndarray<int32_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out)
+{
+    const size_t stride = a.shape(1), na = rows_a.shape(0), nb_ = rows_b.shape(0);
+    if (b.shape(1) != stride || out.shape(0) != na || out.shape(1) != nb_)
+        throw std::runtime_error("carrier_products: shapes differ");
+    const int64_t *ra = rows_a.data(), *rb = rows_b.data();
+    for (size_t i = 0; i < na; ++i)
+        if (ra[i] < 0 || (size_t) ra[i] >= 2 * a.shape(0)) throw std::runtime_error("carrier_products: no such row of a");
+    for (size_t i = 0; i < nb_; ++i)
+        if (rb[i] < 0 || (size_t) rb[i] >= 2 * b.shape(0)) throw std::runtime_error("carrier_products: no such row of b");
+    if (!na || !nb_) return;
+    const uint8_t *pa = a.data(), *pb = b.data();
+    int32_t* sums = out.data();
+    nb::gil_scoped_release nogil;
+
+    uint32_t table[2][256];                                    // four people of one byte: allele counts, missing calls
+    for (int byte = 0; byte < 256; ++byte) {
+        table[0][byte] = table[1][byte] = 0;
+        for (int k = 0; k < 4; ++k) {
+            const int code = byte >> (2 * k) & 3;
+            table[0][byte] |= (uint32_t) (code == 0 ? 2 : code == 2 ? 1 : 0) << (8 * k);
+            table[1][byte] |= (uint32_t) (code == 1) << (8 * k);
+        }
+    }
+    const size_t width = (nb_ + 63) / 64 * 64, chunk = 2048;    // bytes per person of b, and packed bytes per chunk
+    const uint64_t low = 0x5555555555555555ULL;
+    std::vector<uint8_t> two(na);                              // rows of a whose constant is 2
+    std::vector<int64_t> total(width, 0);
+    std::vector<uint8_t> people(std::min(chunk, stride) * 4 * width);
+    std::memset(sums, 0, na * nb_ * sizeof(int32_t));
+
+    #pragma omp parallel
+    {
+        std::vector<uint8_t> acc(2 * width);
+        std::vector<int64_t> mine(width, 0);
+        std::vector<uint32_t> ones, twos;
+        #pragma omp for schedule(static)
+        for (int64_t i = 0; i < (int64_t) na; ++i) {
+            if (ra[i] & 1) continue;
+            const uint8_t* codes = pa + (size_t) (ra[i] >> 1) * stride;
+            size_t homozygous = 0;
+            for (size_t k = 0; k < stride; k += 8) {
+                uint64_t w = ~0ULL;
+                std::memcpy(&w, codes + k, std::min<size_t>(8, stride - k));
+                homozygous += (size_t) __builtin_popcountll(~(w | (w >> 1)) & low);
+            }
+            two[i] = homozygous > 2 * stride;
+        }
+        for (size_t first = 0; first < stride; first += chunk) {
+            const size_t bytes = std::min(chunk, stride - first);
+            // b by person: one row of `width` bytes per person of the chunk
+            #pragma omp for schedule(static)
+            for (int64_t pair = 0; pair < (int64_t) ((bytes + 1) / 2); ++pair) {
+                const size_t k = 2 * (size_t) pair, end = std::min<size_t>(4 * bytes, 4 * k + 8);
+                for (size_t j = 0; j < width; j += 8) {
+                    uint64_t w[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                    for (size_t c = 0; c < 8 && j + c < nb_; ++c) {
+                        const uint32_t* t = table[rb[j + c] & 1];
+                        const uint8_t* codes = pb + (size_t) (rb[j + c] >> 1) * stride + first + k;
+                        w[c] = t[codes[0]] | (k + 1 < bytes ? (uint64_t) t[codes[1]] << 32 : 0);
+                    }
+                    transpose_bytes(w);
+                    for (size_t i = 4 * k; i < end; ++i) std::memcpy(people.data() + i * width + j, w + (i - 4 * k), 8);
+                }
+                for (size_t i = 4 * k; i < end; ++i) {
+                    const uint8_t* x = people.data() + i * width;
+                    for (size_t j = 0; j < width; ++j) mine[j] += x[j];
+                }
+            }
+            #pragma omp for schedule(dynamic, 8)
+            for (int64_t i = 0; i < (int64_t) na; ++i) {
+                const uint8_t* codes = pa + (size_t) (ra[i] >> 1) * stride + first;
+                ones.clear(); twos.clear();
+                for (size_t k = 0; k < bytes; k += 8) {
+                    uint64_t w = two[i] ? 0ULL : ~0ULL;        // bytes past the end hold the constant
+                    std::memcpy(&w, codes + k, std::min<size_t>(8, bytes - k));
+                    const uint64_t lo = w & low, hi = (w >> 1) & low;
+                    uint64_t single, both;
+                    if (ra[i] & 1) { single = lo & ~hi; both = 0; }
+                    else if (two[i]) { single = hi & ~lo; both = lo; }
+                    else { single = hi & ~lo; both = ~(lo | hi) & low; }
+                    for (; single; single &= single - 1) ones.push_back((uint32_t) (4 * k + (__builtin_ctzll(single) >> 1)));
+                    for (; both; both &= both - 1) twos.push_back((uint32_t) (4 * k + (__builtin_ctzll(both) >> 1)));
+                }
+                int32_t* row = sums + (size_t) i * nb_;
+                for (int weight = 1; weight <= 2; ++weight) {
+                    const std::vector<uint32_t>& list = weight == 1 ? ones : twos;
+                    const int32_t factor = two[i] ? -weight : weight;
+                    for (size_t at = 0; at < list.size(); at += 127) {  // 127 values of at most 2 fit in a byte
+                        std::memset(acc.data(), 0, width);
+                        uint8_t* s = acc.data();
+                        for (size_t e = at, stop = std::min(list.size(), at + 127); e < stop; ++e) {
+                            const uint8_t* x = people.data() + (size_t) list[e] * width;
+                            for (size_t j = 0; j < width; ++j) s[j] = (uint8_t) (s[j] + x[j]);
+                        }
+                        for (size_t j = 0; j < nb_; ++j) row[j] += factor * (int32_t) s[j];
+                    }
+                }
+            }
+        }
+        #pragma omp critical
+        for (size_t j = 0; j < width; ++j) total[j] += mine[j];
+        #pragma omp barrier
+        #pragma omp for schedule(static)
+        for (int64_t i = 0; i < (int64_t) na; ++i)
+            if (two[i])
+                for (size_t j = 0; j < nb_; ++j) sums[(size_t) i * nb_ + j] += (int32_t) (2 * total[j]);
+    }
+}
+
 NB_MODULE(gwldcore, m) {
     summit_require_lp64_blas_runtime();
     m.doc() = "C++ core for SUMMIT GW LD score (bed parser + BLAS-safe GEMMs + Mailman)";
@@ -3520,6 +3654,8 @@ NB_MODULE(gwldcore, m) {
           nb::arg("Geno"), nb::arg("ddof") = 1, nb::arg("missing_value") = -9.0,
           nb::arg("num_threads") = 0);
     m.def("pack_calls", &pack_calls, nb::arg("calls"), nb::arg("out"));
+    m.def("carrier_products", &carrier_products, nb::arg("a"), nb::arg("rows_a"), nb::arg("b"), nb::arg("rows_b"),
+          nb::arg("out"));
     m.def("random_vectors", &random_vectors_impl<float>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),
           nb::arg("rand_dist"), nb::arg("seed"), nb::arg("v_run") = 0);
     m.def("random_vectors", &random_vectors_impl<double>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),

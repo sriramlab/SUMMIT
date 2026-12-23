@@ -1,0 +1,101 @@
+# `summit finemap`
+
+`summit finemap` looks for the variants behind the associations of a region. It
+gives each variant a posterior inclusion probability (PIP), the probability that
+it carries one of the region's large effects, and gives each effect a 95%
+credible set, the smallest set of variants that contains the variant with
+probability 0.95. The model is the sum of single effects
+([SuSiE](https://doi.org/10.1111/rssb.12388)). The status is experimental. The
+method has been checked in simulations only.
+
+## Example
+
+```bash
+summit ldmatrix --geno data/chr6 --region 6:25000000-27000000 \
+  --pheno pheno.tsv --trait ldl --covar covar.tsv --out fm/region1
+summit fit --sumstats out/gwas.sumstats:ldl --ldscores ld/baseline \
+  --annot annot/baseline.@.annot.gz --write-jack --out h2/fit
+summit finemap --ld fm/region1 --prior h2/fit.ldl.jack \
+  --annot annot/baseline.@.annot.gz --out fm/region1
+```
+
+The first command writes the LD matrix of the region and the association
+statistics of the same people ([`summit ldmatrix`](LD-matrices.md)). The second
+is the heritability fit of the trait over the genome, which only has to be run
+once for all regions. The last one fits the region.
+
+## The heritability fit as a prior
+
+`--prior` and `--annot` are optional. Without them every variant is equally likely
+to carry a large effect. With them the fit uses the genome-wide heritability in two
+ways.
+
+- Variants in SNP classes with more heritability are more likely to carry a large
+  effect. The enrichments are estimated from the rest of the genome, because the
+  jackknife blocks that overlap the region are left out, and they are shrunk
+  towards 1 according to their uncertainty. No variant gets less than 0.05 of the
+  average probability. The column `PIP_FLAT` holds the PIPs without this preference.
+- Every variant also has a small effect, with the variance that the heritability
+  predicts for it. One factor scales these variances to what the region shows. In a
+  large GWAS many small effects otherwise look like a few large ones. In simulations
+  with 20,000 people and small effects at the predicted level, 88% of the credible
+  sets of the model without small effects contained a causal variant, against all 92 sets
+  of the model with them. `--background off` leaves the small effects out.
+
+The SNP classes have to be those of the LD scores of the fit. A fit with one class
+needs no `--annot`. It gives every variant the same prior probability and adds the
+small effects.
+
+## The people of the LD matrix
+
+The LD matrix should come from the people of the GWAS. The statistics of
+`summit ldmatrix --pheno` are used by default, and `--sumstats` replaces them with
+others of the same people, such as a `summit sumstats` output. The command stops when
+the sample sizes differ by more than 1%, or when the statistics disagree with those of
+the matrix's own people.
+
+`--reference-ld` declares a matrix from other people, for example a reference panel or
+the output of `summit ldmatrix admixed --error-variance`. The region is then fitted
+twice. The second fit raises the residual variance by the amount that errors in the
+matrix add, given the effects of the first fit, and small effects are left out. If the
+errors would add more than the noise itself, the command reports a single effect,
+which does not use the LD matrix.
+
+## Checks
+
+The command also falls back to a single effect, and says so, when nearly identical
+variants have contradictory statistics, which happens when an allele is turned or the
+matrix belongs to other people. It stops when the fitted residual variance exceeds
+1.01. It warns when the strongest variant of a credible set lies within 50 kb of the
+end of the region. `OUT.finemap.json` records the checks, and `summit report
+OUT.finemap.json` prints them.
+
+For 0/1 traits, variants with fewer than 20 expected minor alleles in the smaller of the
+two groups are left out, and effects are on the scale of the linear regression.
+
+## Output
+
+| File | Content |
+|---|---|
+| `OUT.pip.tsv` | one row per trait and variant, with `PIP`, `PIP_FLAT`, the number of its credible set (`SET`, 0 for none), and the posterior mean and standard deviation of its effect |
+| `OUT.credible_sets.tsv` | one row per credible set, with its strongest variant, size, position, coverage, the smallest correlation between two members (`PURITY`) and the log10 Bayes factor of the effect |
+| `OUT.finemap.json` | the model, the checks and their results |
+
+`EFFECT` is in standard deviations of the trait per standard deviation of the genotype
+after the covariates are taken out. `BETA` is per copy of the counted allele, in the
+units of the summary statistics.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--ld PREFIX` | the `--out` of `summit ldmatrix` |
+| `--sumstats FILE` | statistics to use instead of those beside the matrix |
+| `--trait NAME` | the traits to fit (default all) |
+| `--reference-ld` | the matrix comes from other people than `--sumstats` |
+| `--prior FILE` | `OUT.TRAIT.jack` of `summit fit --write-jack`; one per trait |
+| `--annot FILE` | the SNP classes of the LD scores of `--prior` |
+| `--effects L` | largest number of effects to start with (default 10), doubled up to 40 while each has evidence |
+| `--coverage`, `--purity` | probability of a credible set (default 0.95) and the smallest correlation between two of its members (default 0.5) |
+| `--background off` | no small effects |
+| `--device` | `cpu` (default), `cuda` or `auto` ([GPUs](Installation.md#gpus)) |

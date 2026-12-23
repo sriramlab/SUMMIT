@@ -6,14 +6,13 @@ integers, alleles in upper case. Its fingerprint is the SHA-256 of its canonical
 one line per variant, fields separated by tabs and every line ending in a newline. Two tables list the same variants in
 the same order, with the same alleles in the same columns, exactly when their fingerprints are equal.
 
-Matching follows the rules of SUMMIT's summary-statistics fits: variants are matched by SNP identifier; alleles must be
-single bases (A, C, G or T) and differ; the alleles of the other table may be the same, swapped, or the strand
-complement of either; literal labels win over strand complements; strand-ambiguous variants (A/T, C/G) are kept or
-dropped by an explicit rule.
+Alleles match when they are the same, swapped, or the strand complement of either; literal labels win over strand
+complements; strand-ambiguous variants (A/T, C/G) are kept or dropped by an explicit rule. `harmonize_allele_codes` is
+the rule of the summary-statistics fits, for single bases; `match_variants` pairs the rows of two tables by position or
+identifier under the same rule, with longer alleles matched as listed.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import hashlib
 from typing import Iterator
 
@@ -80,9 +79,20 @@ def encode_alleles(alleles) -> np.ndarray:
     return out
 
 
-def _allele_match(ref_a1, ref_a2, other_a1, other_a2):
-    """Masks over pairs of encoded alleles: valid (both pairs are two different bases), matched (same, swapped, or a
-    strand complement), ambiguous (the reference pair is A/T or C/G) and flip (the other A1 is the reference A2)."""
+def harmonize_allele_codes(
+    ref_a1,
+    ref_a2,
+    other_a1,
+    other_a2,
+    *,
+    drop_ambiguous: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return compatible and effect-sign-flip masks for encoded alleles.
+
+    Exact label matches take precedence over strand-complement interpretations.
+    This only matters when the caller explicitly retains strand-ambiguous A/T or
+    C/G SNPs; their strand cannot be inferred from allele labels alone.
+    """
     a1r = np.asarray(ref_a1, dtype=np.int8)
     a2r = np.asarray(ref_a2, dtype=np.int8)
     a1 = np.asarray(other_a1, dtype=np.int8)
@@ -111,24 +121,6 @@ def _allele_match(ref_a1, ref_a2, other_a1, other_a2):
     # For retained ambiguous variants, prefer the literal allele labels:
     # direct A1/A2 is unflipped and literal A1/A2 swapping is flipped.
     flip = swapped | (swapped_strand & ~direct)
-    return valid, matched, ambiguous, flip
-
-
-def harmonize_allele_codes(
-    ref_a1,
-    ref_a2,
-    other_a1,
-    other_a2,
-    *,
-    drop_ambiguous: bool = True,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return compatible and effect-sign-flip masks for encoded alleles.
-
-    Exact label matches take precedence over strand-complement interpretations.
-    This only matters when the caller explicitly retains strand-ambiguous A/T or
-    C/G SNPs; their strand cannot be inferred from allele labels alone.
-    """
-    valid, matched, ambiguous, flip = _allele_match(ref_a1, ref_a2, other_a1, other_a2)
     keep = valid & matched
     if drop_ambiguous:
         keep &= ~ambiguous
@@ -136,56 +128,60 @@ def harmonize_allele_codes(
 
 
 # --------------------------------------------------------------------------------------------------------- matching
-@dataclass(frozen=True)
-class Harmonized:
-    """Variants of ``left`` matched to variants of ``right``.
-
-    left, right: row positions of the matched pairs, in the order of ``left``. flip: True where the A1 of ``right`` is
-    the A2 of ``left``, so that an effect of ``right`` changes sign to refer to the A1 of ``left``. dropped: variants of
-    ``left`` left out, by reason (absent from ``right``, alleles that are not two different bases, alleles that do not
-    match, strand-ambiguous). right_duplicates: rows of ``right`` left out because their SNP repeats an earlier row.
-    ambiguous_kept: matched pairs that are strand-ambiguous and kept.
-    """
-    left: np.ndarray
-    right: np.ndarray
-    flip: np.ndarray
-    dropped: dict = field(default_factory=dict)
-    right_duplicates: int = 0
-    ambiguous_kept: int = 0
-
-    @property
-    def matched(self) -> int:
-        return int(self.left.size)
+_COMPLEMENT = {"A": "T", "C": "G", "G": "C", "T": "A"}
 
 
-def harmonize(left: pd.DataFrame, right: pd.DataFrame, *, drop_ambiguous: bool = False) -> Harmonized:
-    """Match the variants of ``right`` to those of ``left`` by SNP identifier, with SUMMIT's allele rules.
+def ambiguous_pairs(a, b):
+    """Whether each pair of alleles is A/T or C/G."""
+    pair = np.char.add(a.astype(str), b.astype(str))
+    return np.isin(pair, ["AT", "TA", "CG", "GC"])
 
-    A SNP that repeats in ``right`` keeps its first row (the summary-statistics reader keeps the row with the largest N,
-    then the first). A SNP that repeats in ``left`` is matched once per row. Strand-ambiguous variants are kept unless
-    ``drop_ambiguous``; for them the literal labels decide the orientation, since the strand cannot be told from labels.
-    """
-    L = variant_table(left)
-    R = variant_table(right)
-    first = ~R["SNP"].duplicated(keep="first").to_numpy()
-    r_rows = np.flatnonzero(first)
-    position = pd.Index(R["SNP"].to_numpy()[r_rows]).get_indexer(L["SNP"].to_numpy())
-    found = position >= 0
-    li = np.flatnonzero(found)
-    ri = r_rows[position[found]]
-    valid, matched, ambiguous, flip = _allele_match(
-        encode_alleles(L["A1"].to_numpy()[li]), encode_alleles(L["A2"].to_numpy()[li]),
-        encode_alleles(R["A1"].to_numpy()[ri]), encode_alleles(R["A2"].to_numpy()[ri]))
-    keep = valid & matched
-    ambiguous_kept = keep & ambiguous
+
+def _complement(a):
+    s = pd.Series(a.astype(str))
+    return s.map(lambda x: _COMPLEMENT.get(x, "?") if len(x) == 1 else "?").to_numpy()
+
+
+def match_variants(target: pd.DataFrame, ref: pd.DataFrame, how: str = "position", *, drop_ambiguous: bool = False,
+                   report: dict | None = None):
+    """Indices of variants found in both tables (CHR, BP, SNP, COUNTED, OTHER) and whether the target's counted allele
+    is the reference's other allele (flip). `how` is 'position' (CHR:BP plus alleles) or 'id' (SNP plus alleles).
+    Keys that occur twice in either table are not used. Strand flips are resolved for non-ambiguous SNPs only; A/T and
+    C/G SNPs are matched as listed, or left out with drop_ambiguous. Returns (target_idx, ref_idx, flip) sorted by
+    target_idx. `report`, if given, receives the counts that check_match reads: target and reference variants, keys
+    found in both, those whose alleles agree (the matches), and strand-ambiguous matches kept or dropped."""
+    if how == "position":
+        tk = target["CHR"].astype(str) + ":" + target["BP"].astype(np.int64).astype(str)
+        rk = ref["CHR"].astype(str) + ":" + ref["BP"].astype(np.int64).astype(str)
+    elif how == "id":
+        tk, rk = target["SNP"].astype(str), ref["SNP"].astype(str)
+    else:
+        raise ValueError("how must be 'position' or 'id'.")
+    tk, rk = pd.Series(tk.to_numpy()), pd.Series(rk.to_numpy())
+    tk = tk[~tk.duplicated(keep=False)]
+    rk = rk[~rk.duplicated(keep=False)]
+    lookup = pd.Series(rk.index.to_numpy(), index=rk.to_numpy())
+    r = lookup.reindex(tk.to_numpy()).to_numpy()
+    have = ~pd.isna(r)
+    t_idx = tk.index.to_numpy()[have].astype(np.int64)
+    r_idx = r[have].astype(np.int64)
+    tc, to = target["COUNTED"].to_numpy(str)[t_idx], target["OTHER"].to_numpy(str)[t_idx]
+    rc, ro = ref["COUNTED"].to_numpy(str)[r_idx], ref["OTHER"].to_numpy(str)[r_idx]
+    same = (tc == rc) & (to == ro)
+    swap = (tc == ro) & (to == rc)
+    amb = ambiguous_pairs(tc, to)
+    ctc, cto = _complement(tc), _complement(to)
+    same_c = ~amb & (ctc == rc) & (cto == ro)
+    swap_c = ~amb & (ctc == ro) & (cto == rc)
+    ok = same | swap | same_c | swap_c
+    n_amb_dropped = 0
     if drop_ambiguous:
-        keep &= ~ambiguous
-    dropped = {
-        "absent": int((~found).sum()),
-        "alleles_invalid": int((~valid).sum()),
-        "alleles_differ": int((valid & ~matched).sum()),
-        "ambiguous": int(ambiguous_kept.sum()) if drop_ambiguous else 0,
-    }
-    return Harmonized(left=li[keep].astype(np.int64), right=ri[keep].astype(np.int64), flip=flip[keep],
-                      dropped=dropped, right_duplicates=int((~first).sum()),
-                      ambiguous_kept=0 if drop_ambiguous else int(ambiguous_kept.sum()))
+        n_amb_dropped = int((ok & amb).sum())
+        ok &= ~amb
+    flip = (swap | swap_c) & ~same
+    if report is not None:
+        report.update(n_target=int(len(target)), n_reference=int(len(ref)), n_keys=int(t_idx.size),
+                      n_matched=int(ok.sum()), n_allele_mismatch=int((~(same | swap | same_c | swap_c)).sum()),
+                      n_ambiguous=int((ok & amb).sum()), n_ambiguous_dropped=n_amb_dropped, how=how)
+    order = np.argsort(t_idx[ok], kind="stable")
+    return t_idx[ok][order], r_idx[ok][order], flip[ok][order]

@@ -28,7 +28,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from ._io import DosageBlocks, _ambiguous, center_impute, check_match, match_variants, strand_check, strand_check_fails
+from ._io import DosageBlocks, ambiguous_pairs, center_impute, check_match, match_variants, strand_check, strand_check_fails
 from .model import fit_exponential
 from .reference import Reference, _products
 
@@ -558,7 +558,7 @@ def genotype_curve(geno, ref_path, out, *, sources=None, covar=None, keep=None, 
     pB_c = np.where(flip, 1.0 - P[:, -1], P[:, -1])
     good = np.isfinite(D).all(axis=1) & np.isfinite(pB_c)
     t_idx, r_idx, D, pB_c = t_idx[good], r_idx[good], D[good], pB_c[good]
-    amb = _ambiguous(blocks.variants["COUNTED"].to_numpy(str)[t_idx], blocks.variants["OTHER"].to_numpy(str)[t_idx])
+    amb = ambiguous_pairs(blocks.variants["COUNTED"].to_numpy(str)[t_idx], blocks.variants["OTHER"].to_numpy(str)[t_idx])
     freq_c = np.full(t_idx.size, np.nan)                       # the cohort's frequencies, for the strand check
     n_missing, n_calls, strand = 0, 0, None
     if noise_correction:                                       # sampling covariance of the contrasts, per SNP

@@ -17,9 +17,10 @@ typical analysis.
 | Command | What it does |
 |---|---|
 | [`summit ldscore`](LD-scores.md) | computes LD scores, genome-wide or by SNP class, and the LD scores that the keywords below need |
-| [`summit ldmatrix`](LD-matrices.md) | computes regional LD matrices of admixed samples for fine-mapping |
+| [`summit ldmatrix`](LD-matrices.md) | computes the LD matrix of a region for fine-mapping |
 | [`summit sumstats`](Summary-statistics.md) | runs the GWAS of many traits in one pass over the genotypes |
 | [`summit fit`](Heritability-and-genetic-correlation.md) | estimates h², rg and the other variance-component models |
+| [`summit finemap`](Fine-mapping.md) | finds the variants likely to be behind the associations of a region |
 | [`summit propagate`](Propagate.md) | predicts the genetic covariance that a fitted model implies for derived phenotypes |
 | [`summit report`](Reports.md) | describes and checks SUMMIT outputs, and tests whether genetic effects differ across the quantiles of a trait |
 | [`summit pgs`](Polygenic-scores.md) | fits polygenic-score weights and computes scores |

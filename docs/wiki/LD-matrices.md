@@ -1,19 +1,49 @@
 # `summit ldmatrix`
 
-`summit ldmatrix` computes regional LD matrices for fine-mapping. At present it
-has one keyword, `admixed`, for admixed GWAS samples whose genotypes the analyst
-cannot read. The matrix is the correlation of the covariate-adjusted genotypes of
-the GWAS sample over a region. SUMMIT builds it from the LD of each source
-population, measured in a reference panel of that population, and from the
-cohort's admixture. The status is experimental. The matrices have been checked in
-simulations only.
+`summit ldmatrix` computes the LD matrix of a region for fine-mapping. Without a
+keyword it reads the genotypes of the GWAS sample. With the keyword `admixed` it
+builds the matrix of an admixed sample whose genotypes the analyst cannot read.
 
-| Step | Makes | Status |
+| Command | Makes | Status |
 |---|---|---|
-| (default) | the regional LD matrix, the GWAS z-scores aligned to it and the predicted variance of the error of each entry | experimental |
-| `--step variance` | the residual variance of a second SuSiE fit | experimental |
+| `summit ldmatrix` | the LD matrix of the people of a GWAS, with the statistics of the same people | validated |
+| `summit ldmatrix admixed` | the regional LD matrix composed from reference panels, the GWAS z-scores aligned to it and the predicted variance of the error of each entry | experimental |
+| `summit ldmatrix admixed --step variance` | the residual variance of a second SuSiE fit | experimental |
 
-## Before the matrix
+## From the genotypes of the GWAS
+
+```bash
+summit ldmatrix --geno data/chr6 --region 6:25000000-27000000 \
+  --pheno pheno.tsv --trait ldl --covar covar.tsv --out fm/region1
+```
+
+The matrix holds the correlations of the genotypes after the covariates are taken
+out, and a missing call counts as the mean of the called genotypes. `--pheno` also
+writes the association statistics under the same rules, so that matrix and
+statistics agree. Traits given together share one matrix, and the people are those
+who have all of the traits and covariates. Run traits measured in different people
+separately.
+
+| File | Content |
+|---|---|
+| `OUT.ld.npz` | the matrix `R` in single precision, and the variant names `snps` |
+| `OUT.snps.tsv` | the variants, with the counted allele, its frequency, the minor-allele count and the number of called genotypes |
+| `OUT.z.tsv` | `BETA`, `SE`, `Z` and `N` of each trait and variant |
+| `OUT.matrix.json` | the region, the number of people and the variants left out |
+
+Variants with a minor-allele count below 20 (`--min-mac`) are left out, as are
+variants that the covariates explain almost completely. The files hold aggregate
+statistics only. [`summit finemap`](Fine-mapping.md) reads them. `--device cuda`
+runs the genotype products on a GPU ([GPUs](Installation.md#gpus)).
+
+## Admixed samples without genotypes
+
+With the keyword `admixed` the matrix is the correlation of the covariate-adjusted
+genotypes of an admixed GWAS sample over a region. SUMMIT builds it from the LD of
+each source population, measured in a reference panel of that population, and from
+the cohort's admixture. The matrices have been checked in simulations only.
+
+### Before the matrix
 
 The matrix needs three outputs of `summit ldscore admixed`
 ([Admixed samples](Admixed-cohorts-without-in-sample-LD.md)).
@@ -29,7 +59,7 @@ The matrix needs three outputs of `summit ldscore admixed`
 3. The analyst runs `--step compose` to combine the panels and the release. Its
    output `OUT.admixed_ld.json` is the file that `--params` reads.
 
-## Example
+### Example
 
 ```bash
 summit ldmatrix admixed --ref ref/afr_eur_clean --params ld/cohort.admixed_ld.json \
@@ -53,7 +83,7 @@ the predicted variance of the error of every entry, as `fm/region1.ld_var` and
 `fm/region1.ld_var.npz`. W is computed for a GWAS of `--n` people, by default the
 median N of `--sumstats`.
 
-## Two SuSiE fits
+### Two SuSiE fits
 
 The errors of a composed matrix are correlated across entries, in a pattern that
 follows the matrix. SuSiE treats LD error as independent noise, and this model

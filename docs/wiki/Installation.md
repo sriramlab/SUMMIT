@@ -101,10 +101,26 @@ openblas-devel` or `brew install openblas`) or a `BLA_VENDOR` in `CMAKE_ARGS`.
 options of the steps that the command runs, and `summit --help-flags` lists every option of the previous form.
 [Quick start](Quick-start.md) runs a first analysis on synthetic data.
 
+## GPUs
+
+Some steps can run their genotype products on NVIDIA GPUs through [CuPy](https://docs.cupy.dev/en/stable/install.html),
+which is installed separately.
+
+```bash
+python -m pip install "cupy-cuda12x[ctk]"
+summit ldscore --geno ref/geno --device cuda --out ld/ref
+```
+
+`--device cuda` uses every GPU the job can see, `--device cuda:0,1` the ones listed, and `--device auto` uses GPUs when
+there are any. The default is `cpu`. A command that is given `cuda` stops when no GPU can be used. The products are
+computed in exact integer arithmetic, so CPU and GPU results agree to rounding, and each GPU product is checked and
+recomputed once if a check fails. `--device` is an option of `summit ldscore`, `summit ldmatrix`, `summit finemap` and
+the LD-score reference of SUMMIT-GxE with several contexts.
+
 ## Tested environments and hardware
 
 LD-score, heritability and genetic-correlation analyses run on ordinary CPUs. No GPU or other special hardware is
-needed. Memory and runtime grow with the number of samples, SNPs and annotations, and with the number of random
+needed, and [GPUs](#gpus) speed up some steps. Memory and runtime grow with the number of samples, SNPs and annotations, and with the number of random
 vectors of the LD-score estimator ([LD scores](LD-scores.md#genome-wide-ld-scores)). The synthetic examples of
 [Quick start](Quick-start.md) run on a desktop.
 

@@ -147,24 +147,14 @@ def _align_sumstats(path, z, loc, keep_ambiguous, log):
     """The GWAS z-scores of the region's SNPs, on the matrix's counted allele: matched by SNP ID and alleles, the sign
     flipped where the GWAS counts the other allele; strand-ambiguous SNPs are left out unless keep_ambiguous. Returns
     (the region rows kept, z, N)."""
-    from ..sumstats.sumstats import Sumstats
-    from ._io import match_variants
-    ss = Sumstats.from_file(path, name=str(path), compute_diagnostics=False)
-    tv = pd.DataFrame({"SNP": ss.snps, "CHR": "0", "BP": 0, "COUNTED": pd.Series(ss.a1).str.upper().to_numpy(),
-                       "OTHER": pd.Series(ss.a2).str.upper().to_numpy()})
-    rv = pd.DataFrame({"SNP": z["snp"][loc].astype(str), "CHR": "0", "BP": 0, "COUNTED": z["counted"][loc].astype(str),
-                       "OTHER": z["other"][loc].astype(str)})
-    rep = {}
-    ti, ri, flip = match_variants(tv, rv, how="id", drop_ambiguous=not keep_ambiguous, report=rep)
-    if ri.size < 2:
-        raise ValueError(f"Fewer than two of the region's SNPs are in {path} with matching alleles.")
-    o = np.argsort(ri)
-    ti, ri, flip = ti[o], ri[o], flip[o]
-    zz = np.where(flip, -1.0, 1.0) * ss.z[ti]
-    log(f"[admixed-ld] matrix: {ri.size} of the region's {loc.size} SNPs in {path} ({int(flip.sum())} on the other "
-        f"allele, flipped; {rep['n_ambiguous_dropped']} strand-ambiguous left out, {rep['n_allele_mismatch']} with "
+    from ..finemap.statistics import align_statistics
+    ours = pd.DataFrame({"SNP": z["snp"][loc].astype(str), "COUNTED": z["counted"][loc].astype(str),
+                         "OTHER": z["other"][loc].astype(str)})
+    table, counts = align_statistics(path, ours, keep_ambiguous=keep_ambiguous)
+    log(f"[admixed-ld] matrix: {len(table)} of the region's {loc.size} SNPs in {path} ({counts['n_turned']} on the other "
+        f"allele, flipped; {counts['n_ambiguous_dropped']} strand-ambiguous left out, {counts['n_allele_mismatch']} with "
         "other alleles)")
-    return ri, zz, ss.n[ti]
+    return table.ROW.to_numpy(), table.Z.to_numpy(), table.N.to_numpy()
 
 
 def compose_matrix(ref_path, out, *, region=None, snps=None, sources=None, params=None, curve=None, generations=None,
@@ -295,7 +285,7 @@ def compose_matrix(ref_path, out, *, region=None, snps=None, sources=None, param
         snp[f"p_{s}"] = P[:, i]
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     snp.to_csv(out + ".snps.tsv", sep="\t", index=False, float_format="%.6g")
-    np.savez(out + ".ld.npz", R=R, snps=snp.SNP.to_numpy())
+    np.savez(out + ".ld.npz", R=R, snps=snp.SNP.to_numpy().astype(str))
     np.savetxt(out + ".ld", R, fmt="%.6f")
     if zs is not None:
         snp.assign(Z=zs[0], N=zs[1])[["SNP", "CHR", "BP", "COUNTED", "OTHER", "Z", "N"]].to_csv(
@@ -310,7 +300,7 @@ def compose_matrix(ref_path, out, *, region=None, snps=None, sources=None, param
         pr = predict_error_variance(pieces["C_s"], pieces["M_s"], V, P, m, pieces["w0"], pieces["T"], np.diag(C).copy(),
                                     R, ns, N)
         off = ~np.eye(p, dtype=bool)
-        np.savez(out + ".ld_var.npz", V=pr["V"], n=N, snps=snp.SNP.to_numpy(),
+        np.savez(out + ".ld_var.npz", V=pr["V"], n=N, snps=snp.SNP.to_numpy().astype(str),
                  **{k: v for k, v in pr["parts"].items()})
         np.savetxt(out + ".ld_var", pr["V"], fmt="%.6e")
         ev_info = dict(n=N, panel_n=ns.tolist(), mean_offdiagonal=float(pr["V"][off].mean()),

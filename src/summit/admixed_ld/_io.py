@@ -11,11 +11,11 @@ import os
 import numpy as np
 import pandas as pd
 
+from ..core.variants import ambiguous_pairs, match_variants  # noqa: F401  (used by the other modules here)
 from ..ldscore.genotype_source import (PgenBlockReader, read_fam_sample_ids, read_psam_sample_ids,
                                        read_pvar_variants, resolve_genotype_input, validate_variant_metadata)
 
 CM_PER_MB_FALLBACK = 1.2          # sex-averaged autosomal recombination rate, used only without any genetic map
-_COMPLEMENT = {"A": "T", "C": "G", "G": "C", "T": "A"}
 AUTOSOMES = [str(c) for c in range(1, 23)]
 # genome-wide autosomal rates lie near 0.5-3 cM per Mb (chromosome 19 is the highest, about 2); a value far outside
 # means a map in Morgans, a map of another build or of another chromosome, or base-pair positions in the CM column
@@ -207,61 +207,6 @@ def check_map_rates(chrom, bp, cm, source, min_snps=50, min_mb=10.0):
 
 
 # ----------------------------------------------------------------------------------------------------- matching
-def _ambiguous(a, b):
-    pair = np.char.add(a.astype(str), b.astype(str))
-    return np.isin(pair, ["AT", "TA", "CG", "GC"])
-
-
-def _complement(a):
-    s = pd.Series(a.astype(str))
-    return s.map(lambda x: _COMPLEMENT.get(x, "?") if len(x) == 1 else "?").to_numpy()
-
-
-def match_variants(target: pd.DataFrame, ref: pd.DataFrame, how: str = "position", *, drop_ambiguous: bool = False,
-                   report: dict | None = None):
-    """Indices of variants found in both tables (CHR, BP, SNP, COUNTED, OTHER) and whether the target's counted allele
-    is the reference's other allele (flip). `how` is 'position' (CHR:BP plus alleles) or 'id' (SNP plus alleles).
-    Keys that occur twice in either table are not used. Strand flips are resolved for non-ambiguous SNPs only; A/T and
-    C/G SNPs are matched as listed, or left out with drop_ambiguous. Returns (target_idx, ref_idx, flip) sorted by
-    target_idx. `report`, if given, receives the counts that check_match reads: target and reference variants, keys
-    found in both, those whose alleles agree (the matches), and strand-ambiguous matches kept or dropped."""
-    if how == "position":
-        tk = target["CHR"].astype(str) + ":" + target["BP"].astype(np.int64).astype(str)
-        rk = ref["CHR"].astype(str) + ":" + ref["BP"].astype(np.int64).astype(str)
-    elif how == "id":
-        tk, rk = target["SNP"].astype(str), ref["SNP"].astype(str)
-    else:
-        raise ValueError("how must be 'position' or 'id'.")
-    tk, rk = pd.Series(tk.to_numpy()), pd.Series(rk.to_numpy())
-    tk = tk[~tk.duplicated(keep=False)]
-    rk = rk[~rk.duplicated(keep=False)]
-    lookup = pd.Series(rk.index.to_numpy(), index=rk.to_numpy())
-    r = lookup.reindex(tk.to_numpy()).to_numpy()
-    have = ~pd.isna(r)
-    t_idx = tk.index.to_numpy()[have].astype(np.int64)
-    r_idx = r[have].astype(np.int64)
-    tc, to = target["COUNTED"].to_numpy(str)[t_idx], target["OTHER"].to_numpy(str)[t_idx]
-    rc, ro = ref["COUNTED"].to_numpy(str)[r_idx], ref["OTHER"].to_numpy(str)[r_idx]
-    same = (tc == rc) & (to == ro)
-    swap = (tc == ro) & (to == rc)
-    amb = _ambiguous(tc, to)
-    ctc, cto = _complement(tc), _complement(to)
-    same_c = ~amb & (ctc == rc) & (cto == ro)
-    swap_c = ~amb & (ctc == ro) & (cto == rc)
-    ok = same | swap | same_c | swap_c
-    n_amb_dropped = 0
-    if drop_ambiguous:
-        n_amb_dropped = int((ok & amb).sum())
-        ok &= ~amb
-    flip = (swap | swap_c) & ~same
-    if report is not None:
-        report.update(n_target=int(len(target)), n_reference=int(len(ref)), n_keys=int(t_idx.size),
-                      n_matched=int(ok.sum()), n_allele_mismatch=int((~(same | swap | same_c | swap_c)).sum()),
-                      n_ambiguous=int((ok & amb).sum()), n_ambiguous_dropped=n_amb_dropped, how=how)
-    order = np.argsort(t_idx[ok], kind="stable")
-    return t_idx[ok][order], r_idx[ok][order], flip[ok][order]
-
-
 def check_match(report: dict, what: str, log=print, min_keys: int = 1000, min_allele_share: float = 0.9,
                 low_share: float = 0.5):
     """Fail closed when the variants at shared positions (or IDs) mostly disagree in their alleles, the sign of another

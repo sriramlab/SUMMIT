@@ -140,7 +140,8 @@ SIM = "checked in simulations only"
 command("sumstats", "GWAS summary statistics from genotypes and phenotypes", rank=1,
         handler="summit.commands.sumstats:main")
 command("ldscore", "LD scores from genotypes (reference or in-sample)", rank=2)
-command("ldmatrix", "regional LD matrices", rank=3)
+command("ldmatrix", "the LD matrix of a region and the statistics of the same people", rank=3,
+        handler="summit.commands.ldmatrix:main")
 command("fit", "heritability, genetic correlation and the models named by the keywords", rank=4)
 command("report", "a readable description and check of a SUMMIT output", rank=8, handler="summit.commands.report:main")
 
@@ -155,5 +156,6 @@ route("ldscore", "", {
              dict(FLAG, geno="--geno", annot="--annot", covar="--covar"), ("geno", "out"), older="--geno")},
       status=VALIDATED, note="randomized LD scores, genome-wide or by SNP class")
 route("sumstats", "", status=VALIDATED, note="least squares per trait, the same estimates as plink2 --glm")
+route("ldmatrix", "", status=VALIDATED, note="exact correlations of the genotypes with the covariates taken out")
 route("fit", "", {"": FIT_PLAIN}, status=VALIDATED, note="heritability and genetic correlation")
 route("report", "", status=VALIDATED, note="describes and checks SUMMIT files")

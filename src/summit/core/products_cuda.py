@@ -24,7 +24,8 @@ from .devices import DeviceError
 from .products import FINE, Block, Columns, ProductError, Products, factor_type, word_bits
 
 DENSE_MISSING = 0.05                    # missing calls above this share are summed by the matrix product
-CHECK_DIGITS = 7
+CHECK_DIGITS = 7                        # base-256 digits of the check word of a forward product
+COUNT_DIGITS = 3                        # the same for a product of genotype counts
 SPAN = 16                               # right-hand columns one form_digits block handles
 SPREAD = 8                              # left-hand columns one missing_sums thread handles
 ROWS = 16                               # cuBLAS is 4 times slower when an output column is not a multiple of 16 long
@@ -303,6 +304,9 @@ class CudaProducts(Products):
     def finish(self) -> None:
         self.xp.cuda.get_current_stream().synchronize()
 
+    def free_memory(self) -> int:
+        return free_memory(self.gpu.id)
+
     def to_host(self, values, out: np.ndarray | None = None) -> np.ndarray:
         return self.xp.ascontiguousarray(values).get(out=out)
 
@@ -341,14 +345,6 @@ class CudaProducts(Products):
         count = (hi - lo + 15) // 16
         self._run("decode", variants.size * count, 256, block.packed, np.int32(self.words), np.int32(lo // 16),
                   np.int32(count), variants, np.int64(variants.size * count), np.int32(missing), out)
-
-    def _plane(self, block: Block, start: int, stop: int, lo: int, hi: int, missing: bool, kind=None):
-        """One row per variant, then rows of zeros up to a multiple of ROWS."""
-        cp = self.xp
-        out = cp.empty((_padded(stop - start, ROWS), _padded(hi - lo, 16)), dtype=cp.int8)
-        out[stop - start:] = 0
-        self._codes_as_bytes(block, cp.arange(start, stop, dtype=cp.int32), lo, hi, missing, out)
-        return out
 
     def _multiply(self, a, b, out, *, transpose: bool, add: bool) -> None:
         """int32 matrix product of byte rows: out[c, j] = sum_i a[j, i] b[c, i], or out[c, i] = sum_j a[j, i] b[c, j]."""
@@ -504,13 +500,43 @@ class CudaProducts(Products):
                           cp.asarray(table[used] * weights[k, used, None]), out[k])
         return out
 
-    def _count_products(self, first: Block, second: Block, missing_first: bool, missing_second: bool):
+    def _count_products(self, first: Block, second: Block, gaps_first: np.ndarray, gaps_second: np.ndarray):
+        """As on the CPU. The digits of a signed sum of the rows of `first` are multiplied along as extra rows, whose
+        products must be the same signed sum of the other rows of the result."""
         cp = self.xp
-        out = cp.zeros((_padded(first.width, ROWS), _padded(second.width, ROWS)), dtype=cp.int32)
-        for lo in range(0, self.n, self.chunk):
-            hi = min(self.n, lo + self.chunk)
-            a = self._plane(first, 0, first.width, lo, hi, missing_first)
-            b = (a if second is first and missing_first == missing_second
-                 else self._plane(second, 0, second.width, lo, hi, missing_second))
-            self._multiply(b, a, out, transpose=True, add=True)
-        return out[: first.width, : second.width]
+        used = first.width + gaps_first.size
+        signs = np.zeros((1, _padded(used + COUNT_DIGITS, ROWS)), dtype=np.int8)
+        signs[0, :used] = np.random.default_rng(used).choice([-1, 1], used)
+        signs = cp.asarray(signs)
+        for _ in range(2):
+            out = None
+            for lo in range(0, self.n, self.chunk):
+                hi = min(self.n, lo + self.chunk)
+                a = self._counts(first, gaps_first, lo, hi)
+                b = a if second is first else self._counts(second, gaps_second, lo, hi)
+                total = cp.empty((1, a.shape[1]), dtype=cp.int32)
+                self._multiply(a, signs, total, transpose=False, add=False)
+                a[used: used + COUNT_DIGITS] = self._digits(total.astype(cp.int64), COUNT_DIGITS, a.shape[1])
+                if out is None:
+                    out = cp.zeros((a.shape[0], b.shape[0]), dtype=cp.int32)
+                self._multiply(b, a, out, transpose=True, add=True)
+            width = second.width + gaps_second.size
+            expected = (out[:used, :width].astype(cp.int64) * signs[0, :used, None]).sum(axis=0)
+            found = (out[used: used + COUNT_DIGITS, :width].astype(cp.int64)
+                     * (256 ** cp.arange(COUNT_DIGITS, dtype=cp.int64))[:, None]).sum(axis=0)
+            self.checks["checked_products"] += 1
+            if bool((expected == found).all()):
+                return out[:used, :width]
+            self.checks["recomputed_products"] += 1
+        raise self._unreliable()
+
+    def _counts(self, block: Block, gaps: np.ndarray, lo: int, hi: int):
+        """Allele counts of every variant and missing calls of the variants `gaps`, then rows of zeros."""
+        cp = self.xp
+        used = block.width + gaps.size
+        out = cp.empty((_padded(used + COUNT_DIGITS, ROWS), _padded(hi - lo, 16)), dtype=cp.int8)
+        out[used:] = 0
+        self._codes_as_bytes(block, cp.arange(block.width, dtype=cp.int32), lo, hi, False, out)
+        if gaps.size:
+            self._codes_as_bytes(block, cp.asarray(gaps, dtype=cp.int32), lo, hi, True, out[block.width:])
+        return out

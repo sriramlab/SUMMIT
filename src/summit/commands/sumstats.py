@@ -50,20 +50,7 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="--help-all lists every option. The keywords gxe, quantile, relatives and ancestry make other kinds of "
                "summary statistics; see summit sumstats KEYWORD --help.")
-    data = parser.add_argument_group("data")
-    data.add_argument("--geno", help="PLINK 1 genotype files: PREFIX for PREFIX.bed, .bim and .fam (or PREFIX.pgen "
-                                     "for PLINK 2 files, read as hard calls with ALT as A1)")
-    data.add_argument("--pheno", help="phenotype table: FID IID (or IID) then one column per trait")
-    data.add_argument("--trait", action="append", metavar="NAME",
-                      help="trait column(s) to analyze; repeat or separate with commas (default: every column)")
-    data.add_argument("--covar", help="covariate table: FID IID (or IID) then one column per covariate")
-    data.add_argument("--covariates", action="append", metavar="NAME",
-                      help="covariate column(s) to use (default: every column)")
-    data.add_argument("--categorical", action="append", metavar="NAME",
-                      help="covariate column(s) holding categories, coded as indicator columns")
-    data.add_argument("--keep", help="file of people to analyze: FID IID per line, or IID")
-    data.add_argument("--missing-values", default=None, metavar="LIST",
-                      help=hidden("entries read as missing, comma-separated (default: empty, NA, N/A, na, nan, NaN, -9)"))
+    core_cli.add_cohort_options(parser, hidden)
     model = parser.add_argument_group("binary traits (keyword binary)")
     model.add_argument("--firth", choices=("exact", "approx", "off"), default="exact",
                        help="Firth estimates refit all covariates (exact, default) or hold them at the null fit "

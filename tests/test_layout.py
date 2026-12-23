@@ -177,7 +177,7 @@ def test_status_refusals_and_option_errors(tmp_path, capsys):
     assert main(["fit", "quantile", "binary", "--out", out]) == 2
     assert "ranks of a 0/1 trait are not defined" in capsys.readouterr().err
     assert main(["ldmatrix", "--out", out]) == 2
-    assert "keywords of summit ldmatrix: admixed" in capsys.readouterr().err
+    assert "summit ldmatrix needs --geno, --region" in capsys.readouterr().err
     assert main(["propagate", "--out", out]) == 2
     assert "needs --step" in capsys.readouterr().err
     assert main(["fit", "gxe", "--ldscores", "r", "--sumstats", "s", "--geno", "g", "--out", out]) == 2

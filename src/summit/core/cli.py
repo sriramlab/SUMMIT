@@ -110,6 +110,24 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--dump-spec", metavar="FILE", help="write the full specification of this run to FILE")
 
 
+def add_cohort_options(parser: argparse.ArgumentParser, hidden: Callable = lambda text: text) -> None:
+    """The options of a command that reads genotypes, traits and covariates (summit.core.cohort.read_cohort)."""
+    data = parser.add_argument_group("data")
+    data.add_argument("--geno", help="PLINK 1 genotype files: PREFIX for PREFIX.bed, .bim and .fam (or PREFIX.pgen "
+                                     "for PLINK 2 files, read as hard calls with ALT as A1)")
+    data.add_argument("--pheno", help="phenotype table: FID IID (or IID) then one column per trait")
+    data.add_argument("--trait", action="append", metavar="NAME",
+                      help="trait column(s) to analyze; repeat or separate with commas (default: every column)")
+    data.add_argument("--covar", help="covariate table: FID IID (or IID) then one column per covariate")
+    data.add_argument("--covariates", action="append", metavar="NAME",
+                      help="covariate column(s) to use (default: every column)")
+    data.add_argument("--categorical", action="append", metavar="NAME",
+                      help="covariate column(s) holding categories, coded as indicator columns")
+    data.add_argument("--keep", help="file of people to analyze: FID IID per line, or IID")
+    data.add_argument("--missing-values", default=None, metavar="LIST",
+                      help=hidden("entries read as missing, comma-separated (default: empty, NA, N/A, na, nan, NaN, -9)"))
+
+
 def parse_part(text: str) -> tuple[int, int]:
     """K and N of ``--part K/N`` (1 <= K <= N): one of N parts of a run, as in a cluster array."""
     import re

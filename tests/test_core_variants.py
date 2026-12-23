@@ -1,4 +1,4 @@
-"""Variant identity in summit.core.variants: the canonical table, its fingerprint and harmonize (synthetic tables)."""
+"""Variant identity in summit.core.variants: the canonical table, its fingerprint and matching (synthetic tables)."""
 from __future__ import annotations
 
 import hashlib
@@ -34,55 +34,37 @@ def test_fingerprint_is_the_digest_of_the_canonical_text(tmp_path):
         V.fingerprint(t.assign(SNP=["rs1", "rs 2", "rs3"]))
 
 
-def test_harmonize_matches_swaps_strands_and_counts_drops():
-    left = _table([
-        ["1", 1, "direct", "A", "C"],
-        ["1", 2, "swapped", "A", "C"],
-        ["1", 3, "strand", "A", "C"],
-        ["1", 4, "swapped_strand", "A", "C"],
-        ["1", 5, "at_direct", "A", "T"],
-        ["1", 6, "at_swapped", "A", "T"],
-        ["1", 7, "indel", "A", "C"],
-        ["1", 8, "differ", "A", "C"],
-        ["1", 9, "absent", "A", "C"],
-        ["1", 10, "dup", "A", "G"],
-        ["1", 11, "direct", "A", "C"],              # a repeated left SNP is matched once per row
-    ])
-    right = _table([
-        ["1", 1, "direct", "A", "C"],
-        ["1", 2, "swapped", "C", "A"],
-        ["1", 3, "strand", "T", "G"],
-        ["1", 4, "swapped_strand", "G", "T"],
-        ["1", 5, "at_direct", "A", "T"],
-        ["1", 6, "at_swapped", "T", "A"],
-        ["1", 7, "indel", "AC", "C"],
-        ["1", 8, "differ", "A", "G"],
-        ["1", 10, "dup", "G", "A"],
-        ["1", 10, "dup", "A", "G"],                 # the first row of a repeated SNP is used
-    ])
-    h = V.harmonize(left, right)
-    assert left["SNP"].to_numpy()[h.left].tolist() == ["direct", "swapped", "strand", "swapped_strand", "at_direct",
-                                                       "at_swapped", "dup", "direct"]
-    assert h.right.tolist() == [0, 1, 2, 3, 4, 5, 8, 0]
-    assert h.flip.tolist() == [False, True, False, True, False, True, True, False]
-    assert h.dropped == {"absent": 1, "alleles_invalid": 1, "alleles_differ": 1, "ambiguous": 0}
-    assert h.right_duplicates == 1 and h.ambiguous_kept == 2 and h.matched == 8
-    d = V.harmonize(left, right, drop_ambiguous=True)
-    assert d.matched == 6 and d.dropped["ambiguous"] == 2 and d.ambiguous_kept == 0
+def _pairs(rows):
+    table = pd.DataFrame(rows, columns=["SNP", "COUNTED", "OTHER"])
+    return table.assign(CHR="1", BP=np.arange(len(table)))
 
 
-def test_harmonize_follows_the_summary_statistics_rule():
-    """Same keep and flip as harmonize_allele_codes, which the h2 and rg fits use, on every allele combination."""
+def test_matching_resolves_swaps_strands_and_counts_drops():
+    target = _pairs([["direct", "A", "C"], ["swapped", "A", "C"], ["strand", "A", "C"], ["swapped_strand", "A", "C"],
+                     ["at_direct", "A", "T"], ["at_swapped", "A", "T"], ["indel", "AC", "A"], ["differ", "A", "C"],
+                     ["absent", "A", "C"], ["twice", "A", "G"]])
+    other = _pairs([["direct", "A", "C"], ["swapped", "C", "A"], ["strand", "T", "G"], ["swapped_strand", "G", "T"],
+                    ["at_direct", "A", "T"], ["at_swapped", "T", "A"], ["indel", "A", "AC"], ["differ", "A", "G"],
+                    ["twice", "G", "A"], ["twice", "A", "G"]])
+    report = {}
+    left, right, flip = V.match_variants(target, other, how="id", report=report)
+    assert left.tolist() == right.tolist() == [0, 1, 2, 3, 4, 5, 6]
+    assert flip.tolist() == [False, True, False, True, False, True, True]
+    assert report["n_allele_mismatch"] == 1 and report["n_ambiguous"] == 2 and report["n_ambiguous_dropped"] == 0
+    left, _, _ = V.match_variants(target, other, how="id", drop_ambiguous=True, report=report)
+    assert left.tolist() == [0, 1, 2, 3, 6] and report["n_ambiguous_dropped"] == 2
+
+
+def test_matching_follows_the_summary_statistics_rule():
+    """Same keep and flip as harmonize_allele_codes, which the h2 and rg fits use, for every pair of single bases."""
     assert sumstats_mod.harmonize_allele_codes is V.harmonize_allele_codes
-    labels = ["A", "C", "G", "T", "I"]
-    combos = [(a, b, c, d) for a in labels for b in labels for c in labels for d in labels]
-    left = _table([["1", i, f"s{i}", a, b] for i, (a, b, _, _) in enumerate(combos)])
-    right = _table([["1", i, f"s{i}", c, d] for i, (_, _, c, d) in enumerate(combos)])
+    bases = [(a, b) for a in "ACGT" for b in "ACGT" if a != b]
+    combos = [(*x, *y) for x in bases for y in bases]
+    left = _pairs([[f"s{i}", a, b] for i, (a, b, _, _) in enumerate(combos)])
+    right = _pairs([[f"s{i}", c, d] for i, (_, _, c, d) in enumerate(combos)])
+    codes = [V.encode_alleles(t[c]) for t in (left, right) for c in ("COUNTED", "OTHER")]
     for drop in (True, False):
-        keep, flip = V.harmonize_allele_codes(V.encode_alleles(left.A1), V.encode_alleles(left.A2),
-                                              V.encode_alleles(right.A1), V.encode_alleles(right.A2),
-                                              drop_ambiguous=drop)
-        h = V.harmonize(left, right, drop_ambiguous=drop)
-        assert h.left.tolist() == np.flatnonzero(keep).tolist()
-        assert h.flip.tolist() == flip[keep].tolist()
-        assert sum(h.dropped.values()) + h.matched == len(combos)
+        keep, flip = V.harmonize_allele_codes(*codes, drop_ambiguous=drop)
+        rows, _, turned = V.match_variants(left, right, how="id", drop_ambiguous=drop)
+        assert rows.tolist() == np.flatnonzero(keep).tolist()
+        assert turned.tolist() == flip[keep].tolist()

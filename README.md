@@ -18,9 +18,10 @@ A command line reads `summit COMMAND [KEYWORD ...] --option value ...`.
 | Command | What it does |
 |---|---|
 | `summit ldscore` | LD scores from reference genotypes, genome-wide or by SNP class |
-| `summit ldmatrix` | regional LD matrices of an admixed GWAS sample for fine-mapping, built from reference panels when its genotypes are not available |
+| `summit ldmatrix` | the LD matrix of a region for fine-mapping, from the genotypes of the GWAS or, for an admixed sample, from reference panels |
 | `summit sumstats` | GWAS summary statistics of many traits in one pass over the genotypes |
 | `summit fit` | heritability, genetic correlation and the variance components of the models below |
+| `summit finemap` | the variants likely to be behind the associations of a region |
 | `summit propagate` | the genetic covariance of phenotypes derived from fitted ones |
 | `summit report` | a description and checks of any SUMMIT output |
 | `summit pgs` | polygenic-score weights and scores |

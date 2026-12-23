@@ -9,6 +9,7 @@
 - [`summit ldmatrix`](LD-matrices.md)
 - [`summit sumstats`](Summary-statistics.md)
 - [`summit fit`](Heritability-and-genetic-correlation.md)
+- [`summit finemap`](Fine-mapping.md)
 - [`summit propagate`](Propagate.md)
 - [`summit report`](Reports.md)
 - [`summit pgs`](Polygenic-scores.md)

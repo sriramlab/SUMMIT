@@ -9,7 +9,7 @@ import pytest
 
 from summit.core.products import FINE, STANDARD, ProductError, open_products, word_bits
 
-DEVICES = ["cpu"] + [d for d in os.environ.get("SUMMIT_TEST_DEVICE", "").split(",") if d]
+DEVICES = ["cpu"] + [d for d in os.environ.get("SUMMIT_TEST_DEVICE", "").replace("+", ",").split(",") if d]
 LUT = np.array([3, 2, 0, 1], np.uint8)      # column-5 allele count (3: missing) -> PLINK code
 
 
@@ -101,20 +101,20 @@ def test_columns_refuse_values_the_word_cannot_hold():
 
 
 @pytest.mark.parametrize("device", [d for d in DEVICES if d != "cpu"])
-@pytest.mark.parametrize("name", ["transpose", "forward"])
+@pytest.mark.parametrize("name", ["transpose", "forward", "gram"])
 def test_a_wrong_product_is_computed_again_and_two_stop(device, name, monkeypatch):
     """One flipped bit in one entry of a matrix product, once or every time."""
     counts, rows, g, rng = simulate(9, n_total=3000, m=40)
     p = open_products(device, 3000, rows)
     b, c, w = p.block(plink_bytes(counts)), p.columns(rng.standard_normal((3000, 4))), rng.standard_normal((3, 40))
-    call = (lambda: next(p.transpose(b, c))) if name == "transpose" else (lambda: p.forward(b, w))
+    call = {"transpose": lambda: next(p.transpose(b, c)), "forward": lambda: p.forward(b, w), "gram": lambda: p.gram(b)}[name]
     right, multiply, faults = p.to_host(call()), type(p)._multiply, [1]
 
     def faulty(self, x, y, out, **options):
         multiply(self, x, y, out, **options)
         if faults[0]:
             faults[0] -= 1
-            out[1, 2] ^= 1 << 9
+            out[out.shape[0] // 2, 2] ^= 1 << 9
 
     monkeypatch.setattr(type(p), "_multiply", faulty)
     np.testing.assert_array_equal(p.to_host(call()), right)
