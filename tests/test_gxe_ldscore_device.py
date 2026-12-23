@@ -182,6 +182,11 @@ def test_variants_without_variation_have_no_weight(with_flat, tmp_path, monkeypa
 @pytest.mark.parametrize("backend", ["direct", "python"])
 def test_native_routes_agree_on_flat_variants(with_flat, tmp_path, backend, memory):
     """The native context of one environment, and the shared run of two with room for both or for one at a time."""
+    gxeldcore = pytest.importorskip("summit.gxeldcore")
+    try:
+        gwe_ldscore._validate_native_blas_runtime(dict(gxeldcore.build_info()))
+    except RuntimeError as reason:                                              # NumPy from PyPI carries its own BLAS
+        pytest.skip(str(reason))
     options = dict(annot_path=None, pheno_path=None, pheno_col=None, target_xz_mem=memory)
     engines = [_engine(with_flat, tmp_path / f"both.{name}", env_col=name, **options) for name in ("E", "age")]
     generate_multi_environment_references(engines, batch_manifest=tmp_path / "both.gxe.multi.json", requested_backend=backend)

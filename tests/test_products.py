@@ -166,8 +166,8 @@ def test_positions_outside_the_data_are_refused(device):
     with pytest.raises(ValueError, match="sets x variants"):
         p.squares(block, np.ones((1, 8)))
     some = p.block(raw, [5, 1])                                                  # fewer variants, in another order
-    for value, whole in ((some.packed, block.packed), (some.mean, block.mean)):
-        np.testing.assert_array_equal(p.to_host(value), p.to_host(whole)[[5, 1]])
+    np.testing.assert_array_equal(p.to_host(some.packed), p.to_host(block.packed)[[5, 1]])
+    np.testing.assert_array_equal(some.mean, block.mean[[5, 1]])
 
 
 def test_columns_refuse_values_the_word_cannot_hold():
