@@ -9,6 +9,7 @@ blocks reads either. Dosages become hard calls, as in plink2 --make-bed.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property
 import os
@@ -240,6 +241,10 @@ def open_genotypes(files: BedFiles | PgenFiles, n_samples: int, n_variants: int)
     return BedFile(files.bed, n_samples, n_variants)
 
 
+def _file_state(status: os.stat_result) -> tuple[int, int, int, int]:
+    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+
+
 class BedFile:
     """A .bed open for reading, its size checked against its people and variants."""
 
@@ -261,6 +266,7 @@ class BedFile:
                     f"({self.n_variants} variants) give {expected}; the three files do not belong together")
             if os.pread(self.descriptor, 3, 0) != BED_MAGIC:
                 raise GenotypeError(f"{self.path} is not a variant-major PLINK 1 .bed (wrong first bytes)")
+            self._state = _file_state(os.fstat(self.descriptor))
         except BaseException:
             self.close()
             raise
@@ -285,6 +291,11 @@ class BedFile:
                 raise GenotypeError(f"{self.path} ends before its last variant")
             done += count
 
+    def require_unchanged(self) -> None:
+        """Raise when the file was modified since it was opened."""
+        if _file_state(os.fstat(self.descriptor)) != self._state:
+            raise GenotypeError(f"{self.path} changed while it was being read")
+
     def close(self) -> None:
         if self._opened is not None:
             os.close(self._opened)
@@ -302,6 +313,7 @@ class PgenFile:
         self.chunk = max(1, int(chunk))
         self._parts: dict = {}
         found = int(self._part(0)[0].get_variant_ct())
+        self._state = _file_state(os.stat(self.path))
         self.n_variants = found if n_variants is None else int(n_variants)
         if found != self.n_variants:
             raise GenotypeError(
@@ -338,10 +350,37 @@ class PgenFile:
             reader.read_range(start + a, start + a + len(calls), calls)       # ALT allele counts, -9 for a missing call
             gwldcore.pack_calls(calls, out[a: a + len(calls)])
 
+    def require_unchanged(self) -> None:
+        """As `BedFile.require_unchanged`."""
+        if _file_state(os.stat(self.path)) != self._state:
+            raise GenotypeError(f"{self.path} changed while it was being read")
+
     def close(self) -> None:
         for reader, _ in self._parts.values():
             reader.close()
         self._parts = {}
+
+
+class ParallelReader:
+    """A BedFile or PgenFile whose `read_into` splits a block of variants over threads."""
+
+    def __init__(self, genotypes, threads: int = 4) -> None:
+        self.genotypes, self.threads = genotypes, max(1, int(threads))
+        self.n_samples, self.n_variants = genotypes.n_samples, genotypes.n_variants
+        self.bytes_per_variant = genotypes.bytes_per_variant
+        self._pool = ThreadPoolExecutor(self.threads, thread_name_prefix="summit-read")
+
+    def read_into(self, out: np.ndarray, start: int) -> None:
+        edges = np.linspace(0, len(out), min(len(out), self.threads) + 1).astype(int)
+        list(self._pool.map(lambda part, lo, hi: self.genotypes.read_into(out[lo:hi], start + int(lo), part),
+                            range(len(edges) - 1), edges[:-1], edges[1:]))
+
+    def require_unchanged(self) -> None:
+        self.genotypes.require_unchanged()
+
+    def close(self) -> None:
+        """Stop the threads; the file stays open."""
+        self._pool.shutdown(wait=True, cancel_futures=True)
 
 
 def pgen_has_dosages(path: str | os.PathLike) -> bool:

@@ -1,16 +1,17 @@
 """Shared production workflow helpers for generalized GxE benchmarks.
 
 The reference is the production variant-probe, exactly-two-pass estimator.
-The trait step is the existing native multi-phenotype executor and makes one
-additional study-genotype traversal.  Reference jackknife deletions are only
-assembled later from fixed target-row summaries.
+The trait step makes one more pass over the study's genotypes.  Reference
+jackknife deletions are only assembled later from fixed target-row summaries.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import os
+import sys
 import warnings
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -25,15 +26,17 @@ from summit.ldscore.generalized_gxe_fit_v1 import (
     fit_generalized_gxe_variant_model_v1,
 )
 from summit.core.devices import free_device_memory, resolve_devices
+from summit.core.genotype import (
+    BedFiles, PgenFiles, open_genotypes, read_samples, read_variants, resolve_genotypes,
+)
 from summit.ldscore.generalized_gxe_native import (
     GeneralizedGxENativeBEDExecutor,
     GeneralizedGxENativeResult,
     generalized_gxe_performance_ledger_from_native,
 )
+from summit.ldscore.generalized_gxe_trait_pass import generalized_gxe_trait_pass
 from summit.ldscore.generalized_gxe_trait_summary import (
     GeneralizedGxETraitSummary,
-    aggregate_generalized_gxe_trait_statistics,
-    stream_generalized_gxe_per_variant_trait_statistics_from_bed,
     write_generalized_gxe_trait_summary,
 )
 from summit.ldscore.generalized_gxe_reference_v1 import (
@@ -85,15 +88,16 @@ _BLIS_AUTOMATIC_CONFLICTS = (
 
 @dataclass(frozen=True)
 class PlinkAxes:
-    prefix: Path
+    prefix: Path                        # of .bed, .bim, .fam or .pgen, .pvar, .psam files
     sample_ids: tuple[str, ...]
     variant_ids: tuple[str, ...]
     counted_alleles: tuple[str, ...]
     other_alleles: tuple[str, ...]
-    # BIM chromosome codes and base-pair positions, which the reference's
+    # Chromosome codes and base-pair positions, which the reference's
     # variant layer stores (empty for axes built by hand).
     chromosomes: tuple[str, ...] = ()
     positions: tuple[int, ...] = ()
+    files: BedFiles | PgenFiles | None = None                          # None: those of the prefix
 
     @property
     def n(self) -> int:
@@ -102,6 +106,15 @@ class PlinkAxes:
     @property
     def m(self) -> int:
         return len(self.variant_ids)
+
+    @contextmanager
+    def genotypes(self):
+        """The genotype file, open for reading."""
+        reader = open_genotypes(self.files or resolve_genotypes(self.prefix), self.n, self.m)
+        try:
+            yield reader
+        finally:
+            reader.close()
 
 
 @dataclass(frozen=True)
@@ -122,46 +135,22 @@ def canonical_json(value: Any) -> str:
 
 
 def read_plink_axes(prefix: str | Path) -> PlinkAxes:
-    resolved = Path(prefix).resolve()
-    paths = {suffix: Path(str(resolved) + suffix) for suffix in (".bed", ".bim", ".fam")}
-    missing = [str(path) for path in paths.values() if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(f"missing PLINK files: {missing}")
-    sample_ids: list[str] = []
-    with paths[".fam"].open() as handle:
-        for line_number, line in enumerate(handle, 1):
-            fields = line.split()
-            if len(fields) < 2:
-                raise ValueError(f"malformed FAM row {line_number}")
-            sample_ids.append(fields[1])
-    variant_ids: list[str] = []
-    counted: list[str] = []
-    other: list[str] = []
-    chromosomes: list[str] = []
-    positions: list[int] = []
-    with paths[".bim"].open() as handle:
-        for line_number, line in enumerate(handle, 1):
-            fields = line.split()
-            if len(fields) != 6:
-                raise ValueError(f"malformed BIM row {line_number}")
-            chromosomes.append(fields[0])
-            variant_ids.append(fields[1])
-            try:
-                positions.append(int(fields[3]))
-            except ValueError as exc:
-                raise ValueError(f"malformed BIM position in row {line_number}") from exc
-            counted.append(fields[4])
-            other.append(fields[5])
+    """The people and variants of PLINK 1 files (.bed, .bim, .fam) or PLINK 2 files (.pgen, .pvar, .psam). The counted
+    allele is column 5 of the .bim, or ALT of the .pvar."""
+    files = resolve_genotypes(prefix)
+    variants = read_variants(files)
+    sample_ids = tuple(str(value) for value in read_samples(files)[1])
     if len(set(sample_ids)) != len(sample_ids):
-        raise ValueError("FAM IID values are not unique")
+        raise ValueError("IID values are not unique")
     return PlinkAxes(
-        prefix=resolved,
-        sample_ids=tuple(sample_ids),
-        variant_ids=tuple(variant_ids),
-        counted_alleles=tuple(counted),
-        other_alleles=tuple(other),
-        chromosomes=tuple(chromosomes),
-        positions=tuple(positions),
+        prefix=Path(files.prefix),
+        sample_ids=sample_ids,
+        variant_ids=tuple(variants["SNP"]),
+        counted_alleles=tuple(variants["A1"]),
+        other_alleles=tuple(variants["A2"]),
+        chromosomes=tuple(variants["CHR"]),
+        positions=tuple(variants["POS"].tolist()),
+        files=files,
     )
 
 
@@ -340,14 +329,6 @@ def balanced_inference_block_ids(
     ids = np.minimum(np.arange(m, dtype=np.int64) * njack // m, njack - 1)
     labels = tuple(f"block_{index:03d}" for index in range(njack))
     return ids, labels
-
-
-def _open_descriptors(prefix: Path) -> dict[str, int]:
-    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-    return {
-        suffix: os.open(Path(str(prefix) + suffix), flags)
-        for suffix in (".bed", ".bim", ".fam")
-    }
 
 
 def require_private_blis(
@@ -563,7 +544,7 @@ def run_reference(
             num_annotations=k,
             num_probes=probes,
             memory_limit_bytes=memory_bytes,
-            genotype_format="bed",
+            genotype_format="pgen" if isinstance(axes.files, PgenFiles) else "bed",
             fixed_effect_rank=fixed.shape[1],
             threads=threads,
             preferred_variant_block_width=variant_block_width,
@@ -595,11 +576,10 @@ def run_reference(
             device_memory_bytes=free_device_memory(devices),
         )
     )
-    descriptors = _open_descriptors(axes.prefix)
-    try:
+    with axes.genotypes() as genotypes:
         native = GeneralizedGxENativeBEDExecutor(
             devices=devices,
-            stable_descriptors=descriptors,
+            genotypes=genotypes,
             row_selection=retained_samples,
             ddof=1,
             basis=np.asfortranarray(basis, dtype=np.float64),
@@ -629,9 +609,6 @@ def run_reference(
             variant_partition_ids=partitions,
             variant_strata=variant_strata if variant_layer else 0,
         ).execute(show_progress=True)
-    finally:
-        for descriptor in descriptors.values():
-            os.close(descriptor)
     ledger = dict(native.ledger)
     required_ledger = {
         "observed_reference_genotype_passes": 2,
@@ -726,12 +703,16 @@ def run_trait_batch(
     residual_names: Sequence[str],
     row_selection: Sequence[int] | np.ndarray | None = None,
     output: Path | None = None,
-    variant_block_width: int = 256,
+    device: str = "cpu",
+    variant_block_width: int | None = None,
     person_level: bool = True,
+    per_variant: bool | None = None,
     snps: object | None = None,
     exclude_snps: object | None = None,
 ) -> tuple[GeneralizedGxETraitSummary, Path | None, Mapping[str, Any]]:
-    """Compute per-SNP study summaries in one BED traversal.
+    """The trait summary of every phenotype from one pass over the genotypes.
+
+    ``device`` says where the genotype products run, as for ``run_reference``.
 
     ``person_level`` (default) also forms the person-level aggregates that give
     the N×E (residual) coefficients their standard errors, in the same
@@ -742,6 +723,11 @@ def run_trait_batch(
     form the genetic moments on the kept target SNPs only, matching a fit
     with the same options or a reference restricted to them; the
     person-level aggregates then keep the N×E standard errors.
+
+    ``per_variant`` keeps the statistics of every SNP in the summary, from
+    which a fit can drop SNPs later or use other annotations. By default they
+    are kept when they take up to 4 GiB; at sequencing scale they would take
+    tens (summit.ldscore.generalized_gxe_trait_pass).
     """
     reference = reference_run.artifact
     native_reference = reference_run.native_result
@@ -770,11 +756,10 @@ def run_trait_batch(
     if snps is not None or exclude_snps is not None or reference.target_restriction is not None:
         keep, _ = target_variant_mask(reference, snps=snps, exclude_snps=exclude_snps)
         annotations = np.asarray(annotations, dtype=np.float64) * keep[:, None]
-    per_variant, performance = (
-        stream_generalized_gxe_per_variant_trait_statistics_from_bed(
-            bed_path=Path(str(axes.prefix) + ".bed"),
-            raw_sample_count=axes.n,
-            variant_count=axes.m,
+    devices = resolve_devices(device)
+    with axes.genotypes() as genotypes:
+        trait, performance = generalized_gxe_trait_pass(
+            genotypes,
             sample_indices=retained_samples,
             affine_mean=affine_mean,
             affine_inverse_scale=affine_inverse_scale,
@@ -782,21 +767,19 @@ def run_trait_batch(
             fixed_basis=fixed,
             phenotypes=phenotypes,
             residual_basis=residual_basis,
+            annotations=annotations,
+            annotation_names=annotation_names,
+            variant_group_ids=inference_block_ids,
+            group_labels=inference_block_labels,
+            trait_ids=trait_names,
+            residual_names=residual_names,
+            person_level=person_level,
+            per_variant=per_variant,
+            devices=devices or ("cpu",),
+            free_bytes=free_device_memory(devices),
             variant_block_width=variant_block_width,
-            person_level_annotations=annotations if person_level else None,
+            log=lambda text: print(f"[trait pass] {text}", file=sys.stderr),
         )
-    )
-    trait = aggregate_generalized_gxe_trait_statistics(
-        per_variant,
-        annotations=annotations,
-        annotation_names=annotation_names,
-        variant_group_ids=inference_block_ids,
-        group_labels=inference_block_labels,
-        trait_ids=trait_names,
-        residual_names=residual_names,
-        n_samples=n,
-        retain_per_variant=True,
-    )
     artifact_path = None
     if output is not None:
         artifact_path = write_generalized_gxe_trait_summary(trait, output)

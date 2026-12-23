@@ -12,13 +12,16 @@ import numpy as np
 import pytest
 
 from summit.context.masses import annotation_masses
-from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor
+from summit.core import genotype as G
+from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor, InvariantVariantsWarning
 from summit.ldscore.generalized_gxe_variant import (
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
     plan_generalized_gxe_variant_work,
 )
+import gwas_helpers as H
 from test_generalized_gxe_control_variate import _native_fixture
+from test_gwas_pgen import write_pgen
 
 gxeldcore = pytest.importorskip("summit.gxeldcore")
 DEVICES = [("cpu",), ("cpu", "cpu")] + [tuple(d.split("+")) for d in os.environ.get("SUMMIT_TEST_DEVICE", "").split(",") if d]
@@ -29,15 +32,16 @@ ARRAYS = ("directional_ldscores", "directed_numerator", "symmetric_numerator", "
           "third_moment_trace", "third_moment_probe_deleted")
 
 
-def _run(case, devices, *, precision="fp64", width=16, rows=None, **options):
+def _run(case, devices, *, precision="fp64", width=16, rows=None, genotypes=None, **options):
+    """`genotypes`: a reader, in place of the descriptors of the .bed."""
     prefix, basis, fixed, annotations, blocks, partitions = case
     (n, q), (m, k) = basis.shape, annotations.shape
     settings = dict(third_moments=True, same_person_control_variate=None)
     settings.update(options)
     plan = plan_generalized_gxe_variant_work(GeneralizedGxEPlanInputs(
         num_samples=n, num_variants=m, num_basis=q, num_annotations=k, num_probes=9,
-        memory_limit_bytes=1 << 30, genotype_format="bed", fixed_effect_rank=fixed.shape[1],
-        preferred_variant_block_width=width, target_layout="symmetric", target_precision=precision,
+        memory_limit_bytes=1 << 30, genotype_format="pgen" if isinstance(genotypes, G.PgenFile) else "bed",
+        fixed_effect_rank=fixed.shape[1], preferred_variant_block_width=width, target_layout="symmetric", target_precision=precision,
         num_inference_blocks=int(blocks.max()) + 1, variant_layer_strata=3,
         num_variant_partitions=int(partitions.max()) + 1, device_count=len(devices),
         device_memory_bytes=(1 << 30) * bool(devices), **settings))
@@ -45,7 +49,7 @@ def _run(case, devices, *, precision="fp64", width=16, rows=None, **options):
     descriptors = {suffix: os.open(str(prefix) + suffix, os.O_RDONLY) for suffix in (".bed", ".bim", ".fam")}
     try:
         return GeneralizedGxENativeBEDExecutor(
-            stable_descriptors=descriptors, row_selection=rows, ddof=1, basis=basis, fixed_effect_basis=fixed,
+            stable_descriptors=descriptors if genotypes is None else None, genotypes=genotypes, row_selection=rows, ddof=1, basis=basis, fixed_effect_basis=fixed,
             annotations=annotations, annotation_names=[f"a{i}" for i in range(k)],
             annotation_masses=annotation_masses(annotations),
             probe_spec=GlobalVariantProbeSpec(root_seed=17, probe_offset=0, probe_count=9), work_plan=plan,
@@ -115,6 +119,79 @@ def test_people_kept_and_lean_outputs(tmp_path, devices):
     expected, found = _run(case, (), **lean), _run(case, devices, **lean)
     assert found.directional_ldscores is None and found.third_moment_cubic is None
     _compare(expected, found, 1e-9)
+
+
+@pytest.mark.parametrize("devices", DEVICES)
+@pytest.mark.parametrize("precision, tolerance", [("fp64", 1e-9), ("fp32", 2e-5)])
+def test_singletons_and_invariant_variants(tmp_path, devices, precision, tolerance):
+    """Variants with 0 to 3 copies of either allele, a third of them, next to common ones."""
+    prefix, basis, *rest = _case(tmp_path, 61, singleton=True)
+    rng, (n, m) = np.random.default_rng(7), (basis.shape[0], rest[1].shape[0])
+    counts = rng.binomial(2, 0.3, size=(n, m)).astype(float)
+    for j in range(0, m, 3):
+        counts[:, j] = 0.0
+        counts[rng.choice(n, j // 3 % 4, replace=False), j] = 1.0
+        counts[:, j] = 2.0 - counts[:, j] if j % 2 else counts[:, j]
+    H.write_bed(prefix, counts)
+    case = prefix, basis, *rest
+    invariant = np.array([np.ptp(column) == 0 for column in counts.T])
+    assert invariant.sum() == 4
+    with pytest.warns(InvariantVariantsWarning, match="4 of 48 variants do not vary"):
+        expected = _run(case, ())
+    with pytest.warns(InvariantVariantsWarning):
+        found = _run(case, devices, precision=precision)
+    assert np.all(np.isfinite(expected.group_directed_numerator))
+    _compare(expected, found, tolerance)
+    # They add nothing: without weight in the annotations, only the masses change.
+    rest[1] = rest[1] * ~invariant[:, None]
+    without = _run((prefix, basis, *rest), devices, precision=precision)
+    np.testing.assert_allclose(without.group_directed_numerator, found.group_directed_numerator, rtol=tolerance / 10)
+
+
+@pytest.mark.parametrize("devices", [()] + DEVICES)
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_a_reader_serves_either_format(tmp_path, devices, precision):
+    """The native kernels and the devices read the same records from a .bed and from the .pgen of the same calls."""
+    prefix, basis, fixed, annotations, blocks, partitions = _case(tmp_path, 53, singleton=True)
+    n_total, m = basis.shape[0], annotations.shape[0]
+    rows = np.sort(np.random.default_rng(5).permutation(n_total)[:58])
+    case = prefix, basis[rows], np.linalg.qr(fixed[rows])[0], annotations, blocks, partitions
+    expected = _run(case, devices, precision=precision, rows=rows)
+    bed = G.BedFile(f"{prefix}.bed", n_total, m)
+    codes = np.unpackbits(bed.variant_bytes(0, m), axis=1, bitorder="little").reshape(m, -1, 2)[:, :n_total] @ [1, 2]
+    write_pgen(tmp_path / "same", np.array([2.0, np.nan, 1.0, 0.0])[codes].T, range(n_total))
+    pgen = G.PgenFile(tmp_path / "same.pgen", n_total, m)
+    try:
+        for reader in (bed, pgen):
+            found = _run(case, devices, precision=precision, rows=rows, genotypes=reader)
+            for name in ARRAYS:
+                if getattr(expected, name) is not None:
+                    np.testing.assert_array_equal(getattr(found, name), getattr(expected, name), err_msg=name)
+            assert found.ledger["missing_genotype_calls"] == expected.ledger["missing_genotype_calls"]
+        with pytest.raises(TypeError, match="either"):
+            GeneralizedGxENativeBEDExecutor(
+                row_selection=None, ddof=1, basis=basis, fixed_effect_basis=fixed, annotations=annotations,
+                annotation_names=["a", "b"], annotation_masses=annotation_masses(annotations),
+                probe_spec=None, work_plan=None)
+    finally:
+        bed.close()
+        pgen.close()
+
+
+def test_a_file_that_changes_during_the_run_is_refused(tmp_path):
+    prefix, basis, fixed, annotations, blocks, partitions = case = _case(tmp_path, 59)
+
+    class Changing(G.BedFile):
+        def read_into(self, out, start, part=0):
+            super().read_into(out, start, part)
+            os.utime(self.path, ns=(1, 1))
+
+    reader = Changing(f"{prefix}.bed", basis.shape[0], annotations.shape[0])
+    try:
+        with pytest.raises(G.GenotypeError, match="changed while it was being read"):
+            _run(case, (), genotypes=reader)
+    finally:
+        reader.close()
 
 
 def test_plan_takes_its_width_from_the_device():

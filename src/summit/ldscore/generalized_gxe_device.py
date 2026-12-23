@@ -39,7 +39,7 @@ WIDEST_BLOCK = 16384
 class DeviceInputs:
     """What the engine needs. `first`, `second` and `weight` give, for each cell (target pair, source pair), up to four
     products Y[first] * Y[second] with Y indexed a * Q + c; unused places have weight 0."""
-    descriptor: int                     # the open .bed file
+    genotypes: object                   # a reader of summit.core.genotype, or the descriptor of an open .bed file
     variant_start: int                  # its first variant in this run
     rows: np.ndarray                    # retained people, as positions in the genotype file
     ddof: int
@@ -355,10 +355,12 @@ class GeneralizedGxEDeviceEngine:
     def begin(self, n_total: int, mean: np.ndarray, inverse_sd: np.ndarray, squared_norm: np.ndarray) -> None:
         """Start a run; every variant's mean, inverse standard deviation and squared norm go to the arrays given."""
         self._record = mean, inverse_sd, squared_norm
+        genotypes = self.inputs.genotypes
+        if isinstance(genotypes, int):
+            genotypes = BedFile("the genotype file", n_total, descriptor=genotypes)
         self._blocks = BlockPipeline(
             self.devices, lambda index: _Worker(self.inputs, index, self.devices[index], n_total, self._options),
-            BedFile("the genotype file", n_total, descriptor=self.inputs.descriptor),
-            first_variant=self.inputs.variant_start, reader_threads=self._reader_threads)
+            genotypes, first_variant=self.inputs.variant_start, reader_threads=self._reader_threads)
 
     def source(self, start: int, stop: int, signs: np.ndarray) -> None:
         signs = np.array(signs)

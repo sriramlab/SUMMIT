@@ -704,13 +704,14 @@ public:
         int variant_stop,
         const std::string& target_precision,
         int target_person_chunk,
-        bool probe_column_diagnostic
+        bool probe_column_diagnostic,
+        nb::object genotypes
     )
         : reader_(std::make_unique<DirectContext>(
               bed_descriptor, bim_descriptor, fam_descriptor,
               std::move(row_sel), ddof, decode_threads,
               max_workspace_bytes, requested_threads,
-              DescriptorOnlyDirectContextTag{}
+              DescriptorOnlyDirectContextTag{}, 3, true, std::move(genotypes)
           )),
           rows_(reader_->n_),
           variants_(reader_->m_total_),
@@ -750,6 +751,11 @@ public:
           qualification_fault_delta_(qualification_fault_delta),
           probe_column_diagnostic_(probe_column_diagnostic) {
         validate_protected_gemm_threads(threads_);
+        if (reader_->genotypes_.is_valid() && !dense_blas_hybrid_) {
+            throw std::invalid_argument(
+                "The packed backend reads a mapped BED only"
+            );
+        }
         if (variant_start < 0 || variant_start >= reader_->m_total_ ||
             variant_stop < -1 || variant_stop > reader_->m_total_ ||
             (variant_stop >= 0 && variant_stop <= variant_start)) {

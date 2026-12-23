@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import tempfile
-import time
 from typing import Sequence
 
 import numpy as np
@@ -69,25 +68,6 @@ def _person_level_weights(value: object, variant_count: int) -> np.ndarray:
             "person_level_annotations must be non-negative M by K weights with positive masses"
         )
     return np.ascontiguousarray(weights)
-
-
-def _person_level_moments(
-    y: np.ndarray,
-    phi: np.ndarray,
-    residual: np.ndarray,
-    backprojected: np.ndarray,
-    weights: np.ndarray,
-) -> tuple[PersonLevelMoments, str]:
-    """Person-level aggregates from the back-projected scores (n x K x Q x T)."""
-    components = ContextComponentIndex(
-        tuple(f"annotation_{k}" for k in range(weights.shape[1])),
-        ContextPairIndex(phi.shape[1]),
-    )
-    functions, eps, s_ff, w_fh = _person_level.diagonal_aggregates(y, residual)
-    y_fc = _person_level.backprojected_products(
-        y, eps, functions, phi, backprojected, annotation_masses(weights), components
-    )
-    return PersonLevelMoments(s_ff, y_fc, w_fh), array_sha256(weights)
 
 
 def _check_same_person_gram(owner: object, residual_count: int) -> None:
@@ -467,32 +447,11 @@ def generalized_gxe_per_variant_trait_statistics(
     aggregates of the N×E standard errors (``summit.context.person_level``).
     """
     g = _finite_matrix("genotype", genotype)
-    phi = _finite_matrix("basis", basis)
-    u = _finite_matrix("fixed_basis", fixed_basis)
-    y_raw = np.asarray(phenotypes, dtype=np.float64)
-    if y_raw.ndim == 1:
-        y_raw = y_raw[:, None]
-    if y_raw.ndim != 2 or not np.all(np.isfinite(y_raw)):
-        raise ValueError("phenotypes must be a finite vector or matrix")
-    d = _finite_matrix("residual_basis", residual_basis)
+    study = StudyDesign.of(basis, fixed_basis, phenotypes, residual_basis)
+    phi, u, y, d = study.basis, study.fixed, study.phenotypes, study.residual
     n, m = g.shape
-    if any(value.shape[0] != n for value in (phi, u, y_raw, d)):
+    if phi.shape[0] != n:
         raise ValueError("all inputs must use the same sample axis")
-    if u.shape[1] >= n:
-        raise ValueError("fixed-effect rank must be smaller than N")
-    orthogonality = np.max(
-        np.abs(u.T @ u - np.eye(u.shape[1])), initial=0.0
-    )
-    if orthogonality > 1.0e-10:
-        raise ValueError("fixed_basis columns must be orthonormal")
-
-    residual_rank = n - u.shape[1]
-    y = y_raw - u @ (u.T @ y_raw)
-    sums = np.sum(y * y, axis=0, dtype=np.float64)
-    if np.any(sums <= np.finfo(np.float64).eps * n):
-        raise ValueError("phenotype has zero residual variance")
-    y *= np.sqrt(residual_rank / sums)[None, :]
-
     q_count = phi.shape[1]
     pair_index = ContextPairIndex(q_count)
     packed_score_weights = (phi[:, :, None] * y[:, None, :]).reshape(
@@ -502,16 +461,15 @@ def generalized_gxe_per_variant_trait_statistics(
     person = digest = None
     if person_level_annotations is not None:
         weights = _person_level_weights(person_level_annotations, m)
-        backprojected = g @ (
-            weights[:, :, None, None] * scores[:, None, :, :]
-        ).reshape(m, -1)
-        person, digest = _person_level_moments(
-            y,
-            phi,
-            d,
-            backprojected.reshape(n, weights.shape[1], q_count, y.shape[1]),
-            weights,
-        )
+        functions, eps, s_ff, w_fh = _person_level.diagonal_aggregates(y, d)
+        weighted = np.stack([
+            np.moveaxis(g.T @ (value[:, None, :] * phi[:, :, None]).reshape(n, -1), 0, -1).reshape(q_count, -1, m)
+            for value in np.moveaxis(_person_level.weighted_phenotypes(y, functions, eps), 1, 0)
+        ])
+        products = _person_level.scored_products(
+            np, np.moveaxis(scores, 0, -1).swapaxes(0, 1), weighted, weights, _pair_arrays(pair_index)[:2])
+        person = _person_level.moments_of(s_ff, products, w_fh, annotation_masses(weights), _pair_arrays(pair_index)[2])
+        digest = array_sha256(weights)
 
     fixed_cross = [g.T @ (phi[:, q, None] * u) for q in range(q_count)]
     squared = g * g
@@ -523,7 +481,6 @@ def generalized_gxe_per_variant_trait_statistics(
         [g.T @ ((d[:, h] * phi[:, q])[:, None] * u) for q in range(q_count)]
         for h in range(d.shape[1])
     ]
-    compressed_residual = [u.T @ (d[:, h, None] * u) for h in range(d.shape[1])]
 
     for pair in pair_index.entries:
         q, r = pair.q, pair.r
@@ -543,46 +500,188 @@ def generalized_gxe_per_variant_trait_statistics(
                 + np.einsum(
                     "mp,pv,mv->m",
                     left,
-                    compressed_residual[h],
+                    study.compressed_residual[h],
                     right,
                     optimize=True,
                 )
             )
 
-    leverage = np.sum(u * u, axis=1)
-    residual_rhs = d.T @ (y * y)
-    residual_traces = np.asarray(
-        [np.sum(d[:, h]) - np.trace(compressed_residual[h]) for h in range(d.shape[1])]
-    )
-    residual_gram = np.empty((d.shape[1], d.shape[1]), dtype=np.float64)
-    for h in range(d.shape[1]):
-        for ell in range(h, d.shape[1]):
-            product = d[:, h] * d[:, ell]
-            value = (
-                np.sum(product)
-                - 2.0 * np.dot(product, leverage)
-                + np.trace(compressed_residual[h] @ compressed_residual[ell])
-            )
-            residual_gram[h, ell] = residual_gram[ell, h] = value
-    # Its same-person part: P_ii = 1 - H_i.
-    residual_gram_same_person = d.T @ (d * np.square(1.0 - leverage)[:, None])
-
     return GeneralizedGxEPerVariantTraitStatistics(
         scores=scores,
         information=information,
         residual_information=residual_information,
-        normalized_phenotypes=y,
-        residual_rhs=residual_rhs,
-        residual_traces=residual_traces,
-        residual_gram=residual_gram,
-        residual_rank=residual_rank,
-        context_fourth_moments=context_fourth_moments(phi),
-        context_second_moments=context_second_moments(phi),
         person_level=person,
         person_level_annotations=digest,
-        context_projection=context_projection_moments(phi, u),
-        residual_gram_same_person=residual_gram_same_person,
+        **study.moments(),
     )
+
+
+@dataclass(frozen=True)
+class StudyDesign:
+    """The people of a study: contexts (n x Q), orthonormal fixed effects (n x R), residual functions (n x H), and
+    phenotypes (n x T) with the fixed effects projected out and squared norm n - R."""
+
+    basis: np.ndarray
+    fixed: np.ndarray
+    phenotypes: np.ndarray
+    residual: np.ndarray
+    compressed_residual: np.ndarray     # H x R x R, U'D_h U
+
+    @classmethod
+    def of(cls, basis: object, fixed_basis: object, phenotypes: object, residual_basis: object) -> "StudyDesign":
+        phi = _finite_matrix("basis", basis)
+        u = _finite_matrix("fixed_basis", fixed_basis)
+        d = _finite_matrix("residual_basis", residual_basis)
+        raw = np.asarray(phenotypes, dtype=np.float64)
+        raw = _finite_matrix("phenotypes", raw[:, None] if raw.ndim == 1 else raw)
+        n = phi.shape[0]
+        if any(value.shape[0] != n for value in (u, raw, d)):
+            raise ValueError("all inputs must use the same sample axis")
+        if u.shape[1] >= n:
+            raise ValueError("fixed-effect rank must be smaller than N")
+        if np.max(np.abs(u.T @ u - np.eye(u.shape[1])), initial=0.0) > 1.0e-10:
+            raise ValueError("fixed_basis columns must be orthonormal")
+        y = raw - u @ (u.T @ raw)
+        sums = np.sum(y * y, axis=0, dtype=np.float64)
+        if np.any(sums <= np.finfo(np.float64).eps * n):
+            raise ValueError("phenotype has zero residual variance")
+        y *= np.sqrt((n - u.shape[1]) / sums)
+        return cls(phi, u, y, d, np.stack([u.T @ (d[:, h, None] * u) for h in range(d.shape[1])]))
+
+    def moments(self) -> dict[str, object]:
+        """The part of the trait statistics that needs no genotypes, by field name."""
+        d, compressed = self.residual, self.compressed_residual
+        leverage = np.sum(self.fixed * self.fixed, axis=1)
+        gram = (
+            d.T @ d
+            - 2.0 * d.T @ (d * leverage[:, None])
+            + np.einsum("hpv,lvp->hl", compressed, compressed)
+        )
+        return {
+            "normalized_phenotypes": self.phenotypes,
+            "residual_rhs": d.T @ (self.phenotypes * self.phenotypes),
+            "residual_traces": d.sum(axis=0) - np.trace(compressed, axis1=1, axis2=2),
+            "residual_gram": 0.5 * (gram + gram.T),
+            "residual_rank": int(d.shape[0] - self.fixed.shape[1]),
+            "context_fourth_moments": context_fourth_moments(self.basis),
+            "context_second_moments": context_second_moments(self.basis),
+            "context_projection": context_projection_moments(self.basis, self.fixed),
+            # Its same-person part: P_ii = 1 - H_i.
+            "residual_gram_same_person": d.T @ (d * np.square(1.0 - leverage)[:, None]),
+        }
+
+
+_STUDY_FIELDS = (
+    "normalized_phenotypes", "residual_rhs", "residual_traces", "residual_gram", "residual_rank",
+    "context_fourth_moments", "context_second_moments", "context_projection", "residual_gram_same_person",
+)
+
+
+def _pair_arrays(pairs: ContextPairIndex) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """q, r and kernel factor of every context pair."""
+    return tuple(np.array([getattr(pair, name) for pair in pairs.entries]) for name in ("q", "r", "kernel_factor"))
+
+
+class GeneticSums:
+    """The genetic moments of a study: sums over the variants of each group, weighted by annotation, of
+    z_q z_r for every trait, I_qr, and I_qrh for every residual function. ``xp`` is NumPy or CuPy."""
+
+    def __init__(self, xp: object, groups: int, annotations: int, pairs: ContextPairIndex, traits: int,
+                 residual: int) -> None:
+        self.xp, self.pairs = xp, pairs
+        self.q, self.r = (xp.asarray(value) for value in _pair_arrays(pairs)[:2])
+        self.parts = [xp.zeros((groups, width * len(pairs), annotations)) for width in (traits, 1, residual)]
+
+    def add(self, scores: object, information: object, residual_information: object, weights: object,
+            groups: np.ndarray) -> None:
+        """Add variants (the last axis): scores T x Q, information pairs, residual_information H x pairs, weights
+        variants x K, and the group of each variant, equal values together."""
+        rows = [scores[:, self.q] * scores[:, self.r], information, residual_information]
+        starts = np.flatnonzero(np.r_[True, groups[1:] != groups[:-1]])
+        for part, row in zip(self.parts, rows):
+            row = row.reshape(-1, row.shape[-1])
+            for lo, hi in zip(starts, np.r_[starts[1:], groups.size]):
+                part[int(groups[lo])] += row[:, lo:hi] @ weights[lo:hi]
+
+    def arrays(self, to_host: object = np.asarray) -> list[np.ndarray]:
+        """Right-hand sides (groups x components x T), traces (groups x components x 1) and residual cross-traces
+        (groups x components x H); components are annotation-major, with the kernel factor."""
+        factor = _pair_arrays(self.pairs)[2]
+        out = []
+        for part in self.parts:
+            value = to_host(part)
+            value = value.reshape(value.shape[0], -1, factor.size, value.shape[-1]) * factor[:, None]
+            out.append(np.ascontiguousarray(value.transpose(0, 3, 2, 1).reshape(value.shape[0], -1, value.shape[1])))
+        return out
+
+
+@dataclass(frozen=True)
+class TraitAxes:
+    """The checked axes of a trait summary: annotation weights, jackknife groups, traits and residual functions."""
+
+    weights: np.ndarray
+    annotation_names: tuple[str, ...]
+    groups: np.ndarray
+    group_labels: tuple[str, ...]
+    trait_ids: tuple[str, ...]
+    residual_names: tuple[str, ...]
+
+    @classmethod
+    def of(cls, variants: int, traits: int, residual: int, *, annotations: object, annotation_names: Sequence[str],
+           variant_group_ids: object, group_labels: Sequence[str], trait_ids: Sequence[str],
+           residual_names: Sequence[str]) -> "TraitAxes":
+        weights = np.ascontiguousarray(_finite_matrix("annotations", annotations))
+        if weights.shape[0] != variants or np.any(weights < 0.0):
+            raise ValueError("annotations have the wrong variant axis or negative weights")
+        names = tuple(str(value) for value in annotation_names)
+        if len(names) != weights.shape[1] or len(set(names)) != len(names):
+            raise ValueError("annotation names must uniquely match annotation columns")
+        groups = np.asarray(variant_group_ids)
+        labels = tuple(str(value) for value in group_labels)
+        if groups.shape != (variants,) or groups.dtype.kind not in "iu":
+            raise ValueError("variant_group_ids must be an integer vector of length M")
+        groups = groups.astype(np.int64, copy=False)
+        if len(labels) < 1 or np.any(groups < 0) or np.any(groups >= len(labels)):
+            raise ValueError("variant group IDs are outside group_labels")
+        if np.any(np.bincount(groups, minlength=len(labels)) == 0):
+            raise ValueError("variant group IDs must be contiguous and nonempty")
+        trait_names = tuple(str(value) for value in trait_ids)
+        residual_labels = tuple(str(value) for value in residual_names)
+        if len(trait_names) != traits:
+            raise ValueError("trait IDs do not match score columns")
+        if len(residual_labels) != residual:
+            raise ValueError("residual names do not match residual-information columns")
+        return cls(weights, names, groups, labels, trait_names, residual_labels)
+
+    def summary(self, study: dict[str, object], sums: GeneticSums, *, n_samples: int, to_host: object = np.asarray,
+                per_variant: GeneralizedGxEPerVariantTraitStatistics | None,
+                person: tuple[PersonLevelMoments | None, str | None]) -> GeneralizedGxETraitSummary:
+        """The summary from the genotype-free moments (StudyDesign.moments) and the sums over variants."""
+        rhs, traces, genetic_residual = sums.arrays(to_host)
+        components = ContextComponentIndex(self.annotation_names, sums.pairs)
+        masses = annotation_masses(self.weights)
+        component_masses = np.repeat(masses, len(components.pair_index))[:, None]
+        return GeneralizedGxETraitSummary(
+            n_samples=int(n_samples),
+            n_variants=self.weights.shape[0],
+            component_index=components,
+            group_ids=self.group_labels,
+            trait_ids=self.trait_ids,
+            residual_names=self.residual_names,
+            genetic_rhs=np.sum(rhs, axis=0) / component_masses,
+            genetic_traces=(np.sum(traces, axis=0) / component_masses)[:, 0],
+            genetic_residual=np.sum(genetic_residual, axis=0) / component_masses,
+            group_rhs_unnormalized_num=rhs,
+            group_trace_unnormalized_num=traces[:, :, 0],
+            group_genetic_residual_num=genetic_residual,
+            annotation_masses=masses,
+            group_annotation_masses=group_annotation_masses(self.weights, self.groups, len(self.group_labels)),
+            group_variant_counts=np.bincount(self.groups, minlength=len(self.group_labels)),
+            per_variant=per_variant,
+            person_level=person[0],
+            person_level_annotations=person[1],
+            **{name: value for name, value in study.items() if name != "normalized_phenotypes"},
+        )
 
 
 def aggregate_generalized_gxe_trait_statistics(
@@ -608,115 +707,31 @@ def aggregate_generalized_gxe_trait_statistics(
     """
     if not isinstance(statistics, GeneralizedGxEPerVariantTraitStatistics):
         raise TypeError("statistics must be generalized per-variant statistics")
-    weights = _finite_matrix("annotations", annotations)
-    if weights.shape[0] != statistics.n_variants or np.any(weights < 0.0):
-        raise ValueError("annotations have the wrong variant axis or negative weights")
-    names = tuple(str(value) for value in annotation_names)
-    if len(names) != weights.shape[1] or len(set(names)) != len(names):
-        raise ValueError("annotation names must uniquely match annotation columns")
-    groups = np.asarray(variant_group_ids)
-    labels = tuple(str(value) for value in group_labels)
-    if groups.shape != (statistics.n_variants,) or groups.dtype.kind not in "iu":
-        raise ValueError("variant_group_ids must be an integer vector of length M")
-    group_values = groups.astype(np.int64, copy=False)
-    if len(labels) < 1 or np.any(group_values < 0) or np.any(group_values >= len(labels)):
-        raise ValueError("variant group IDs are outside group_labels")
-    if set(group_values.tolist()) != set(range(len(labels))):
-        raise ValueError("variant group IDs must be contiguous and nonempty")
-    trait_names = tuple(str(value) for value in trait_ids)
-    residual_labels = tuple(str(value) for value in residual_names)
-    if len(trait_names) != statistics.n_traits:
-        raise ValueError("trait IDs do not match score columns")
-    if len(residual_labels) != statistics.n_residual:
-        raise ValueError("residual names do not match residual-information columns")
-
-    pair_index = ContextPairIndex(statistics.n_basis)
-    components = ContextComponentIndex(names, pair_index)
-    j_count = len(labels)
-    c_count = len(components)
-    rhs = np.zeros((j_count, c_count, statistics.n_traits), dtype=np.float64)
-    traces = np.zeros((j_count, c_count), dtype=np.float64)
-    genetic_residual = np.zeros(
-        (j_count, c_count, statistics.n_residual), dtype=np.float64
-    )
-    group_masses = group_annotation_masses(weights, group_values, j_count)
-    group_counts = np.bincount(group_values, minlength=j_count)
-
-    for component in components.entries:
-        annotation = weights[:, component.annotation_index]
-        factor = float(component.kernel_factor) * annotation
-        score_product = (
-            statistics.scores[:, component.q, :]
-            * statistics.scores[:, component.r, :]
-            * factor[:, None]
-        )
-        np.add.at(rhs[:, component.index, :], group_values, score_product)
-        np.add.at(
-            traces[:, component.index],
-            group_values,
-            factor * statistics.information[:, component.pair_index],
-        )
-        np.add.at(
-            genetic_residual[:, component.index, :],
-            group_values,
-            factor[:, None]
-            * statistics.residual_information[:, component.pair_index, :],
-        )
-
-    masses = annotation_masses(weights)
-    component_masses = np.asarray(
-        [masses[value.annotation_index] for value in components.entries]
-    )
+    axes = TraitAxes.of(
+        statistics.n_variants, statistics.n_traits, statistics.n_residual, annotations=annotations,
+        annotation_names=annotation_names, variant_group_ids=variant_group_ids, group_labels=group_labels,
+        trait_ids=trait_ids, residual_names=residual_names)
+    sums = GeneticSums(np, len(axes.group_labels), axes.weights.shape[1], ContextPairIndex(statistics.n_basis),
+                       statistics.n_traits, statistics.n_residual)
+    for start in range(0, statistics.n_variants, 8192):
+        part = slice(start, min(start + 8192, statistics.n_variants))
+        order = start + np.argsort(axes.groups[part], kind="stable")
+        sums.add(np.transpose(statistics.scores[order], (2, 1, 0)), statistics.information[order].T,
+                 np.transpose(statistics.residual_information[order], (2, 1, 0)), axes.weights[order], axes.groups[order])
+    study = {name: getattr(statistics, name) for name in _STUDY_FIELDS}
+    for name, value in (("context_fourth_moments", context_fourth_moments),
+                        ("context_second_moments", context_second_moments), ("context_projection", context_projection)):
+        study[name] = study[name] if value is None else value
     # The person-level aggregates hold for the annotation weights of the pass
     # that formed them; another panel drops them (its fits leave N×E SEs out).
-    person = None
+    person = None, None
     if (
         statistics.person_level is not None
-        and statistics.person_level_annotations == array_sha256(np.ascontiguousarray(weights))
+        and statistics.person_level_annotations == array_sha256(axes.weights)
     ):
-        person = statistics.person_level
-    return GeneralizedGxETraitSummary(
-        n_samples=int(n_samples),
-        n_variants=statistics.n_variants,
-        residual_rank=statistics.residual_rank,
-        component_index=components,
-        group_ids=labels,
-        trait_ids=trait_names,
-        residual_names=residual_labels,
-        genetic_rhs=np.sum(rhs, axis=0) / component_masses[:, None],
-        genetic_traces=np.sum(traces, axis=0) / component_masses,
-        genetic_residual=(
-            np.sum(genetic_residual, axis=0) / component_masses[:, None]
-        ),
-        residual_rhs=statistics.residual_rhs,
-        residual_traces=statistics.residual_traces,
-        residual_gram=statistics.residual_gram,
-        group_rhs_unnormalized_num=rhs,
-        group_trace_unnormalized_num=traces,
-        group_genetic_residual_num=genetic_residual,
-        annotation_masses=masses,
-        group_annotation_masses=group_masses,
-        group_variant_counts=group_counts,
-        per_variant=statistics if retain_per_variant else None,
-        context_fourth_moments=(
-            statistics.context_fourth_moments
-            if context_fourth_moments is None
-            else context_fourth_moments
-        ),
-        context_second_moments=(
-            statistics.context_second_moments
-            if context_second_moments is None
-            else context_second_moments
-        ),
-        person_level=person,
-        person_level_annotations=None if person is None else statistics.person_level_annotations,
-        context_projection=(
-            statistics.context_projection
-            if context_projection is None
-            else context_projection
-        ),
-        residual_gram_same_person=statistics.residual_gram_same_person,
-    )
+        person = statistics.person_level, statistics.person_level_annotations
+    return axes.summary(study, sums, n_samples=n_samples,
+                        per_variant=statistics if retain_per_variant else None, person=person)
 
 
 def reaggregate_generalized_gxe_trait_summary(
@@ -759,390 +774,6 @@ def reaggregate_generalized_gxe_trait_summary(
         context_second_moments=summary.context_second_moments,
         context_projection=summary.context_projection,
     )
-
-
-def _compressed_column_span(
-    values: np.ndarray,
-    *,
-    relative_tolerance: float | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Return ``basis, coefficients`` with ``values = basis @ coefficients``."""
-    if values.ndim != 2 or values.shape[1] < 1:
-        raise ValueError("column-span input must be a nonempty matrix")
-    left, singular, right = np.linalg.svd(values, full_matrices=False)
-    if singular[0] <= 0.0:
-        raise ValueError("column-span input has rank zero")
-    if relative_tolerance is None:
-        tolerance = (
-            8.0
-            * np.finfo(np.float64).eps
-            * max(values.shape)
-            * singular[0]
-        )
-    else:
-        tolerance = float(relative_tolerance) * singular[0]
-    rank = int(np.count_nonzero(singular > tolerance))
-    if rank < 1:
-        raise ValueError("column-span tolerance removed every direction")
-    basis = np.asfortranarray(left[:, :rank])
-    coefficients = np.ascontiguousarray(
-        singular[:rank, None] * right[:rank, :]
-    )
-    reconstruction = np.linalg.norm(values - basis @ coefficients)
-    scale = max(np.linalg.norm(values), 1.0)
-    if reconstruction > 1.0e-10 * scale:
-        raise RuntimeError("column-span compression is not numerically exact")
-    return basis, coefficients
-
-
-def stream_generalized_gxe_per_variant_trait_statistics_from_bed(
-    *,
-    bed_path: str | Path,
-    raw_sample_count: int,
-    variant_count: int,
-    sample_indices: object,
-    affine_mean: object,
-    affine_inverse_scale: object,
-    basis: object,
-    fixed_basis: object,
-    phenotypes: object,
-    residual_basis: object,
-    variant_block_width: int = 256,
-    span_relative_tolerance: float | None = None,
-    person_level_annotations: object | None = None,
-) -> tuple[GeneralizedGxEPerVariantTraitStatistics, dict[str, object]]:
-    """Compute exact study statistics in one direct BED traversal.
-
-    The implementation decodes existing PLINK1 hardcalls with ``pgenlib``;
-    PLINK1 BED is a valid PGEN input.  It computes all per-SNP scores and
-    projected information terms from linear ``G @ W`` and squared-genotype
-    ``(G**2) @ V`` products.  It has no jackknife input; the completed per-SNP
-    rows are reduced for inference afterward.
-
-    ``person_level_annotations`` (the M by K annotation weights of the fit)
-    adds the person-level aggregates of the N×E standard errors
-    (``summit.context.person_level``) in the same traversal: each decoded
-    block also back-projects its scores, ``w += G_block (a_k z_q)``, one more
-    product of the block with ``K Q T`` columns.
-    """
-    try:
-        import pgenlib
-    except ImportError as exc:  # pragma: no cover - environment failure
-        raise RuntimeError("pgenlib is required for the BED streaming backend") from exc
-
-    source = Path(bed_path)
-    if not source.is_file():
-        raise FileNotFoundError(source)
-    if (
-        isinstance(raw_sample_count, bool)
-        or int(raw_sample_count) < 1
-        or isinstance(variant_count, bool)
-        or int(variant_count) < 1
-    ):
-        raise ValueError("raw sample and variant counts must be positive")
-    raw_n = int(raw_sample_count)
-    m_count = int(variant_count)
-    if (
-        isinstance(variant_block_width, bool)
-        or int(variant_block_width) < 1
-    ):
-        raise ValueError("variant_block_width must be positive")
-    block_width = int(variant_block_width)
-
-    rows = np.asarray(sample_indices)
-    if rows.ndim != 1 or rows.dtype.kind not in "iu" or rows.size < 2:
-        raise ValueError("sample_indices must be a nonempty integer vector")
-    rows = np.ascontiguousarray(rows, dtype=np.uint32)
-    if np.any(rows[1:] <= rows[:-1]) or int(rows[-1]) >= raw_n:
-        raise ValueError("sample indices must be strictly increasing and in range")
-    n_count = rows.size
-
-    means = np.asarray(affine_mean, dtype=np.float64)
-    inverse = np.asarray(affine_inverse_scale, dtype=np.float64)
-    if (
-        means.shape != (m_count,)
-        or inverse.shape != (m_count,)
-        or not np.all(np.isfinite(means))
-        or not np.all(np.isfinite(inverse))
-        or np.any(inverse <= 0.0)
-    ):
-        raise ValueError("affine genotype vectors are invalid")
-
-    phi = _finite_matrix("basis", basis)
-    fixed = _finite_matrix("fixed_basis", fixed_basis)
-    residual = _finite_matrix("residual_basis", residual_basis)
-    y_raw = np.asarray(phenotypes, dtype=np.float64)
-    if y_raw.ndim == 1:
-        y_raw = y_raw[:, None]
-    if y_raw.ndim != 2 or not np.all(np.isfinite(y_raw)):
-        raise ValueError("phenotypes must be a finite vector or matrix")
-    if any(value.shape[0] != n_count for value in (phi, fixed, residual, y_raw)):
-        raise ValueError("study matrices do not match the selected sample count")
-    if fixed.shape[1] >= n_count:
-        raise ValueError("fixed-effect rank must be smaller than N")
-    if np.max(
-        np.abs(fixed.T @ fixed - np.eye(fixed.shape[1])), initial=0.0
-    ) > 1.0e-10:
-        raise ValueError("fixed_basis columns must be orthonormal")
-
-    q_count = phi.shape[1]
-    h_count = residual.shape[1]
-    l_count = y_raw.shape[1]
-    fixed_rank = fixed.shape[1]
-    residual_rank = n_count - fixed_rank
-    pair_index = ContextPairIndex(q_count)
-
-    y = y_raw - fixed @ (fixed.T @ y_raw)
-    sums = np.sum(y * y, axis=0, dtype=np.float64)
-    if np.any(sums <= np.finfo(np.float64).eps * n_count):
-        raise ValueError("phenotype has zero residual variance")
-    y *= np.sqrt(residual_rank / sums)[None, :]
-
-    # Candidate t is phi_q, followed by d_h * phi_q.  Compress only the
-    # multiplier span; every fixed-effect cross-product is reconstructed.
-    fixed_multipliers = np.column_stack(
-        [
-            *[phi[:, q] for q in range(q_count)],
-            *[
-                residual[:, h] * phi[:, q]
-                for h in range(h_count)
-                for q in range(q_count)
-            ],
-        ]
-    )
-    fixed_multiplier_basis, fixed_multiplier_coefficients = (
-        _compressed_column_span(
-            fixed_multipliers,
-            relative_tolerance=span_relative_tolerance,
-        )
-    )
-    fixed_weights = np.einsum(
-        "nr,np->nrp", fixed_multiplier_basis, fixed, optimize=True
-    ).reshape(n_count, -1)
-    score_weights = (phi[:, :, None] * y[:, None, :]).reshape(
-        n_count, q_count * l_count
-    )
-    linear_weights = np.asfortranarray(
-        np.column_stack((score_weights, fixed_weights))
-    )
-
-    square_multipliers = np.column_stack(
-        [
-            *[
-                phi[:, pair.q] * phi[:, pair.r]
-                for pair in pair_index.entries
-            ],
-            *[
-                residual[:, h] * phi[:, pair.q] * phi[:, pair.r]
-                for h in range(h_count)
-                for pair in pair_index.entries
-            ],
-        ]
-    )
-    square_basis, square_coefficients = _compressed_column_span(
-        square_multipliers,
-        relative_tolerance=span_relative_tolerance,
-    )
-    square_basis = np.asfortranarray(square_basis)
-
-    compressed_residual = np.stack(
-        [fixed.T @ (residual[:, h, None] * fixed) for h in range(h_count)]
-    )
-    leverage = np.sum(fixed * fixed, axis=1)
-    residual_rhs = residual.T @ (y * y)
-    residual_traces = np.asarray(
-        [
-            np.sum(residual[:, h]) - np.trace(compressed_residual[h])
-            for h in range(h_count)
-        ]
-    )
-    residual_gram = np.empty((h_count, h_count), dtype=np.float64)
-    for h in range(h_count):
-        for ell in range(h, h_count):
-            product = residual[:, h] * residual[:, ell]
-            value = (
-                np.sum(product)
-                - 2.0 * np.dot(product, leverage)
-                + np.trace(compressed_residual[h] @ compressed_residual[ell])
-            )
-            residual_gram[h, ell] = residual_gram[ell, h] = value
-    # Its same-person part: P_ii = 1 - H_i.
-    residual_gram_same_person = residual.T @ (
-        residual * np.square(1.0 - leverage)[:, None]
-    )
-
-    scores = np.empty((m_count, q_count, l_count), dtype=np.float64)
-    information = np.empty((m_count, len(pair_index)), dtype=np.float64)
-    residual_information = np.empty(
-        (m_count, len(pair_index), h_count), dtype=np.float64
-    )
-
-    person_weights = None
-    backprojected = None
-    if person_level_annotations is not None:
-        from scipy.linalg import blas as _blas
-
-        person_weights = _person_level_weights(person_level_annotations, m_count)
-        backprojected = np.zeros(
-            (n_count, person_weights.shape[1] * q_count * l_count),
-            dtype=np.float64,
-            order="F",
-        )
-
-    genotype_buffer = np.empty((block_width, n_count), dtype=np.int8)
-    timings = {
-        "decode_seconds": 0.0,
-        "standardize_seconds": 0.0,
-        "linear_product_seconds": 0.0,
-        "squared_product_seconds": 0.0,
-        "assembly_seconds": 0.0,
-    }
-    if person_weights is not None:
-        timings["person_level_seconds"] = 0.0
-    missing_calls = 0
-    started_all = time.perf_counter()
-    with pgenlib.PgenReader(
-        os.fsencode(source),
-        raw_sample_ct=raw_n,
-        variant_ct=m_count,
-        sample_subset=rows,
-    ) as reader:
-        if reader.get_raw_sample_ct() != raw_n or reader.get_variant_ct() != m_count:
-            raise ValueError("BED header dimensions disagree with declared axes")
-        for start in range(0, m_count, block_width):
-            stop = min(start + block_width, m_count)
-            width = stop - start
-            tick = time.perf_counter()
-            reader.read_range(start, stop, genotype_buffer[:width], allele_idx=1)
-            timings["decode_seconds"] += time.perf_counter() - tick
-
-            tick = time.perf_counter()
-            genotype = genotype_buffer[:width].astype(np.float64)
-            missing = genotype == -9.0
-            missing_calls += int(np.count_nonzero(missing))
-            genotype -= means[start:stop, None]
-            genotype[missing] = 0.0
-            genotype *= inverse[start:stop, None]
-            timings["standardize_seconds"] += time.perf_counter() - tick
-
-            tick = time.perf_counter()
-            linear = genotype @ linear_weights
-            timings["linear_product_seconds"] += time.perf_counter() - tick
-            block_scores = linear[:, : q_count * l_count].reshape(
-                width, q_count, l_count
-            )
-            compressed_fixed = linear[:, q_count * l_count :].reshape(
-                width, fixed_multiplier_basis.shape[1], fixed_rank
-            )
-            fixed_cross = np.einsum(
-                "brp,rt->btp",
-                compressed_fixed,
-                fixed_multiplier_coefficients,
-                optimize=True,
-            )
-
-            if person_weights is not None:
-                # Back-project this block's scores before the block is squared.
-                tick = time.perf_counter()
-                weighted = np.asfortranarray(
-                    (
-                        person_weights[start:stop, :, None, None]
-                        * block_scores[:, None, :, :]
-                    ).reshape(width, -1)
-                )
-                updated = _blas.dgemm(
-                    1.0, genotype.T, weighted, beta=1.0, c=backprojected,
-                    overwrite_c=True,
-                )
-                if not np.shares_memory(updated, backprojected):
-                    raise RuntimeError("back-projection product was not accumulated in place")
-                timings["person_level_seconds"] += time.perf_counter() - tick
-
-            tick = time.perf_counter()
-            np.square(genotype, out=genotype)
-            compressed_square = genotype @ square_basis
-            raw_square = compressed_square @ square_coefficients
-            timings["squared_product_seconds"] += time.perf_counter() - tick
-
-            tick = time.perf_counter()
-            block_information = np.empty((width, len(pair_index)), dtype=np.float64)
-            block_residual_information = np.empty(
-                (width, len(pair_index), h_count), dtype=np.float64
-            )
-            for pair in pair_index.entries:
-                q, r = pair.q, pair.r
-                left = fixed_cross[:, q, :]
-                right = fixed_cross[:, r, :]
-                block_information[:, pair.index] = (
-                    raw_square[:, pair.index]
-                    - np.einsum("bp,bp->b", left, right)
-                )
-                for h in range(h_count):
-                    weighted_left = fixed_cross[:, q_count + h * q_count + q, :]
-                    weighted_right = fixed_cross[:, q_count + h * q_count + r, :]
-                    block_residual_information[:, pair.index, h] = (
-                        raw_square[:, len(pair_index) + h * len(pair_index) + pair.index]
-                        - np.einsum("bp,bp->b", left, weighted_right)
-                        - np.einsum("bp,bp->b", weighted_left, right)
-                        + np.einsum(
-                            "bp,pv,bv->b",
-                            left,
-                            compressed_residual[h],
-                            right,
-                            optimize=True,
-                        )
-                    )
-
-            scores[start:stop] = block_scores
-            information[start:stop] = block_information
-            residual_information[start:stop] = block_residual_information
-            timings["assembly_seconds"] += time.perf_counter() - tick
-
-    person = digest = None
-    if person_weights is not None:
-        tick = time.perf_counter()
-        person, digest = _person_level_moments(
-            y,
-            phi,
-            residual,
-            backprojected.reshape(n_count, person_weights.shape[1], q_count, l_count),
-            person_weights,
-        )
-        del backprojected
-        timings["person_level_seconds"] += time.perf_counter() - tick
-    per_variant = GeneralizedGxEPerVariantTraitStatistics(
-        scores=scores,
-        information=information,
-        residual_information=residual_information,
-        normalized_phenotypes=y,
-        residual_rhs=residual_rhs,
-        residual_traces=residual_traces,
-        residual_gram=residual_gram,
-        residual_rank=residual_rank,
-        context_fourth_moments=context_fourth_moments(phi),
-        context_second_moments=context_second_moments(phi),
-        person_level=person,
-        person_level_annotations=digest,
-        context_projection=context_projection_moments(phi, fixed),
-        residual_gram_same_person=residual_gram_same_person,
-    )
-    report: dict[str, object] = {
-        "backend": "pgenlib_direct_bed_linear_and_squared_v1",
-        "genotype_passes": 1,
-        "variant_blocks": (m_count + block_width - 1) // block_width,
-        "variant_block_width": block_width,
-        "missing_genotype_calls": missing_calls,
-        "linear_weight_columns": linear_weights.shape[1],
-        "fixed_multiplier_input_columns": fixed_multipliers.shape[1],
-        "fixed_multiplier_rank": fixed_multiplier_basis.shape[1],
-        "square_multiplier_input_columns": square_multipliers.shape[1],
-        "square_multiplier_rank": square_basis.shape[1],
-        "wall_seconds": time.perf_counter() - started_all,
-        **timings,
-    }
-    if person_weights is not None:
-        report["person_level_columns"] = person_weights.shape[1] * q_count * l_count
-    return per_variant, report
 
 
 GENERALIZED_GXE_TRAIT_SUMMARY_SUFFIX = ".generalized-gxe-trait-summary-v1.npz"
@@ -1449,6 +1080,5 @@ __all__ = [
     "generalized_gxe_per_variant_trait_statistics",
     "load_generalized_gxe_trait_summary",
     "reaggregate_generalized_gxe_trait_summary",
-    "stream_generalized_gxe_per_variant_trait_statistics_from_bed",
     "write_generalized_gxe_trait_summary",
 ]

@@ -3504,6 +3504,109 @@ static void pack_calls(nb::ndarray<const int8_t, nb::shape<-1, -1>, nb::c_contig
     }
 }
 
+// Two-bit codes -> one value per person: out[i, p] = values[i, code of person first + p of variant rows[i]].
+static void decode_values(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> packed,
+                          nb::ndarray<const int64_t, nb::shape<-1>, nb::c_contig, nb::device::cpu> rows,
+                          nb::ndarray<const double, nb::shape<-1, 4>, nb::c_contig, nb::device::cpu> values,
+                          int64_t first, nb::ndarray<double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out)
+{
+    const size_t stride = packed.shape(1), count = rows.shape(0), people = out.shape(1);
+    if (values.shape(0) != count || out.shape(0) != count || first < 0 || first % 4
+        || (size_t) first + people > 4 * stride)
+        throw std::runtime_error("decode_values: shapes differ");
+    const int64_t* row = rows.data();
+    for (size_t i = 0; i < count; ++i)
+        if (row[i] < 0 || (size_t) row[i] >= packed.shape(0)) throw std::runtime_error("decode_values: no such variant");
+    const uint8_t* codes = packed.data() + first / 4;
+    const double* value = values.data();
+    double* decoded = out.data();
+    nb::gil_scoped_release nogil;
+    #pragma omp parallel
+    {
+        std::vector<double> table(4 * 256);                    // the four people of a byte
+        const double* made = nullptr;
+        #pragma omp for schedule(static)
+        for (int64_t i = 0; i < (int64_t) count; ++i) {
+            const double* v = value + 4 * i;
+            if (made == nullptr || std::memcmp(made, v, 4 * sizeof(double)) != 0) {
+                for (int byte = 0; byte < 256; ++byte)
+                    for (int k = 0; k < 4; ++k) table[4 * byte + k] = v[byte >> (2 * k) & 3];
+                made = v;
+            }
+            const uint8_t* in = codes + (size_t) row[i] * stride;
+            double* x = decoded + (size_t) i * people;
+            for (size_t p = 0; p + 4 <= people; p += 4)
+                std::memcpy(x + p, table.data() + 4 * (size_t) in[p / 4], 4 * sizeof(double));
+            for (size_t p = people / 4 * 4; p < people; ++p) x[p] = table[4 * (size_t) in[p / 4] + p % 4];
+        }
+    }
+}
+
+// The fixed-point words of person columns: out[p, offset + s F + f] = rint(left[p, f] right[p, first + s] scale[s, f]),
+// with the product formed in the type of the columns. `scale` holds powers of two and the words stay below 2^51.
+template <typename T>
+static void fixed_words(nb::ndarray<const T, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> left,
+                        nb::ndarray<const T, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> right, int64_t first,
+                        nb::ndarray<const double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> scale,
+                        nb::ndarray<double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out, int64_t offset)
+{
+    const size_t people = left.shape(0), F = left.shape(1), S = scale.shape(0), stride = out.shape(1);
+    if (right.shape(0) != people || out.shape(0) != people || scale.shape(1) != F || first < 0 || offset < 0
+        || (size_t) first + S > right.shape(1) || (size_t) offset + S * F > stride)
+        throw std::runtime_error("fixed_words: shapes differ");
+    const T *a = left.data(), *b = right.data() + first;
+    const size_t columns = right.shape(1);
+    const double* unit = scale.data();
+    double* words = out.data() + offset;
+    nb::gil_scoped_release nogil;
+    const double magic = 6755399441055744.0;                   // 1.5 * 2^52: adding it rounds to an integer, ties to even
+    #pragma omp parallel for schedule(static)
+    for (int64_t p = 0; p < (int64_t) people; ++p) {
+        const T* x = a + (size_t) p * F;
+        for (size_t s = 0; s < S; ++s) {
+            const T y = b[(size_t) p * columns + s];
+            const double* u = unit + s * F;
+            double* w = words + (size_t) p * stride + s * F;
+            for (size_t f = 0; f < F; ++f) {
+                const T product = x[f] * y;
+                w[f] = ((double) product * u[f] + magic) - magic;
+            }
+        }
+    }
+}
+
+// out[i, c] = sum of values[p, c] over the people first + p with a missing call at variant i.
+static void missing_sums(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> packed, int64_t first,
+                         nb::ndarray<const double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> values,
+                         nb::ndarray<double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out)
+{
+    const size_t stride = packed.shape(1), people = values.shape(0), columns = values.shape(1);
+    if (out.shape(0) != packed.shape(0) || out.shape(1) != columns || first < 0 || first % 4
+        || (size_t) first + people > 4 * stride)
+        throw std::runtime_error("missing_sums: shapes differ");
+    const uint8_t* codes = packed.data() + first / 4;
+    const double* value = values.data();
+    double* sums = out.data();
+    const size_t bytes = (people + 3) / 4;
+    nb::gil_scoped_release nogil;
+    #pragma omp parallel for schedule(dynamic, 16)
+    for (int64_t i = 0; i < (int64_t) packed.shape(0); ++i) {
+        const uint8_t* in = codes + (size_t) i * stride;
+        double* sum = sums + (size_t) i * columns;
+        std::memset(sum, 0, columns * sizeof(double));
+        for (size_t k = 0; k < bytes; k += 8) {
+            uint64_t w = ~0ULL;                                // code 3, no missing call, pads the last word
+            std::memcpy(&w, in + k, std::min<size_t>(8, bytes - k));
+            for (uint64_t absent = w & ~(w >> 1) & 0x5555555555555555ULL; absent; absent &= absent - 1) {
+                const size_t p = 4 * k + (size_t) __builtin_ctzll(absent) / 2;
+                if (p >= people) break;
+                const double* v = value + p * columns;
+                for (size_t c = 0; c < columns; ++c) sum[c] += v[c];
+            }
+        }
+    }
+}
+
 // Transpose an 8 x 8 matrix of bytes held in eight little-endian words.
 static inline void transpose_bytes(uint64_t w[8]) {
     for (int i = 0; i < 4; ++i) {
@@ -3654,6 +3757,13 @@ NB_MODULE(gwldcore, m) {
           nb::arg("Geno"), nb::arg("ddof") = 1, nb::arg("missing_value") = -9.0,
           nb::arg("num_threads") = 0);
     m.def("pack_calls", &pack_calls, nb::arg("calls"), nb::arg("out"));
+    m.def("fixed_words", &fixed_words<float>, nb::arg("left"), nb::arg("right"), nb::arg("first"), nb::arg("scale"),
+          nb::arg("out"), nb::arg("offset"));
+    m.def("fixed_words", &fixed_words<double>, nb::arg("left"), nb::arg("right"), nb::arg("first"), nb::arg("scale"),
+          nb::arg("out"), nb::arg("offset"));
+    m.def("missing_sums", &missing_sums, nb::arg("packed"), nb::arg("first"), nb::arg("values"), nb::arg("out"));
+    m.def("decode_values", &decode_values, nb::arg("packed"), nb::arg("rows"), nb::arg("values"), nb::arg("first"),
+          nb::arg("out"));
     m.def("carrier_products", &carrier_products, nb::arg("a"), nb::arg("rows_a"), nb::arg("b"), nb::arg("rows_b"),
           nb::arg("out"));
     m.def("random_vectors", &random_vectors_impl<float>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),

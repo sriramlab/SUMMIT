@@ -716,7 +716,7 @@ def _memory_candidate(
             _checked_product(
                 "singleton annotation source genotype bytes", 8, n, v
             )
-            if inputs.genotype_format == "bed" and k > 1
+            if k > 1
             else 0
         ),
         "cross_sketch_block": _checked_product(
@@ -900,7 +900,7 @@ def _memory_candidate(
             _checked_product(
                 "permuted projection bytes", 8, q, r, v
             )
-            if inputs.genotype_format == "bed" and k > 1
+            if k > 1
             else 0
         )
         # Same-person pair sums: each thread weights one sample's features

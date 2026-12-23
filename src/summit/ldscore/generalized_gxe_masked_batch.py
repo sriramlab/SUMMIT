@@ -13,10 +13,8 @@ from types import SimpleNamespace
 
 from summit.context.oracle import context_fourth_moments, context_second_moments
 from summit.context.spec import ContextPairIndex
-from summit.ldscore.generalized_gxe_trait_summary import (
-    _compressed_column_span,
-    _finite_matrix,
-)
+from summit.ldscore.generalized_gxe_trait_pass import column_span
+from summit.ldscore.generalized_gxe_trait_summary import _finite_matrix
 
 
 class MaskedTraitBatch:
@@ -41,13 +39,13 @@ class MaskedTraitBatch:
         self.basis, self.fixed_basis, self.residual_basis = phi, u, d
         self.pairs = tuple((p.q, p.r) for p in ContextPairIndex(q).entries)
         multipliers = np.column_stack([phi] + [d[:, h, None]*phi for h in range(self.h)])
-        span, self.fixed_coefficients = _compressed_column_span(multipliers)
+        span, self.fixed_coefficients = column_span(multipliers)
         self.multiplier_rank = span.shape[1]
         self.fixed_weights = np.ascontiguousarray(
             (span[:, :, None]*u[:, None, :]).reshape(n, -1))
         products = np.column_stack([phi[:, left]*phi[:, right] for left, right in self.pairs])
         square = np.column_stack([products] + [d[:, h, None]*products for h in range(self.h)])
-        self.square_weights, self.square_coefficients = _compressed_column_span(square)
+        self.square_weights, self.square_coefficients = column_span(square)
         master_residual = np.stack([u.T @ (d[:, h, None]*u) for h in range(self.h)])
         self.master_residual = master_residual
         self.traits = []

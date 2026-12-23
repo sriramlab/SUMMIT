@@ -149,40 +149,32 @@ def diagonal_aggregates(phenotypes: object, residual_basis: object) -> tuple[np.
 
 
 def weighted_phenotypes(phenotypes: object, functions: np.ndarray, eps: np.ndarray) -> np.ndarray:
-    """``v_h = f_h eps y`` for every function and trait (n x F x T): scored like the phenotype, they give ``y_fc``
-    as ``sum_j a_c(j) (f_j' v_h)(f_j' y) / mass_c`` without a pass over people per SNP."""
+    """``v_h = f_h eps y`` for every function and trait (n x F x T). Scored like the phenotype, they give ``y_fc``
+    without a pass over people for each component (see :func:`scored_products`)."""
     y = _finite("phenotypes", phenotypes, 2)
     return functions[:, :, None] * (eps * y)[:, None, :]
 
 
-def backprojected_products(phenotypes: object, eps: np.ndarray, functions: np.ndarray, basis: object,
-                           backprojected: object, masses: object, component_index: Any) -> np.ndarray:
-    """``y_fc`` (T, F, C) from back-projected scores ``w[i, k, q, t] = sum_j G_ij a_k(j) z_q,t(j)``.
+def scored_products(xp: Any, scores: Any, weighted: Any, weights: Any, pairs: tuple[Any, Any]) -> Any:
+    """The sums over variants that make up ``y_fc``: T x F x pairs x K.
 
-    With ``A_c y = (kappa / 2) (phi_q w_k,r + phi_r w_k,q) / mass_k`` for component c = (annotation k, pair q r,
-    kernel factor kappa), ``y_fc[h, c] = (kappa / 2) (U[h, q, k, r] + U[h, r, k, q]) / mass_k`` where
-    ``U[h, q, k, r] = sum_i f_h eps y phi_q w_k,r``: one product per trait.
+    With ``z_q = (phi_q g_j)'y`` and ``u_hq = (phi_q g_j)'v_h``, component c = (annotation k, pair q r, kernel factor
+    kappa) has ``y_fc[h, c] = (kappa / 2) sum_j a_k(j) (u_hq z_r + u_hr z_q) / mass_k``. ``scores`` (T x Q x variants)
+    and ``weighted`` (F x Q x T x variants) are arrays of ``xp`` (NumPy or CuPy), as are ``weights`` (variants x K).
     """
-    y = _finite("phenotypes", phenotypes, 2)
-    phi = _finite("basis", basis, 2)
-    w = _finite("backprojected", backprojected, 4)
-    mass = _finite("masses", masses, 1)
-    n, t_count = y.shape
-    q_count = phi.shape[1]
-    k_count = mass.size
-    if w.shape != (n, k_count, q_count, t_count) or phi.shape[0] != n or eps.shape != (n, t_count):
-        raise ValueError("back-projected scores do not match the phenotypes, basis and annotations")
-    f_count = functions.shape[1]
-    out = np.empty((t_count, f_count, len(component_index)), dtype=np.float64)
-    for t in range(t_count):
-        g = functions * (eps[:, t] * y[:, t])[:, None]                       # n x F
-        left = (g[:, :, None] * phi[:, None, :]).reshape(n, f_count * q_count)
-        u = (left.T @ w[:, :, :, t].reshape(n, k_count * q_count)).reshape(f_count, q_count, k_count, q_count)
-        for entry in component_index.entries:
-            k, q, r = entry.annotation_index, entry.q, entry.r
-            out[t, :, entry.index] = (0.5 * float(entry.kernel_factor)
-                                      * (u[:, q, k, r] + u[:, r, k, q]) / mass[k])
-    return out
+    q, r = pairs
+    out = []
+    for t in range(scores.shape[0]):
+        rows = weighted[:, q, t] * scores[t, r] + weighted[:, r, t] * scores[t, q]                # F x pairs x variants
+        out.append((rows.reshape(-1, rows.shape[-1]) @ weights).reshape(*rows.shape[:2], -1))
+    return xp.stack(out)
+
+
+def moments_of(s_ff: np.ndarray, products: np.ndarray, w_fh: np.ndarray, masses: np.ndarray,
+               kernel_factor: np.ndarray) -> PersonLevelMoments:
+    """The aggregates from the sums of :func:`scored_products` over all variants; components are annotation-major."""
+    y_fc = np.moveaxis(0.5 * kernel_factor[:, None] * products / masses, 3, 2)                    # T x F x K x pairs
+    return PersonLevelMoments(s_ff, y_fc.reshape(*y_fc.shape[:2], -1), w_fh)
 
 
 def constant_residual_columns(residual_traces: object, residual_gram: object, residual_rank: int) -> np.ndarray:

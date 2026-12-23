@@ -8,6 +8,7 @@ import threading
 import time
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence, TextIO
+import warnings
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from summit.context.spec import (
     ContextComponentIndex,
     ContextPairIndex,
 )
+from summit.core.genotype import BedFile, ParallelReader, PgenFile
 from summit.core.products import FINE, STANDARD
 from summit.ldscore.generalized_gxe_device import GeneralizedGxEDeviceEngine, device_inputs
 from summit.ldscore.generalized_gxe_pass2 import build_pair_product_plan
@@ -142,17 +144,23 @@ def generalized_gxe_performance_ledger_from_native(
     }
 
 
-class GeneralizedGxENativeBEDExecutor:
-    """Validate and run the single-owner native two-pass BED context.
+class InvariantVariantsWarning(UserWarning):
+    """Variants without variation among the reference's people take part in its annotation masses."""
 
-    This wrapper never reads a genotype block. The native context duplicates
-    the supplied descriptors and owns its decoder through both passes.
+
+class GeneralizedGxENativeBEDExecutor:
+    """Validate and run the single-owner native two-pass context.
+
+    The genotypes are open PLINK 1 files, given by their descriptors, which
+    the native context duplicates and maps; or a reader of
+    summit.core.genotype (BedFile, PgenFile), which serves the same records.
     """
 
     def __init__(
         self,
         *,
-        stable_descriptors: Mapping[str, int],
+        stable_descriptors: Mapping[str, int] | None = None,
+        genotypes: BedFile | PgenFile | None = None,
         row_selection: Sequence[int] | Array | None,
         ddof: int,
         basis: Array,
@@ -205,23 +213,27 @@ class GeneralizedGxENativeBEDExecutor:
         third-moment traces of every partition; each partition's variants
         must then be contiguous.
         """
-        if not isinstance(stable_descriptors, Mapping):
-            raise TypeError("stable_descriptors must be a mapping")
-        required = (".bed", ".bim", ".fam")
-        descriptors: dict[str, int] = {}
-        for suffix in required:
-            value = stable_descriptors.get(suffix)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"stable descriptor {suffix!r} is unavailable")
-            descriptors[suffix] = value
+        if (stable_descriptors is None) == (genotypes is None):
+            raise TypeError("give either stable_descriptors or a genotypes reader")
+        descriptors = dict.fromkeys((".bed", ".bim", ".fam"), -1)
+        if genotypes is None:
+            if not isinstance(stable_descriptors, Mapping):
+                raise TypeError("stable_descriptors must be a mapping")
+            for suffix in descriptors:
+                value = stable_descriptors.get(suffix)
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ValueError(f"stable descriptor {suffix!r} is unavailable")
+                descriptors[suffix] = value
+        elif backend != "dense":
+            raise ValueError("a genotypes reader needs the dense backend")
         if ddof not in {0, 1}:
             raise ValueError("ddof must be zero or one")
         if not isinstance(probe_spec, GlobalVariantProbeSpec):
             raise TypeError("probe_spec must be a GlobalVariantProbeSpec")
         if not isinstance(work_plan, GeneralizedGxEWorkPlan):
             raise TypeError("work_plan must be a GeneralizedGxEWorkPlan")
-        if work_plan.descriptor.get("format") != "bed":
-            raise ValueError("descriptor-native Stage 06 execution requires BED")
+        if work_plan.descriptor.get("format") != ("pgen" if isinstance(genotypes, PgenFile) else "bed"):
+            raise ValueError("the work plan is for another genotype format")
         if work_plan.descriptor.get("planned_complete_passes") != 2:
             raise ValueError("native work plan must require exactly two passes")
 
@@ -523,7 +535,9 @@ class GeneralizedGxENativeBEDExecutor:
             raise RuntimeError(
                 "loaded native extension lacks generalized descriptor execution"
             )
+        self._reader = None if genotypes is None else ParallelReader(genotypes, min(16, threads))
         self._context = context_type(
+            genotypes=self._reader,
             bed_descriptor=descriptors[".bed"],
             bim_descriptor=descriptors[".bim"],
             fam_descriptor=descriptors[".fam"],
@@ -623,7 +637,7 @@ class GeneralizedGxENativeBEDExecutor:
             self._engine = GeneralizedGxEDeviceEngine(
                 devices,
                 device_inputs(
-                    descriptor=descriptors[".bed"], variant_start=variant_start, rows=rows, ddof=ddof,
+                    genotypes=descriptors[".bed"] if genotypes is None else genotypes, variant_start=variant_start, rows=rows, ddof=ddof,
                     basis=basis_value, fixed=fixed_value, annotations=annotation_value, family=family,
                     product_offsets=product_offsets, product_terms=product_terms, probes=probe_spec.probe_count,
                     digits=STANDARD if target_precision == "fp32" else FINE,
@@ -632,13 +646,13 @@ class GeneralizedGxENativeBEDExecutor:
                 scratch_bytes=int(tiling["device_scratch_bytes"]),
             )
             self._context.configure_device(self._engine)
+        self._annotations = annotation_value
         self._control_variate = control_variate
         self._control_variate_threads = threads
         self._control_variate_ddof = ddof
         self._control_variate_inputs = (
             {
                 "basis": basis_value,
-                "annotations": annotation_value,
                 "masses": masses,
                 "pairs": pair_table,
                 "components": component_table,
@@ -675,6 +689,7 @@ class GeneralizedGxENativeBEDExecutor:
         shapes: Mapping[str, tuple[int, ...]],
         *,
         residual_rank: int,
+        invariant: Array,
         component_diagonal: Array,
         arrays: Mapping[str, Array | None],
     ) -> tuple[dict[str, Array | None], dict[str, Any]]:
@@ -692,9 +707,11 @@ class GeneralizedGxENativeBEDExecutor:
         squares = squares.reshape(k, n)
         if not (np.all(np.isfinite(sources)) and np.all(np.isfinite(squares))):
             raise RuntimeError("native control-variate inputs are nonfinite")
-        # Every standardized column has squared norm n - ddof, so each
-        # annotation's squared-genotype masses add up to (n - ddof) sum_j A_jk.
-        expected = (n - self._control_variate_ddof) * np.asarray(inputs["annotations"], dtype=np.float64).sum(axis=0)
+        # Every standardized column has squared norm n - ddof (0 without
+        # variation), so each annotation's squared-genotype masses add up to
+        # (n - ddof) sum_j A_jk over the variants that vary.
+        annotations = self._annotations * ~invariant[:, None] if invariant.any() else self._annotations
+        expected = (n - self._control_variate_ddof) * annotations.sum(axis=0)
         observed = squares.sum(axis=1)
         square_mass_error = float(np.max(
             np.abs(observed - expected) / np.maximum(np.abs(expected), 1e-300), initial=0.0
@@ -709,7 +726,7 @@ class GeneralizedGxENativeBEDExecutor:
             person_square_mass=squares,
             component_diagonal=np.asarray(component_diagonal, dtype=np.float64),
             basis=inputs["basis"],
-            annotations=inputs["annotations"],
+            annotations=annotations,
             pair_table=inputs["pairs"],
             component_table=inputs["components"],
             annotation_masses=inputs["masses"],
@@ -922,6 +939,8 @@ class GeneralizedGxENativeBEDExecutor:
         finally:
             if self._engine is not None:
                 self._engine.close()
+            if self._reader is not None:
+                self._reader.close()
         shapes = {name: tuple(value) for name, value in dict(raw["shapes"]).items()}
 
         def reshape(name: str) -> Array:
@@ -1026,6 +1045,19 @@ class GeneralizedGxENativeBEDExecutor:
             or np.any(affine_inverse_scale <= 0.0)
         ):
             raise RuntimeError("native genotype-scale vectors are invalid")
+        # Without variation the mean is 0, 1 or 2 copies and the scale is set to 1.
+        invariant = (affine_inverse_scale == 1.0) & np.isin(affine_mean, (0.0, 1.0, 2.0))
+        if invariant.any():
+            weights = self._annotations
+            share = float(np.max(weights[invariant].sum(axis=0) / weights.sum(axis=0)))
+            warnings.warn(
+                f"{int(invariant.sum()):,} of {invariant.size:,} variants do not vary among the reference's people. They "
+                f"add nothing to the LD scores but count in the annotation masses (up to {share:.1%} of one), so the "
+                "genetic variances and heritability come out too large by about that share. Leave them out of the genotype "
+                "file (plink2 --mac 1 with --keep) and build the reference again",
+                InvariantVariantsWarning,
+                stacklevel=2,
+            )
         scale_fields = (
             "genotype_scale_policy",
             "allele_orientation",
@@ -1084,6 +1116,7 @@ class GeneralizedGxENativeBEDExecutor:
                 raw,
                 shapes,
                 residual_rank=int(raw["residual_rank"]),
+                invariant=invariant,
                 component_diagonal=component_diagonal,
                 arrays={
                     "directed_numerator": directed,

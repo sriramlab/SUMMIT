@@ -7346,7 +7346,8 @@ public:
                   int blas_threads,
                   DescriptorOnlyDirectContextTag,
                   int minimum_selected_rows = 3,
-                  bool configure_blas_runtime = true)
+                  bool configure_blas_runtime = true,
+                  nb::object genotypes = nb::none())
         : context_id_(next_context_id()),
           ddof_(ddof),
           decode_threads_(decode_threads),
@@ -7395,6 +7396,24 @@ public:
             throw std::runtime_error(
                 "Descriptor-backed genotype max_workspace_bytes is invalid"
             );
+        }
+        if (!genotypes.is_none()) {
+            // A reader of summit.core.genotype serves the PLINK records.
+            if (bed_descriptor >= 0 || bim_descriptor >= 0 ||
+                fam_descriptor >= 0) {
+                throw std::runtime_error(
+                    "Give the genotype files' descriptors or a reader"
+                );
+            }
+            n_total_ = nb::cast<int>(genotypes.attr("n_samples"));
+            m_total_ = nb::cast<int>(genotypes.attr("n_variants"));
+            if (n_total_ < 1 || m_total_ < 1) {
+                throw std::runtime_error("The genotype reader is empty");
+            }
+            bytes_per_snp_ = (static_cast<size_t>(n_total_) + 3) / 4;
+            genotypes_ = std::move(genotypes);
+            parse_rows(std::move(row_sel_obj), minimum_selected_rows);
+            return;
         }
         try {
             bed_fd_ = duplicate_cloexec(bed_descriptor, "BED");
@@ -8619,7 +8638,7 @@ private:
     }
 
     void ensure_open() const {
-        if (closed_ || bed_base_ == nullptr) {
+        if (closed_ || (bed_base_ == nullptr && !genotypes_.is_valid())) {
             throw std::runtime_error("GxE native context is closed");
         }
     }
@@ -8812,6 +8831,28 @@ private:
         );
     }
 
+    // The PLINK records of `count` variants from blk_start: the mapped file,
+    // or what the reader copies here. Blocks are decoded one at a time.
+    const unsigned char* read_records(int blk_start, int count) const {
+        ensure_open();
+        if (!genotypes_.is_valid()) {
+            return bed_base_ + 3 +
+                static_cast<size_t>(blk_start) * bytes_per_snp_;
+        }
+        records_.resize(static_cast<size_t>(count) * bytes_per_snp_);
+        nb::gil_scoped_acquire gil;
+        static char no_owner = 0;
+        genotypes_.attr("read_into")(
+            nb::cast(nb::ndarray<nb::numpy, unsigned char, nb::ndim<2>>(
+                records_.data(),
+                {static_cast<size_t>(count), bytes_per_snp_},
+                nb::capsule(&no_owner, [](void*) noexcept {})
+            )),
+            blk_start
+        );
+        return records_.data();
+    }
+
     int64_t decode_block_into(int blk_start,
                               int blk_end,
                               bool require_missing_free,
@@ -8823,13 +8864,14 @@ private:
         if (geno == nullptr || l <= 0) {
             throw std::runtime_error("GxE native decoded block storage is invalid");
         }
+        const unsigned char* records = read_records(blk_start, l);
         observed.assign(static_cast<size_t>(l), 0);
 #ifdef _OPENMP
         #pragma omp parallel for schedule(static) num_threads(decode_threads_)
 #endif
         for (int j = 0; j < l; ++j) {
-            const unsigned char* bytes = bed_base_ + 3 +
-                static_cast<size_t>(blk_start + j) * bytes_per_snp_;
+            const unsigned char* bytes =
+                records + static_cast<size_t>(j) * bytes_per_snp_;
             double* column = geno +
                 static_cast<size_t>(j) * static_cast<size_t>(n_);
             int nobs = 0;
@@ -8883,20 +8925,22 @@ private:
             }
         }
 #if defined(__linux__)
-        const size_t consumed_offset = checked_add(
-            3U,
-            checked_mul(
-                static_cast<size_t>(blk_start), bytes_per_snp_,
+        if (bed_base_ != nullptr) {
+            const size_t consumed_offset = checked_add(
+                3U,
+                checked_mul(
+                    static_cast<size_t>(blk_start), bytes_per_snp_,
+                    "decoded BED offset"
+                ),
                 "decoded BED offset"
-            ),
-            "decoded BED offset"
-        );
-        const size_t consumed_length = checked_mul(
-            static_cast<size_t>(l), bytes_per_snp_, "decoded BED range"
-        );
-        madvise_dontneed_consumed_range(
-            bed_base_, bed_size_, consumed_offset, consumed_length
-        );
+            );
+            const size_t consumed_length = checked_mul(
+                static_cast<size_t>(l), bytes_per_snp_, "decoded BED range"
+            );
+            madvise_dontneed_consumed_range(
+                bed_base_, bed_size_, consumed_offset, consumed_length
+            );
+        }
 #endif
         int64_t missing = 0;
         for (int count : observed) missing += static_cast<int64_t>(n_ - count);
@@ -8953,6 +8997,11 @@ private:
     void check_files_unchanged() const {
 #if defined(__linux__) || defined(__APPLE__)
         ensure_open();
+        if (genotypes_.is_valid()) {
+            nb::gil_scoped_acquire gil;
+            genotypes_.attr("require_unchanged")();
+            return;
+        }
         if (!same_state(validate_regular_fd(bed_fd_, "BED"), bed_state_) ||
             !same_state(validate_regular_fd(bim_fd_, "BIM"), bim_state_) ||
             !same_state(validate_regular_fd(fam_fd_, "FAM"), fam_state_)) {
@@ -8998,6 +9047,8 @@ private:
     double environment_variance_ = 0.0;
     double max_q_gram_error_ = 0.0;
     bool closed_ = false;
+    nb::object genotypes_;                              // the reader, when there is no descriptor
+    mutable std::vector<unsigned char> records_;        // its last block
     mutable std::mutex call_mutex_;
     mutable std::atomic<int64_t> repaired_gemm_output_columns_{0};
     mutable std::atomic<int64_t> retried_gemm_input_mutations_{0};
@@ -16196,7 +16247,7 @@ NB_MODULE(gxeldcore, module) {
                 uint64_t,
                 int, int, bool, bool, bool, bool, bool,
                 const std::string&, int, int, double, int, int,
-                const std::string&, int, bool
+                const std::string&, int, bool, nb::object
             >(),
             nb::arg("bed_descriptor"), nb::arg("bim_descriptor"),
             nb::arg("fam_descriptor"), nb::arg("row_sel"),
@@ -16227,7 +16278,8 @@ NB_MODULE(gxeldcore, module) {
             nb::arg("variant_stop") = -1,
             nb::arg("target_precision") = "fp64",
             nb::arg("target_person_chunk") = 0,
-            nb::arg("probe_column_diagnostic") = false
+            nb::arg("probe_column_diagnostic") = false,
+            nb::arg("genotypes") = nb::none()
         )
         .def("enable_trait_statistics",
              &GeneralizedGxELDScoreDirectContext::enable_trait_statistics,

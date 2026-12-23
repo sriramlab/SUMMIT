@@ -17,7 +17,6 @@ from summit.ldscore.generalized_gxe_trait_summary import (
     generalized_gxe_per_variant_trait_statistics,
     load_generalized_gxe_trait_summary,
     reaggregate_generalized_gxe_trait_summary,
-    stream_generalized_gxe_per_variant_trait_statistics_from_bed,
     write_generalized_gxe_trait_summary,
 )
 
@@ -100,41 +99,6 @@ def test_other_annotations_drop_the_aggregates_and_the_file_keeps_them(tmp_path)
     with np.load(plain_path) as archive:
         assert not any(name.startswith("person_level") for name in archive.files)
         assert "person_level" not in str(archive["metadata_json"])
-
-
-def test_stream_matches_the_dense_statistics(tmp_path) -> None:
-    from gwas_helpers import write_bed
-
-    rng = np.random.default_rng(17)
-    n, m = 50, 37
-    counts = rng.binomial(2, rng.uniform(0.1, 0.5, size=m), size=(n, m)).astype(float)
-    counts[:, 0] = np.r_[np.zeros(n - 2), [1.0, 2.0]]
-    write_bed(tmp_path / "toy", counts)
-    mean = counts.mean(axis=0)
-    inverse = 1.0 / counts.std(axis=0)
-    genotype = (counts - mean) * inverse
-    _, fixed, basis, residual, phenotypes = _study(rng, n=n, m=m)
-    weights = rng.uniform(0.1, 1.0, size=(m, 2))
-    dense = generalized_gxe_per_variant_trait_statistics(
-        genotype=genotype, basis=basis, fixed_basis=fixed, phenotypes=phenotypes,
-        residual_basis=residual, person_level_annotations=weights)
-    common = dict(bed_path=tmp_path / "toy.bed", raw_sample_count=n, variant_count=m,
-                  sample_indices=np.arange(n), affine_mean=mean, affine_inverse_scale=inverse, basis=basis,
-                  fixed_basis=fixed, phenotypes=phenotypes, residual_basis=residual, variant_block_width=8)
-    streamed, report = stream_generalized_gxe_per_variant_trait_statistics_from_bed(
-        **common, person_level_annotations=weights)
-    assert report["person_level_columns"] == 2 * 2 * 2 and "person_level_seconds" in report
-    for name in ("s_ff", "y_fc", "w_fh"):
-        np.testing.assert_allclose(getattr(streamed.person_level, name), getattr(dense.person_level, name),
-                                   rtol=1e-10, atol=1e-10)
-    assert streamed.person_level_annotations == dense.person_level_annotations
-    plain, plain_report = stream_generalized_gxe_per_variant_trait_statistics_from_bed(**common)
-    assert plain.person_level is None and "person_level_columns" not in plain_report
-    assert "person_level_seconds" not in plain_report
-    for name in ("scores", "information", "residual_information"):
-        np.testing.assert_array_equal(getattr(plain, name), getattr(streamed, name))
-    for name in ("residual_gram", "residual_gram_same_person"):
-        np.testing.assert_allclose(getattr(streamed, name), getattr(dense, name), rtol=1e-12, atol=1e-12)
 
 
 def test_covariance_term_matches_the_direct_sandwich() -> None:

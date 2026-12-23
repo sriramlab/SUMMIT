@@ -34,6 +34,8 @@ STANDARD, FINE = 3, 5
 PERSON_CHUNK = 65536                    # people per matrix product (a multiple of 16)
 RARE = 0.1                              # share of people below which a row of genotypes counts as rare
 _LOW = 0x55                             # the low bit of each two-bit code
+_ALLELE = np.array([2.0, 0.0, 1.0, 0.0])    # column-5 alleles of each two-bit code
+_ABSENT = np.array([0.0, 1.0, 0.0, 0.0])    # whether it is a missing call
 
 
 class ProductError(RuntimeError):
@@ -101,7 +103,8 @@ def standardization(n: int, ddof: int, observed, heterozygous, homozygous) -> tu
 
 
 class Products:
-    """Products for one cohort: `n_total` people in the genotype file, of whom `rows` (file positions) are used."""
+    """Products for one cohort: `n_total` people in the genotype file, of whom `rows` (file positions) are used. An
+    object serves one thread at a time."""
 
     device = "cpu"
     xp = np
@@ -199,17 +202,16 @@ class Products:
             hi = min(self.n, lo + self.chunk)
             yield lo, hi, self._forward(block, variants, variants[gaps], lo, hi, words, base, unit)
 
-    def transpose_squares(self, block: Block, columns: Columns):
-        """sum_i b_i g_ij^2 for every column: S x F x variants.
+    def transpose_squares(self, block: Block, columns: Columns, linear=None):
+        """sum_i b_i g_ij^2 for every column: S x F x variants. `linear` is transpose(block, columns), if at hand.
 
         x^2 = x + 2 [x = 2], so with S2 the sum of b over people with two alleles and C over people with a call it is
         s_j^2 (2 S2 + (m - m^2) C) + s_j (1 - 2m) g_j'b."""
         xp = self.xp
-        mean = block.mean
-        linear = next(self.transpose(block, columns))
+        mean, scale = block.mean, block.inverse_sd
+        linear = next(self.transpose(block, columns)) if linear is None else linear
         twos = next(self.transpose(self._recoded(block, True, -0.5 * (mean - mean * mean)), columns))
-        varies = np.where(block.varies, block.inverse_sd, 0.0)
-        return twos * xp.asarray(2.0 * varies * varies) + linear * xp.asarray(varies * (1.0 - 2.0 * mean))
+        return twos * xp.asarray(2.0 * scale * scale) + linear * xp.asarray(scale * (1.0 - 2.0 * mean))
 
     def called_sums(self, block: Block, columns: Columns):
         """The sum of every column over the people with a call at each variant: S x F x variants."""
@@ -273,9 +275,7 @@ class Products:
 
     # ---------------------------------------------------------------------------------------- array primitives (CPU)
     def _setup(self) -> None:
-        code = np.arange(256)[:, None] >> np.array([0, 2, 4, 6]) & 3
-        self._allele = np.array([2, 0, 1, 0], np.uint8)[code]            # byte -> column-5 allele counts of 4 people
-        self._absent = (code == 1).astype(np.uint8)
+        self._memory: dict = {}
 
     def finish(self) -> None:
         """Wait for the work queued on the device."""
@@ -316,63 +316,68 @@ class Products:
             else np.unpackbits(bits, axis=1).sum(axis=1, dtype=np.int64)
         return count(low & ~high), count(high & ~low), count(~(low | high) & _LOW)
 
-    def _plane(self, table, block: Block, variants, lo: int, hi: int, kind):
-        """Rows `variants` (positions or a slice) for people lo..hi-1 (lo % 4 == 0): allele counts with the table
-        self._allele, missing calls as 0 or 1 with self._absent."""
-        codes = block.packed[variants, lo // 4: (hi + 3) // 4]
-        return table[codes].reshape(codes.shape[0], 4 * codes.shape[1])[:, : hi - lo].astype(kind)
+    def _held(self, name: str, *shape: int) -> np.ndarray:
+        """Float64 working memory that the next call with this name reuses (fresh pages cost more than the products)."""
+        size = int(np.prod(shape))
+        if name not in self._memory or self._memory[name].size < size:
+            self._memory[name] = np.empty(size)
+        return self._memory[name][:size].reshape(shape)
 
-    def _words(self, columns: Columns, s0: int, s1: int, lo: int, hi: int):
-        """The integers q of people lo..hi-1, columns in the order (s, f), as float64."""
-        left, right = columns.left[lo:hi], columns.right[lo:hi, s0:s1]
-        scale = np.ldexp(np.ones((), right.dtype), word_bits(columns.digits) - columns.exponent[s0:s1]).astype(right.dtype)
-        out = np.empty((s1 - s0, columns.shape[1], hi - lo))
-        for f in range(columns.shape[1]):
-            out[:, f] = np.rint(left[:, f: f + 1] * right * scale[None, :, f]).T
-        return out.reshape(-1, hi - lo)
+    def _decode(self, block: Block, variants, values, lo: int, hi: int) -> np.ndarray:
+        """Rows `variants` (positions) for people lo..hi-1 (lo % 4 == 0), as float64: a person with two-bit code c
+        counts `values`[c], or `values`[row, c]. Valid until the next call."""
+        from .. import gwldcore
+        out = self._held("genotypes", len(variants), hi - lo)
+        gwldcore.decode_values(block.packed, np.asarray(variants, dtype=np.int64),
+                               np.array(np.broadcast_to(values, (len(variants), 4)), dtype=np.float64), lo, out)
+        return out
 
     def _transpose(self, block: Block, requests: Sequence[tuple[Columns, int, int]]) -> Iterator[object]:
         """g_j'b of each request, columns (in the order s, f) x variants, from the exact integer sums."""
+        from .. import gwldcore
         width = block.width
         gaps = bool((block.observed < self.n).any())
-        sums = [(np.zeros(((s1 - s0) * c.shape[1], width), np.int64), np.zeros((s1 - s0) * c.shape[1], np.int64),
-                 np.zeros(((s1 - s0) * c.shape[1], width), np.int64)) for c, s0, s1 in requests]
+        edges = np.cumsum([0] + [(s1 - s0) * c.shape[1] for c, s0, s1 in requests])
+        scales = [np.ldexp(1.0, word_bits(c.digits) - c.exponent[s0:s1]) for c, s0, s1 in requests]
+        product, missing = np.zeros((2, width, edges[-1]), np.int64)
+        total = np.zeros(edges[-1], np.int64)
         # One float64 product is exact while 2 * 2^W * people < 2^53; the longer word takes shorter runs of people.
         step = min([self.chunk] + [1 << (52 - word_bits(c.digits)) for c, _, _ in requests])
         for lo in range(0, self.n, step):
             hi = min(self.n, lo + step)
-            x = self._plane(self._allele, block, slice(None), lo, hi, np.float64)
-            m = self._plane(self._absent, block, slice(None), lo, hi, np.float64) if gaps else None
-            for (c, s0, s1), (product, column_sum, missing_sum) in zip(requests, sums):
-                q = self._words(c, s0, s1, lo, hi)
-                product += (q @ x.T).astype(np.int64)
-                column_sum += q.sum(axis=1).astype(np.int64)
-                if gaps:
-                    missing_sum += (q @ m.T).astype(np.int64)
-        for (columns, s0, s1), (product, column_sum, missing_sum) in zip(requests, sums):
-            value = (column_sum[:, None] - missing_sum).astype(np.float64) * block.mean
-            value = (product.astype(np.float64) - value) * block.inverse_sd
-            yield value * self._units(columns, s0, s1)[:, None]
+            q = self._held("words", hi - lo, edges[-1])
+            for (c, s0, _), scale, offset in zip(requests, scales, edges):
+                gwldcore.fixed_words(c.left[lo:hi], c.right[lo:hi], s0, scale, q, int(offset))
+            part = self._held("sums", width, edges[-1])
+            np.matmul(self._decode(block, range(width), _ALLELE, lo, hi), q, out=part)
+            np.add(product, part, out=product, casting="unsafe")
+            np.add(total, q.sum(axis=0), out=total, casting="unsafe")
+            if gaps:
+                gwldcore.missing_sums(block.packed, lo, q, part)
+                np.add(missing, part, out=missing, casting="unsafe")
+        for (columns, s0, s1), a, b in zip(requests, edges, edges[1:]):
+            value = (total[a:b, None] - missing[:, a:b].T).astype(np.float64) * block.mean
+            value = (product[:, a:b].T.astype(np.float64) - value) * block.inverse_sd
+            yield np.ascontiguousarray(value) * self._units(columns, s0, s1)[:, None]
 
     def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, lo: int, hi: int, words, base, unit):
         """(sum over `variants` of allele counts times `words`, plus the sum over the variants `gaps` of missing calls
         times the words after them, minus `base`) * unit, for people lo..hi-1: columns x people."""
         total = -np.repeat(base[:, None], hi - lo, axis=1)
-        for listed, table, offset in ((variants, self._allele, 0), (gaps, self._absent, variants.size)):
+        for listed, table, offset in ((variants, _ALLELE, 0), (gaps, _ABSENT, variants.size)):
             step = 1 << (52 - word_bits(FINE))
             for a in range(0, len(listed), step):
                 part = listed[a: a + step]
                 total += (words[:, offset + a: offset + a + len(part)].astype(np.float64)
-                          @ self._plane(table, block, part, lo, hi, np.float64)).astype(np.int64)
+                          @ self._decode(block, part, table, lo, hi)).astype(np.int64)
         return total.astype(np.float64) * unit[:, None]
 
     def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
-        out = np.zeros((weights.shape[0], self.n))
-        code = np.arange(256)[:, None] >> np.array([0, 2, 4, 6]) & 3
-        for j in range(block.width):
-            value = table[j][code][block.packed[j]].reshape(-1)[: self.n]
-            for k in np.flatnonzero(weights[:, j]):
-                out[k] += weights[k, j] * value
+        out = np.empty((weights.shape[0], self.n))
+        used = np.flatnonzero(weights.any(axis=0))
+        for lo in range(0, self.n, 16384):
+            hi = min(self.n, lo + 16384)
+            out[:, lo:hi] = weights[:, used] @ self._decode(block, used, table[used], lo, hi)
         return out
 
     def _count_products(self, first: Block, second: Block, gaps_first: np.ndarray, gaps_second: np.ndarray):

@@ -13,6 +13,8 @@ from typing import Callable, Sequence
 
 import numpy as np
 
+from .genotype import ParallelReader
+
 SLOTS = 2                               # blocks in flight per device
 
 
@@ -24,11 +26,9 @@ class BlockPipeline:
         self.devices = tuple(devices)
         if not self.devices:
             raise ValueError("a block pipeline needs at least one device")
-        self.genotypes, self.first_variant = genotypes, int(first_variant)
-        self.reader_threads = max(1, int(reader_threads))
+        self.genotypes, self.first_variant = ParallelReader(genotypes, reader_threads), int(first_variant)
         self.blocks = 0
         self._pools = [ThreadPoolExecutor(1, thread_name_prefix=f"summit-{name}") for name in self.devices]
-        self._readers = ThreadPoolExecutor(self.reader_threads, thread_name_prefix="summit-read")
         self._pending: deque = deque()
         self._free: list = []
         self.workers: list = []
@@ -51,10 +51,7 @@ class BlockPipeline:
         if buffer is None or len(buffer) < stop - start:
             buffer = self.workers[turn[0]].p.host_buffer((stop - start, self.genotypes.bytes_per_variant), np.uint8)
         packed = buffer[: stop - start]
-        edges = np.linspace(0, stop - start, min(stop - start, self.reader_threads) + 1).astype(int)
-        list(self._readers.map(
-            lambda part, lo, hi: self.genotypes.read_into(packed[lo:hi], self.first_variant + start + int(lo), part),
-            range(len(edges) - 1), edges[:-1], edges[1:]))
+        self.genotypes.read_into(packed, self.first_variant + start)
         self._pending.append(([self._pools[i].submit(work, self.workers[i], packed) for i in turn], buffer, then))
 
     def wait(self) -> None:
@@ -77,8 +74,9 @@ class BlockPipeline:
 
     def close(self) -> None:
         """Stop after the blocks being computed; those still waiting are dropped."""
-        for pool in (*self._pools, self._readers):
+        for pool in self._pools:
             pool.shutdown(wait=True, cancel_futures=True)
+        self.genotypes.close()
         self._pending.clear()
         self._free.clear()
         self.workers = []
