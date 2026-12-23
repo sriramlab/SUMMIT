@@ -198,9 +198,7 @@ class Products:
         base = shifted.sum(axis=1)
         gaps = np.flatnonzero(block.observed[variants] < self.n)
         words = xp.concatenate([counted, shifted[:, xp.asarray(gaps)]], axis=1) if gaps.size else counted
-        for lo in range(0, self.n, self.chunk):
-            hi = min(self.n, lo + self.chunk)
-            yield lo, hi, self._forward(block, variants, gaps, lo, hi, words, base, unit)
+        yield from self._forward(block, variants, gaps, words, base, unit)
 
     def transpose_squares(self, block: Block, columns: Columns, linear=None):
         """sum_i b_i g_ij^2 for every column: S x F x variants. `linear` is transpose(block, columns), if at hand.
@@ -360,17 +358,20 @@ class Products:
             value = (product[:, a:b].T.astype(np.float64) - value) * block.inverse_sd
             yield np.ascontiguousarray(value) * self._units(columns, s0, s1)[:, None]
 
-    def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, lo: int, hi: int, words, base, unit):
+    def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, words, base, unit) -> Iterator[tuple]:
         """(sum over `variants` of allele counts times `words`, plus the sum over variants[gaps] of missing calls times
-        the words after them, minus `base`) * unit, for people lo..hi-1: columns x people."""
-        total = -np.repeat(base[:, None], hi - lo, axis=1)
-        for listed, table, offset in ((variants, _ALLELE, 0), (variants[gaps], _ABSENT, variants.size)):
-            step = 1 << (52 - word_bits(FINE))
-            for a in range(0, len(listed), step):
-                part = listed[a: a + step]
-                total += (words[:, offset + a: offset + a + len(part)].astype(np.float64)
-                          @ self._decode(block, part, table, lo, hi)).astype(np.int64)
-        return total.astype(np.float64) * unit[:, None]
+        the words after them, minus `base`) * unit, as (lo, hi, columns x people lo..hi-1) for one run of people after
+        the other."""
+        step = 1 << (52 - word_bits(FINE))
+        for lo in range(0, self.n, self.chunk):
+            hi = min(self.n, lo + self.chunk)
+            total = -np.repeat(base[:, None], hi - lo, axis=1)
+            for listed, table, offset in ((variants, _ALLELE, 0), (variants[gaps], _ABSENT, variants.size)):
+                for a in range(0, len(listed), step):
+                    part = listed[a: a + step]
+                    total += (words[:, offset + a: offset + a + len(part)].astype(np.float64)
+                              @ self._decode(block, part, table, lo, hi)).astype(np.int64)
+            yield lo, hi, total.astype(np.float64) * unit[:, None]
 
     def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
         out = np.empty((weights.shape[0], self.n))

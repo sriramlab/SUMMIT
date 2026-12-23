@@ -511,7 +511,7 @@ class CudaProducts(Products):
             out[d * words.shape[0]: (d + 1) * words.shape[0], : words.shape[1]] = (shifted >> 8 * d).astype(cp.int8)
         return out
 
-    def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, lo: int, hi: int, words, base, unit):
+    def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, words, base, unit):
         cp = self.xp
         count, used = words.shape
         height = _padded(used, ROWS)
@@ -519,26 +519,33 @@ class CudaProducts(Products):
         u = self._weights(count)
         weights = (words.view(cp.uint64) * u[:, None]).sum(axis=0)
         absent = cp.zeros(variants.size, dtype=cp.uint64)
+        listed, lacking = cp.asarray(variants, dtype=cp.int32), cp.asarray(variants[gaps], dtype=cp.int32)
         if gaps.size:
             absent[cp.asarray(gaps)] = weights[variants.size:]
-        listed = cp.asarray(variants, dtype=cp.int32)
-        for _ in range(2):
-            check = self._person_check(block, listed, weights[: variants.size], absent, 0, lo, hi)
-            plane = cp.empty((height, _padded(hi - lo, 16)), dtype=cp.int8)
-            self._codes_as_bytes(block, listed, lo, hi, False, plane)
-            if gaps.size:
-                self._codes_as_bytes(block, listed[cp.asarray(gaps)], lo, hi, True, plane[variants.size:])
-            plane[used:] = 0
-            parts = cp.empty((right.shape[0], plane.shape[1]), dtype=cp.int32)
-            self._multiply(plane, right, parts, transpose=False, add=False)
-            out, bad = cp.empty((count, hi - lo)), cp.zeros(1, dtype=cp.int32)
-            self._run("join_forward", hi - lo, 256, parts, np.int64(parts.shape[1]), np.int32(count), np.int32(FINE),
-                      np.int32(hi - lo), base, unit, u, check, out, bad)
-            self.checks["checked_products"] += 1
-            if not int(bad[0]):
-                return out
-            self.checks["recomputed_products"] += 1
-        raise self._unreliable()
+        weights = weights[: variants.size]
+        check = self._person_check(block, listed, weights, absent, 0, 0, self.n)
+        for lo in range(0, self.n, self.chunk):
+            hi = min(self.n, lo + self.chunk)
+            for repeated in (False, True):
+                if repeated:
+                    self.checks["recomputed_products"] += 1
+                expected = self._person_check(block, listed, weights, absent, 0, lo, hi) if repeated else check[lo:]
+                plane = cp.empty((height, _padded(hi - lo, 16)), dtype=cp.int8)
+                self._codes_as_bytes(block, listed, lo, hi, False, plane)
+                if gaps.size:
+                    self._codes_as_bytes(block, lacking, lo, hi, True, plane[variants.size:])
+                plane[used:] = 0
+                parts = cp.empty((right.shape[0], plane.shape[1]), dtype=cp.int32)
+                self._multiply(plane, right, parts, transpose=False, add=False)
+                out, bad = cp.empty((count, hi - lo)), cp.zeros(1, dtype=cp.int32)
+                self._run("join_forward", hi - lo, 256, parts, np.int64(parts.shape[1]), np.int32(count), np.int32(FINE),
+                          np.int32(hi - lo), base, unit, u, expected, out, bad)
+                self.checks["checked_products"] += 1
+                if not int(bad[0]):
+                    break
+            else:
+                raise self._unreliable()
+            yield lo, hi, out
 
     def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
         cp = self.xp

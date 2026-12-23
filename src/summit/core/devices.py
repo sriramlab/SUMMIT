@@ -73,4 +73,4 @@ def free_device_memory(devices: Sequence[str]) -> int:
     if not devices:
         return 0
     from .products_cuda import free_memory
-    return min(free_memory(int(device.partition(":")[2])) for device in devices)
+    return min(free_memory(int(device.partition(":")[2] or 0)) for device in devices)
