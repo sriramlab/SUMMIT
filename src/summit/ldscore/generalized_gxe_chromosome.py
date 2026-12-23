@@ -23,7 +23,7 @@ import numpy as np
 from summit.context import person_level as _person_level
 from summit.context.fit import ContextNormalEquations
 from summit.core.jackknife import delete_one_covariance, unequal
-from summit.context.masses import annotation_masses, group_annotation_masses
+from summit.context.masses import annotation_masses, group_annotation_masses, weights_of_varying_variants
 from summit.context.oracle import (
     DELETED_GRAM_NORMALIZATION_LABELS, intercept_ld_scalars, resolve_deleted_gram_normalization)
 from summit.context.spec import ContextComponentIndex, ContextPairIndex, owned_readonly_array
@@ -176,6 +176,7 @@ panel; otherwise the panel is reduced here.
             or active.dtype.kind not in 'iu' or np.any(np.diff(active) <= 0)
             or not np.array_equal(active, np.flatnonzero(a.sum(axis=0) > 0))):
         raise ValueError("invalid annotations, active columns or contiguous block order")
+    a = weights_of_varying_variants(a, result.affine_mean, result.affine_inverse_scale)
     local_masses = annotation_masses(a[:, active])
     np.testing.assert_allclose(local_masses, result.annotation_masses, rtol=1e-13)
     labels, starts = np.unique(groups, return_index=True)

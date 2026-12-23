@@ -8,11 +8,10 @@ import threading
 import time
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence, TextIO
-import warnings
 
 import numpy as np
 
-from summit.context.masses import annotation_masses as annotation_masses_of
+from summit.context.masses import annotation_masses as annotation_masses_of, weights_of_varying_variants
 from summit.context.spec import (
     ContextComponentIndex,
     ContextPairIndex,
@@ -142,10 +141,6 @@ def generalized_gxe_performance_ledger_from_native(
         "peak_rss_bytes": int(telemetry["peak_rss_bytes"]),
         "output_bytes": int(telemetry["output_bytes"]),
     }
-
-
-class InvariantVariantsWarning(UserWarning):
-    """Variants without variation among the reference's people take part in its annotation masses."""
 
 
 class GeneralizedGxENativeBEDExecutor:
@@ -653,7 +648,6 @@ class GeneralizedGxENativeBEDExecutor:
         self._control_variate_inputs = (
             {
                 "basis": basis_value,
-                "masses": masses,
                 "pairs": pair_table,
                 "components": component_table,
             }
@@ -689,7 +683,8 @@ class GeneralizedGxENativeBEDExecutor:
         shapes: Mapping[str, tuple[int, ...]],
         *,
         residual_rank: int,
-        invariant: Array,
+        annotations: Array,
+        masses: Array,
         component_diagonal: Array,
         arrays: Mapping[str, Array | None],
     ) -> tuple[dict[str, Array | None], dict[str, Any]]:
@@ -707,11 +702,9 @@ class GeneralizedGxENativeBEDExecutor:
         squares = squares.reshape(k, n)
         if not (np.all(np.isfinite(sources)) and np.all(np.isfinite(squares))):
             raise RuntimeError("native control-variate inputs are nonfinite")
-        # Every standardized column has squared norm n - ddof (0 without
-        # variation), so each annotation's squared-genotype masses add up to
-        # (n - ddof) sum_j A_jk over the variants that vary.
-        annotations = self._annotations * ~invariant[:, None] if invariant.any() else self._annotations
-        expected = (n - self._control_variate_ddof) * annotations.sum(axis=0)
+        # Every weighted standardized column has squared norm n - ddof, so each
+        # annotation's squared-genotype masses add up to (n - ddof) sum_j A_jk.
+        expected = (n - self._control_variate_ddof) * masses
         observed = squares.sum(axis=1)
         square_mass_error = float(np.max(
             np.abs(observed - expected) / np.maximum(np.abs(expected), 1e-300), initial=0.0
@@ -729,7 +722,7 @@ class GeneralizedGxENativeBEDExecutor:
             annotations=annotations,
             pair_table=inputs["pairs"],
             component_table=inputs["components"],
-            annotation_masses=inputs["masses"],
+            annotation_masses=masses,
             residual_rank=residual_rank,
             variant_group_ids=self._variant_group_ids,
             variant_partition_ids=self._variant_partition_ids,
@@ -1045,19 +1038,15 @@ class GeneralizedGxENativeBEDExecutor:
             or np.any(affine_inverse_scale <= 0.0)
         ):
             raise RuntimeError("native genotype-scale vectors are invalid")
-        # Without variation the mean is 0, 1 or 2 copies and the scale is set to 1.
-        invariant = (affine_inverse_scale == 1.0) & np.isin(affine_mean, (0.0, 1.0, 2.0))
-        if invariant.any():
-            weights = self._annotations
-            share = float(np.max(weights[invariant].sum(axis=0) / weights.sum(axis=0)))
-            warnings.warn(
-                f"{int(invariant.sum()):,} of {invariant.size:,} variants do not vary among the reference's people. They "
-                f"add nothing to the LD scores but count in the annotation masses (up to {share:.1%} of one), so the "
-                "genetic variances and heritability come out too large by about that share. Leave them out of the genotype "
-                "file (plink2 --mac 1 with --keep) and build the reference again",
-                InvariantVariantsWarning,
-                stacklevel=2,
-            )
+        # The context gave variants without variation weight 0 between its passes.
+        weights = weights_of_varying_variants(self._annotations, affine_mean, affine_inverse_scale)
+        without_variation = 0
+        if weights is not self._annotations:
+            without_variation = int(np.count_nonzero(np.any(weights != self._annotations, axis=1)))
+            exact = annotation_masses_of(weights)
+            if not np.allclose(masses, exact, rtol=1e-12, atol=0.0):
+                raise RuntimeError("native annotation masses disagree with the variants that vary")
+            masses = _readonly(exact)
         scale_fields = (
             "genotype_scale_policy",
             "allele_orientation",
@@ -1084,6 +1073,7 @@ class GeneralizedGxENativeBEDExecutor:
         ):
             raise RuntimeError("native two-pass ledger is not a clean completion")
         telemetry = dict(raw["telemetry"])
+        telemetry["variants_without_variation"] = without_variation
         if self._engine is not None:
             telemetry["target_precision"] = self._target_precision
         if telemetry.get("schema") != (
@@ -1116,7 +1106,8 @@ class GeneralizedGxENativeBEDExecutor:
                 raw,
                 shapes,
                 residual_rank=int(raw["residual_rank"]),
-                invariant=invariant,
+                annotations=weights,
+                masses=masses,
                 component_diagonal=component_diagonal,
                 arrays={
                     "directed_numerator": directed,

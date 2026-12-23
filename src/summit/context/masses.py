@@ -100,6 +100,24 @@ def differ_only_in_rounding(left: object, right: object, *, relative: float = 1.
     return bool(np.all(np.abs(a - b) <= relative * scale))
 
 
+def weights_of_varying_variants(annotations: object, mean: object, inverse_scale: object) -> np.ndarray:
+    """The annotations with weight 0 for every variant whose calls are all the same (or all missing) among the
+    reference's people. `mean` and `inverse_scale` are the reference's standardization, which gives such a variant mean
+    0, 1 or 2 and scale 1. Its standardized column is 0, so it keeps its row and counts in no mass.
+
+    The input itself is returned when every weighted variant varies."""
+    weights = np.asarray(annotations, dtype=np.float64)
+    mean = np.asarray(mean)
+    flat = (np.asarray(inverse_scale) == 1.0) & ((mean == 0.0) | (mean == 1.0) | (mean == 2.0))
+    if flat.shape != weights.shape[:1]:
+        raise ValueError("annotations and the reference's standardization have different variants")
+    if not np.any(weights[flat]):
+        return weights
+    weights = weights.copy()
+    weights[flat] = 0.0
+    return weights
+
+
 def matches_annotation_masses(masses: object, annotations: object, *, relative: float = 0.0) -> bool:
     """Whether ``masses`` are the column sums of ``annotations``, summed exactly (``annotation_masses``) or by NumPy along
     the SNP axis (how references were built before), within ``relative`` (0: bit for bit).

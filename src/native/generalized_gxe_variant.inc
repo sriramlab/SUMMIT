@@ -1415,6 +1415,7 @@ public:
                 {
                     const auto wall = std::chrono::steady_clock::now();
                     const double cpu = process_cpu_seconds_now();
+                    drop_weight_without_variation();
                     assign_variant_strata();
                     seal_sources();
                     phase_barrier_wall_seconds_ +=
@@ -1874,6 +1875,7 @@ private:
     void accumulate_group_directed(
         int start, int width, const double* rows, int row_columns
     );
+    void drop_weight_without_variation();
     void assign_variant_strata();
     void accumulate_variant_layer(
         int start, int width, const double* rows, int row_columns
@@ -5607,6 +5609,46 @@ void GeneralizedGxELDScoreDirectContext::accumulate_group_directed(
     group_reduction_cpu_seconds_ += std::max(
         0.0, process_cpu_seconds_now() - cpu
     );
+}
+
+void GeneralizedGxELDScoreDirectContext::drop_weight_without_variation() {
+    // Runs between the passes. A variant whose calls are all the same (or all
+    // missing) has mean 0, 1 or 2 and scale 1, and a standardized column of
+    // zeros. It added nothing to the pass-1 sketches; with annotation weight 0
+    // it does not count in the masses or the strata either, so the reference
+    // is the one of the variants that vary, on the full variant axis.
+    // summit.context.masses.weights_of_varying_variants is the same rule.
+    const size_t annotations = static_cast<size_t>(annotations_count_);
+    bool changed = false;
+    for (size_t variant = 0; variant < affine_mean_.size(); ++variant) {
+        const double mean = affine_mean_[variant];
+        if (affine_inverse_scale_[variant] != 1.0 ||
+            (mean != 0.0 && mean != 1.0 && mean != 2.0)) continue;
+        for (size_t annotation = 0; annotation < annotations; ++annotation) {
+            double& weight = annotation_values_[
+                variant * annotations + annotation
+            ];
+            changed = changed || weight != 0.0;
+            weight = 0.0;
+        }
+    }
+    if (!changed) return;
+    for (size_t annotation = 0; annotation < annotations; ++annotation) {
+        long double total = 0.0L;
+        for (size_t variant = 0; variant < affine_mean_.size(); ++variant) {
+            total += static_cast<long double>(
+                annotation_values_[variant * annotations + annotation]
+            );
+        }
+        if (!(total > 0.0L)) {
+            throw std::runtime_error(
+                "no variant of annotation " + std::to_string(annotation + 1U)
+                + " varies among the reference's people; leave this "
+                "annotation out"
+            );
+        }
+        annotation_masses_[annotation] = static_cast<double>(total);
+    }
 }
 
 void GeneralizedGxELDScoreDirectContext::assign_variant_strata() {

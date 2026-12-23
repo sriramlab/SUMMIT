@@ -19,7 +19,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from summit.context.fixed import thin_rank_revealing_fixed_effect_basis
-from summit.context.masses import annotation_masses
+from summit.context.masses import annotation_masses, weights_of_varying_variants
 from summit.ldscore.generalized_gxe_fit_v1 import (
     GeneralizedGxEVariantFitResultV1,
     assemble_generalized_gxe_normal_equation_batch_v1,
@@ -609,6 +609,13 @@ def run_reference(
             variant_partition_ids=partitions,
             variant_strata=variant_strata if variant_layer else 0,
         ).execute(show_progress=True)
+    # Variants that do not vary among these people keep their rows and have weight 0.
+    annotations = weights_of_varying_variants(annotations, native.affine_mean, native.affine_inverse_scale)
+    masses = native.annotation_masses
+    without_variation = int(native.telemetry["variants_without_variation"])
+    if without_variation:
+        print(f"[reference] {without_variation:,} of {m:,} variants do not vary among these people. They stay in the "
+              "reference with annotation weight 0.", file=sys.stderr)
     ledger = dict(native.ledger)
     required_ledger = {
         "observed_reference_genotype_passes": 2,

@@ -26,7 +26,7 @@ from typing import Callable, Sequence
 import numpy as np
 
 from ..context import person_level as _person_level
-from ..context.masses import annotation_masses
+from ..context.masses import annotation_masses, weights_of_varying_variants
 from ..context.spec import ContextPairIndex, array_sha256
 from ..core.blocks import BlockPipeline
 from ..core.products import PERSON_CHUNK, open_products
@@ -184,6 +184,7 @@ def generalized_gxe_trait_pass(
     if (mean.shape != (variants,) or inverse.shape != (variants,) or not np.all(np.isfinite(mean))
             or not np.all(np.isfinite(inverse)) or np.any(inverse <= 0.0)):
         raise ValueError("affine genotype vectors are invalid")
+    annotations = weights_of_varying_variants(annotations, mean, inverse)    # as the reference counts them
     study = StudyDesign.of(basis, fixed_basis, phenotypes, residual_basis)
     if study.basis.shape[0] != rows.size:
         raise ValueError("study matrices do not match the selected sample count")
