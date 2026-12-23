@@ -14,6 +14,7 @@ pytest.importorskip("pgenlib")
 
 from summit.ldscore import gw_ldscore_device, gwe_ldscore
 from summit.ldscore.gwe_ldscore import GenomewideEnvLDScore, generate_references_on_devices
+from summit.ldscore.gxe_multi import generate_multi_environment_references
 from test_pgen_gwld import _Log, _write_hardcall_pgen, _write_matching_bed
 
 DEVICES = [("cpu",), ("cpu", "cpu", "cpu")] + [tuple(d.split("+")) for d in os.environ.get("SUMMIT_TEST_DEVICE", "").split(",") if d]
@@ -129,18 +130,85 @@ def test_environments_of_one_run_match_their_own_runs(data, tmp_path, monkeypatc
         generate_references_on_devices(engines, tmp_path / "both.gxe.multi.json")
 
 
-def test_a_variant_without_variation_stops_the_run(data, tmp_path, monkeypatch):
-    calls = np.random.default_rng(1).binomial(2, 0.3, (12, PEOPLE)).astype(np.int8)
-    calls[8] = 1
+FLAT = [5, 8, 9, 17]
+
+
+@pytest.fixture(scope="module")
+def with_flat(data, tmp_path_factory):
+    """Genotypes in which nobody, everybody or no called person carries a few variants, and one variant that a covariate
+    explains, with the tables of `data` and annotations that give these variants weight."""
+    folder, rng = tmp_path_factory.mktemp("flat"), np.random.default_rng(1)
+    calls = rng.binomial(2, 0.3, (23, PEOPLE)).astype(np.int8)
+    group = pd.read_csv(data / "c.cov", sep="\t").c2.to_numpy()
+    calls[5], calls[8], calls[9], calls[17] = 0, 1, -9, group
+    calls[2, 7:] = 0                                                            # a rare variant stays
+    calls[2, 6] = 1
     for name in ("e.env", "c.cov", "y.pheno"):
-        (tmp_path / name).write_bytes((data / name).read_bytes())
-    _write_matching_bed(tmp_path / "g", calls)
-    messages = []
-    for devices in (None, *DEVICES):
-        with pytest.raises(ValueError, match=r"1 variant feature\(s\) in block .*additive\+interaction") as error:
-            _run(tmp_path, tmp_path / "out", devices, annot_path=None, monkeypatch=monkeypatch)
-        messages.append(str(error.value).partition("Examples")[2])
-    assert len(set(messages)) == 1 and not list(tmp_path.glob("out*"))
+        (folder / name).write_bytes((data / name).read_bytes())
+    _write_matching_bed(folder / "g", calls)
+    pd.DataFrame({"base": 1.0, "some": (np.arange(23) % 2) * 1.0}).to_csv(folder / "a.annot", sep="\t", index=False)
+    return folder
+
+
+@pytest.mark.parametrize("options", [dict(), dict(kernel_mode="raw_projected"), dict(genotype_scale="hwe")])
+def test_variants_without_variation_have_no_weight(with_flat, tmp_path, monkeypatch, options):
+    """They stay in the reference as zeros, on every route, and the masses count the others."""
+    expected = _run(with_flat, tmp_path / "python", **options)
+    kept = np.setdiff1d(np.arange(23), FLAT)
+    np.testing.assert_array_equal(expected.nsnps_bin, [kept.size, (kept % 2).sum()])
+    assert any("4 of 23 variants do not vary" in line for line in expected.log.messages)
+    for name in ("inv_sqrt_resvar_x_all", "inv_sqrt_resvar_w_all", "norm_x_all", "diag_nxe_w_all", "corr_xw_all"):
+        assert not getattr(expected, name)[FLAT].any() and getattr(expected, name)[kept].all(), name
+    for name in SCORES[:4]:
+        assert np.abs(getattr(expected, name)[FLAT]).max() < 1e-25, name
+    table = pd.read_csv(tmp_path / "python.gxe.diag.tsv.gz", sep="\t")
+    assert len(table) == 23 and not table.iloc[FLAT, 5:].any(axis=None)
+    for index, devices in enumerate(DEVICES):
+        found = _run(with_flat, tmp_path / f"device{index}", devices, monkeypatch=monkeypatch, **options)
+        _compare(expected, found, 1e-8)
+        np.testing.assert_array_equal(found.annot, expected.annot)
+
+
+@pytest.mark.parametrize("memory", [0.05, 40_000 / 1024 ** 3])
+@pytest.mark.parametrize("backend", ["direct", "python"])
+def test_native_routes_agree_on_flat_variants(with_flat, tmp_path, backend, memory):
+    """The native context of one environment, and the shared run of two with room for both or for one at a time."""
+    options = dict(annot_path=None, pheno_path=None, pheno_col=None, target_xz_mem=memory)
+    engines = [_engine(with_flat, tmp_path / f"both.{name}", env_col=name, **options) for name in ("E", "age")]
+    generate_multi_environment_references(engines, batch_manifest=tmp_path / "both.gxe.multi.json", requested_backend=backend)
+    for engine in engines:
+        expected = _run(with_flat, tmp_path / f"alone.{engine.env_name}", env_col=engine.env_name, **options)
+        native = _run(with_flat, tmp_path / f"native.{engine.env_name}", env_col=engine.env_name, native_backend="direct", **options)
+        assert expected.nsnps_bin == 23 - len(FLAT)
+        for found in (native, engine):
+            _compare(expected, found, 1e-10)
+            np.testing.assert_array_equal(found.annot, expected.annot)
+        engine.close()
+
+
+def test_flat_variants_change_nothing_else(data, tmp_path):
+    """The commands give the same fit with and without variants that nobody carries, for one context and for a table."""
+    from summit.entrypoint import main
+    calls = np.random.default_rng(4).binomial(2, 0.3, (60, PEOPLE)).astype(np.int8)
+    pd.read_csv(data / "e.env", sep="\t").drop(columns=["E", "age"]).assign(
+        Y=calls[:12].sum(axis=0) * 0.2 + np.random.default_rng(6).normal(size=PEOPLE)).to_csv(tmp_path / "y.pheno", sep="\t", index=False)
+    _write_matching_bed(tmp_path / "all", calls)
+    _write_matching_bed(tmp_path / "more", np.vstack([calls, np.zeros((9, PEOPLE), np.int8), np.full((3, PEOPLE), 2, np.int8)]))
+    fits = {}
+    for name in ("all", "more"):
+        for columns in (["--context", "E"], []):
+            out = tmp_path / f"{name}{len(columns)}"
+            data_options = ["--geno", tmp_path / name, "--covar", data / "c.cov", "--contexts", data / "e.env"]
+            for command, suffix in (
+                    (["ldscore", "gxe", *data_options, *columns, "--seed", 5, "--block-size", 30, "--nvecs", 20], ""),
+                    (["sumstats", "gxe", *data_options, "--context", "E", "--ldscores", out, "--pheno", tmp_path / "y.pheno"], ".s"),
+                    (["fit", "gxe", "--context", "E", "--ldscores", out, "--sumstats", f"{out}.s.Y", "--njack", 5], ".f")):
+                assert main([*map(str, command), "--out", f"{out}{suffix}", "--quiet"]) in (0, None), command[:2]
+            fits[name, len(columns)] = pd.read_csv(f"{out}.f.gxe.results.tsv", sep="\t")
+    for columns in (0, 2):
+        a, b = fits["all", columns], fits["more", columns]
+        numbers = a.select_dtypes("number").columns
+        np.testing.assert_allclose(b[numbers], a[numbers], rtol=1e-5, atol=1e-8)
 
 
 def test_unsupported_work_stops_or_stays_on_the_cpu(data, tmp_path, monkeypatch):

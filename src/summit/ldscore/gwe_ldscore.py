@@ -39,7 +39,7 @@ from .genotype_source import (
     validate_variant_metadata,
 )
 from .gw_ldscore_device import ld_score_sums
-from .gwe_ldscore_device import ContextInputs, together
+from .gwe_ldscore_device import ContextInputs, feature_scales, largest_share, together
 
 
 def _canonical_bfile_prefix(x: str) -> str:
@@ -2193,7 +2193,7 @@ class GenomewideEnvLDScore:
             G = self._read_genotype_block(blk_start, blk_end)
         X = np.array(G, copy=True, dtype=np.float64, order="F")
         self._project_and_center_inplace(X)
-        if apply_scale and self.kernel_mode == "standardized_projected":
+        if apply_scale:
             if self.inv_sqrt_resvar_x_all is None:
                 raise RuntimeError("Additive residual variances have not been precomputed.")
             X *= self.inv_sqrt_resvar_x_all[blk_start:blk_end].reshape(1, -1)
@@ -2204,7 +2204,7 @@ class GenomewideEnvLDScore:
             G = self._read_genotype_block(blk_start, blk_end)
         W = np.asarray(G * self.env[:, None], dtype=np.float64, order="F")
         self._project_and_center_inplace(W)
-        if apply_scale and self.kernel_mode == "standardized_projected":
+        if apply_scale:
             if self.inv_sqrt_resvar_w_all is None:
                 raise RuntimeError("Interaction residual variances have not been precomputed.")
             W *= self.inv_sqrt_resvar_w_all[blk_start:blk_end].reshape(1, -1)
@@ -2284,7 +2284,8 @@ class GenomewideEnvLDScore:
         self, arrays: Mapping[str, np.ndarray], leak_x: float, leak_w: float, route: str, **more
     ) -> tuple[np.ndarray, np.ndarray]:
         """Keep what a reference stores about the projected features and return their scales. `leak_x` and `leak_w` are
-        the largest shares of a norm left in the span of the fixed effects."""
+        the largest shares of a norm left in the span of the fixed effects. Variants of scale 0 stay in the reference and
+        get weight 0 in every annotation, so that the masses count the variants behind the kernels."""
         self.inv_sqrt_resvar_x_all = arrays["scale_x"]
         self.inv_sqrt_resvar_w_all = arrays["scale_w"]
         self.norm_x_all, self.norm_w_all = arrays["norm_x"], arrays["norm_w"]
@@ -2297,7 +2298,17 @@ class GenomewideEnvLDScore:
                 "Projected GxE features leak into the fixed-effect span: "
                 f"max additive={leak_x:.6g}, max interaction={leak_w:.6g}, tolerance={tolerance:.6g}."
             )
-        error_x, error_w = (float(np.max(np.abs(norm - 1.0))) for norm in (self.norm_x_all, self.norm_w_all))
+        used = np.asarray(self.inv_sqrt_resvar_x_all) > 0
+        if not used.all():
+            self.annot = np.where(used[:, None], self.annot, 0.0)
+            self.nsnps_bin = self.annot.sum(axis=0, dtype=np.float64)
+            self.log._log(f"[gxe] {int((~used).sum()):,} of {used.size:,} variants do not vary among these people once the "
+                          "fixed effects are taken out. They stay in the reference with weight 0.")
+            if np.any(self.nsnps_bin <= 0.0):
+                empty = [name for name, mass in zip(self.l2cols, self.nsnps_bin) if mass <= 0.0]
+                raise ValueError(f"No variant of annotation {', '.join(map(str, empty))} varies among these people.")
+        norm_x, norm_w = self.norm_x_all[used], self.norm_w_all[used]
+        error_x, error_w = (float(np.max(np.abs(norm - 1.0))) for norm in (norm_x, norm_w))
         if self.kernel_mode == "standardized_projected" and max(error_x, error_w) > tolerance:
             raise RuntimeError(
                 "Post-projection SUMMIT feature normalization failed: "
@@ -2308,14 +2319,14 @@ class GenomewideEnvLDScore:
         trace_x, trace_w = (float(self.df_corr) * (weights @ norm) / self.nsnps_bin
                             for norm in (self.norm_x_all, self.norm_w_all))
         self.feature_diagnostics = {
-            "valid_additive_columns": int(self.nsnps),
-            "valid_interaction_columns": int(self.nsnps),
+            "valid_additive_columns": int(used.sum()),
+            "valid_interaction_columns": int(used.sum()),
             "max_projection_leakage_additive": float(leak_x),
             "max_projection_leakage_interaction": float(leak_w),
-            "min_norm_additive_over_rank": float(np.min(self.norm_x_all)),
-            "max_norm_additive_over_rank": float(np.max(self.norm_x_all)),
-            "min_norm_interaction_over_rank": float(np.min(self.norm_w_all)),
-            "max_norm_interaction_over_rank": float(np.max(self.norm_w_all)),
+            "min_norm_additive_over_rank": float(np.min(norm_x)),
+            "max_norm_additive_over_rank": float(np.max(norm_x)),
+            "min_norm_interaction_over_rank": float(np.min(norm_w)),
+            "max_norm_interaction_over_rank": float(np.max(norm_w)),
             "max_norm_error_additive": error_x,
             "max_norm_error_interaction": error_w,
             "kernel_traces_additive": trace_x.tolist(),
@@ -2332,24 +2343,6 @@ class GenomewideEnvLDScore:
             + ("." if repaired is None else f"; integrity-repaired feature-moment columns={repaired}.")
         )
         return self.inv_sqrt_resvar_x_all, self.inv_sqrt_resvar_w_all
-
-    def _require_feature_variance(self, start: int, variance_x: np.ndarray, variance_w: np.ndarray) -> None:
-        """Stop at variants whose projected features do not vary."""
-        good = np.isfinite([variance_x, variance_w]) & (np.asarray([variance_x, variance_w]) > self.eps_var)
-        bad = np.flatnonzero(~good.all(axis=0))
-        if not bad.size:
-            return
-        examples = []
-        for offset in bad[:5]:
-            index = start + int(offset)
-            name = str(self.snplist.iloc[index]["SNP"]) if self.snplist is not None else str(index)
-            failed = [kind for kind, fine in zip(("additive", "interaction"), good[:, offset]) if not fine]
-            examples.append(f"{name} ({'+'.join(failed)})")
-        raise ValueError(
-            f"{bad.size} variant feature(s) in block [{start}:{start + len(variance_x)}) have zero or invalid "
-            "projected variance. GxE kernel normalization cannot retain zero columns; "
-            f"QC/remove these variants and regenerate the complete bundle. Examples: {', '.join(examples)}."
-        )
 
     def _precompute_residual_variances_python(self) -> tuple[np.ndarray, np.ndarray]:
         self.log._log("[gxe] Precomputing projected feature norms and NxE diagonals in a single pass.")
@@ -2372,10 +2365,7 @@ class GenomewideEnvLDScore:
             varx = np.sum(X * X, axis=0, dtype=np.float64) / float(self.df_corr)
             W = self._prepare_interaction_block(s, e, G=G, apply_scale=False, out_dtype=np.float64)
             varw = np.sum(W * W, axis=0, dtype=np.float64) / float(self.df_corr)
-            self._require_feature_variance(s, varx, varw)
-            standardized = self.kernel_mode == "standardized_projected"
-            inv_x[s:e] = 1.0 / np.sqrt(varx) if standardized else 1.0
-            inv_w[s:e] = 1.0 / np.sqrt(varw) if standardized else 1.0
+            inv_x[s:e], inv_w[s:e] = feature_scales(varx, varw, self.eps_var, self.kernel_mode == "standardized_projected")
 
             X *= inv_x[s:e].reshape(1, -1)
             W *= inv_w[s:e].reshape(1, -1)
@@ -2399,11 +2389,11 @@ class GenomewideEnvLDScore:
                 leaked_w_sq += np.sum(projected_w * projected_w, axis=0, dtype=np.float64)
             max_projection_leakage_x = max(
                 max_projection_leakage_x,
-                float(np.max(np.sqrt(leaked_x_sq / final_ssx))),
+                largest_share(leaked_x_sq, final_ssx, inv_x[s:e]),
             )
             max_projection_leakage_w = max(
                 max_projection_leakage_w,
-                float(np.max(np.sqrt(leaked_w_sq / final_ssw))),
+                largest_share(leaked_w_sq, final_ssw, inv_w[s:e]),
             )
             ex = self.env[:, None] * X
             ew = self.env[:, None] * W
@@ -3914,9 +3904,6 @@ def device_scores(estimators: Sequence[GenomewideEnvLDScore]) -> list[dict[str, 
         return np.concatenate(list(drawers.map(
             lambda s: first._generate_random_block(min(step, stop - s), first.nvecs, s, 0), range(start, stop, step))))
 
-    def check(number: int, start: int, facts: Mapping[str, np.ndarray]) -> None:
-        estimators[number]._require_feature_variance(start, *facts["variance"])
-
     path = first._stable_genotype_paths[".bed" if first.genotype_format == "bed" else ".pgen"]
     genotypes = (BedFile if first.genotype_format == "bed" else PgenFile)(path, first.nsamp_total, first.nsnps)
     try:
@@ -3925,7 +3912,7 @@ def device_scores(estimators: Sequence[GenomewideEnvLDScore]) -> list[dict[str, 
                 bar_format="{l_bar}{bar}| {elapsed}<{remaining}") as bar:
             sums = ld_score_sums(
                 first.devices, genotypes, [estimator._device_inputs() for estimator in estimators], draw, step=step,
-                free_bytes=free_device_memory(first.devices), reader_threads=threads, check=check,
+                free_bytes=free_device_memory(first.devices), reader_threads=threads,
                 progress=lambda share: bar.update(min(100 * share, 100 - bar.n)),
                 log=lambda text: first.log._log(f"[device] {text}"))
     finally:

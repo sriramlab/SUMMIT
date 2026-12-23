@@ -212,13 +212,11 @@ class _Worker:
 
 def ld_score_sums(devices: Sequence[str], genotypes, studies: Sequence[LDScoreInputs],
                   draw: Callable[[int, int], np.ndarray], *, step: int, free_bytes: int, by_variant: bool = False,
-                  reader_threads: int = 4, check: Callable[[int, int, dict], None] = lambda study, start, facts: None,
-                  progress: Callable[[float], None] = lambda share: None, log: Callable[[str], None] = lambda text: None,
-                  ) -> list[LDScoreSums]:
+                  reader_threads: int = 4, progress: Callable[[float], None] = lambda share: None,
+                  log: Callable[[str], None] = lambda text: None) -> list[LDScoreSums]:
     """Run the passes for every study. `genotypes` is a `summit.core.genotype` BedFile or PgenFile, `draw(start, stop)`
     returns the random vectors of variants start..stop-1 (variants x vectors; both ends are multiples of `step`, or the
-    last variant), `check` sees the facts of a study's block and may raise, and `progress` gets the share of the work
-    done by each block."""
+    last variant), and `progress` gets the share of the work done by each block."""
     first = studies[0]
     devices = tuple(devices)[: first.vectors]
     variants, kinds = first.annotations.shape
@@ -233,8 +231,7 @@ def ld_score_sums(devices: Sequence[str], genotypes, studies: Sequence[LDScoreIn
 
     def keep(start: int, stop: int):
         def then(parts, *_) -> None:                                         # every GPU computes the same facts
-            for number, (sums, facts) in enumerate(zip(out, parts)):
-                check(number, start, facts)
+            for sums, facts in zip(out, parts):
                 for name, value in facts.items():
                     whole = sums.facts.setdefault(name, np.zeros((*value.shape[:-1], variants), value.dtype))
                     whole[..., start:stop] = value

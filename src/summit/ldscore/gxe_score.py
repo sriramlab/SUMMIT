@@ -30,8 +30,10 @@ from ..core.genotype import require_plink1
 from ..inference.gxe import (
     _population_same_individual_products,
     _validate_reference_design_diagnostics,
+    used_variants,
 )
 from ._pinned_genotype import DescriptorBEDReader, descriptor_directory, read_metadata_table
+from .gwe_ldscore_device import feature_scales
 from .gwe_ldscore import (
     _canonical_bfile_prefix,
     _native_strict_feature_moment_verification_policy,
@@ -216,26 +218,9 @@ def _validate_reference_manifest(
     scale_w = _as_finite_vector("SCALE_W", diagonal["SCALE_W"], m)
     norm_x = _as_finite_vector("NORM_X", diagonal["NORM_X"], m)
     norm_w = _as_finite_vector("NORM_W", diagonal["NORM_W"], m)
-    if np.any(scale_x <= 0.0) or np.any(scale_w <= 0.0):
-        raise ValueError("Reference feature scales must be positive.")
-    if np.any(norm_x <= 0.0) or np.any(norm_w <= 0.0):
-        raise ValueError("Reference feature norms must be positive.")
-    corr = _as_finite_vector("CORR_XW", diagonal["CORR_XW"], m)
-    if np.any(np.abs(corr) > np.sqrt(norm_x * norm_w) + 1.0e-8):
-        raise ValueError("Reference additive/interaction diagonals violate Cauchy-Schwarz.")
-    if feature_convention == "standardized_projected":
-        if not (
-            np.allclose(norm_x, 1.0, rtol=1.0e-9, atol=1.0e-9)
-            and np.allclose(norm_w, 1.0, rtol=1.0e-9, atol=1.0e-9)
-        ):
-            raise ValueError("Standardized reference violates its unit-norm contract.")
-    elif not (
-        np.allclose(scale_x, 1.0, rtol=0.0, atol=1.0e-12)
-        and np.allclose(scale_w, 1.0, rtol=0.0, atol=1.0e-12)
-    ):
-        raise ValueError("Raw projected reference must store unit feature scales.")
     _validate_reference_design_diagnostics(
-        payload, diagonal, annotations, masses, len(names), residual_rank
+        payload, diagonal, annotations, masses, len(names), residual_rank,
+        used_variants(diagonal, annotations, feature_convention == "standardized_projected"),
     )
     variants = diagonal.loc[:, ["CHR", "SNP", "BP", "A1", "A2"]].copy()
     return _ValidatedReference(
@@ -645,6 +630,15 @@ def _read_and_project_wide_phenotypes(
     return traits, np.asfortranarray(projected), residual_fraction
 
 
+def _require_study_variation(scale: np.ndarray, reference: _ValidatedReference, start: int, end: int) -> None:
+    """A variant with weight in the reference needs a score, which a variant without variation in the study lacks."""
+    lost = int(np.sum((scale == 0.0) & (reference.scale_x[start:end] > 0.0)))
+    if lost:
+        raise ValueError(
+            f"{lost} variant(s) of the block [{start}:{end}) vary among the people of the reference and not among those of "
+            "the study once the fixed effects are taken out. Build the reference from the people of the study.")
+
+
 def _read_genotype_block(
     bed,
     row_selection: np.ndarray,
@@ -685,10 +679,9 @@ def _read_genotype_block(
             f"Unexpected BED block shape {genotype.shape}; expected {expected_shape}."
         )
 
-    means = np.nanmean(genotype, axis=0)
-    if not np.all(np.isfinite(means)):
-        raise ValueError(f"Genotype block [{start}:{end}) contains an all-missing variant.")
     missing = np.isnan(genotype)
+    called = genotype.shape[0] - missing.sum(axis=0)
+    means = np.nansum(genotype, axis=0) / np.maximum(called, 1)
     if missing.any():
         rows, columns = np.where(missing)
         genotype[rows, columns] = means[columns]
@@ -697,11 +690,9 @@ def _read_genotype_block(
         standard_deviation = np.sqrt(np.maximum(means * (1.0 - 0.5 * means), 0.0))
     else:
         standard_deviation = genotype.std(axis=0, ddof=ddof)
-    valid = np.isfinite(standard_deviation) & (standard_deviation > eps_var)
-    if not np.all(valid):
-        first = start + int(np.flatnonzero(~valid)[0])
-        raise ValueError(f"Variant row {first} has invalid pre-projection genotype variance.")
-    genotype /= standard_deviation
+    # A variant without variation is a column of zeros, as in the reference.
+    varies = standard_deviation > eps_var
+    genotype = np.where(varies, genotype, 0.0) / np.where(varies, standard_deviation, 1.0)
     return np.asarray(genotype, dtype=np.float64, order="F")
 
 
@@ -875,6 +866,7 @@ def _score_one_genotype_pass_native(
             )
             exact_scale_x = np.asarray(block["scale_x"], dtype=np.float64)
             exact_scale_w = np.asarray(block["scale_w"], dtype=np.float64)
+            _require_study_variation(exact_scale_x, reference, start, end)
             observed_norm_x = np.asarray(block["norm_x"], dtype=np.float64)
             observed_norm_w = np.asarray(block["norm_w"], dtype=np.float64)
             if exact_reference and (
@@ -1120,46 +1112,43 @@ def _score_one_genotype_pass(
                 np.asarray(genotype * environment[:, None], dtype=np.float64, order="F"),
                 fixed_basis,
             )
-            if feature_convention == "standardized_projected":
-                raw_norm_x = (
-                    np.sum(additive * additive, axis=0, dtype=np.float64) / residual_rank
+            raw_norm_x = (
+                np.sum(additive * additive, axis=0, dtype=np.float64) / residual_rank
+            )
+            raw_norm_w = (
+                np.sum(interaction * interaction, axis=0, dtype=np.float64)
+                / residual_rank
+            )
+            # SCALE_X/SCALE_W are the sealed feature-definition contract.  The
+            # text diagonal stores them to 12 significant digits, so verify
+            # those values against the exact block norms, then apply the exact
+            # recomputed values.  This is still one genotype pass and reproduces
+            # the generator's float64 phenotype scores rather than introducing
+            # a second rounding at the last printed digit.
+            exact_scale_x, exact_scale_w = feature_scales(
+                raw_norm_x, raw_norm_w, eps_var, feature_convention == "standardized_projected"
+            )
+            _require_study_variation(exact_scale_x, reference, start, end)
+            if exact_reference and (
+                not np.allclose(
+                    exact_scale_x,
+                    reference.scale_x[start:end],
+                    rtol=1.0e-9,
+                    atol=1.0e-10,
                 )
-                raw_norm_w = (
-                    np.sum(interaction * interaction, axis=0, dtype=np.float64)
-                    / residual_rank
+                or not np.allclose(
+                    exact_scale_w,
+                    reference.scale_w[start:end],
+                    rtol=1.0e-9,
+                    atol=1.0e-10,
                 )
-                if np.any(raw_norm_x <= eps_var) or np.any(raw_norm_w <= eps_var):
-                    raise ValueError(
-                        f"Projected feature variance is invalid in block [{start}:{end})."
-                    )
-                # SCALE_X/SCALE_W are the sealed feature-definition contract.  The
-                # text diagonal stores them to 12 significant digits, so verify
-                # those values against the exact block norms, then apply the exact
-                # recomputed values.  This is still one genotype pass and reproduces
-                # the generator's float64 phenotype scores rather than introducing
-                # a second rounding at the last printed digit.
-                exact_scale_x = 1.0 / np.sqrt(raw_norm_x)
-                exact_scale_w = 1.0 / np.sqrt(raw_norm_w)
-                if exact_reference and (
-                    not np.allclose(
-                        exact_scale_x,
-                        reference.scale_x[start:end],
-                        rtol=1.0e-9,
-                        atol=1.0e-10,
-                    )
-                    or not np.allclose(
-                        exact_scale_w,
-                        reference.scale_w[start:end],
-                        rtol=1.0e-9,
-                        atol=1.0e-10,
-                    )
-                ):
-                    raise ValueError(
-                        "Stored feature scales disagree with the supplied "
-                        f"genotype/design in block [{start}:{end})."
-                    )
-                additive *= exact_scale_x[None, :]
-                interaction *= exact_scale_w[None, :]
+            ):
+                raise ValueError(
+                    "Stored feature scales disagree with the supplied "
+                    f"genotype/design in block [{start}:{end})."
+                )
+            additive *= exact_scale_x[None, :]
+            interaction *= exact_scale_w[None, :]
 
             observed_norm_x = (
                 np.sum(additive * additive, axis=0, dtype=np.float64) / residual_rank

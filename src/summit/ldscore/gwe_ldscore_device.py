@@ -23,6 +23,23 @@ from .gw_ldscore_device import LDScoreInputs, StudySums
 MOMENT_VALUES = 1 << 23                 # squares of the X_skv formed at once
 
 
+def feature_scales(variance_x: np.ndarray, variance_w: np.ndarray, smallest: float, unit_variance: bool) -> np.ndarray:
+    """What the projected features X and W of each variant are multiplied by (2 x variants): 1 / sd, or 1 for raw features.
+    Both are 0 for a variant with nothing left in one of them, because it does not vary among these people or the fixed
+    effects explain it."""
+    variances = np.stack([variance_x, variance_w])
+    if not np.isfinite(variances).all():
+        raise RuntimeError("Projected GxE features have an invalid variance.")
+    used = (variances > smallest).all(axis=0)
+    return used / np.sqrt(np.where(used & unit_variance, variances, 1.0))
+
+
+def largest_share(part: np.ndarray, whole: np.ndarray, scale: np.ndarray) -> float:
+    """The largest sqrt(part / whole) of the features with a scale."""
+    used = scale > 0
+    return float(np.sqrt(np.maximum(part[used], 0.0) / whole[used]).max(initial=0.0))
+
+
 @dataclass(frozen=True)
 class ContextInputs(LDScoreInputs):
     """`covariates` holds the intercept as well."""
@@ -69,9 +86,9 @@ class ContextSums(StudySums):
 
     def standardize(self, block) -> dict[str, np.ndarray]:
         """Facts of the features X and W, first axis: t relative to the genotype standardized in the sample ("scale")
-        and relative to the scale asked for ("inverse_sd"), variance after the projection before any rescaling,
-        norm / df, and sum e^2 feature^2 / df ("diagonal"); of the variant: X'W / df, missing calls, the sums of the
-        centred e (and phenotype) over its missing calls, and feature'phenotype / sqrt(df)."""
+        and relative to the scale asked for ("inverse_sd"), norm / df, and sum e^2 feature^2 / df ("diagonal"); of the
+        variant: X'W / df, missing calls, the sums of the centred e (and phenotype) over its missing calls, and
+        feature'phenotype / sqrt(df)."""
         xp, inputs, df = self.xp, self.inputs, self.inputs.df
         requests = [self.covariates] + ([self.scores] if self.scores else [])
         products = self.p.transpose(block, *requests)
@@ -88,10 +105,9 @@ class ContextSums(StudySums):
         if inputs.hwe:
             binomial = np.sqrt(np.maximum(block.mean * (1.0 - 0.5 * block.mean), 0.0))
             gain = gain / (np.where(binomial > 0, binomial, 1.0) * block.inverse_sd)
-        variance = gain * gain * norm
-        inverse = 1.0 / np.sqrt(np.maximum(variance, inputs.smallest_variance)) if inputs.unit_variance else np.ones((2, 1))
+        inverse = feature_scales(*(gain * gain * norm), inputs.smallest_variance, inputs.unit_variance)
         scale = gain * inverse
-        facts = {"scale": scale, "inverse_sd": scale / np.where(gain > 0, gain, 1.0), "variance": variance,
+        facts = {"scale": scale, "inverse_sd": inverse,
                  "norm": scale * scale * norm, "diagonal": scale * scale * diagonal,
                  "correlation": scale[0] * scale[1] * cross, "missing": self.p.n - block.observed}
         facts["missing_sums"] = (-self.p.to_host(self.p.called_sums(block, self.centred)[0]) if facts["missing"].any()

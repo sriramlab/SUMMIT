@@ -1019,22 +1019,22 @@ def test_hardcall_pgen_and_bed_have_identical_gxe_scores(tmp_path):
     np.testing.assert_allclose(pgen_ww, bed_ww, rtol=2e-12, atol=2e-12)
 
 
-def test_gxe_rejects_monomorphic_or_all_missing_pgen_variants(tmp_path):
-    alt = _hardcalls()
-    prefix = tmp_path / "gxe_invalid_pgen"
-    _write_hardcall_pgen(prefix, alt)
-    env_path = tmp_path / "gxe_invalid.env"
+def test_gxe_keeps_monomorphic_and_all_missing_pgen_variants(tmp_path):
+    """They have no LD with anything and change nothing for the variants before them."""
+    alt = _hardcalls()[[0, 1, 2, 6, 3, 4, 5]]
+    env_path = tmp_path / "gxe_flat.env"
     pd.DataFrame({
         "FID": [f"f{i}" for i in range(alt.shape[1])],
         "IID": [f"i{i}" for i in range(alt.shape[1])],
-        "environment": np.linspace(-1.0, 1.0, alt.shape[1]),
+        "environment": np.asarray([-1.2, 0.4, 1.1, -0.7, 0.2, 1.5] * 2),
     }).to_csv(env_path, sep="\t", index=False)
-
-    with pytest.raises(ValueError, match="zero or invalid projected variance"):
-        _run_gxe(
-            prefix.with_suffix(".pgen"), env_path,
-            tmp_path / "gxe_invalid_pgen_out",
-        )
+    results = []
+    for name, rows in (("flat", 7), ("varying", 4)):
+        _write_hardcall_pgen(tmp_path / name, alt[:rows])
+        results.append(_run_gxe(tmp_path / f"{name}.pgen", env_path, tmp_path / f"{name}_out"))
+    for flat, varying in zip(results[0][:2], results[1][:2]):
+        np.testing.assert_allclose(flat[:4], varying, rtol=1e-12)
+        assert not flat[4:].any()
 
 
 def test_fractional_pgen_gxe_matches_independent_oracle_with_shuffled_sample_files(tmp_path):

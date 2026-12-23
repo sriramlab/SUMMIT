@@ -167,6 +167,7 @@ class _PreparedGxEReference:
     block_values: np.ndarray | None
     block_labels: tuple[str, ...]
     block_masses: np.ndarray | None
+    block_sizes: np.ndarray | None                  # variants with features
     deleted_matrices: np.ndarray | None
     deleted_traces: np.ndarray | None
     population_same_individual_products: np.ndarray | None
@@ -1065,15 +1066,16 @@ def _block_weighted_sums(
 def _posthoc_inference_blocks(
     variants: pd.DataFrame,
     njack: str | int,
+    used: np.ndarray,
 ) -> tuple[np.ndarray, tuple[str, ...]]:
-    """Assign fixed per-SNP rows to delete-one inference blocks.
+    """Assign fixed per-SNP rows to delete-one inference blocks of equal numbers of ``used`` variants.
 
     This partition is deliberately created after reference LD scores and trait
     summary rows have been estimated.  It never changes a retained SNP's
     full-genome LD score.
     """
     spec = JackknifeSpec.parse(njack)
-    m = len(variants)
+    m = int(used.sum())
     if m < 2:
         raise ValueError("GxE jackknife inference requires at least two SNPs.")
     if spec.mode == "block":
@@ -1084,9 +1086,8 @@ def _posthoc_inference_blocks(
                 f"GxE --njack requires 2 <= blocks <= SNPs; got {nblock} for {m} SNPs."
             )
         edges = np.floor(np.linspace(0, m, nblock + 1)).astype(np.int64)
-        blocks = np.empty(m, dtype=np.int64)
-        for block_id, (start, stop) in enumerate(zip(edges[:-1], edges[1:])):
-            blocks[start:stop] = block_id
+        rank = np.minimum(np.cumsum(used) - used, m - 1)             # an unused variant goes with the next used one
+        blocks = np.searchsorted(edges, rank, side="right") - 1
         labels = tuple(f"block_{block_id + 1:04d}" for block_id in range(nblock))
         return blocks, labels
 
@@ -1375,6 +1376,7 @@ def _prepare_reference_sufficient_statistics(
         block_values=(None if prepared_blocks is None else np.array(prepared_blocks, copy=True)),
         block_labels=labels,
         block_masses=(None if block_masses is None else np.array(block_masses, copy=True)),
+        block_sizes=(None if prepared_blocks is None else _block_weighted_sums(prepared_blocks, norm_x > 0, len(labels))[:, 0]),
         deleted_matrices=(
             None if deleted_matrices is None else np.array(deleted_matrices, copy=True)
         ),
@@ -1649,6 +1651,28 @@ def _aligned_panel(
     return values
 
 
+def used_variants(diagonal: pd.DataFrame, annotations: np.ndarray, unit_norm: bool) -> np.ndarray:
+    """Which variants of a reference have features. The others do not vary among its people once the fixed effects are
+    taken out, and every value of theirs has to be 0, the annotation weights included."""
+    values = {name: diagonal[name].to_numpy(dtype=np.float64) for name in
+              ("NORM_X", "NORM_W", "SCALE_X", "SCALE_W", "DNXE_X", "DNXE_W", "CORR_XW")}
+    if not all(np.all(np.isfinite(value)) for value in values.values()):
+        raise ValueError("Reference diagonal contains non-finite values.")
+    used = values["SCALE_X"] != 0.0
+    if any(np.any(value[~used]) for value in values.values()) or np.any(annotations[~used]):
+        raise ValueError("Reference variants without a feature scale must have no other values.")
+    for name in ("NORM_X", "NORM_W", "SCALE_X", "SCALE_W"):
+        if np.any(values[name][used] <= 0.0):
+            raise ValueError(f"Reference {name} values must be positive.")
+    if np.any(np.abs(values["CORR_XW"]) > np.sqrt(values["NORM_X"] * values["NORM_W"]) + 1.0e-8):
+        raise ValueError("Reference additive/interaction diagonals violate Cauchy-Schwarz.")
+    for name in ("NORM_X", "NORM_W") if unit_norm else ("SCALE_X", "SCALE_W"):
+        if not np.allclose(values[name][used], 1.0, rtol=0.0, atol=2.0e-9 if unit_norm else 1.0e-12):
+            raise ValueError(f"Standardized reference violates {name}=1." if unit_norm else
+                             "Raw projected references must store unit post-projection scales.")
+    return used
+
+
 def _validate_reference_design_diagnostics(
     payload: Mapping[str, Any],
     diagonal: pd.DataFrame,
@@ -1656,6 +1680,7 @@ def _validate_reference_design_diagnostics(
     masses: np.ndarray,
     annotation_count: int,
     residual_rank: int,
+    used: np.ndarray,
 ) -> None:
     transform = payload["environment_transform"]
     expected_ss = float(payload["n_samples"] - int(transform["ddof"]))
@@ -1673,10 +1698,10 @@ def _validate_reference_design_diagnostics(
     diagnostics = payload.get("feature_diagnostics")
     if not isinstance(diagnostics, Mapping):
         raise ValueError("Reference is missing feature_diagnostics.")
-    m = len(diagonal)
+    count = int(used.sum())
     if (
-        diagnostics.get("valid_additive_columns") != m
-        or diagnostics.get("valid_interaction_columns") != m
+        diagnostics.get("valid_additive_columns") != count
+        or diagnostics.get("valid_interaction_columns") != count
     ):
         raise ValueError("Reference feature diagnostics do not cover every SNP.")
     for key in (
@@ -1799,38 +1824,8 @@ def _validate_reference_for_fit(
         masses, declared_masses, rtol=5.0e-10, atol=1.0e-8
     ):
         raise ValueError("Reference annotation masses disagree with the per-SNP rows.")
-    numeric_columns = [
-        "NORM_X", "NORM_W", "SCALE_X", "SCALE_W", "DNXE_X", "DNXE_W", "CORR_XW"
-    ]
-    numeric = diagonal.loc[:, numeric_columns].to_numpy(dtype=np.float64)
-    if not np.all(np.isfinite(numeric)):
-        raise ValueError("Reference diagonal contains non-finite values.")
-    for column in ("NORM_X", "NORM_W", "SCALE_X", "SCALE_W"):
-        if np.any(diagonal[column].to_numpy(dtype=np.float64) <= 0.0):
-            raise ValueError(f"Reference {column} values must be positive.")
-    norm_bound = np.sqrt(
-        diagonal["NORM_X"].to_numpy(dtype=np.float64)
-        * diagonal["NORM_W"].to_numpy(dtype=np.float64)
-    )
-    if np.any(np.abs(diagonal["CORR_XW"].to_numpy(dtype=np.float64)) > norm_bound + 1.0e-8):
-        raise ValueError("Reference additive/interaction diagonals violate Cauchy-Schwarz.")
-    if feature_convention == "standardized_projected":
-        for column in ("NORM_X", "NORM_W"):
-            if not np.allclose(
-                diagonal[column].to_numpy(dtype=np.float64),
-                1.0,
-                rtol=1.0e-9,
-                atol=1.0e-9,
-            ):
-                raise ValueError(f"Standardized reference violates {column}=1.")
-    elif not (
-        np.allclose(diagonal["SCALE_X"], 1.0, rtol=0.0, atol=1.0e-12)
-        and np.allclose(diagonal["SCALE_W"], 1.0, rtol=0.0, atol=1.0e-12)
-    ):
-        raise ValueError("Raw projected references must store unit post-projection scales.")
-    _validate_reference_design_diagnostics(
-        ref, diagonal, annotations, masses, len(names), residual_rank
-    )
+    used = used_variants(diagonal, annotations, feature_convention == "standardized_projected")
+    _validate_reference_design_diagnostics(ref, diagonal, annotations, masses, len(names), residual_rank, used)
 
     panels = {
         key: _aligned_panel(_resolve_path(path, str(files[key])), variants, names)
@@ -1862,7 +1857,7 @@ def _validate_reference_for_fit(
         annotation_names=names,
         ld_scale=str(ref["ld_scale"]),
     )
-    blocks, labels = _posthoc_inference_blocks(variants, njack)
+    blocks, labels = _posthoc_inference_blocks(variants, njack, used)
     return _prepare_reference_sufficient_statistics(
         path=path,
         payload=ref,
@@ -2202,11 +2197,9 @@ def _fit_prepared_trait(
         [replicate.proportions for replicate in replicate_fits], dtype=np.float64
     )
     # Size-weighted delete-one jackknife (core.jackknife.delete_one, the formula of the h2 and rg fits): a block
-    # weighs its share of the fit's SNPs, so unequal blocks such as chromosomes enter with their size. Proportions are
+    # weighs its share of the fit's SNPs (those with features), so unequal blocks such as chromosomes enter with their size. Proportions are
     # recomputed in every replicate and take the same weights.
-    sizes = np.bincount(
-        prepared.block_values, minlength=len(prepared.block_labels)
-    ).astype(np.float64)
+    sizes = prepared.block_sizes
     if sizes.shape != (len(deleted_equations),) or np.any(sizes <= 0.0):
         raise RuntimeError("GxE jackknife blocks and their SNP counts disagree.")
     coefficient_jackknife = delete_one(fit.coefficients, coefficient_replicates, sizes)

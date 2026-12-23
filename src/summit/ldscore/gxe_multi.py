@@ -36,6 +36,7 @@ from .gwe_ldscore import (
     _orthonormalize_columns,
     _validate_native_blas_runtime,
 )
+from .gwe_ldscore_device import feature_scales, largest_share
 
 
 _SCORE_NAMES = ("xx", "xw", "wx", "ww")
@@ -3412,7 +3413,7 @@ def _prepare_feature_block(
         coefficients = executor.tn(estimator.C_int, feature)
         feature -= executor.nn(estimator.C_int, coefficients)
     feature -= feature.mean(axis=0, keepdims=True)
-    if apply_scale and estimator.kernel_mode == "standardized_projected":
+    if apply_scale:
         scales = (
             estimator.inv_sqrt_resvar_w_all
             if interaction else estimator.inv_sqrt_resvar_x_all
@@ -3647,36 +3648,9 @@ def _accumulate_algebraic_feature_block(
         ssw = s2 - u11
         varx = ssx / float(estimator.df_corr)
         varw = ssw / float(estimator.df_corr)
-        good_x = np.isfinite(varx) & (varx > estimator.eps_var)
-        good_w = np.isfinite(varw) & (varw > estimator.eps_var)
-        invalid = ~(good_x & good_w)
-        if np.any(invalid):
-            examples = []
-            for block_offset in np.flatnonzero(invalid)[:5]:
-                variant_index = start + int(block_offset)
-                snp = (
-                    str(estimator.snplist.iloc[variant_index]["SNP"])
-                    if estimator.snplist is not None else str(variant_index)
-                )
-                failed = []
-                if not good_x[block_offset]:
-                    failed.append("additive")
-                if not good_w[block_offset]:
-                    failed.append("interaction")
-                examples.append(f"{snp} ({'+'.join(failed)})")
-            raise ValueError(
-                f"{int(invalid.sum())} variant feature(s) in block "
-                f"[{start}:{stop}) have zero or invalid projected variance for "
-                f"environment {estimator.env_name!r}. QC/remove these variants "
-                f"and regenerate the complete batch. Examples: {', '.join(examples)}."
-            )
-
-        if estimator.kernel_mode == "standardized_projected":
-            scale_x = 1.0 / np.sqrt(varx)
-            scale_w = 1.0 / np.sqrt(varw)
-        else:
-            scale_x = np.ones_like(varx)
-            scale_w = np.ones_like(varw)
+        scale_x, scale_w = feature_scales(
+            varx, varw, estimator.eps_var, estimator.kernel_mode == "standardized_projected"
+        )
         state["inv_x"][start:stop] = scale_x
         state["inv_w"][start:stop] = scale_w
         state["norm_x"][start:stop] = (
@@ -3703,11 +3677,11 @@ def _accumulate_algebraic_feature_block(
         leak_w_sq = np.sum((u1 - gram_u1) ** 2, axis=0, dtype=np.float64)
         state["max_leak_x"] = max(
             float(state["max_leak_x"]),
-            float(np.max(np.sqrt(np.maximum(0.0, leak_x_sq) / ssx))),
+            largest_share(leak_x_sq, ssx, scale_x),
         )
         state["max_leak_w"] = max(
             float(state["max_leak_w"]),
-            float(np.max(np.sqrt(np.maximum(0.0, leak_w_sq) / ssw))),
+            largest_share(leak_w_sq, ssw, scale_w),
         )
         for name in (
             "inv_x", "inv_w", "norm_x", "norm_w", "diag_x", "diag_w",
@@ -3818,36 +3792,11 @@ def _accumulate_prepared_feature_block(
     ssw = np.sum(w * w, axis=0, dtype=np.float64)
     varx = ssx / float(estimator.df_corr)
     varw = ssw / float(estimator.df_corr)
-    good_x = np.isfinite(varx) & (varx > estimator.eps_var)
-    good_w = np.isfinite(varw) & (varw > estimator.eps_var)
-    invalid = ~(good_x & good_w)
-    if np.any(invalid):
-        examples = []
-        for offset in np.flatnonzero(invalid)[:5]:
-            index = start + int(offset)
-            snp = (
-                str(estimator.snplist.iloc[index]["SNP"])
-                if estimator.snplist is not None else str(index)
-            )
-            failed = []
-            if not good_x[offset]:
-                failed.append("additive")
-            if not good_w[offset]:
-                failed.append("interaction")
-            examples.append(f"{snp} ({'+'.join(failed)})")
-        raise ValueError(
-            f"{int(invalid.sum())} variant feature(s) in block [{start}:{stop}) "
-            f"have zero or invalid projected variance for environment "
-            f"{estimator.env_name!r}. QC/remove these variants and regenerate the "
-            f"complete batch. Examples: {', '.join(examples)}."
-        )
-
-    if estimator.kernel_mode == "standardized_projected":
-        state["inv_x"][start:stop] = 1.0 / np.sqrt(varx)
-        state["inv_w"][start:stop] = 1.0 / np.sqrt(varw)
-    else:
-        state["inv_x"][start:stop] = 1.0
-        state["inv_w"][start:stop] = 1.0
+    inv_x, inv_w = feature_scales(
+        varx, varw, estimator.eps_var, estimator.kernel_mode == "standardized_projected"
+    )
+    state["inv_x"][start:stop] = inv_x
+    state["inv_w"][start:stop] = inv_w
     x *= state["inv_x"][start:stop].reshape(1, -1)
     w *= state["inv_w"][start:stop].reshape(1, -1)
 
@@ -3874,11 +3823,11 @@ def _accumulate_prepared_feature_block(
         leaked_w_sq += np.sum(projected_w * projected_w, axis=0, dtype=np.float64)
     state["max_leak_x"] = max(
         float(state["max_leak_x"]),
-        float(np.max(np.sqrt(leaked_x_sq / final_ssx))),
+        largest_share(leaked_x_sq, final_ssx, inv_x),
     )
     state["max_leak_w"] = max(
         float(state["max_leak_w"]),
-        float(np.max(np.sqrt(leaked_w_sq / final_ssw))),
+        largest_share(leaked_w_sq, final_ssw, inv_w),
     )
 
     ex = estimator.env[:, None] * x
@@ -3979,36 +3928,9 @@ def _accumulate_fused_feature_moments(
     ssw = np.einsum("ij,ij->j", w, w, optimize=False)
     varx = ssx / float(estimator.df_corr)
     varw = ssw / float(estimator.df_corr)
-    good_x = np.isfinite(varx) & (varx > estimator.eps_var)
-    good_w = np.isfinite(varw) & (varw > estimator.eps_var)
-    invalid = ~(good_x & good_w)
-    if np.any(invalid):
-        examples = []
-        for offset in np.flatnonzero(invalid)[:5]:
-            index = start + int(offset)
-            snp = (
-                str(estimator.snplist.iloc[index]["SNP"])
-                if estimator.snplist is not None else str(index)
-            )
-            failed = []
-            if not good_x[offset]:
-                failed.append("additive")
-            if not good_w[offset]:
-                failed.append("interaction")
-            examples.append(f"{snp} ({'+'.join(failed)})")
-        raise ValueError(
-            f"{int(invalid.sum())} variant feature(s) in block [{start}:{stop}) "
-            f"have zero or invalid projected variance for environment "
-            f"{estimator.env_name!r}. QC/remove these variants and regenerate the "
-            f"complete batch. Examples: {', '.join(examples)}."
-        )
-
-    if estimator.kernel_mode == "standardized_projected":
-        inv_x = 1.0 / np.sqrt(varx)
-        inv_w = 1.0 / np.sqrt(varw)
-    else:
-        inv_x = np.ones_like(varx)
-        inv_w = np.ones_like(varw)
+    inv_x, inv_w = feature_scales(
+        varx, varw, estimator.eps_var, estimator.kernel_mode == "standardized_projected"
+    )
     state["inv_x"][start:stop] = inv_x
     state["inv_w"][start:stop] = inv_w
     w *= inv_w.reshape(1, -1)
@@ -4036,11 +3958,11 @@ def _accumulate_fused_feature_moments(
         leaked_w_sq += np.sum(fixed_w * fixed_w, axis=0, dtype=np.float64)
     state["max_leak_x"] = max(
         float(state["max_leak_x"]),
-        float(np.max(np.sqrt(leaked_x_sq / final_ssx))),
+        largest_share(leaked_x_sq, final_ssx, inv_x),
     )
     state["max_leak_w"] = max(
         float(state["max_leak_w"]),
-        float(np.max(np.sqrt(leaked_w_sq / final_ssw))),
+        largest_share(leaked_w_sq, final_ssw, inv_w),
     )
 
     diagonal_x = np.einsum(
@@ -4166,71 +4088,10 @@ def _accumulate_fused_feature_block(
 
 
 def _finish_feature_state(estimator: GenomewideEnvLDScore, state: dict) -> None:
-    estimator.inv_sqrt_resvar_x_all = state["inv_x"]
-    estimator.inv_sqrt_resvar_w_all = state["inv_w"]
-    estimator.norm_x_all = state["norm_x"]
-    estimator.norm_w_all = state["norm_w"]
-    estimator.diag_nxe_x_all = state["diag_x"]
-    estimator.diag_nxe_w_all = state["diag_w"]
-    estimator.corr_xw_all = state["corr_xw"]
-    estimator.score_x_all = None
-    estimator.score_w_all = None
-
-    annotations = np.asarray(estimator.annot, dtype=np.float64)
-    trace_x = (
-        float(estimator.df_corr)
-        * (annotations.T @ estimator.norm_x_all)
-        / estimator.nsnps_bin
-    )
-    trace_w = (
-        float(estimator.df_corr)
-        * (annotations.T @ estimator.norm_w_all)
-        / estimator.nsnps_bin
-    )
-    max_norm_x = float(np.max(np.abs(estimator.norm_x_all - 1.0)))
-    max_norm_w = float(np.max(np.abs(estimator.norm_w_all - 1.0)))
-    max_leak_x = float(state["max_leak_x"])
-    max_leak_w = float(state["max_leak_w"])
-    if max(max_leak_x, max_leak_w) > 1.0e-9:
-        raise RuntimeError(
-            f"Projected features for environment {estimator.env_name!r} leak into "
-            f"the fixed-effect span: X={max_leak_x:.6g}, W={max_leak_w:.6g}."
-        )
-    if (
-        estimator.kernel_mode == "standardized_projected"
-        and max(max_norm_x, max_norm_w) > 1.0e-9
-    ):
-        raise RuntimeError(
-            f"Post-projection normalization failed for environment "
-            f"{estimator.env_name!r}: X={max_norm_x:.6g}, W={max_norm_w:.6g}."
-        )
-    estimator.feature_diagnostics = {
-        "valid_additive_columns": int(estimator.nsnps),
-        "valid_interaction_columns": int(estimator.nsnps),
-        "max_projection_leakage_additive": max_leak_x,
-        "max_projection_leakage_interaction": max_leak_w,
-        "min_norm_additive_over_rank": float(np.min(estimator.norm_x_all)),
-        "max_norm_additive_over_rank": float(np.max(estimator.norm_x_all)),
-        "min_norm_interaction_over_rank": float(np.min(estimator.norm_w_all)),
-        "max_norm_interaction_over_rank": float(np.max(estimator.norm_w_all)),
-        "max_norm_error_additive": max_norm_x,
-        "max_norm_error_interaction": max_norm_w,
-        "kernel_traces_additive": trace_x.tolist(),
-        "kernel_traces_interaction": trace_w.tolist(),
-        "max_trace_error_additive": float(
-            np.max(np.abs(trace_x - estimator.df_corr))
-        ),
-        "max_trace_error_interaction": float(
-            np.max(np.abs(trace_w - estimator.df_corr))
-        ),
-    }
-    estimator.feature_diagnostics.update(
-        estimator._missing_genotype_diagnostics()
-    )
-    estimator.log._log(
-        f"[gxe:multi:invariants:{estimator.env_name}] max fixed-effect leakage "
-        f"X={max_leak_x:.3e}, W={max_leak_w:.3e}; max norm error "
-        f"X={max_norm_x:.3e}, W={max_norm_w:.3e}."
+    estimator._store_features(
+        dict(scale_x=state["inv_x"], scale_w=state["inv_w"], norm_x=state["norm_x"], norm_w=state["norm_w"],
+             diag_nxe_x=state["diag_x"], diag_nxe_w=state["diag_w"], corr_xw=state["corr_xw"]),
+        float(state["max_leak_x"]), float(state["max_leak_w"]), f"multi:{estimator.env_name}",
     )
 
 
@@ -6654,6 +6515,7 @@ def _generate_multi_environment_references(
     # uncontracted native allocation without making locality claims.
     bound_decode_nodes = None
     feature_states: list[dict] = []
+    annotations, annotation_masses = first.annot, first.nsnps_bin             # before variants without variation lose weight
     with executor.phase(
         "feature_plan_construction",
         {
@@ -6936,7 +6798,7 @@ def _generate_multi_environment_references(
             # Annotation weights stay canonical binary64; only the retained
             # sketch storage may round under the estimator dtype option.
             annotation = np.asarray(
-                first.annot[start:stop], dtype=np.float64
+                annotations[start:stop], dtype=np.float64
             )
             with executor.semantic_context(source_context):
                 _accumulate_packed_source_block(
@@ -7225,7 +7087,7 @@ def _generate_multi_environment_references(
                     # retained sketch storage may round under the estimator
                     # dtype option.
                     annotation = np.asarray(
-                        first.annot[start:stop], dtype=np.float64
+                        annotations[start:stop], dtype=np.float64
                     )
                     with executor.semantic_context(block_context):
                         _accumulate_packed_source_block(
@@ -7534,9 +7396,10 @@ def _generate_multi_environment_references(
                     "The descriptor context returned malformed population moments."
                 )
             for index, estimator in enumerate(estimators):
-                estimator.population_same_individual_products = np.array(
-                    population[index * families:(index + 1) * families],
-                    copy=True,
+                # The context was opened with the masses of all variants.
+                change = np.tile(annotation_masses / estimator.nsnps_bin, 2)
+                estimator.population_same_individual_products = (
+                    population[index * families:(index + 1) * families] * np.outer(change, change)
                 )
         else:
             for index, estimator in enumerate(estimators):
