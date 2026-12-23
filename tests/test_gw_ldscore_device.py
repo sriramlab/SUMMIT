@@ -219,4 +219,5 @@ def test_heritability_does_not_change_with_variants_that_do_not_vary(tmp_path, m
         run("fit", "--sumstats", f"{base}_ss.sumstats", "--ldscores", f"{base}_ld.{'win' if window else 'gw'}.ldscore.gz",
             "--njack", 20, "--out", f"{base}_h2")
         found.append(pd.read_csv(f"{base}_h2.results.tsv", sep="\t"))
-    pd.testing.assert_frame_equal(*(table.select_dtypes("number") for table in found), rtol=1e-9)
+    # LD scores and z are kept in single precision, and some processors round a block's products by its width.
+    pd.testing.assert_frame_equal(*(table.select_dtypes("number") for table in found), rtol=1e-6)

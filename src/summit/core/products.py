@@ -327,6 +327,8 @@ class Products:
 
     def to_host(self, values, out: np.ndarray | None = None) -> np.ndarray:
         """`values` as a NumPy array, written into `out` when given."""
+        if not isinstance(values, (np.ndarray, np.generic)):
+            raise TypeError("to_host takes an array, as a GPU does")             # so that tests on a CPU find it
         if out is None:
             return np.asarray(values)
         out[...] = values

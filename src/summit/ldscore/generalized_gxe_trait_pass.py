@@ -107,7 +107,8 @@ class _Worker:
         self.person = None
         if inputs.weighted is not None:
             self.columns.append(self.p.columns(inputs.linear[0], inputs.weighted))
-            self.person = 0.0
+            self.person = xp.zeros((study.phenotypes.shape[1], 1 + study.residual.shape[1], len(inputs.pairs),
+                                    axes.weights.shape[1]))
         self.squares = self.p.columns(inputs.square[0], parts=2)
         self.linear, self.square = xp.asarray(inputs.linear[1].T), xp.asarray(inputs.square[1].T)
         self.compressed = xp.asarray(study.compressed_residual)[:, None]
@@ -135,7 +136,7 @@ class _Worker:
             weighted = xp.moveaxis(next(values), 1, 0)                                            # span x T x variants
             weighted = (self.linear @ weighted.reshape(self.linear.shape[1], -1)).reshape(functions, contexts, *weighted.shape[1:])
             weighted = xp.concatenate([weighted[1:], weighted[:1]])                               # d_1, ..., d_H, 1
-            self.person = self.person + _person_level.scored_products(xp, scores, weighted, weights, (q, r))
+            self.person += _person_level.scored_products(xp, scores, weighted, weights, (q, r))
             del weighted
         squares = self.square @ self.p.transpose_squares(block, self.squares, squares)[0]
         squares = squares.reshape(functions, q.size, -1)
