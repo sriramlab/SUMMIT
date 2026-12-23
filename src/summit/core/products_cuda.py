@@ -10,8 +10,12 @@ so that decoding is covered too. With random odd 64-bit weights u and modulo 2^6
 
     transpose   u'(X'q) = (Xu)'q        forward   u'(q X') = (X (q'u))'        counts   u'(X'Y) = (Xu)'Y
 
-and one wrong output always shows. Sums of squares are fixed-point integers too, whose total over people follows from
-the genotype counts. A failed product is computed again once and then stops the run.
+and one wrong sum always shows. Sums of squares are fixed-point integers too, whose total over people follows from the
+genotype counts. What fails is computed again once and then stops the run.
+
+The checks cover the integers, from the codes on the GPU on; the few float64 operations that standardize a sum are not
+checked. Of the codes and their counts, one variant in EVERY is compared with what the CPU gets from the same bytes, a
+different one from block to block. That finds a kernel or a copy that fails for a run of variants, not a single wrong bit.
 
 Kernels round with a fused multiply-add: b * scale is exact (scale is a power of two), and adding 1.5 * 2^23 (2^52 in
 float64) leaves its nearest integer, ties to even, in the low bits. That is rint without the slow conversions.
@@ -32,6 +36,8 @@ SQUARE_BITS = 62                        # the word that holds one person's sum o
 SPAN = 16                               # right-hand columns one form_digits block handles
 SPREAD = 8                              # left-hand columns one missing_sums thread handles
 PIECE = 1 << 26                         # bytes copied to the GPU at a time
+EVERY = 128                             # one variant in EVERY is read on the CPU too
+WIDEST = 65535                          # variants per block: a kernel launch has at most 65535 rows of blocks
 ROWS = 16                               # cuBLAS is 4 times slower when an output column is not a multiple of 16 long
 INSTALL = ("GPU runs need CuPy for the installed CUDA version: python -m pip install 'cupy-cuda12x[ctk]' (or "
            "cupy-cuda13x[ctk]), or conda install -c conda-forge cupy")
@@ -187,16 +193,30 @@ typedef float real; typedef int word; typedef u32 uword;
 #define BITS(b, scale) __float_as_int(fmaf(b, scale, 12582912.f))
 #define ZERO 0x4B400000                                             // BITS of zero
 #define BIAS 0x808080
+#define ROUND(b) (fmaf(b, 1.f, 12582912.f) - 12582912.f)
+#define FINER 4194304.f                                             // 2^W
 #define RUN 448                                                     // words that add up in 32 bits
 #else
 typedef double real; typedef i64 word; typedef u64 uword;
 #define BITS(b, scale) __double_as_longlong(fma(b, scale, 6755399441055744.0))
 #define ZERO 0x4338000000000000LL
 #define BIAS 0x8080808080LL
+#define ROUND(b) (fma(b, 1.0, 6755399441055744.0) - 6755399441055744.0)
+#define FINER 274877906944.0
 #define RUN 4096
 #endif
 
-// The balanced base-256 digits of q = rint(left_if * right_is * scale_sf): rows [digit][s][f], one byte per person,
+// ZERO + the word of b: rint(b * scale) or, in the second part, FINER times what that rounding leaves, rounded.
+__device__ __forceinline__ word bits_of(real b, real scale) {
+#if PART
+    b *= scale; b -= ROUND(b);                                      // exact: scale is a power of two
+    return BITS(b, FINER);
+#else
+    return BITS(b, scale);
+#endif
+}
+
+// The balanced base-256 digits of the words q of left_if * right_is: rows [digit][s][f], one byte per person,
 // and sum_i check_i q_i modulo 2^64 per column.
 extern "C" __global__ void form_digits(const real* left, const real* right, int F, int S, int first, int people, int padded,
                                        int s0, int columns, const real* scale, const u64* check, signed char* out,
@@ -210,7 +230,7 @@ extern "C" __global__ void form_digits(const real* left, const real* right, int 
         for (int f = 0; f < F; ++f) {
             int column = s * F + f;
             real b = l[f] * value;
-            word q = on ? BITS(b, scale[column]) - ZERO : 0;
+            word q = on ? bits_of(b, scale[column]) - ZERO : 0;
             word d = (q + BIAS) ^ BIAS;
             if (write) {
                 signed char* o = out + (i64)column * padded + i;
@@ -238,7 +258,7 @@ extern "C" __global__ void missing_sums(const u32* packed, int words, const int*
         for (u32 m = MISS(packed[(i64)j * words + k]); m; m &= m - 1, ++calls) {
             i64 i = 16 * k + (__ffs(m) - 1) / 2;
             real value = right[i * S + s0 + s]; const real* l = left + i * F + f0;
-            for (int f = 0; f < SPREAD; ++f) if (f < width) a[f] += (uword)BITS(l[f] * value, c[f]);
+            for (int f = 0; f < SPREAD; ++f) if (f < width) a[f] += (uword)bits_of(l[f] * value, c[f]);
         }
         if (calls > RUN - 16 || p + 1 == offsets[j + 1]) {
             for (int f = 0; f < SPREAD; ++f) { whole[f] += (i64)(word)(a[f] - (uword)calls * ZERO); a[f] = 0; }
@@ -265,10 +285,10 @@ def _cupy():
 
 
 @lru_cache(maxsize=None)
-def _module(digits: int):
+def _module(digits: int, part: int):
     options = ("-std=c++14", "-fmad=false")
     if digits:
-        options += (f"-DDIGITS={digits}", f"-DSPAN={SPAN}", f"-DSPREAD={SPREAD}")
+        options += (f"-DDIGITS={digits}", f"-DPART={part}", f"-DSPAN={SPAN}", f"-DSPREAD={SPREAD}")
     return _cupy().RawModule(code=SOURCE, options=options)
 
 
@@ -322,6 +342,7 @@ class CudaProducts(Products):
         self._rows = cp.asarray(self.rows if not self.whole else np.zeros(1), dtype=cp.int32)
         rng = np.random.default_rng(20261222)                             # weights of the integrity checks
         self._weights = lambda size: cp.asarray(rng.integers(0, 1 << 64, size, dtype=np.uint64) | np.uint64(1))
+        self._blocks = 0
 
     def activate(self) -> None:
         """Make this GPU the current one of the calling thread."""
@@ -341,9 +362,9 @@ class CudaProducts(Products):
         memory = self.xp.cuda.alloc_pinned_memory(size * np.dtype(kind).itemsize)
         return np.frombuffer(memory, dtype=kind, count=size).reshape(shape)
 
-    def _run(self, name: str, items: int, group: int, *args, tasks: int = 1, digits: int = 0) -> None:
+    def _run(self, name: str, items: int, group: int, *args, tasks: int = 1, digits: int = 0, part: int = 0) -> None:
         """Launch a kernel on `tasks` rows (blockIdx.y) of enough blocks of `group` threads to cover `items`."""
-        _module(digits).get_function(name)(((items + group - 1) // group, tasks), (group, 1), args)
+        _module(digits, part).get_function(name)(((items + group - 1) // group, tasks), (group, 1), args)
 
     def _place(self, values, kind):
         cp = self.xp
@@ -359,9 +380,24 @@ class CudaProducts(Products):
             target[a: a + step] = cp.asarray(source[a: a + step])
         return out
 
-    def _load(self, packed: np.ndarray, order):
+    def _read(self, packed: np.ndarray, order: np.ndarray):
+        if order.size > WIDEST:
+            raise ValueError(f"a GPU takes blocks of up to {WIDEST:,} variants, not {order.size:,}; give a smaller block size")
+        some = np.arange(self._blocks % min(EVERY, order.size), order.size, EVERY)
+        self._blocks += 1
+        codes = Products._load(self, packed, order[some])
+        counts = np.stack(Products._count(self, codes))
+        for _ in range(2):
+            found, found_counts = super()._read(packed, order)
+            rows = self.xp.asnumpy(found[self.xp.asarray(some)]).view(np.uint8)              # both padded with code 3
+            if (np.array_equal(rows[:, : codes.shape[1]], codes) and (rows[:, codes.shape[1]:] == 0xFF).all()
+                    and np.array_equal(np.stack(found_counts)[:, some], counts)):
+                return found, found_counts
+            self.checks["recomputed_products"] += 1
+        raise self._unreliable("reading a block of genotypes")
+
+    def _load(self, packed: np.ndarray, order: np.ndarray):
         cp = self.xp
-        order = np.arange(len(packed)) if order is None else order
         width = order.size
         raw = cp.empty(packed.shape, dtype=cp.uint8)
         raw.set(np.ascontiguousarray(packed))
@@ -371,7 +407,7 @@ class CudaProducts(Products):
                   np.int32(self.whole), np.int32(self.n), np.int32(self.words), order, np.int64(out.size), out)
         return out
 
-    def _count(self, packed):
+    def _count(self, packed):                                             # waits, so `packed` of _load is free again
         cp = self.xp
         out = cp.zeros((packed.shape[0], 3), dtype=cp.int32)
         self._run("count_codes", (self.words + 7) // 8, 256, packed, np.int32(self.words), out, tasks=packed.shape[0])
@@ -424,7 +460,7 @@ class CudaProducts(Products):
                   variants, np.int32(variants.size), u, v, np.uint64(one), out)
         return out
 
-    def _transpose(self, block: Block, requests: Sequence[tuple[Columns, int, int]], repeated: bool = False):
+    def _transpose(self, block: Block, requests: Sequence[tuple[Columns, int, int, int]], repeated: bool = False):
         cp = self.xp
         width = block.width
         lost = self.n - block.observed
@@ -439,13 +475,13 @@ class CudaProducts(Products):
                       mean=cp.asarray(block.mean), inverse=cp.asarray(block.inverse_sd), u=u, v=v, one=one)
         check = self._person_check(block, every, u, v, one, 0, self.n)
         tiles = []
-        for number, (columns, s0, s1) in enumerate(requests):
+        for number, (columns, s0, s1, part) in enumerate(requests):
             step = max(1, self.scratch_bytes // (columns.digits * columns.shape[1] * self.chunk))
             for a in range(s0, s1, step):
                 e = min(s1, a + step)
                 count = (e - a) * columns.shape[1]
                 scale = cp.ldexp(cp.ones((), columns.right.dtype), word_bits(columns.digits) - columns.exponent[a:e])
-                tiles.append((number, columns, a, e, cp.ascontiguousarray(scale.astype(columns.right.dtype)),
+                tiles.append((number, columns, a, e, part, cp.ascontiguousarray(scale.astype(columns.right.dtype)),
                               cp.zeros((columns.digits * count, height), dtype=cp.int32), cp.zeros(count, dtype=cp.uint64)))
         dense_rows = cp.asarray(dense, dtype=cp.int32)
         for lo in range(0, self.n, self.chunk):
@@ -457,12 +493,12 @@ class CudaProducts(Products):
             plane[used:] = 0
             if dense.size:
                 self._codes_as_bytes(block, dense_rows, lo, hi, True, plane[width + 1:])
-            for _, columns, a, e, scale, product, sums in tiles:
+            for _, columns, a, e, part, scale, product, sums in tiles:
                 digits = cp.empty((product.shape[0], padded), dtype=cp.int8)
                 self._run("form_digits", padded, 256, columns.left, columns.right,
                           np.int32(columns.shape[1]), np.int32(columns.shape[0]), np.int32(lo), np.int32(hi - lo),
                           np.int32(padded), np.int32(a), np.int32(e - a), scale, check, digits, sums,
-                          tasks=(e - a + SPAN - 1) // SPAN, digits=columns.digits)
+                          tasks=(e - a + SPAN - 1) // SPAN, digits=columns.digits, part=part)
                 self._multiply(plane, digits, product, transpose=True, add=True)
         del plane, digits, check
         for number, request in enumerate(requests):
@@ -474,33 +510,32 @@ class CudaProducts(Products):
             self.checks["checked_products"] += len(parts)
             if not all(bool(part[1]) for part in parts):
                 if repeated:
-                    raise self._unreliable()
+                    raise self._unreliable("a genotype product")
                 self.checks["recomputed_products"] += 1
                 block.extra.pop("missing", None)
                 yield from self._transpose(block, [request], repeated=True)
                 continue
             yield parts[0][0] if len(parts) == 1 else cp.concatenate([part[0] for part in parts])
 
-    def _unreliable(self) -> ProductError:
-        return ProductError(f"{self.device}: a genotype product failed its integrity check twice; the GPU or its memory "
-                            "is not reliable")
+    def _unreliable(self, what: str) -> ProductError:
+        return ProductError(f"{self.device}: {what} failed its integrity check twice; the GPU or its memory is not reliable")
 
     def _joined(self, block: Block, tile, *, sparse: bool, dense, mean, inverse, u, v, one):
         """g_j'b of one tile (columns x variants), and whether its check holds."""
         cp = self.xp
         width = block.width
-        _, columns, a, e, scale, product, sums = tile
+        _, columns, a, e, part, scale, product, sums = tile
         missing = cp.zeros((sums.size, width) if sparse else 1, dtype=cp.int64)
         if sparse:
             where, offsets = self._missing_words(block, self.n - block.observed > DENSE_MISSING * self.n)
             self._run("missing_sums", width * 128, 128, block.packed, np.int32(self.words), where,
                       offsets, np.int32(width), columns.left, columns.right, np.int32(columns.shape[1]),
                       np.int32(columns.shape[0]), np.int32(a), np.int32(e - a), scale, missing,
-                      tasks=((e - a) * -(-columns.shape[1] // SPREAD) + 127) // 128, digits=columns.digits)
+                      tasks=((e - a) * -(-columns.shape[1] // SPREAD) + 127) // 128, digits=columns.digits, part=part)
         out, found = cp.empty((sums.size, width)), cp.zeros(sums.size, dtype=cp.uint64)
         self._run("join_transpose", width, 256, product, np.int64(product.shape[1]), np.int32(sums.size),
                   np.int32(columns.digits), np.int32(width), missing, np.int32(sparse), dense, mean, inverse,
-                  self._units(columns, a, e), u, v, one, out, found, tasks=sums.size)
+                  self._units(columns, a, e, part), u, v, one, out, found, tasks=sums.size)
         return out, (found == sums).all()
 
     def _digits(self, words, digits: int, columns: int):
@@ -546,7 +581,7 @@ class CudaProducts(Products):
                 if not int(bad[0]):
                     break
             else:
-                raise self._unreliable()
+                raise self._unreliable("a genotype product")
             yield lo, hi, out
 
     def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
@@ -571,7 +606,7 @@ class CudaProducts(Products):
                     break
                 self.checks["recomputed_products"] += 1
             else:
-                raise self._unreliable()
+                raise self._unreliable("a genotype product")
             out[k] = sums.astype(cp.float64) * np.ldexp(1.0, -scale)
         return out
 
@@ -603,7 +638,7 @@ class CudaProducts(Products):
             if bool((expected[columns] == found).all()):
                 return out[:rows, :width]
             self.checks["recomputed_products"] += 1
-        raise self._unreliable()
+        raise self._unreliable("a genotype product")
 
     def _counts(self, block: Block, gaps: np.ndarray, lo: int, hi: int):
         """Allele counts of every variant and missing calls of the variants `gaps`, then rows of zeros."""

@@ -197,6 +197,16 @@ def test_native_phase2_legacy_positional_argument_order_is_preserved():
     assert np.isfinite(point[0, 0])
 
 
+def test_a_reference_with_values_that_are_not_finite_or_extreme_is_refused():
+    geno = np.asfortranarray([[1.0], [-1.0], [0.5]])
+    xz = np.asfortranarray([[0.2], [0.3], [-0.4]])
+    for value, inverse, count in ((np.nan, 1.0, "1 values are not finite"), (0.2, 1e9, "1 are above 1e+10")):
+        bad = xz.copy(order="F")
+        bad[0, 0] = value
+        with pytest.raises(RuntimeError, match="LD scores of variants 1 to 1: .*" + count.replace("+", r"\+")):
+            gwldcore.phase2_accum_XtXz_geno(geno, 0, np.array([inverse]), 1, bad, np.zeros((1, 1)), None, None, 4)
+
+
 def test_mc_cli_flags_are_mutually_exclusive_and_rejected_outside_standard_gwld():
     parser = build_parser()
     with pytest.raises(SystemExit):

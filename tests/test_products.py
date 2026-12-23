@@ -7,6 +7,7 @@ import os
 import numpy as np
 import pytest
 
+from summit.context.masses import without_variation
 from summit.core.products import FINE, STANDARD, ProductError, open_products, word_bits
 
 DEVICES = ["cpu"] + [d for d in os.environ.get("SUMMIT_TEST_DEVICE", "").replace("+", ",").split(",") if d]
@@ -132,6 +133,27 @@ def test_sums_are_exact_beyond_the_53_bits_of_a_double():
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_an_outlier_does_not_take_the_word_of_the_others(device):
+    """The fourth power of a context with one large value: what the other people add needs the second word."""
+    counts, rows, g, rng = simulate(7, n_total=900, m=20, missing=0.01)
+    context = rng.standard_normal(900)
+    context[3] = 3000.0
+    p = open_products(device, 900, person_chunk=64)
+    block = p.block(plink_bytes(counts))
+    ones, others = np.ones((900, 2)), context ** 4
+    outlier, others[3] = others[3], 0.0
+    expected = np.array([others @ g + outlier * g[3], others @ g ** 2 + outlier * g[3] ** 2])
+    error = {}
+    for parts in (1, 2):
+        columns = p.columns((context ** 4)[:, None], ones, parts=parts)
+        found = np.stack([p.to_host(next(p.transpose(block, columns)))[1, 0], p.to_host(p.transpose_squares(block, columns))[1, 0]])
+        error[parts] = np.abs(found - expected)
+    varies = block.varies
+    assert (error[2] <= 5e-15 * outlier * np.array([block.inverse_sd, block.inverse_sd ** 2])).all()
+    assert np.median(error[1][:, varies] / (others @ g[:, varies] ** 2)) > 0.1
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_requests_without_columns(device):
     counts, rows, g, rng = simulate(4)
     p = open_products(device, counts.shape[1])
@@ -168,6 +190,31 @@ def test_positions_outside_the_data_are_refused(device):
     some = p.block(raw, [5, 1])                                                  # fewer variants, in another order
     np.testing.assert_array_equal(p.to_host(some.packed), p.to_host(block.packed)[[5, 1]])
     np.testing.assert_array_equal(some.mean, block.mean[[5, 1]])
+
+
+def test_a_varying_variant_never_has_the_scale_of_one_without_variation():
+    """Equally many of both homozygotes and one other person: mean 1 and, but for the rule, scale 1."""
+    calls = np.array([[0, 0, 2, 2, 1], [0, 0, 2, 2, 3], [1] * 5, [0] * 5, [2] * 5], np.uint8)
+    block = open_products("cpu", 5).block(plink_bytes(calls))
+    assert (block.mean[:3] == 1.0).all() and list(block.varies) == [True, True, False, False, False]
+    assert list(without_variation(block.mean, block.inverse_sd)) == [False, False, True, True, True]
+    assert (np.abs(block.inverse_sd - 1.0) < 1e-15).all()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_unusable_weights_and_blocks_are_refused(device):
+    counts, _, _, _ = simulate(3, n_total=64, m=9)
+    p = open_products(device, 64)
+    block = p.block(plink_bytes(counts))
+    for value in (np.nan, np.inf):
+        weights = np.ones((1, 9))
+        weights[0, 2] = value
+        with pytest.raises(ValueError, match="finite"):
+            p.squares(block, weights)
+        with pytest.raises(ValueError, match="finite"):
+            p.forward(block, weights)
+    with pytest.raises(ValueError, match="at least one variant"):
+        p.block(plink_bytes(counts)[:0])
 
 
 def test_columns_refuse_values_the_word_cannot_hold():
@@ -212,3 +259,29 @@ def test_a_wrong_product_is_computed_again_and_two_stop(device, name, fault, mon
     faults[0] = 100
     with pytest.raises(ProductError, match="failed its integrity check twice"):
         call()
+
+
+@pytest.mark.parametrize("device", [d for d in DEVICES if d != "cpu"])
+@pytest.mark.parametrize("step", ["_load", "_count"])
+def test_genotypes_read_wrongly_are_read_again_and_twice_stops(device, step, monkeypatch):
+    """A kernel that does nothing for a run of variants, once or every time."""
+    counts, rows, _, _ = simulate(9, n_total=3000, m=300, keep=2500)
+    p = open_products(device, 3000, rows)
+    right, whole, faults = p.block(plink_bytes(counts)), getattr(type(p), step), [1]
+
+    def faulty(self, *arguments):
+        out = whole(self, *arguments)
+        if faults[0]:
+            faults[0] -= 1
+            for part in out if step == "_count" else [out]:
+                part[100:] = 0
+        return out
+
+    monkeypatch.setattr(type(p), step, faulty)
+    found = p.block(plink_bytes(counts))
+    np.testing.assert_array_equal(p.to_host(found.packed), p.to_host(right.packed))
+    np.testing.assert_array_equal(found.mean, right.mean)
+    assert p.checks["recomputed_products"] == 1
+    faults[0] = 100
+    with pytest.raises(ProductError, match="reading a block of genotypes failed its integrity check twice"):
+        p.block(plink_bytes(counts))

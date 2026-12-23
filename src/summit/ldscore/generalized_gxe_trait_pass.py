@@ -101,12 +101,14 @@ class _Worker:
         self.p = open_products(device, n_total, inputs.rows)
         xp = self.xp = self.p.xp
         study, axes = inputs.study, inputs.axes
-        self.columns = [self.p.columns(study.basis, study.phenotypes), self.p.columns(study.fixed, inputs.linear[0])]
+        # Two words for the products of three or four functions of a person, where an outlier dwarfs everyone else.
+        self.columns = [self.p.columns(study.basis, study.phenotypes),
+                        self.p.columns(study.fixed, inputs.linear[0], parts=2)]
         self.person = None
         if inputs.weighted is not None:
             self.columns.append(self.p.columns(inputs.linear[0], inputs.weighted))
             self.person = 0.0
-        self.squares = self.p.columns(inputs.square[0])
+        self.squares = self.p.columns(inputs.square[0], parts=2)
         self.linear, self.square = xp.asarray(inputs.linear[1].T), xp.asarray(inputs.square[1].T)
         self.compressed = xp.asarray(study.compressed_residual)[:, None]
         self.sums = GeneticSums(xp, len(axes.group_labels), axes.weights.shape[1], inputs.pairs,

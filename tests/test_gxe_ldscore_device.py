@@ -139,7 +139,50 @@ def test_environments_of_one_run_match_their_own_runs(data, tmp_path, monkeypatc
         generate_references_on_devices(engines, tmp_path / "both.gxe.multi.json")
 
 
+@pytest.mark.parametrize("devices", DEVICES)
+def test_rare_variants_and_a_context_with_an_outlier(data, tmp_path, monkeypatch, devices):
+    """The fourth power of the outlier is 1e8 times that of a usual carrier, whose own value decides the diagonal of W."""
+    n, copies, rng = 6000, np.r_[[1] * 25, [4] * 10, [900] * 5], np.random.default_rng(2)
+    calls = np.zeros((40, n), np.int8)
+    for row, count in zip(calls, copies):
+        row[rng.permutation(n)[:count]] = 1
+    _write_matching_bed(tmp_path / "g", calls)
+    context = rng.standard_normal(n)
+    context[11] = 500.0
+    ids = pd.DataFrame({"FID": [f"f{i}" for i in range(n)], "IID": [f"i{i}" for i in range(n)]})
+    ids.assign(E=context).to_csv(tmp_path / "e.env", sep="\t", index=False)
+    ids.assign(c1=rng.normal(size=n)).to_csv(tmp_path / "c.cov", sep="\t", index=False)
+    options = dict(annot_path=None, pheno_path=None, pheno_col=None, step_size=16)
+    expected = _run(tmp_path, tmp_path / "python", **options)
+    found = _run(tmp_path, tmp_path / "device", devices, monkeypatch=monkeypatch, **options)
+    for name in ("inv_sqrt_resvar_w_all", "diag_nxe_w_all"):
+        error = np.abs(getattr(found, name) / getattr(expected, name) - 1.0)
+        assert np.median(error) < 1e-7 and np.quantile(error, 0.9) < 1e-3, name
+        assert (error[25:] < 1e-3).all(), name
+
+
 FLAT = [5, 8, 9, 17]
+
+
+def test_a_block_with_as_many_variants_as_people(tmp_path):
+    """Its genotypes must not be taken for a transposed matrix."""
+    from bed_reader import open_bed
+    from summit.ldscore.gxe_score import _read_genotype_block
+    people = 40
+    calls = np.random.default_rng(3).binomial(2, 0.4, (people + 9, people)).astype(np.int8)
+    _write_matching_bed(tmp_path / "g", calls)
+    ids = pd.DataFrame({"FID": [f"f{i}" for i in range(people)], "IID": [f"i{i}" for i in range(people)]})
+    ids.assign(E=np.random.default_rng(5).normal(size=people)).to_csv(tmp_path / "e.env", sep="\t", index=False)
+    options = dict(annot_path=None, covar_path=None, pheno_path=None, pheno_col=None)
+    square = _run(tmp_path, tmp_path / "square", step_size=people, **options)
+    other = _run(tmp_path, tmp_path / "other", step_size=17, **options)
+    for name in ("inv_sqrt_resvar_x_all", "inv_sqrt_resvar_w_all", "corr_xw_all"):
+        np.testing.assert_allclose(getattr(square, name), getattr(other, name), rtol=1e-10, err_msg=name)
+    with open_bed(tmp_path / "g.bed") as bed:
+        block = _read_genotype_block(bed, np.arange(people), 0, people, genotype_scale="empirical", ddof=1, eps_var=1e-10,
+                                     num_threads=1)
+    x = calls[:people].T - calls[:people].mean(axis=1)
+    np.testing.assert_allclose(block, x / x.std(axis=0, ddof=1), atol=1e-12)
 
 
 @pytest.fixture(scope="module")
@@ -201,13 +244,18 @@ def test_native_routes_agree_on_flat_variants(with_flat, tmp_path, backend, memo
 
 
 def test_flat_variants_change_nothing_else(data, tmp_path):
-    """The commands give the same fit with and without variants that nobody carries, for one context and for a table."""
+    """The commands give the same fit with and without variants that nobody carries, for one context and for a table. In
+    the larger file they are a chromosome of their own, which the jackknife over chromosomes leaves out."""
     from summit.entrypoint import main
     calls = np.random.default_rng(4).binomial(2, 0.3, (60, PEOPLE)).astype(np.int8)
     pd.read_csv(data / "e.env", sep="\t").drop(columns=["E", "age"]).assign(
         Y=calls[:12].sum(axis=0) * 0.2 + np.random.default_rng(6).normal(size=PEOPLE)).to_csv(tmp_path / "y.pheno", sep="\t", index=False)
     _write_matching_bed(tmp_path / "all", calls)
     _write_matching_bed(tmp_path / "more", np.vstack([calls, np.zeros((9, PEOPLE), np.int8), np.full((3, PEOPLE), 2, np.int8)]))
+    for name in ("all", "more"):
+        bim = pd.read_csv(tmp_path / f"{name}.bim", sep=r"\s+", header=None)
+        bim[0] = np.minimum(np.arange(len(bim)) // 20 + 1, 4)
+        bim.to_csv(tmp_path / f"{name}.bim", sep="\t", index=False, header=False)
     fits = {}
     for name in ("all", "more"):
         for columns in (["--context", "E"], []):
@@ -216,11 +264,13 @@ def test_flat_variants_change_nothing_else(data, tmp_path):
             for command, suffix in (
                     (["ldscore", "gxe", *data_options, *columns, "--seed", 5, "--block-size", 30, "--nvecs", 20], ""),
                     (["sumstats", "gxe", *data_options, "--context", "E", "--ldscores", out, "--pheno", tmp_path / "y.pheno"], ".s"),
-                    (["fit", "gxe", "--context", "E", "--ldscores", out, "--sumstats", f"{out}.s.Y", "--njack", 5], ".f")):
+                    (["fit", "gxe", "--context", "E", "--ldscores", out, "--sumstats", f"{out}.s.Y", "--njack", 5], ".f"),
+                    (["fit", "gxe", "--context", "E", "--ldscores", out, "--sumstats", f"{out}.s.Y", "--njack", "chr"], ".chr")):
                 assert main([*map(str, command), "--out", f"{out}{suffix}", "--quiet"]) in (0, None), command[:2]
-            fits[name, len(columns)] = pd.read_csv(f"{out}.f.gxe.results.tsv", sep="\t")
-    for columns in (0, 2):
-        a, b = fits["all", columns], fits["more", columns]
+            for suffix in ("f", "chr"):
+                fits[name, len(columns), suffix] = pd.read_csv(f"{out}.{suffix}.gxe.results.tsv", sep="\t")
+    for columns, suffix in ((0, "f"), (2, "f"), (0, "chr"), (2, "chr")):
+        a, b = fits["all", columns, suffix], fits["more", columns, suffix]
         numbers = a.select_dtypes("number").columns
         np.testing.assert_allclose(b[numbers], a[numbers], rtol=1e-5, atol=1e-8)
 

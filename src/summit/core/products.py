@@ -16,6 +16,10 @@ depend on the processor, the number of threads or GPUs, or the way people and co
 W = 22, relative error about 1e-6) is meant for products with random vectors; FINE (5 digits, W = 38, about 1e-11)
 for everything else. Three or five digits are the balanced base-256 digits that GPU matrix units multiply exactly.
 
+The errors are relative to the largest entry of a column. Where one entry dwarfs the others (the fourth power of a
+context with an outlier) and the result for a rare variant rests on the others, columns take two `parts`: a second word
+holds what the rounding of the first left, W bits finer, and the two products are added.
+
 With N_j observed calls, mean m_j and scale s_j = sqrt((n - ddof) / sum of squares), missing calls count as the mean:
 
     g_j'b = s_j * (x_j'q - m_j * (sum(q) - sum of q over the missing calls)) * 2**(e - W).
@@ -81,6 +85,7 @@ class Columns:
     right: object                       # people x S
     exponent: object                    # S x F, e of the word
     digits: int
+    parts: int = 1                      # words per entry; each is W bits finer than the one before
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -89,7 +94,8 @@ class Columns:
 
 def standardization(n: int, ddof: int, observed, heterozygous, homozygous) -> tuple[np.ndarray, np.ndarray]:
     """Mean and inverse standard deviation from genotype counts, with the operations of the native decoder (which
-    counts the column-6 allele), so that both give the same bits."""
+    counts the column-6 allele), so that both give the same bits. The scale 1 marks a variant without variation; one
+    that varies takes the next number instead."""
     observed = np.asarray(observed, dtype=np.int64)
     total = np.asarray(heterozygous, dtype=np.int64) + 2 * np.asarray(homozygous, dtype=np.int64)
     other = (2 * observed - total).astype(np.float64)
@@ -99,15 +105,15 @@ def standardization(n: int, ddof: int, observed, heterozygous, homozygous) -> tu
     squares = np.where(observed > 0, other_squares - other * other / calls, 0.0)
     varies = squares > 0.0
     inverse = np.where(varies, np.sqrt((n - ddof) / np.where(varies, squares, 1.0)), 1.0)
-    return mean, inverse
+    return mean, np.where(varies & (inverse == 1.0), np.nextafter(1.0, 2.0), inverse)
 
 
 def _positions(values, count: int, what: str) -> np.ndarray:
     """Positions from 0 to count - 1, checked here because a GPU reads whatever lies at a wrong one."""
-    out = np.asarray(values, dtype=np.int64).reshape(-1)
-    if out.size and (out.min() < 0 or out.max() >= count):
+    out = np.asarray(values).reshape(-1)
+    if out.size and (out.dtype.kind not in "iu" or out.min() < 0 or out.max() >= count):
         raise ValueError(f"{what} must be positions from 0 to {count - 1}")
-    return out
+    return out.astype(np.int64)
 
 
 class Products:
@@ -126,8 +132,10 @@ class Products:
         self.whole = self.n == self.n_total and bool(np.array_equal(rows, np.arange(self.n)))
         self.rows = rows
         self.ddof = int(ddof)
-        if self.n <= self.ddof or person_chunk < 16:
+        if self.n <= max(self.ddof, 0) or person_chunk < 16:
             raise ValueError("too few people")
+        first = np.flatnonzero(np.r_[True, np.diff(rows) != 1])
+        self._runs = np.stack([rows[first], np.diff(np.r_[first, self.n])], axis=1)           # neighbours in the file
         self.chunk = int(person_chunk) // 16 * 16
         self.scratch_bytes = int(scratch_bytes)
         self.checks = {"checked_products": 0, "recomputed_products": 0}
@@ -139,17 +147,17 @@ class Products:
         packed = np.asarray(packed)
         if packed.dtype != np.uint8 or packed.ndim != 2 or packed.shape[1] != (self.n_total + 3) // 4:
             raise ValueError("a block is variants x ceil(people / 4) PLINK bytes")
-        if order is not None:
-            order = _positions(order, len(packed), "order (variants of the block)")
-        codes = self._load(packed, order)
-        missing, heterozygous, homozygous = self._count(codes)
+        order = np.arange(len(packed)) if order is None else _positions(order, len(packed), "order (variants of the block)")
+        if not order.size:
+            raise ValueError("a block needs at least one variant")
+        codes, (missing, heterozygous, homozygous) = self._read(packed, order)
         observed = self.n - missing
         mean, inverse = standardization(self.n, self.ddof, observed, heterozygous, homozygous)
         return Block(codes, observed, mean, inverse, heterozygous, homozygous)
 
-    def columns(self, left, right=None, *, digits: int = FINE) -> Columns:
+    def columns(self, left, right=None, *, digits: int = FINE, parts: int = 1) -> Columns:
         """Place person columns: `left` (people x F), or every column of `left` times every column of `right`
-        (people x S)."""
+        (people x S). See the module for `digits` and `parts`."""
         kind = factor_type(digits)
         left = self._place(left, kind)
         right = self._place(np.ones((self.n, 1)) if right is None else right, kind)
@@ -157,19 +165,22 @@ class Products:
             raise ValueError("person columns need one row per retained person")
         xp = self.xp
         many, few = (left, right) if left.shape[1] >= right.shape[1] else (right, left)
-        largest = xp.zeros((few.shape[1], many.shape[1]), dtype=kind)
+        largest, nonzero = xp.zeros((few.shape[1], many.shape[1]), dtype=kind), xp.zeros(many.shape[1], dtype=bool)
         for lo in range(0, self.n, self.chunk):
             part = many[lo: lo + self.chunk]
+            nonzero |= part.any(axis=0)
             for c in range(few.shape[1]):
                 largest[c] = xp.maximum(largest[c], xp.abs(part * few[lo: lo + self.chunk, c: c + 1]).max(axis=0))
-        largest = largest if many is left else largest.T
         if not bool(xp.isfinite(largest).all()):
             raise ValueError("person columns must be finite")
         exponent = xp.where(largest > 0, xp.frexp(largest)[1], word_bits(digits))
         limit = 100 if kind is np.float32 else 900
-        if bool((xp.abs(word_bits(digits) - exponent) > limit).any()):
+        vanished = np.argwhere(self.to_host((largest == 0) & few.any(axis=0)[:, None] & nonzero))
+        if (bool((xp.abs(word_bits(digits) - exponent) > limit).any())
+                or any(bool(((few[:, c] != 0) & (many[:, m] != 0)).any()) for c, m in vanished)):
             raise ValueError("a person column is too small or too large for the fixed-point word")
-        return Columns(left, right, xp.ascontiguousarray(exponent.astype(xp.int32)), int(digits))
+        exponent = exponent if many is left else exponent.T
+        return Columns(left, right, xp.ascontiguousarray(exponent.astype(xp.int32)), int(digits), int(parts))
 
     # ------------------------------------------------------------------------------------------------ products
     def transpose(self, block: Block, *requests: Columns | tuple[Columns, int, int]) -> Iterator[object]:
@@ -181,10 +192,17 @@ class Products:
             if columns.left.shape[0] != self.n or not 0 <= s0 <= s1 <= columns.shape[0]:
                 raise ValueError(f"columns {s0} to {s1} of a right-hand factor of {columns.left.shape[0]} people x "
                                  f"{columns.shape[0]} columns, for {self.n} people")
-        shapes = [(s1 - s0, columns.shape[1], block.width) for columns, s0, s1 in requests]
-        values = self._transpose(block, [request for request, shape in zip(requests, shapes) if shape[0] * shape[1]])
-        for shape in shapes:                                              # a request without columns has no product
-            yield next(values).reshape(shape) if shape[0] * shape[1] else self.xp.empty(shape)
+        values = self._transpose(block, [(columns, s0, s1, part) for columns, s0, s1 in requests
+                                         if (s1 - s0) * columns.shape[1] for part in range(columns.parts)])
+        for columns, s0, s1 in requests:
+            shape = (s1 - s0, columns.shape[1], block.width)
+            if not shape[0] * shape[1]:                                   # no product for a request without columns
+                yield self.xp.empty(shape)
+                continue
+            value = next(values)
+            for _ in range(1, columns.parts):
+                value += next(values)
+            yield value.reshape(shape)
 
     def forward(self, block: Block, weights, variants=None):
         """Gb over `variants` of the block (positions; default: all). `weights` is columns x variants (float64);
@@ -245,8 +263,8 @@ class Products:
         """sum_j w_kj g_ij^2 for each person i and row k of `weights` (sets x variants): sets x people."""
         self._own(block)
         weights = np.asarray(weights, dtype=np.float64)
-        if weights.ndim != 2 or weights.shape[1] != block.width:
-            raise ValueError("weights must be sets x variants")
+        if weights.ndim != 2 or weights.shape[1] != block.width or not np.isfinite(weights).all():
+            raise ValueError("weights must be sets x variants, and finite")
         table = np.zeros((block.width, 4))
         for code, count in ((0, 2.0), (2, 1.0), (3, 0.0)):
             table[:, code] = np.square((count - block.mean) * block.inverse_sd)
@@ -278,11 +296,11 @@ class Products:
         if block.packed.shape[1] != self.row_words:
             raise ValueError("the block holds other people than these products")
 
-    def _units(self, columns: Columns, s0: int, s1: int):
-        """The value of one unit of the words of columns (s, f), s0 <= s < s1."""
+    def _units(self, columns: Columns, s0: int, s1: int, part: int):
+        """The value of one unit of the words `part` of columns (s, f), s0 <= s < s1."""
         xp = self.xp
         return xp.ldexp(xp.ones((s1 - s0, columns.shape[1])),
-                        columns.exponent[s0:s1] - word_bits(columns.digits)).reshape(-1)
+                        columns.exponent[s0:s1] - (1 + part) * word_bits(columns.digits)).reshape(-1)
 
     def _fixed(self, values):
         """Integer words and units (powers of two) of the rows of a float64 matrix (FINE)."""
@@ -299,8 +317,6 @@ class Products:
     def _setup(self) -> None:
         self.row_words = (self.n + 3) // 4                                # entries of Block.packed per variant
         self._memory: dict = {}
-        first = np.flatnonzero(np.r_[True, np.diff(self.rows) != 1])
-        self._runs = np.stack([self.rows[first], np.diff(np.r_[first, self.n])], axis=1)      # neighbours in the file
 
     def finish(self) -> None:
         """Wait for the work queued on the device."""
@@ -323,14 +339,19 @@ class Products:
     def _place(self, values, kind):
         return np.array(np.reshape(values, (len(values), -1)), dtype=kind, order="C", copy=True)
 
-    def _load(self, packed: np.ndarray, order):
+    def _read(self, packed: np.ndarray, order: np.ndarray):
+        """The codes of the retained people at the variants `order`, and their _count."""
+        codes = self._load(packed, order)
+        return codes, self._count(codes)
+
+    def _load(self, packed: np.ndarray, order: np.ndarray):
         from .. import gwldcore
-        order = np.arange(len(packed)) if order is None else order
         out = np.empty((order.size, (self.n + 3) // 4), dtype=np.uint8)
         gwldcore.select_codes(np.ascontiguousarray(packed), order, self._runs, out)
         return out
 
     def _count(self, packed):
+        """Missing, heterozygous and two-allele people of each variant."""
         low, high = packed & _LOW, packed >> 1 & _LOW
         count = lambda bits: np.bitwise_count(bits).sum(axis=1, dtype=np.int64) if hasattr(np, "bitwise_count") \
             else np.unpackbits(bits, axis=1).sum(axis=1, dtype=np.int64)
@@ -352,36 +373,38 @@ class Products:
                                np.array(np.broadcast_to(values, (len(variants), 4)), dtype=np.float64), lo, out)
         return out
 
-    def _transpose(self, block: Block, requests: Sequence[tuple[Columns, int, int]]) -> Iterator[object]:
-        """g_j'b of each request, columns (in the order s, f) x variants, from the exact integer sums."""
+    def _transpose(self, block: Block, requests: Sequence[tuple[Columns, int, int, int]]) -> Iterator[object]:
+        """g_j'b of each request (columns, s0, s1, part), columns (in the order s, f) x variants, from the exact integer
+        sums."""
         from .. import gwldcore
         width = block.width
         gaps = bool((block.observed < self.n).any())
-        edges = np.cumsum([0] + [(s1 - s0) * c.shape[1] for c, s0, s1 in requests])
-        scales = [np.ldexp(1.0, word_bits(c.digits) - c.exponent[s0:s1]) for c, s0, s1 in requests]
+        edges = np.cumsum([0] + [(s1 - s0) * c.shape[1] for c, s0, s1, _ in requests])
+        scales = [np.ldexp(1.0, word_bits(c.digits) - c.exponent[s0:s1]) for c, s0, s1, _ in requests]
         product, missing = np.zeros((2, width, edges[-1]), np.int64)
         total = np.zeros(edges[-1], np.int64)
         # One float64 product is exact while 2 * 2^W * people < 2^53; the longer word takes shorter runs of people.
-        step = min([self.chunk] + [1 << (52 - word_bits(c.digits)) for c, _, _ in requests])
+        step = min([self.chunk] + [1 << (52 - word_bits(c.digits)) for c, *_ in requests])
         for lo in range(0, self.n, step):
             hi = min(self.n, lo + step)
             q = self._held("words", hi - lo, edges[-1])
-            for (c, s0, _), scale, offset in zip(requests, scales, edges):
-                gwldcore.fixed_words(c.left[lo:hi], c.right[lo:hi], s0, scale, q, int(offset))
-            part = self._held("sums", width, edges[-1])
+            for (c, s0, _, part), scale, offset in zip(requests, scales, edges):
+                gwldcore.fixed_words(c.left[lo:hi], c.right[lo:hi], s0, scale, q, int(offset),
+                                     finer=2.0 ** word_bits(c.digits) if part else 0.0)
+            sums = self._held("sums", width, edges[-1])
             whole = self._held("integers", width, edges[-1]).view(np.int64)
-            np.matmul(self._decode(block, range(width), _ALLELE, lo, hi), q, out=part)
-            np.copyto(whole, part, casting="unsafe")                      # int64 + float64 would add in float64
+            np.matmul(self._decode(block, range(width), _ALLELE, lo, hi), q, out=sums)
+            np.copyto(whole, sums, casting="unsafe")                      # int64 + float64 would add in float64
             product += whole
             total += q.sum(axis=0).astype(np.int64)
             if gaps:
-                gwldcore.missing_sums(block.packed, lo, q, part)
-                np.copyto(whole, part, casting="unsafe")
+                gwldcore.missing_sums(block.packed, lo, q, sums)
+                np.copyto(whole, sums, casting="unsafe")
                 missing += whole
-        for (columns, s0, s1), a, b in zip(requests, edges, edges[1:]):
+        for (columns, s0, s1, part), a, b in zip(requests, edges, edges[1:]):
             value = (total[a:b, None] - missing[:, a:b].T).astype(np.float64) * block.mean
             value = (product[:, a:b].T.astype(np.float64) - value) * block.inverse_sd
-            yield np.ascontiguousarray(value) * self._units(columns, s0, s1)[:, None]
+            yield np.ascontiguousarray(value) * self._units(columns, s0, s1, part)[:, None]
 
     def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, words, base, unit) -> Iterator[tuple]:
         """(sum over `variants` of allele counts times `words`, plus the sum over variants[gaps] of missing calls times

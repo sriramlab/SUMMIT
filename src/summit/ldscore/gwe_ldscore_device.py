@@ -9,7 +9,8 @@ columns and from sums of g_ij^2. With Q the orthonormal fixed effects, a_h = Q'(
     |W|^2 = sum e^2 g^2 - a_1'a_1      sum e^2 W^2 = sum e^4 g^2 - 2 a_1'a_3 + a_1'M a_1
     X'W   = sum e g^2 - a_0'a_1
 
-so no feature is ever formed.
+so no feature is ever formed. For a rare variant these rest on the people who carry it, whose e^3 and e^4 may be far below
+those of an outlier: the columns that hold powers of e take two words (`summit.core.products`).
 """
 from __future__ import annotations
 
@@ -70,7 +71,7 @@ class ContextSums(StudySums):
         e, basis = self.context, self.covariates.left
         square = xp.square(e)
         self.second = (basis * square[:, None]).T @ basis                   # M
-        self.moments = products.columns(xp.stack([e, square, xp.square(square)], axis=1))
+        self.moments = products.columns(xp.stack([e, square, xp.square(square)], axis=1), parts=2)
         self.factors = xp.stack([xp.ones_like(e), e], axis=1)
         traits = [e] if inputs.phenotype is None else [e, xp.asarray(inputs.phenotype, dtype=xp.float64)]
         self.centred = products.columns(xp.stack([values - values.mean() for values in traits], axis=1))
@@ -82,7 +83,8 @@ class ContextSums(StudySums):
 
     def _basis(self):
         e = self.context
-        return self.p.columns(self.inputs.covariates, self.xp.stack([self.xp.ones_like(e), e, e * e, e * e * e], axis=1))
+        return self.p.columns(self.inputs.covariates, self.xp.stack([self.xp.ones_like(e), e, e * e, e * e * e], axis=1),
+                              parts=2)
 
     def standardize(self, block) -> dict[str, np.ndarray]:
         """Facts of the features X and W, first axis: t relative to the genotype standardized in the sample ("scale")

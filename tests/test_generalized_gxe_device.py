@@ -80,6 +80,20 @@ def _compare(expected, found, tolerance):
             np.testing.assert_allclose(b, a, rtol=0, atol=tolerance * max(1e-300, np.abs(a).max(initial=0)), err_msg=name)
 
 
+@pytest.mark.parametrize("devices", [(), *DEVICES])
+@pytest.mark.parametrize("precision", ["fp64", "fp32"])
+def test_a_variant_with_both_homozygotes_equally_often_counts(tmp_path, devices, precision):
+    """With one other person its mean is 1 and its scale would be 1, as for a variant without variation."""
+    case = _case(tmp_path, 41, n=71)
+    bed = np.fromfile(str(case[0]) + ".bed", np.uint8)
+    codes = np.r_[np.random.default_rng(1).permutation([0] * 35 + [3] * 35 + [2]), 0].astype(np.uint8)
+    bed[3 + 5 * 18: 3 + 6 * 18] = codes[0::4] | codes[1::4] << 2 | codes[2::4] << 4 | codes[3::4] << 6
+    bed.tofile(str(case[0]) + ".bed")
+    found = _run(case, devices, precision=precision)
+    assert found.affine_mean[5] == 1.0 and found.affine_inverse_scale[5] == np.nextafter(1.0, 2.0)
+    assert found.telemetry["variants_without_variation"] == 0
+
+
 @pytest.mark.parametrize("devices", DEVICES)
 @pytest.mark.parametrize("options", [dict(), dict(singleton=True), dict(one_hot=True), dict(fixed_effects=False),
                                      dict(q=1, k=1)])

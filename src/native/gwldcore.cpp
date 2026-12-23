@@ -361,59 +361,24 @@ static inline void phase2_commit_max_extreme(double local_max_extreme_ld,
     }
 }
 
-static inline void phase2_log_guard_counts(const char* label,
-                                           int blk_start,
-                                           int blk_end,
-                                           double extreme_ld_warn,
-                                           bool drop_extreme_updates,
-                                           unsigned long long nonfinite_updates,
-                                           unsigned long long extreme_updates,
-                                           double max_extreme_ld) {
-    const bool have_max = !std::isnan(max_extreme_ld) &&
-                          max_extreme_ld != -std::numeric_limits<double>::infinity();
-    if (std::isfinite(extreme_ld_warn)) {
-        if (have_max) {
-            std::fprintf(stderr,
-                "[phase2-watch] %s block [%d:%d) nonfinite_dropped=%llu extreme=%llu extreme_ld_warn=%.6g drop_extreme=%s max_extreme_ld=%.6g\n",
-                label, blk_start, blk_end, nonfinite_updates, extreme_updates,
-                extreme_ld_warn, drop_extreme_updates ? "yes" : "no", max_extreme_ld);
-        } else {
-            std::fprintf(stderr,
-                "[phase2-watch] %s block [%d:%d) nonfinite_dropped=%llu extreme=%llu extreme_ld_warn=%.6g drop_extreme=%s\n",
-                label, blk_start, blk_end, nonfinite_updates, extreme_updates,
-                extreme_ld_warn, drop_extreme_updates ? "yes" : "no");
-        }
-    } else {
-        if (have_max) {
-            std::fprintf(stderr,
-                "[phase2-watch] %s block [%d:%d) nonfinite_dropped=%llu extreme=%llu extreme_ld_warn=off drop_extreme=%s max_extreme_ld=%.6g\n",
-                label, blk_start, blk_end, nonfinite_updates, extreme_updates,
-                drop_extreme_updates ? "yes" : "no", max_extreme_ld);
-        } else {
-            std::fprintf(stderr,
-                "[phase2-watch] %s block [%d:%d) nonfinite_dropped=%llu extreme=%llu extreme_ld_warn=off drop_extreme=%s\n",
-                label, blk_start, blk_end, nonfinite_updates, extreme_updates,
-                drop_extreme_updates ? "yes" : "no");
-        }
-    }
-    if (nonfinite_updates > 0) {
-        std::fprintf(stderr,
-            "[phase2-warning] %s block [%d:%d): dropped %llu non-finite LD-score updates.\n",
-            label, blk_start, blk_end, nonfinite_updates);
-    }
-    if (extreme_updates > 0) {
-        if (std::isfinite(extreme_ld_warn) && have_max) {
-            std::fprintf(stderr,
-                "[phase2-warning] %s block [%d:%d): %llu finite updates exceeded the %.6g LD-score warning threshold (largest %.6g). They were %s; this is not a normal LD-score range, so inspect the covariates and rare bins before using this run.\n",
-                label, blk_start, blk_end, extreme_updates, extreme_ld_warn, max_extreme_ld,
-                drop_extreme_updates ? "dropped" : "kept");
-        } else {
-            std::fprintf(stderr,
-                "[phase2-warning] %s block [%d:%d): %llu finite updates exceeded the LD-score warning threshold. They were %s; inspect this run before using it.\n",
-                label, blk_start, blk_end, extreme_updates,
-                drop_extreme_updates ? "dropped" : "kept");
-        }
-    }
+// Stops the run when values were not finite or extreme: a reference without them would look complete.
+static inline void phase2_refuse_bad_updates(int blk_start,
+                                             int blk_end,
+                                             double extreme_ld_warn,
+                                             bool drop_extreme_updates,
+                                             unsigned long long nonfinite_updates,
+                                             unsigned long long extreme_updates,
+                                             double max_extreme_ld) {
+    if (nonfinite_updates == 0 && extreme_updates == 0) return;
+    char text[640];
+    std::snprintf(text, sizeof text,
+        "LD scores of variants %d to %d: %llu values are not finite and %llu are above %.3g per variant (largest %.3g). "
+        "Such values come from a variant that the covariates explain almost fully, or from very large annotation "
+        "weights. For the latter, SUMMIT_P2_EXTREME_LD_WARN=0 accepts any finite value",
+        blk_start + 1, blk_end, nonfinite_updates, extreme_updates, extreme_ld_warn,
+        extreme_updates > 0 ? max_extreme_ld : 0.0);
+    if (nonfinite_updates > 0 || drop_extreme_updates) throw std::runtime_error(text);
+    std::fprintf(stderr, "[phase2-warning] %s\n", text);
 }
 
 // ------------------------------- Small helpers -------------------------------
@@ -2395,7 +2360,7 @@ static void phase2_accum_XtXz_chunk_impl(const std::string &bed_prefix,
             t.add_reduce(std::chrono::duration<double, std::milli>(t5 - t4).count());
         }
     }
-    phase2_log_guard_counts("accum", blk_start, blk_end, extreme_ld_warn,
+    phase2_refuse_bad_updates(blk_start, blk_end, extreme_ld_warn,
                             drop_extreme_updates,
                             nonfinite_updates.load(std::memory_order_relaxed),
                             extreme_updates.load(std::memory_order_relaxed),
@@ -2713,7 +2678,7 @@ void phase2_accum_XtXz_bed_mailman_impl(const std::string &bed_prefix,
             }
         }
     }
-    phase2_log_guard_counts("mailman", blk_start, blk_end, extreme_ld_warn,
+    phase2_refuse_bad_updates(blk_start, blk_end, extreme_ld_warn,
                             drop_extreme_updates,
                             nonfinite_updates.load(std::memory_order_relaxed),
                             extreme_updates.load(std::memory_order_relaxed),
@@ -2915,7 +2880,7 @@ void phase2_accum_XtXz_bed_mailman_rm_impl(const std::string &bed_prefix,
             }
         }
     }
-    phase2_log_guard_counts("mailman-rowmajor", blk_start, blk_end, extreme_ld_warn,
+    phase2_refuse_bad_updates(blk_start, blk_end, extreme_ld_warn,
                             drop_extreme_updates,
                             nonfinite_updates.load(std::memory_order_relaxed),
                             extreme_updates.load(std::memory_order_relaxed),
@@ -3599,12 +3564,14 @@ static void decode_values(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_co
 }
 
 // The fixed-point words of person columns: out[p, offset + s F + f] = rint(left[p, f] right[p, first + s] scale[s, f]),
-// with the product formed in the type of the columns. `scale` holds powers of two and the words stay below 2^51.
+// with the product formed in the type of the columns. `scale` holds powers of two and the words stay below 2^51. With
+// `finer`, another power of two, the words are rint(finer times what that rounding leaves), which are the next bits.
 template <typename T>
 static void fixed_words(nb::ndarray<const T, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> left,
                         nb::ndarray<const T, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> right, int64_t first,
                         nb::ndarray<const double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> scale,
-                        nb::ndarray<double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out, int64_t offset)
+                        nb::ndarray<double, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out, int64_t offset,
+                        double finer)
 {
     const size_t people = left.shape(0), F = left.shape(1), S = scale.shape(0), stride = out.shape(1);
     if (right.shape(0) != people || out.shape(0) != people || scale.shape(1) != F || first < 0 || offset < 0
@@ -3626,6 +3593,11 @@ static void fixed_words(nb::ndarray<const T, nb::shape<-1, -1>, nb::c_contig, nb
             for (size_t f = 0; f < F; ++f) {
                 const T product = x[f] * y;
                 w[f] = ((double) product * u[f] + magic) - magic;
+            }
+            if (finer == 0.0) continue;
+            for (size_t f = 0; f < F; ++f) {
+                const T product = x[f] * y;
+                w[f] = (((double) product * u[f] - w[f]) * finer + magic) - magic;
             }
         }
     }
@@ -3812,17 +3784,17 @@ NB_MODULE(gwldcore, m) {
     m.def("standardize_dosage_inplace", &standardize_dosage_inplace_impl<double>,
           nb::arg("Geno"), nb::arg("ddof") = 1, nb::arg("missing_value") = -9.0,
           nb::arg("num_threads") = 0);
-    m.def("pack_calls", &pack_calls, nb::arg("calls"), nb::arg("out"));
-    m.def("select_codes", &select_codes, nb::arg("packed"), nb::arg("order"), nb::arg("runs"), nb::arg("out"));
+    m.def("pack_calls", &pack_calls, nb::arg("calls"), nb::arg("out").noconvert());
+    m.def("select_codes", &select_codes, nb::arg("packed"), nb::arg("order"), nb::arg("runs"), nb::arg("out").noconvert());
     m.def("fixed_words", &fixed_words<float>, nb::arg("left"), nb::arg("right"), nb::arg("first"), nb::arg("scale"),
-          nb::arg("out"), nb::arg("offset"));
+          nb::arg("out").noconvert(), nb::arg("offset"), nb::arg("finer") = 0.0);
     m.def("fixed_words", &fixed_words<double>, nb::arg("left"), nb::arg("right"), nb::arg("first"), nb::arg("scale"),
-          nb::arg("out"), nb::arg("offset"));
-    m.def("missing_sums", &missing_sums, nb::arg("packed"), nb::arg("first"), nb::arg("values"), nb::arg("out"));
+          nb::arg("out").noconvert(), nb::arg("offset"), nb::arg("finer") = 0.0);
+    m.def("missing_sums", &missing_sums, nb::arg("packed"), nb::arg("first"), nb::arg("values"), nb::arg("out").noconvert());
     m.def("decode_values", &decode_values, nb::arg("packed"), nb::arg("rows"), nb::arg("values"), nb::arg("first"),
-          nb::arg("out"));
+          nb::arg("out").noconvert());
     m.def("carrier_products", &carrier_products, nb::arg("a"), nb::arg("rows_a"), nb::arg("b"), nb::arg("rows_b"),
-          nb::arg("out"));
+          nb::arg("out").noconvert());
     m.def("random_vectors", &random_vectors_impl<float>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),
           nb::arg("rand_dist"), nb::arg("seed"), nb::arg("v_run") = 0);
     m.def("random_vectors", &random_vectors_impl<double>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),
