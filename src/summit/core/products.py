@@ -168,10 +168,10 @@ class Products:
         """G'b for columns, or for the range s0..s1-1 of their right-hand factor, given as (columns, s0, s1). Each
         request yields a float64 array (s1 - s0) x F x variants. The genotypes are decoded once for all requests."""
         requests = [(c, 0, c.shape[0]) if isinstance(c, Columns) else c for c in requests]
-        if not requests:
-            return
-        for (columns, s0, s1), value in zip(requests, self._transpose(block, requests)):
-            yield value.reshape(s1 - s0, columns.shape[1], block.width)
+        shapes = [(s1 - s0, columns.shape[1], block.width) for columns, s0, s1 in requests]
+        values = self._transpose(block, [request for request, shape in zip(requests, shapes) if shape[0] * shape[1]])
+        for shape in shapes:                                              # a request without columns has no product
+            yield next(values).reshape(shape) if shape[0] * shape[1] else self.xp.empty(shape)
 
     def forward(self, block: Block, weights, variants=None):
         """Gb over `variants` of the block (positions; default: all). `weights` is columns x variants (float64);
@@ -200,7 +200,7 @@ class Products:
         words = xp.concatenate([counted, shifted[:, xp.asarray(gaps)]], axis=1) if gaps.size else counted
         for lo in range(0, self.n, self.chunk):
             hi = min(self.n, lo + self.chunk)
-            yield lo, hi, self._forward(block, variants, variants[gaps], lo, hi, words, base, unit)
+            yield lo, hi, self._forward(block, variants, gaps, lo, hi, words, base, unit)
 
     def transpose_squares(self, block: Block, columns: Columns, linear=None):
         """sum_i b_i g_ij^2 for every column: S x F x variants. `linear` is transpose(block, columns), if at hand.
@@ -276,6 +276,8 @@ class Products:
     # ---------------------------------------------------------------------------------------- array primitives (CPU)
     def _setup(self) -> None:
         self._memory: dict = {}
+        first = np.flatnonzero(np.r_[True, np.diff(self.rows) != 1])
+        self._runs = np.stack([self.rows[first], np.diff(np.r_[first, self.n])], axis=1)      # neighbours in the file
 
     def finish(self) -> None:
         """Wait for the work queued on the device."""
@@ -299,16 +301,11 @@ class Products:
         return np.array(values, dtype=kind, order="C", ndmin=2, copy=True)
 
     def _load(self, packed: np.ndarray, order):
-        packed = packed if order is None else packed[order]
-        if not self.whole:
-            shift = (2 * (self.rows & 3)).astype(np.uint8)
-            codes = np.full((packed.shape[0], (self.n + 3) // 4 * 4), 3, dtype=np.uint8)
-            codes[:, : self.n] = packed[:, self.rows >> 2] >> shift & 3
-            return codes[:, 0::4] | codes[:, 1::4] << 2 | codes[:, 2::4] << 4 | codes[:, 3::4] << 6
-        packed = np.array(packed, dtype=np.uint8, order="C", copy=True)
-        if self.n % 4:                                                    # unused codes of the last byte
-            packed[:, -1] |= np.uint8(0xFF << 2 * (self.n % 4) & 0xFF)
-        return packed
+        from .. import gwldcore
+        order = np.arange(len(packed)) if order is None else order
+        out = np.empty((order.size, (self.n + 3) // 4), dtype=np.uint8)
+        gwldcore.select_codes(np.ascontiguousarray(packed), order, self._runs, out)
+        return out
 
     def _count(self, packed):
         low, high = packed & _LOW, packed >> 1 & _LOW
@@ -349,22 +346,25 @@ class Products:
             for (c, s0, _), scale, offset in zip(requests, scales, edges):
                 gwldcore.fixed_words(c.left[lo:hi], c.right[lo:hi], s0, scale, q, int(offset))
             part = self._held("sums", width, edges[-1])
+            whole = self._held("integers", width, edges[-1]).view(np.int64)
             np.matmul(self._decode(block, range(width), _ALLELE, lo, hi), q, out=part)
-            np.add(product, part, out=product, casting="unsafe")
-            np.add(total, q.sum(axis=0), out=total, casting="unsafe")
+            np.copyto(whole, part, casting="unsafe")                      # int64 + float64 would add in float64
+            product += whole
+            total += q.sum(axis=0).astype(np.int64)
             if gaps:
                 gwldcore.missing_sums(block.packed, lo, q, part)
-                np.add(missing, part, out=missing, casting="unsafe")
+                np.copyto(whole, part, casting="unsafe")
+                missing += whole
         for (columns, s0, s1), a, b in zip(requests, edges, edges[1:]):
             value = (total[a:b, None] - missing[:, a:b].T).astype(np.float64) * block.mean
             value = (product[:, a:b].T.astype(np.float64) - value) * block.inverse_sd
             yield np.ascontiguousarray(value) * self._units(columns, s0, s1)[:, None]
 
     def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, lo: int, hi: int, words, base, unit):
-        """(sum over `variants` of allele counts times `words`, plus the sum over the variants `gaps` of missing calls
-        times the words after them, minus `base`) * unit, for people lo..hi-1: columns x people."""
+        """(sum over `variants` of allele counts times `words`, plus the sum over variants[gaps] of missing calls times
+        the words after them, minus `base`) * unit, for people lo..hi-1: columns x people."""
         total = -np.repeat(base[:, None], hi - lo, axis=1)
-        for listed, table, offset in ((variants, _ALLELE, 0), (gaps, _ABSENT, variants.size)):
+        for listed, table, offset in ((variants, _ALLELE, 0), (variants[gaps], _ABSENT, variants.size)):
             step = 1 << (52 - word_bits(FINE))
             for a in range(0, len(listed), step):
                 part = listed[a: a + step]

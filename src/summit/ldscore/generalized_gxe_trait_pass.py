@@ -82,7 +82,7 @@ class TraitInputs:
         columns = (self.study.basis.shape[1] + self.study.fixed.shape[1] + 2 * self.linear[0].shape[1]
                    + self.square[0].shape[1] + 2 * self.study.phenotypes.shape[1])
         fixed = 16 * n * columns + (3 << 30)
-        each = (n_total + 3 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 8 * self.values
+        each = (n_total + 4 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 8 * self.values
         width = WIDEST_BLOCK
         while width > 256 and fixed + width * each > 0.85 * free_bytes:
             width //= 2
@@ -122,13 +122,13 @@ class _Worker:
         block = replace(block, mean=inputs.mean[order], inverse_sd=inputs.inverse_sd[order])
         weights = xp.asarray(inputs.axes.weights[order])
         q, r = self.sums.q, self.sums.r
-        contexts, fixed = self.columns[0].shape[1], self.columns[1].shape[1]
+        contexts, fixed = inputs.study.basis.shape[1], inputs.study.fixed.shape[1]
         functions = 1 + inputs.study.residual.shape[1]
 
         values = self.p.transpose(block, self.squares, *self.columns)                             # decoded once
         squares = next(values)
         scores = next(values)                                                                     # T x Q x variants
-        cross = (self.linear @ next(values).reshape(self.linear.shape[1], -1)).reshape(functions, contexts, fixed, -1)
+        cross = (self.linear @ next(values).reshape(self.linear.shape[1], -1)).reshape(functions, contexts, fixed, block.width)
         if self.person is not None:
             weighted = xp.moveaxis(next(values), 1, 0)                                            # span x T x variants
             weighted = (self.linear @ weighted.reshape(self.linear.shape[1], -1)).reshape(functions, contexts, *weighted.shape[1:])

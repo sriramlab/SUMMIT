@@ -5,16 +5,20 @@ base-256 digits, x'q is one int8 x int8 -> int32 matrix product per run of peopl
 digits in 64-bit integers, checks them and standardizes. Missing calls are summed by a kernel that visits only them, or
 by extra rows of the matrix product where a variant misses many people.
 
-Every product is checked with integers and no tolerance. For the transpose product and random 64-bit weights u,
-u'(X'q) = (Xu)'q modulo 2^64, where Xu is computed from the two-bit codes by a different kernel, so decoding is covered
-too; one wrong output always shows. The forward product carries one more column, a signed sum of the others. A failed
-product is computed again once and then stops the run.
+Every product is checked with integers and no tolerance, against sums that other kernels form from the two-bit codes,
+so that decoding is covered too. With random odd 64-bit weights u and modulo 2^64,
+
+    transpose   u'(X'q) = (Xu)'q        forward   u'(q X') = (X (q'u))'        counts   u'(X'Y) = (Xu)'Y
+
+and one wrong output always shows. Sums of squares are fixed-point integers too, whose total over people follows from
+the genotype counts. A failed product is computed again once and then stops the run.
 
 Kernels round with a fused multiply-add: b * scale is exact (scale is a power of two), and adding 1.5 * 2^23 (2^52 in
 float64) leaves its nearest integer, ties to even, in the low bits. That is rint without the slow conversions.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Sequence
 
@@ -24,10 +28,10 @@ from .devices import DeviceError
 from .products import FINE, Block, Columns, ProductError, Products, factor_type, word_bits
 
 DENSE_MISSING = 0.05                    # missing calls above this share are summed by the matrix product
-CHECK_DIGITS = 7                        # base-256 digits of the check word of a forward product
-COUNT_DIGITS = 3                        # the same for a product of genotype counts
+SQUARE_BITS = 62                        # the word that holds one person's sum of squares
 SPAN = 16                               # right-hand columns one form_digits block handles
 SPREAD = 8                              # left-hand columns one missing_sums thread handles
+PIECE = 1 << 26                         # bytes copied to the GPU at a time
 ROWS = 16                               # cuBLAS is 4 times slower when an output column is not a multiple of 16 long
 INSTALL = ("GPU runs need CuPy for the installed CUDA version: python -m pip install 'cupy-cuda12x[ctk]' (or "
            "cupy-cuda13x[ctk]), or conda install -c conda-forge cupy")
@@ -85,15 +89,15 @@ extern "C" __global__ void decode(const u32* packed, int words, int first, int c
     }
 }
 
-// one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 for every person.
-extern "C" __global__ void person_check(const u32* packed, int words, int variants, const u64* u, const u64* v, u64 one,
-                                        u64* out) {
+// one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 over the listed variants, for the people of `count` words.
+extern "C" __global__ void person_check(const u32* packed, int words, int first, int count, const int* variants,
+                                        int listed, const u64* u, const u64* v, u64 one, u64* out) {
     int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= words) return;
+    if (k >= count) return;
     u64 a[16];
     for (int t = 0; t < 16; ++t) a[t] = one;
-    for (int j = 0; j < variants; ++j) {
-        u32 w = packed[(i64)j * words + k], two = TWO(w), het = HET(w), miss = MISS(w);
+    for (int j = 0; j < listed; ++j) {
+        u32 w = packed[(i64)variants[j] * words + first + k], two = TWO(w), het = HET(w), miss = MISS(w);
         u64 uj = u[j], vj = v[j];
         for (int t = 0; t < 16; ++t) {
             u32 b = 1u << (2 * t);
@@ -103,19 +107,33 @@ extern "C" __global__ void person_check(const u32* packed, int words, int varian
     for (int t = 0; t < 16; ++t) out[16 * k + t] = a[t];
 }
 
-// sum_j table_j[code] over the listed variants, in order, for every person.
+// sum_i c_i x_ij and, after those of all variants, sum_i c_i missing_ij, modulo 2^64.
+extern "C" __global__ void variant_check(const u32* packed, int words, int variants, const u64* c, u64* out) {
+    int j = blockIdx.y; u64 sum = 0, lost = 0;
+    for (int k = (blockIdx.x * blockDim.x + threadIdx.x) * 4, e = k + 4; k < e && k < words; ++k) {
+        u32 w = packed[(i64)j * words + k], two = TWO(w), het = HET(w), miss = MISS(w);
+        for (int t = 0; t < 16; ++t) {
+            u32 b = 1u << (2 * t); u64 value = c[16 * k + t];
+            if (two & b) sum += 2 * value; else if (het & b) sum += value; else if (miss & b) lost += value;
+        }
+    }
+    sum = warp_sum(sum); lost = warp_sum(lost);
+    if ((threadIdx.x & 31) == 0) { atomicAdd(out + j, sum); atomicAdd(out + variants + j, lost); }
+}
+
+// sum_j table_j[code] over the listed variants, for every person.
 extern "C" __global__ void person_squares(const u32* packed, int words, int n, const int* variants, int count,
-                                          const double* table, double* out) {
+                                          const i64* table, i64* out) {
     int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= words) return;
-    double a[16];
+    i64 a[16];
     for (int t = 0; t < 16; ++t) a[t] = 0;
     for (int j = 0; j < count; ++j) {
         u32 w = packed[(i64)variants[j] * words + k];
-        const double* value = table + 4 * j;
+        const i64* value = table + 4 * j;
         for (int t = 0; t < 16; ++t) a[t] += value[(w >> (2 * t)) & 3];
     }
-    for (int t = 0; t < 16; ++t) if (16 * k + t < n) out[16 * k + t] += a[t];
+    for (int t = 0; t < 16; ++t) if (16 * k + t < n) out[16 * k + t] = a[t];
 }
 
 __device__ __forceinline__ u64 join(const int* parts, i64 stride, int row, int rows, int digits, i64 column) {
@@ -148,19 +166,19 @@ extern "C" __global__ void join_transpose(const int* parts, i64 stride, int colu
     if ((threadIdx.x & 31) == 0) atomicAdd(found + c, check);
 }
 
-// (joined digits - base) * unit for every column and person; `bad` is set where the signed sum of the columns is not
-// the extra column, whose digits are the last `extra` rows.
-extern "C" __global__ void join_forward(const int* parts, i64 stride, int columns, int digits, int extra, int people,
-                                        const i64* base, const double* unit, const i64* signs, double* out, int* bad) {
+// (joined digits - base) * unit for every column and person; `bad` is set where sum_c u_c times the joined digits is
+// not the person's check.
+extern "C" __global__ void join_forward(const int* parts, i64 stride, int columns, int digits, int people, const i64* base,
+                                        const double* unit, const u64* u, const u64* check, double* out, int* bad) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= people) return;
     u64 sum = 0;
     for (int c = 0; c < columns; ++c) {
         u64 v = join(parts, stride, c, columns, digits, i);
-        sum += (u64)signs[c] * v;
+        sum += u[c] * v;
         out[(i64)c * people + i] = (double)((i64)v - base[c]) * unit[c];
     }
-    if (sum != join(parts + (i64)digits * columns * stride, stride, 0, 1, extra, i)) *bad = 1;
+    if (sum != check[i]) *bad = 1;
 }
 
 #ifdef DIGITS
@@ -204,9 +222,10 @@ extern "C" __global__ void form_digits(const real* left, const real* right, int 
     }
 }
 
-// Sum of q over the missing calls of each variant: words with a missing call, listed by variant. A thread keeps one
-// right-hand column and SPREAD left-hand columns, so that only the person's factors are read inside the loop.
-extern "C" __global__ void missing_sums(const u32* packed, int words, const i64* where, const i64* offsets, int variants,
+// Sum of q over the missing calls of each variant: `where` lists the words with a missing call, variant after variant.
+// A thread keeps one right-hand column and SPREAD left-hand columns, so that only the person's factors are read inside
+// the loop.
+extern "C" __global__ void missing_sums(const u32* packed, int words, const int* where, const i64* offsets, int variants,
                                         const real* left, const real* right, int F, int S, int s0, int columns,
                                         const real* scale, i64* out) {
     int j = blockIdx.x, id = blockIdx.y * blockDim.x + threadIdx.x, s = id % columns, f0 = id / columns * SPREAD;
@@ -215,8 +234,8 @@ extern "C" __global__ void missing_sums(const u32* packed, int words, const i64*
     real c[SPREAD]; uword a[SPREAD]; i64 whole[SPREAD];
     for (int f = 0; f < SPREAD; ++f) { c[f] = f < width ? scale[s * F + f0 + f] : 0; a[f] = 0; whole[f] = 0; }
     for (i64 p = offsets[j]; p < offsets[j + 1]; ++p) {
-        i64 at = where[p]; int k = (int)(at - (i64)j * words);
-        for (u32 m = MISS(packed[at]); m; m &= m - 1, ++calls) {
+        int k = where[p];
+        for (u32 m = MISS(packed[(i64)j * words + k]); m; m &= m - 1, ++calls) {
             i64 i = 16 * k + (__ffs(m) - 1) / 2;
             real value = right[i * S + s0 + s]; const real* l = left + i * F + f0;
             for (int f = 0; f < SPREAD; ++f) if (f < width) a[f] += (uword)BITS(l[f] * value, c[f]);
@@ -273,9 +292,15 @@ def gpu_count(required: bool = False) -> int:
 def free_memory(number: int) -> int:
     """Free bytes of one GPU, after returning what CuPy keeps from earlier work in this process."""
     cp = _cupy()
-    with cp.cuda.Device(number) as gpu:
+
+    def read() -> int:
+        gpu = cp.cuda.Device(number)
+        gpu.use()
         cp.get_default_memory_pool().free_all_blocks()
         return int(gpu.mem_info[0])
+    # On a thread of its own: `with Device(...)` ends by selecting the previous GPU, which starts a context there.
+    with ThreadPoolExecutor(1) as thread:
+        return thread.submit(read).result()
 
 
 class CudaProducts(Products):
@@ -295,7 +320,7 @@ class CudaProducts(Products):
         self.words = (self.n + 15) // 16
         self._rows = cp.asarray(self.rows if not self.whole else np.zeros(1), dtype=cp.int32)
         rng = np.random.default_rng(20261222)                             # weights of the integrity checks
-        self._weights = lambda size: rng.integers(0, 1 << 64, size, dtype=np.uint64) | np.uint64(1)
+        self._weights = lambda size: cp.asarray(rng.integers(0, 1 << 64, size, dtype=np.uint64) | np.uint64(1))
 
     def activate(self) -> None:
         """Make this GPU the current one of the calling thread."""
@@ -321,8 +346,17 @@ class CudaProducts(Products):
 
     def _place(self, values, kind):
         cp = self.xp
-        values = cp.asarray(values)
-        return cp.array(values.reshape(values.shape[0], -1), dtype=kind, order="C", copy=True)
+        if isinstance(values, cp.ndarray):
+            return cp.array(values.reshape(values.shape[0], -1), dtype=kind, order="C", copy=True)
+        # In pieces that are contiguous on the host: CuPy copies each through pinned memory of its size.
+        values = np.asarray(values)
+        values = values.reshape(values.shape[0], -1)
+        out = cp.empty(values.shape, dtype=kind)
+        source, target = (values.T, out.T) if values.flags.f_contiguous else (values, out)
+        step = max(1, PIECE // max(1, source.itemsize * source.shape[1]))
+        for a in range(0, len(source), step):
+            target[a: a + step] = cp.asarray(source[a: a + step])
+        return out
 
     def _load(self, packed: np.ndarray, order):
         cp = self.xp
@@ -357,21 +391,36 @@ class CudaProducts(Products):
                       out.shape[1], cublas.CUBLAS_COMPUTE_32I, -1)
 
     def _missing_words(self, block: Block, skip: np.ndarray):
-        """Positions of the code words with a missing call, by variant, leaving out the variants of `skip`."""
+        """The code words with a missing call, as positions in their variant's row, variant after variant, and where
+        those of each variant begin. The variants of `skip` are left out. Takes at most 4 bytes a word."""
         if "missing" not in block.extra:
             cp = self.xp
-            step = max(1, (1 << 26) // self.words)
-            parts = []
+            lost = np.where(skip, 0, self.n - block.observed)
+            where = cp.empty(int(np.minimum(lost, self.words).sum()), dtype=cp.int32)
+            offsets, step = np.zeros(block.width + 1, dtype=np.int64), max(1, (1 << 22) // self.words)
             for a in range(0, block.width, step):
-                codes = block.packed[a: a + step]
-                bits = codes & ~(codes >> 1) & 0x55555555
-                if skip[a: a + step].any():
-                    bits[cp.asarray(np.flatnonzero(skip[a: a + step]))] = 0
-                parts.append(cp.flatnonzero(bits) + a * self.words)
-            where = cp.concatenate(parts).astype(cp.int64)
-            block.extra["missing"] = where, cp.searchsorted(
-                where, cp.arange(block.width + 1, dtype=cp.int64) * self.words).astype(cp.int64)
+                e = min(block.width, a + step)
+                bits = block.packed[a:e]
+                bits = bits & ~(bits >> 1) & 0x55555555
+                if skip[a:e].any():
+                    bits[cp.asarray(np.flatnonzero(skip[a:e]))] = 0
+                at = cp.flatnonzero(bits) if lost[a:e].any() else np.empty(0)
+                offsets[a + 1: e + 1] = offsets[a]
+                if at.size:
+                    where[offsets[a]: offsets[a] + at.size] = at % self.words
+                    offsets[a + 1: e + 1] += cp.asnumpy(cp.searchsorted(at, cp.arange(1, e - a + 1) * self.words))
+            block.extra["missing"] = where, cp.asarray(offsets)
         return block.extra["missing"]
+
+    def _person_check(self, block: Block, variants, u, v, one, lo: int, hi: int):
+        """one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 over `variants` for people lo..hi-1, and zeros or `one`
+        for those that pad the last word."""
+        cp = self.xp
+        count = (hi - lo + 15) // 16
+        out = cp.empty(count * 16, dtype=cp.uint64)
+        self._run("person_check", count, 256, block.packed, np.int32(self.words), np.int32(lo // 16), np.int32(count),
+                  variants, np.int32(variants.size), u, v, np.uint64(one), out)
+        return out
 
     def _transpose(self, block: Block, requests: Sequence[tuple[Columns, int, int]], repeated: bool = False):
         cp = self.xp
@@ -382,13 +431,11 @@ class CudaProducts(Products):
         height = _padded(used, ROWS)
         place = np.full(width, -1, dtype=np.int32)
         place[dense] = np.arange(dense.size)
-        u, v, one = self._weights(width), self._weights(width), self._weights(1)[0]
+        every = cp.arange(width, dtype=cp.int32)
+        u, v, one = self._weights(width), self._weights(width), np.uint64(int(self._weights(1)[0]))
         shared = dict(sparse=bool((lost[lost <= DENSE_MISSING * self.n] > 0).any()), dense=cp.asarray(place),
-                      mean=cp.asarray(block.mean), inverse=cp.asarray(block.inverse_sd), u=cp.asarray(u),
-                      v=cp.asarray(v), one=one)
-        check = cp.empty(self.words * 16, dtype=cp.uint64)
-        self._run("person_check", self.words, 256, block.packed, np.int32(self.words), np.int32(width), shared["u"],
-                  shared["v"], one, check)
+                      mean=cp.asarray(block.mean), inverse=cp.asarray(block.inverse_sd), u=u, v=v, one=one)
+        check = self._person_check(block, every, u, v, one, 0, self.n)
         tiles = []
         for number, (columns, s0, s1) in enumerate(requests):
             step = max(1, self.scratch_bytes // (columns.digits * columns.shape[1] * self.chunk))
@@ -399,7 +446,6 @@ class CudaProducts(Products):
                 tiles.append((number, columns, a, e, cp.ascontiguousarray(scale.astype(columns.right.dtype)),
                               cp.zeros((columns.digits * count, height), dtype=cp.int32), cp.zeros(count, dtype=cp.uint64)))
         dense_rows = cp.asarray(dense, dtype=cp.int32)
-        every = cp.arange(width, dtype=cp.int32)
         for lo in range(0, self.n, self.chunk):
             hi = min(self.n, lo + self.chunk)
             padded = _padded(hi - lo, 16)
@@ -468,21 +514,25 @@ class CudaProducts(Products):
     def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, lo: int, hi: int, words, base, unit):
         cp = self.xp
         count, used = words.shape
-        signs = cp.asarray(np.random.default_rng(count).choice([-1, 1], count), dtype=cp.int64)
         height = _padded(used, ROWS)
-        right = cp.concatenate([self._digits(words, FINE, height),
-                                self._digits((words * signs[:, None]).sum(axis=0, keepdims=True), CHECK_DIGITS, height)])
+        right = self._digits(words, FINE, height)
+        u = self._weights(count)
+        weights = (words.view(cp.uint64) * u[:, None]).sum(axis=0)
+        absent = cp.zeros(variants.size, dtype=cp.uint64)
+        absent[cp.asarray(gaps)] = weights[variants.size:]
+        listed = cp.asarray(variants, dtype=cp.int32)
         for _ in range(2):
+            check = self._person_check(block, listed, weights[: variants.size], absent, 0, lo, hi)
             plane = cp.empty((height, _padded(hi - lo, 16)), dtype=cp.int8)
-            self._codes_as_bytes(block, cp.asarray(variants, dtype=cp.int32), lo, hi, False, plane)
+            self._codes_as_bytes(block, listed, lo, hi, False, plane)
             if gaps.size:
-                self._codes_as_bytes(block, cp.asarray(gaps, dtype=cp.int32), lo, hi, True, plane[variants.size:])
+                self._codes_as_bytes(block, listed[cp.asarray(gaps)], lo, hi, True, plane[variants.size:])
             plane[used:] = 0
             parts = cp.empty((right.shape[0], plane.shape[1]), dtype=cp.int32)
             self._multiply(plane, right, parts, transpose=False, add=False)
             out, bad = cp.empty((count, hi - lo)), cp.zeros(1, dtype=cp.int32)
             self._run("join_forward", hi - lo, 256, parts, np.int64(parts.shape[1]), np.int32(count), np.int32(FINE),
-                      np.int32(CHECK_DIGITS), np.int32(hi - lo), base, unit, signs, out, bad)
+                      np.int32(hi - lo), base, unit, u, check, out, bad)
             self.checks["checked_products"] += 1
             if not int(bad[0]):
                 return out
@@ -492,41 +542,55 @@ class CudaProducts(Products):
     def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
         cp = self.xp
         out = cp.zeros((weights.shape[0], self.n))
-        for k in range(weights.shape[0]):
-            used = np.flatnonzero(weights[k])
-            if used.size:
+        people = np.stack([block.homozygous, self.n - block.observed, block.heterozygous,
+                           block.observed - block.heterozygous - block.homozygous], axis=1)       # by two-bit code
+        for k, weight in enumerate(weights):
+            used = np.flatnonzero(weight)
+            if not used.size:
+                continue
+            values = np.where(people[used] > 0, table[used] * weight[used, None], 0.0)
+            scale = SQUARE_BITS - int(np.frexp(np.abs(values).max(axis=1).sum())[1])
+            words = np.rint(np.ldexp(values, scale)).astype(np.int64)
+            expected = int((people[used].astype(np.uint64) * words.astype(np.uint64)).sum())
+            for _ in range(2):
+                sums = cp.empty(self.n, dtype=cp.int64)
                 self._run("person_squares", self.words, 256, block.packed, np.int32(self.words), np.int32(self.n),
-                          cp.asarray(used, dtype=cp.int32), np.int32(used.size),
-                          cp.asarray(table[used] * weights[k, used, None]), out[k])
+                          cp.asarray(used, dtype=cp.int32), np.int32(used.size), cp.asarray(words), sums)
+                self.checks["checked_products"] += 1
+                if int(sums.view(cp.uint64).sum()) == expected:
+                    break
+                self.checks["recomputed_products"] += 1
+            else:
+                raise self._unreliable()
+            out[k] = sums.astype(cp.float64) * np.ldexp(1.0, -scale)
         return out
 
     def _count_products(self, first: Block, second: Block, gaps_first: np.ndarray, gaps_second: np.ndarray):
-        """As on the CPU. The digits of a signed sum of the rows of `first` are multiplied along as extra rows, whose
-        products must be the same signed sum of the other rows of the result."""
+        """As on the CPU."""
         cp = self.xp
-        used = first.width + gaps_first.size
-        signs = np.zeros((1, _padded(used + COUNT_DIGITS, ROWS)), dtype=np.int8)
-        signs[0, :used] = np.random.default_rng(used).choice([-1, 1], used)
-        signs = cp.asarray(signs)
+        rows, width = first.width + gaps_first.size, second.width + gaps_second.size
+        u = self._weights(rows)
+        absent = cp.zeros(first.width, dtype=cp.uint64)
+        absent[cp.asarray(gaps_first)] = u[first.width:]
         for _ in range(2):
-            out = None
+            person = self._person_check(first, cp.arange(first.width, dtype=cp.int32), u[: first.width], absent, 0, 0, self.n)
+            expected = cp.zeros(2 * second.width, dtype=cp.uint64)
+            self._run("variant_check", (self.words + 3) // 4, 256, second.packed, np.int32(self.words),
+                      np.int32(second.width), person, expected, tasks=second.width)
+            out = cp.zeros((_padded(rows, ROWS), _padded(width, ROWS)), dtype=cp.int32)
             for lo in range(0, self.n, self.chunk):
                 hi = min(self.n, lo + self.chunk)
                 a = self._counts(first, gaps_first, lo, hi)
                 b = a if second is first else self._counts(second, gaps_second, lo, hi)
-                total = cp.empty((1, a.shape[1]), dtype=cp.int32)
-                self._multiply(a, signs, total, transpose=False, add=False)
-                a[used: used + COUNT_DIGITS] = self._digits(total.astype(cp.int64), COUNT_DIGITS, a.shape[1])
-                if out is None:
-                    out = cp.zeros((a.shape[0], b.shape[0]), dtype=cp.int32)
                 self._multiply(b, a, out, transpose=True, add=True)
-            width = second.width + gaps_second.size
-            expected = (out[:used, :width].astype(cp.int64) * signs[0, :used, None]).sum(axis=0)
-            found = (out[used: used + COUNT_DIGITS, :width].astype(cp.int64)
-                     * (256 ** cp.arange(COUNT_DIGITS, dtype=cp.int64))[:, None]).sum(axis=0)
+            found = cp.zeros(width, dtype=cp.uint64)
+            for a in range(0, rows, 1024):
+                e = min(rows, a + 1024)
+                found += (out[a:e, :width].astype(cp.uint64) * u[a:e, None]).sum(axis=0)
+            columns = cp.asarray(np.r_[np.arange(second.width), second.width + gaps_second])
             self.checks["checked_products"] += 1
-            if bool((expected == found).all()):
-                return out[:used, :width]
+            if bool((expected[columns] == found).all()):
+                return out[:rows, :width]
             self.checks["recomputed_products"] += 1
         raise self._unreliable()
 
@@ -534,7 +598,7 @@ class CudaProducts(Products):
         """Allele counts of every variant and missing calls of the variants `gaps`, then rows of zeros."""
         cp = self.xp
         used = block.width + gaps.size
-        out = cp.empty((_padded(used + COUNT_DIGITS, ROWS), _padded(hi - lo, 16)), dtype=cp.int8)
+        out = cp.empty((_padded(used, ROWS), _padded(hi - lo, 16)), dtype=cp.int8)
         out[used:] = 0
         self._codes_as_bytes(block, cp.arange(block.width, dtype=cp.int32), lo, hi, False, out)
         if gaps.size:

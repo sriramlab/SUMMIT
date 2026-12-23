@@ -47,9 +47,12 @@ class BlockPipeline:
         if len(self._pending) >= SLOTS * (1 if every else len(self.devices)):
             self._collect()
         self.blocks += 1
-        buffer = self._free.pop() if self._free else None
-        if buffer is None or len(buffer) < stop - start:
-            buffer = self.workers[turn[0]].p.host_buffer((stop - start, self.genotypes.bytes_per_variant), np.uint8)
+        if not self._free:                                                # the first block: memory for every slot
+            on = turn[:1] if every else range(len(self.devices))
+            self._free = [future.result() for future in [self._buffer(i, stop - start) for i in on for _ in range(SLOTS)]]
+        buffer = self._free.pop()
+        if len(buffer) < stop - start:
+            buffer = self._buffer(turn[0], stop - start).result()
         packed = buffer[: stop - start]
         self.genotypes.read_into(packed, self.first_variant + start)
         self._pending.append(([self._pools[i].submit(work, self.workers[i], packed) for i in turn], buffer, then))
@@ -67,7 +70,9 @@ class BlockPipeline:
         return [pool.submit(call, w).result() for pool, w in zip(self._pools, self.workers)]
 
     def evidence(self) -> dict:
-        """What the devices checked: products verified, and products that had to be computed again."""
+        """At the end of a run: what the devices checked, as products verified and products that had to be computed
+        again. Raises when the genotype file was modified during the run."""
+        self.genotypes.require_unchanged()
         checks = [dict(worker.p.checks) for worker in self.workers]
         return {"devices": list(self.devices), "blocks": self.blocks,
                 **{name: sum(check[name] for check in checks) for name in checks[0]}}
@@ -80,6 +85,11 @@ class BlockPipeline:
         self._pending.clear()
         self._free.clear()
         self.workers = []
+
+    def _buffer(self, device: int, variants: int):
+        """Memory for one block, requested on the device's own thread: a GPU is only ever used from there."""
+        return self._pools[device].submit(self.workers[device].p.host_buffer,
+                                          (variants, self.genotypes.bytes_per_variant), np.uint8)
 
     def _collect(self) -> None:
         futures, buffer, then = self._pending.popleft()

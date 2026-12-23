@@ -304,6 +304,8 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         if log and now - last > progress_every:
             log.info(f"{c1} of {stop - first} variants")
             last = now
+    bed.require_unchanged()
+    bed.close()
     stats_out["timing"] = timing
     return stats_out
 

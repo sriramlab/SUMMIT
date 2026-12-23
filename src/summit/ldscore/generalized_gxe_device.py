@@ -84,7 +84,8 @@ def device_plan(free_bytes: int, *, n: int, q: int, r: int, k: int, families: in
                 panel: bool = False, digits: int = STANDARD) -> dict:
     """The widest block (a multiple of 16 variants; 0 if none fits) for `free_bytes` of device memory, and the memory
     for temporaries, which bounds the column digits, one target tile and one reduction of Y. `sets` counts the
-    inference blocks and strata whose sums are kept."""
+    inference blocks and strata whose sums are kept. A variant has n / 4 bytes of codes and up to as many for the list
+    of its missing calls."""
     p, people, real = q * (q + 1) // 2, min(n, PERSON_CHUNK), 4 if digits == STANDARD else 8
     scratch = int(min(2 << 30, max(1 << 20, free_bytes // 20)))
     back = max(probes, r * q)                            # columns of one forward product
@@ -92,7 +93,7 @@ def device_plan(free_bytes: int, *, n: int, q: int, r: int, k: int, families: in
                 + real * n * (k * probes + families) + 8 * n * (r + q)
                 + 8 * n * k * (1 + q) + 8 * k * (r * q) ** 2 + 8 * (probes + sets) * (k * p) ** 2
                 + (4 * FINE + 16) * back * people + 3 * scratch)
-    per_variant = (n // 4 + 2 * people + 4 * digits * k * probes * families + 24 * r * q + (FINE + 48) * back
+    per_variant = (n // 2 + 2 * people + 4 * digits * k * probes * families + 24 * r * q + (FINE + 48) * back
                    + 24 * p * p * k * panel)
     width = int((0.85 * free_bytes - standing) // per_variant)
     return {"block": max(0, min(WIDEST_BLOCK, width // 16 * 16)), "scratch_bytes": scratch,

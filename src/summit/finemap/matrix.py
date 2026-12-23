@@ -91,6 +91,7 @@ def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min
         common.append((np.minimum(copies, 2 * block.observed - copies) >= min_mac) & block.varies)
         kept.append(common[-1] & (left > 1.0 / LARGEST_VIF))
         stored.append(packed[kept[-1]])
+    genotypes.require_unchanged()
     genotypes.close()
     counted, called, kept = (np.concatenate(parts) for parts in (counted, called, kept))
     products, rare = np.concatenate(products, axis=1), int((~np.concatenate(common)).sum())

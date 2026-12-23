@@ -1966,12 +1966,15 @@ private:
     }
 
     std::unique_ptr<DirectContext> reader_;
-    // Set by configure_device: its worker threads compute, and in both
-    // passes write each variant's mean, inverse standard deviation and
-    // squared norm in place, so those arrays live until its last call.
+    // Set by configure_device: its worker threads compute, and write into the
+    // arrays they are given until the engine's `finish` or `close` returns.
+    // Those arrays are therefore members, never locals of a pass, which an
+    // error or an interrupt would free while a block is still in flight.
     nb::object device_engine_;
     nb::object device_evidence_;
     std::vector<double> device_squared_norm_;
+    std::vector<double> device_magnitude_;
+    std::vector<double> device_result_;
     int rows_ = 0;
     int variants_ = 0;
     int variant_start_ = 0;
@@ -6899,15 +6902,15 @@ void GeneralizedGxELDScoreDirectContext::execute_device_pass2() {
     const size_t b = static_cast<size_t>(probes_);
     const size_t c = static_cast<size_t>(components_);
     const size_t s = static_cast<size_t>(variant_layer_strata_);
-    std::vector<double> magnitudes(m, 0.0);
-    std::vector<double> results(m, 0.0);
+    device_magnitude_.assign(m, 0.0);
+    device_result_.assign(m, 0.0);
     {
         nb::gil_scoped_acquire gil;
         // The arrays the engine fills; it writes the per-variant ones block
         // by block and the others in `finish`.
         nb::dict out;
-        out["magnitude"] = device_view(magnitudes.data(), {m});
-        out["result"] = device_view(results.data(), {m});
+        out["magnitude"] = device_view(device_magnitude_.data(), {m});
+        out["result"] = device_view(device_result_.data(), {m});
         out["directed"] = device_view(directed_.data(), {k, p, k, p});
         out["diagonal"] = device_view(
             component_kernel_diagonal_.data(), {c, n}
@@ -6974,7 +6977,11 @@ void GeneralizedGxELDScoreDirectContext::execute_device_pass2() {
     }
     // `finish` was the engine's last write into this context's memory.
     std::vector<double>().swap(device_squared_norm_);
-    record_cancellation(variants_, magnitudes.data(), results.data());
+    record_cancellation(
+        variants_, device_magnitude_.data(), device_result_.data()
+    );
+    std::vector<double>().swap(device_magnitude_);
+    std::vector<double>().swap(device_result_);
     const auto finite = [](const std::vector<double>& values) {
         return std::all_of(values.begin(), values.end(), [](double value) {
             return std::isfinite(value);

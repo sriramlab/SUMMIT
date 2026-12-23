@@ -3504,6 +3504,62 @@ static void pack_calls(nb::ndarray<const int8_t, nb::shape<-1, -1>, nb::c_contig
     }
 }
 
+// The two-bit codes of chosen people of the variants order[0], order[1], ...: `runs` lists the people, in order, as runs
+// of neighbours in the file (first, count). The unused codes of a row's last byte are 3 (no column-5 allele).
+static void select_codes(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> packed,
+                         nb::ndarray<const int64_t, nb::shape<-1>, nb::c_contig, nb::device::cpu> order,
+                         nb::ndarray<const int64_t, nb::shape<-1, 2>, nb::c_contig, nb::device::cpu> runs,
+                         nb::ndarray<uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out)
+{
+    const int64_t variants = (int64_t) packed.shape(0), stride = (int64_t) packed.shape(1);
+    const int64_t count = (int64_t) order.shape(0), width = (int64_t) out.shape(1), pieces = (int64_t) runs.shape(0);
+    const int64_t *row = order.data(), *run = runs.data();
+    int64_t people = 0;
+    for (int64_t r = 0; r < pieces; ++r) {
+        if (run[2 * r] < 0 || run[2 * r + 1] < 1 || run[2 * r] + run[2 * r + 1] > 4 * stride)
+            throw std::runtime_error("select_codes: no such person");
+        people += run[2 * r + 1];
+    }
+    if ((int64_t) out.shape(0) != count || width != (people + 3) / 4)
+        throw std::runtime_error("select_codes: shapes differ");
+    for (int64_t i = 0; i < count; ++i)
+        if (row[i] < 0 || row[i] >= variants) throw std::runtime_error("select_codes: no such variant");
+    const uint8_t* codes = packed.data();
+    uint8_t* chosen = out.data();
+    nb::gil_scoped_release nogil;
+    #pragma omp parallel for schedule(static)
+    for (int64_t i = 0; i < count; ++i) {
+        const uint8_t* in = codes + row[i] * stride;
+        uint8_t *y = chosen + i * width, *end = y + width;
+        uint64_t held = 0;                                     // the low `bits` bits are codes not yet written
+        unsigned bits = 0;
+        for (int64_t r = 0; r < pieces; ++r) {
+            int64_t p = run[2 * r], left = run[2 * r + 1];
+            while (left > 0) {
+                const int64_t byte = p >> 2;
+                uint64_t w = 0;
+                if (byte + 8 <= stride) std::memcpy(&w, in + byte, 8);
+                else std::memcpy(&w, in + byte, (size_t) (stride - byte));
+                w >>= 2 * (p & 3);
+                const unsigned take = (unsigned) std::min<int64_t>(left, 29);     // w holds at least 29 codes
+                w &= (1ULL << (2 * take)) - 1;
+                held |= w << bits;
+                bits += 2 * take;
+                if (bits >= 64) {
+                    std::memcpy(y, &held, 8);
+                    y += 8;
+                    bits -= 64;
+                    held = w >> (2 * take - bits);
+                }
+                p += take;
+                left -= take;
+            }
+        }
+        held |= ~0ULL << bits;
+        std::memcpy(y, &held, (size_t) (end - y));
+    }
+}
+
 // Two-bit codes -> one value per person: out[i, p] = values[i, code of person first + p of variant rows[i]].
 static void decode_values(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> packed,
                           nb::ndarray<const int64_t, nb::shape<-1>, nb::c_contig, nb::device::cpu> rows,
@@ -3757,6 +3813,7 @@ NB_MODULE(gwldcore, m) {
           nb::arg("Geno"), nb::arg("ddof") = 1, nb::arg("missing_value") = -9.0,
           nb::arg("num_threads") = 0);
     m.def("pack_calls", &pack_calls, nb::arg("calls"), nb::arg("out"));
+    m.def("select_codes", &select_codes, nb::arg("packed"), nb::arg("order"), nb::arg("runs"), nb::arg("out"));
     m.def("fixed_words", &fixed_words<float>, nb::arg("left"), nb::arg("right"), nb::arg("first"), nb::arg("scale"),
           nb::arg("out"), nb::arg("offset"));
     m.def("fixed_words", &fixed_words<double>, nb::arg("left"), nb::arg("right"), nb::arg("first"), nb::arg("scale"),

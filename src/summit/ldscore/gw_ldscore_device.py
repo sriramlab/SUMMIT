@@ -84,7 +84,7 @@ def plan(free_bytes: int, studies: Sequence[LDScoreInputs], devices: int, step: 
         people = min(n, PERSON_CHUNK)
         fixed = (8 * n * (len(studies) * (p + first.person_columns) + 2 * p) + 12 * n * TILE
                  + 4 * FINE * max(TILE, p) * people
-                 + width * ((n_total + families * n) // 4 + 3 * people + 40 * TILE + 24 * p * families ** 2))
+                 + width * ((n_total + 2 * families * n) // 4 + 3 * people + 40 * TILE + 24 * p * families ** 2))
         each = sources * (8 * n + 4 * first.digits * width * families) + (4 * FINE + 16) * people
         vectors = int((0.85 * free_bytes - fixed) // each)
         if vectors >= 1:
