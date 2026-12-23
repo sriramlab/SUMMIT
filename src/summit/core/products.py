@@ -102,6 +102,14 @@ def standardization(n: int, ddof: int, observed, heterozygous, homozygous) -> tu
     return mean, inverse
 
 
+def _positions(values, count: int, what: str) -> np.ndarray:
+    """Positions from 0 to count - 1, checked here because a GPU reads whatever lies at a wrong one."""
+    out = np.asarray(values, dtype=np.int64).reshape(-1)
+    if out.size and (out.min() < 0 or out.max() >= count):
+        raise ValueError(f"{what} must be positions from 0 to {count - 1}")
+    return out
+
+
 class Products:
     """Products for one cohort: `n_total` people in the genotype file, of whom `rows` (file positions) are used. An
     object serves one thread at a time."""
@@ -113,9 +121,7 @@ class Products:
                  scratch_bytes: int = 1 << 30) -> None:
         """`scratch_bytes` bounds the memory a GPU uses at once for the digits of the columns."""
         self.n_total = int(n_total)
-        rows = np.arange(self.n_total) if rows is None else np.asarray(rows, dtype=np.int64).reshape(-1)
-        if not rows.size or rows.min() < 0 or rows.max() >= self.n_total:
-            raise ValueError("rows must be positions of people in the genotype file")
+        rows = np.arange(self.n_total) if rows is None else _positions(rows, self.n_total, "rows (people of the file)")
         self.n = int(rows.size)
         self.whole = self.n == self.n_total and bool(np.array_equal(rows, np.arange(self.n)))
         self.rows = rows
@@ -129,11 +135,13 @@ class Products:
 
     # -------------------------------------------------------------------------------------- blocks and columns
     def block(self, packed: np.ndarray, order=None) -> Block:
-        """A block from its PLINK 1 bytes (variants x ceil(n_total / 4)); `order` permutes the variants."""
+        """A block from its PLINK 1 bytes (variants x ceil(n_total / 4)); `order` picks variants and their order."""
         packed = np.asarray(packed)
         if packed.dtype != np.uint8 or packed.ndim != 2 or packed.shape[1] != (self.n_total + 3) // 4:
             raise ValueError("a block is variants x ceil(people / 4) PLINK bytes")
-        codes = self._load(packed, None if order is None else np.asarray(order, dtype=np.int64))
+        if order is not None:
+            order = _positions(order, len(packed), "order (variants of the block)")
+        codes = self._load(packed, order)
         missing, heterozygous, homozygous = self._count(codes)
         observed = self.n - missing
         mean, inverse = standardization(self.n, self.ddof, observed, heterozygous, homozygous)
@@ -168,6 +176,11 @@ class Products:
         """G'b for columns, or for the range s0..s1-1 of their right-hand factor, given as (columns, s0, s1). Each
         request yields a float64 array (s1 - s0) x F x variants. The genotypes are decoded once for all requests."""
         requests = [(c, 0, c.shape[0]) if isinstance(c, Columns) else c for c in requests]
+        self._own(block)
+        for columns, s0, s1 in requests:                                  # a GPU would read whatever lies there
+            if columns.left.shape[0] != self.n or not 0 <= s0 <= s1 <= columns.shape[0]:
+                raise ValueError(f"columns {s0} to {s1} of a right-hand factor of {columns.left.shape[0]} people x "
+                                 f"{columns.shape[0]} columns, for {self.n} people")
         shapes = [(s1 - s0, columns.shape[1], block.width) for columns, s0, s1 in requests]
         values = self._transpose(block, [request for request, shape in zip(requests, shapes) if shape[0] * shape[1]])
         for shape in shapes:                                              # a request without columns has no product
@@ -187,7 +200,8 @@ class Products:
         With b_j = w_j s_j, sum_j w_j g_ij = sum_j x_ij b_j + sum_j missing_ij m_j b_j - sum_j m_j b_j. The words of
         b_j and of m_j b_j share one scale per column, so each person's value is one exact integer sum."""
         xp = self.xp
-        variants = np.arange(block.width) if variants is None else np.asarray(variants, dtype=np.int64)
+        self._own(block)
+        variants = np.arange(block.width) if variants is None else _positions(variants, block.width, "variants")
         b = xp.asarray(weights, dtype=xp.float64)
         if b.ndim != 2 or b.shape[1] != variants.size:
             raise ValueError("forward weights must be columns x variants")
@@ -229,10 +243,14 @@ class Products:
 
     def squares(self, block: Block, weights):
         """sum_j w_kj g_ij^2 for each person i and row k of `weights` (sets x variants): sets x people."""
+        self._own(block)
+        weights = np.asarray(weights, dtype=np.float64)
+        if weights.ndim != 2 or weights.shape[1] != block.width:
+            raise ValueError("weights must be sets x variants")
         table = np.zeros((block.width, 4))
         for code, count in ((0, 2.0), (2, 1.0), (3, 0.0)):
             table[:, code] = np.square((count - block.mean) * block.inverse_sd)
-        return self._square_sums(block, table, np.asarray(weights, dtype=np.float64))
+        return self._square_sums(block, table, weights)
 
     def gram(self, first: Block, second: Block | None = None):
         """g_j'g_k for every variant j of `first` and k of `second` (default: `first`), from exact integer counts.
@@ -241,6 +259,8 @@ class Products:
         x_j'x_k - n a_j b_k + b_k x_j'm_k + a_j m_j'x_k + a_j b_k m_j'm_k."""
         xp = self.xp
         second = first if second is None else second
+        self._own(first)
+        self._own(second)
         gaps = [np.flatnonzero(block.observed < self.n) for block in (first, second)]
         counts = self._count_products(first, second, *gaps).astype(xp.float64)
         a, b = xp.asarray(first.mean), xp.asarray(second.mean)
@@ -253,6 +273,10 @@ class Products:
         if gaps[0].size and gaps[1].size:
             out[rows[:, None], cols] += counts[first.width:, second.width:] * xp.outer(a[rows], b[cols])
         return out * xp.asarray(first.inverse_sd)[:, None] * xp.asarray(second.inverse_sd)
+
+    def _own(self, block: Block) -> None:
+        if block.packed.shape[1] != self.row_words:
+            raise ValueError("the block holds other people than these products")
 
     def _units(self, columns: Columns, s0: int, s1: int):
         """The value of one unit of the words of columns (s, f), s0 <= s < s1."""
@@ -273,6 +297,7 @@ class Products:
 
     # ---------------------------------------------------------------------------------------- array primitives (CPU)
     def _setup(self) -> None:
+        self.row_words = (self.n + 3) // 4                                # entries of Block.packed per variant
         self._memory: dict = {}
         first = np.flatnonzero(np.r_[True, np.diff(self.rows) != 1])
         self._runs = np.stack([self.rows[first], np.diff(np.r_[first, self.n])], axis=1)      # neighbours in the file

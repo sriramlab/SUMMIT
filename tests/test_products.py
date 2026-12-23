@@ -142,6 +142,34 @@ def test_requests_without_columns(device):
     np.testing.assert_array_equal(p.to_host(values[1]), p.to_host(next(p.transpose(b, two))))
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_positions_outside_the_data_are_refused(device):
+    """A GPU would read whatever memory lies there."""
+    rng = np.random.default_rng(3)
+    p, other = (open_products(device, n) for n in (90, 60))
+    raw = rng.integers(0, 256, (7, 23), dtype=np.uint8)
+    block, columns = p.block(raw), p.columns(rng.normal(size=(90, 5)), rng.normal(size=(90, 3)))
+    assert next(p.transpose(block, (columns, 1, 3))).shape == (2, 5, 7)
+    for s0, s1 in ((0, 4), (-1, 2), (2, 1)):
+        with pytest.raises(ValueError, match="right-hand factor"):
+            next(p.transpose(block, (columns, s0, s1)))
+    with pytest.raises(ValueError, match="right-hand factor"):
+        next(p.transpose(block, other.columns(np.ones((60, 1)))))
+    for call in (lambda: next(other.transpose(block, other.columns(np.ones((60, 1))))), lambda: other.gram(block),
+                 lambda: other.squares(block, np.ones((1, 7))), lambda: other.forward(block, np.ones((1, 7)))):
+        with pytest.raises(ValueError, match="other people"):
+            call()
+    for call in (lambda: p.forward(block, np.ones((1, 1)), [7]), lambda: p.forward(block, np.ones((1, 1)), [-1]),
+                 lambda: p.block(raw, [0, 1, 2, 3, 4, 5, 7]), lambda: open_products(device, 90, [3, 90])):
+        with pytest.raises(ValueError, match="positions from 0 to"):
+            call()
+    with pytest.raises(ValueError, match="sets x variants"):
+        p.squares(block, np.ones((1, 8)))
+    some = p.block(raw, [5, 1])                                                  # fewer variants, in another order
+    for value, whole in ((some.packed, block.packed), (some.mean, block.mean)):
+        np.testing.assert_array_equal(p.to_host(value), p.to_host(whole)[[5, 1]])
+
+
 def test_columns_refuse_values_the_word_cannot_hold():
     p = open_products("cpu", 40)
     with pytest.raises(ValueError, match="finite"):

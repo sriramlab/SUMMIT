@@ -318,6 +318,7 @@ class CudaProducts(Products):
         if self.n >= 1 << 23:
             raise ProductError("the GPU products add up to 8,388,607 people in 32 bits; this cohort is larger")
         self.words = (self.n + 15) // 16
+        self.row_words = self.words
         self._rows = cp.asarray(self.rows if not self.whole else np.zeros(1), dtype=cp.int32)
         rng = np.random.default_rng(20261222)                             # weights of the integrity checks
         self._weights = lambda size: cp.asarray(rng.integers(0, 1 << 64, size, dtype=np.uint64) | np.uint64(1))
@@ -360,10 +361,11 @@ class CudaProducts(Products):
 
     def _load(self, packed: np.ndarray, order):
         cp = self.xp
-        width = packed.shape[0]
+        order = np.arange(len(packed)) if order is None else order
+        width = order.size
         raw = cp.empty(packed.shape, dtype=cp.uint8)
         raw.set(np.ascontiguousarray(packed))
-        order = cp.asarray(np.arange(width) if order is None else order, dtype=cp.int32)
+        order = cp.asarray(order, dtype=cp.int32)
         out = cp.empty((width, self.words), dtype=cp.uint32)
         self._run("load_codes", width * self.words, 256, raw, np.int64(packed.shape[1]), self._rows,
                   np.int32(self.whole), np.int32(self.n), np.int32(self.words), order, np.int64(out.size), out)

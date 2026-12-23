@@ -46,9 +46,18 @@ def data(tmp_path_factory):
     return folder
 
 
+def _threads():
+    """The native module keeps the thread count of its first use in the process, which may be another test's."""
+    try:
+        from summit import gxeldcore
+    except ImportError:
+        return 2
+    return int(gxeldcore.configured_blas_threads()) or 2
+
+
 def _engine(folder, out, *, genotypes="g.bed", **options):
     settings = dict(annot_path=str(folder / "a.annot"), covar_path=str(folder / "c.cov"), rand_dist="rademacher",
-                    num_vecs=30, step_size=5, seed=3, dtype="float64", num_threads=2, env_col="E", target_xz_mem=0.05,
+                    num_vecs=30, step_size=5, seed=3, dtype="float64", num_threads=_threads(), env_col="E", target_xz_mem=0.05,
                     pheno_path=str(folder / "y.pheno"), pheno_col="Y")
     settings.update(options)
     return GenomewideEnvLDScore(bed_path=str(folder / genotypes), env_path=str(folder / "e.env"), out_path=str(out),
