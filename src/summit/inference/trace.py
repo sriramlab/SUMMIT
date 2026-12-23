@@ -295,8 +295,9 @@ class Trace:
                     "--snp-var-weights-off here."
                 )
             # Kernels P X diag(a_k) X' P / M of the genotypes before covariate adjustment: in the re-standardized
-            # SNP basis their weights are a_jk V_j; the unweighted annotation gives the masses for reporting.
-            self.annot_mass = self.annot
+            # SNP basis their weights are a_jk V_j; the unweighted annotation gives the masses for reporting, over the
+            # SNPs that vary.
+            self.annot_mass = np.ascontiguousarray(self.annot * (self.snp_var > 0.0)[:, None])
             self.annot = np.ascontiguousarray(self.annot * self.snp_var[:, None])
         self.ldscores_reg_w = None if regw_L is None else np.asarray(regw_L, dtype=np.float64, order="C")[order, :]
         self.ldscores_reg = None if reg_L is None else np.asarray(reg_L, dtype=np.float64, order="C")[order, :]
@@ -430,8 +431,8 @@ class Trace:
         n_drop = int((~finite).sum())
         if n_drop > 0 and self.log is not None:
             self.log._log(
-                f"Dropping {n_drop} SNPs from LD-scores ({which}) due to non-finite LD values "
-                f"or non-positive total LD score."
+                f"{n_drop} SNPs of the LD scores ({which}) take no part: they do not vary in the LD sample (nan)"
+                + (", or their total LD score is not positive." if which in {"reg", "reg_w"} else ".")
             )
 
         df = df.loc[finite].reset_index(drop=True)

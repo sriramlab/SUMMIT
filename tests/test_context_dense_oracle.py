@@ -200,8 +200,8 @@ def test_existing_raw_projected_option_matches_declared_common_scale_features() 
         kernel_mode="raw_projected",
         env=environment,
         dtype=np.float64,
-        inv_sqrt_resvar_x_all=None,
-        inv_sqrt_resvar_w_all=None,
+        inv_sqrt_resvar_x_all=np.ones(m),               # raw features have scale 1 (0 without variance)
+        inv_sqrt_resvar_w_all=np.ones(m),
     )
     legacy._project_and_center_inplace = MethodType(
         GenomewideEnvLDScore._project_and_center_inplace, legacy

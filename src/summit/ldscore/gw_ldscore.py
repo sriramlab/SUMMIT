@@ -1195,7 +1195,7 @@ def write_gw_ldscore_table(outpath, snpdf, scores_df, *, snp_var=None, ld_rel=No
     out_df = pd.concat(parts, axis=1)
     # gzip level 6: the same text as level 9 in about half the time, about 1% larger
     out_df.to_csv(f'{outpath}.gw.ldscore.gz', index=False, compression={'method': 'gzip', 'compresslevel': 6},
-                  sep='\t', float_format='%.6f')
+                  sep='\t', float_format='%.6f', na_rep='nan')
     return f'{outpath}.gw.ldscore.gz'
 
 
@@ -1604,6 +1604,18 @@ class GenomewideLDScore:
             f"[snp-var] V: mean {v.mean():.6f}, min {q[0]:.6f}, 1st percentile {q[1]:.6f}, median {q[2]:.6f}; "
             f"{int(np.sum(v == 0.0))} monomorphic SNP(s) have V = 0."
         )
+
+    def _drop_weight_without_variance(self) -> np.ndarray:
+        """Give variants with no variance left among these people weight 0, as their V does when there are V weights, and
+        return which they are. They have no correlation with any variant and must not count in the bias correction."""
+        flat = ~(np.asarray(self.inv_sqrt_resvar_all, dtype=np.float64) < (1.0 - 1e-6) / np.sqrt(self.eps_var))
+        if flat.any():
+            self.annot = np.array(self.annot, copy=True, order="C")
+            self.annot[flat] = 0.0
+            self.nsnps_bin = self.annot.sum(axis=0, dtype=np.float64)
+            self.log._log(f"{int(flat.sum()):,} of {flat.size:,} variants do not vary among these people. Their LD scores "
+                          "are not defined (nan in the output) and they count in no other LD score.")
+        return flat
 
     def _compute_ld_rel(self):
         """Related pairs' share of each LD score, with the LD scores' samples, covariates and partner weights."""
@@ -2109,6 +2121,7 @@ class GenomewideLDScore:
                     log=lambda text: self.log._log(f"[device] {text}"))
         finally:
             genotypes.close()
+        self.inv_sqrt_resvar_all = sums.facts["scale"][0]
         if self.snp_var_weights:
             self.snp_var = sums.facts["variance_share"]
             self._apply_snp_var_weights()
@@ -2129,6 +2142,7 @@ class GenomewideLDScore:
         self._mu22_precomputed = None
         meansq_accum, mc_aggregate_sumsq, mc_per_snp_sumsq = (
             self._accumulate_on_devices() if self.devices else self._accumulate_on_cpu())
+        flat = np.zeros(int(self.nsnps), dtype=bool) if self.snp_var_weights else self._drop_weight_without_variance()
 
         if self.estimate_mc_noise:
             integrated_var, aggregate_info = _integrated_mc_variance_from_probe_sums(
@@ -2196,7 +2210,8 @@ class GenomewideLDScore:
             self.snpdf = self.snplist[['CHR', 'SNP', 'BP']].copy()
             self.snpdf.columns = snpcols
 
-        scores_df = pd.DataFrame(self.gwldscore, columns=self.l2cols)
+        scores_df = pd.DataFrame(np.where(flat[:, None], np.nan, self.gwldscore) if flat.any() else self.gwldscore,
+                                 columns=self.l2cols)
         write_gw_ldscore_table(self.outpath, self.snpdf, scores_df, snp_var=self.snp_var, ld_rel=self.ld_rel)
 
         if self.estimate_mc_noise:
@@ -2272,7 +2287,7 @@ class GenomewideLDScore:
                         end = min(self.nsnps, start + writer_rows)
                         payload = self.snpdf.iloc[start:end].reset_index(drop=True)
                         var = np.asarray(self.ld_mc_variance[start:end], dtype=np.float64)
-                        score = np.asarray(self.gwldscore[start:end], dtype=np.float64)
+                        score = scores_df.iloc[start:end].to_numpy(dtype=np.float64)
                         se = np.sqrt(var)
                         columns = {}
                         for k, name in enumerate(self.l2cols):
@@ -2289,6 +2304,7 @@ class GenomewideLDScore:
                             header=(start == 0),
                             sep='\t',
                             float_format='%.10e',
+                            na_rep='nan',
                         )
                 self.log._log(
                     f"[mc] Saved optional per-SNP MC variances, SEs, and "

@@ -238,7 +238,8 @@ def test_pgen_cli_dispatch_smoke(tmp_path, mode, expected_suffixes, memory):
         assert score_table.columns[:3].tolist() == ["CHR", "SNP", "BP"]
         scores = score_table.iloc[:, 3:].to_numpy(dtype=np.float64)
         assert scores.shape == (alt.shape[0], 1)
-        assert np.isfinite(scores).all()
+        varies = np.array([len(set(row[row >= 0])) > 1 for row in alt])
+        assert np.array_equal(np.isfinite(scores[:, 0]), varies)                 # otherwise not defined
 
 
 def _numpy_standardize(raw: np.ndarray, ddof: int = 1) -> np.ndarray:
@@ -505,7 +506,7 @@ def test_hardcall_pgen_and_bed_have_identical_end_to_end_scores_with_covariates(
     np.testing.assert_allclose(pgen_v, bed_v, rtol=1e-6, atol=1e-6)
     np.testing.assert_array_equal(
         np.atleast_1d(np.loadtxt(tmp_path / "pgen_out.gw.M")),
-        np.asarray([alt.shape[0]], dtype=np.float64),
+        np.asarray([sum(len(set(row[row >= 0])) > 1 for row in alt)], dtype=np.float64),    # variants that vary
     )
     pgen_mc = pd.read_csv(tmp_path / "pgen_out.gw.mc.tsv", sep="\t")
     bed_mc = pd.read_csv(tmp_path / "bed_out.gw.mc.tsv", sep="\t")
@@ -736,7 +737,9 @@ def test_fractional_pgen_estimator_targets_exact_dosage_matrix_ld(tmp_path):
     inv = 1.0 / np.sqrt(np.maximum(residual_variance, 1e-10))
     x = standardized * inv[None, :]
     correlation = (x.T @ x) / d
-    exact = np.sum(correlation * correlation, axis=1) - alt.shape[0] / d
+    varies = residual_variance > 1e-10
+    assert varies.sum() == 4
+    exact = np.sum(correlation * correlation, axis=1) - varies.sum() / d
 
     estimator = GenomewideLDScore(
         bed_path=str(prefix.with_suffix(".pgen")),

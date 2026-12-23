@@ -88,6 +88,31 @@ def test_rounds_blocks_and_tiles_do_not_matter(data, tmp_path, monkeypatch, devi
     _compare(expected, found, 1e-10)
 
 
+@pytest.mark.parametrize("devices", [None] + DEVICES)
+@pytest.mark.parametrize("genotypes", ["bed", "pgen"])
+@pytest.mark.parametrize("options", [dict(covar_path=None), dict(covar_path=None, dtype="float32"),
+                                     dict(snp_var_weights=False), dict()])
+def test_variants_without_variation_count_in_no_ld_score(data, tmp_path, monkeypatch, devices, genotypes, options):
+    """Variants that nobody, everybody, or no call carries, added to the file, change nothing for the others."""
+    _, calls = data
+    calls = np.delete(calls, [7, 55], axis=0)                               # 55, so that no block of 5 is cut short
+    added = np.repeat(np.array([0, 2, 1, -9], np.int8), 10)[:, None] * np.ones((1, PEOPLE), np.int8)
+    runs = []
+    for name, rows in (("whole", np.vstack([calls, added])), ("fewer", calls)):
+        (_write_matching_bed if genotypes == "bed" else _write_hardcall_pgen)(tmp_path / name, rows)
+        runs.append(_run(data, tmp_path / name, devices, genotypes=tmp_path / f"{name}.{genotypes}", annot_path=None,
+                         monkeypatch=monkeypatch, **options))
+    whole, fewer = runs
+    np.testing.assert_allclose(whole.gwldscore[: len(calls)], fewer.gwldscore, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(whole.nsnps_bin, fewer.nsnps_bin, rtol=1e-12)
+    written = pd.read_csv(tmp_path / "whole.gw.ldscore.gz", sep=r"\s+")
+    assert len(written) == len(calls) + len(added)                              # every variant keeps its row
+    if "V" in written:
+        assert np.all(written["V"][len(calls):] == 0) and np.all(written["V"][: len(calls)] > 0)
+    else:
+        assert np.array_equal(written["L2_0"].isna(), np.arange(len(written)) >= len(calls))
+
+
 def test_a_file_that_changes_during_the_run_is_refused(data, tmp_path, monkeypatch):
     whole = BedFile.read_into
 
@@ -158,3 +183,37 @@ def test_resolving_devices(monkeypatch):
         resolve_devices("cuda:2")
     monkeypatch.setattr(products_cuda, "gpu_count", lambda required=False: 0)
     assert resolve_devices("auto") == ()
+
+
+@pytest.mark.parametrize("window", [False, True])
+@pytest.mark.parametrize("covariates", [False, True])
+def test_heritability_does_not_change_with_variants_that_do_not_vary(tmp_path, monkeypatch, window, covariates):
+    """`summit ldscore`, `summit sumstats` and `summit fit` on a file, and on the same file with as many variants again
+    that nobody, everybody, or no call carries."""
+    from summit.entrypoint import main
+    rng, people, variants = np.random.default_rng(6), 900, 400
+    calls = rng.binomial(2, rng.uniform(0.05, 0.5, variants)[:, None], (variants, people)).astype(np.int8)
+    calls[1:] = np.where(rng.random((variants - 1, people)) < 0.4, calls[:-1], calls[1:])
+    added = np.repeat(np.array([0, 2, -9, 0], np.int8), variants // 4)[:, None] * np.ones((1, people), np.int8)
+    x = calls.T - calls.mean(axis=1)
+    y = (x / x.std(axis=0)) @ rng.normal(size=variants) * np.sqrt(0.5 / variants) + rng.normal(size=people) * np.sqrt(0.5)
+    ids = pd.DataFrame({"FID": [f"f{i}" for i in range(people)], "IID": [f"i{i}" for i in range(people)]})
+    ids.assign(y=y).to_csv(tmp_path / "y.pheno", sep="\t", index=False)
+    ids.assign(c=rng.normal(size=people)).to_csv(tmp_path / "c.cov", sep="\t", index=False)
+    monkeypatch.setenv("SUMMIT_NUMACTL_WRAPPED", "1")
+
+    def run(*arguments):
+        monkeypatch.setattr("sys.argv", ["summit", *map(str, arguments), "--threads", "2"])
+        assert not main()
+    found = []
+    for name, rows in (("whole", np.vstack([calls, added])), ("fewer", calls)):
+        base = tmp_path / name
+        _write_matching_bed(base, rows)
+        covar = ["--covar", tmp_path / "c.cov"] if covariates else []
+        run("ldscore", "--geno", base, "--out", f"{base}_ld", "--seed", 3, *covar,
+            *(["--ld-wind-kb", 1] if window else ["--nvecs", 50, "--block-size", 100]))   # equal blocks, so equal random vectors
+        run("sumstats", "--geno", base, "--pheno", tmp_path / "y.pheno", "--out", f"{base}_ss", *covar)
+        run("fit", "--sumstats", f"{base}_ss.sumstats", "--ldscores", f"{base}_ld.{'win' if window else 'gw'}.ldscore.gz",
+            "--njack", 20, "--out", f"{base}_h2")
+        found.append(pd.read_csv(f"{base}_h2.results.tsv", sep="\t"))
+    pd.testing.assert_frame_equal(*(table.select_dtypes("number") for table in found), rtol=1e-9)

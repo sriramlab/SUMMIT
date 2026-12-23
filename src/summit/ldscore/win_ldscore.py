@@ -992,6 +992,16 @@ class WindowedLDScore:
 
         ld_all = np.zeros((self.nsnps, self.nbins), dtype=np.float64)
 
+        # A variant that does not vary among these people has no correlation with any other: it gets weight 0 here, and
+        # its own LD score is not defined.
+        maf = self._compute_maf()
+        flat = maf == 0.0
+        if flat.any():
+            self.annot = np.array(self.annot, copy=True, order="C")
+            self.annot[flat] = 0.0
+            self.log._log(f"[win] {int(flat.sum()):,} of {flat.size:,} variants do not vary among these people. Their LD "
+                          "scores are not defined (nan in the output) and they count in no other LD score.")
+
         for chrom, s, e in blocks:
             n_chunks = max(1, (int(e) - int(s) + self.chunk_size - 1) // self.chunk_size)
             pbar = tqdm(
@@ -1017,6 +1027,7 @@ class WindowedLDScore:
             finally:
                 pbar.close()
 
+        ld_all[flat] = np.nan
         self.win_ldscore = ld_all
 
         out_ld = f"{self.outpath}.win.ldscore.gz"
@@ -1028,14 +1039,13 @@ class WindowedLDScore:
         snpdf = self.snplist[["CHR", "SNP", "BP"]].copy()
         scores_df = pd.DataFrame(self.win_ldscore, columns=self.l2cols)
         out_df = pd.concat([snpdf, scores_df], axis=1)
-        out_df.to_csv(out_ld, index=False, compression="gzip", sep="\t", float_format="%.6f")
+        out_df.to_csv(out_ld, index=False, compression="gzip", sep="\t", float_format="%.6f", na_rep="nan")
 
         self._log_basic_stats(scores_df)
 
         annot64 = np.ascontiguousarray(self.annot, dtype=np.float64)
         M = annot64.sum(axis=0, dtype=np.float64)
 
-        maf = self._compute_maf()
         mask_5 = maf > 0.05
         if mask_5.any():
             M_5 = annot64[mask_5, :].sum(axis=0, dtype=np.float64)

@@ -51,6 +51,11 @@ counts per annotation), `OUT.gw.log`, `OUT.gw.mc.tsv` with the random-vector err
 by annotation, and the run record `OUT.run.json` ([Reports](Reports.md#run-records)).
 `summit fit --ldscores OUT` finds `OUT.gw.ldscore.gz` from the prefix.
 
+Keep every SNP of the genotype file. One that does not vary among the people of the
+LD sample has no correlation with any other SNP. It keeps its row, counts in no LD
+score and takes no part in a fit. Its own LD score is written as `nan`, or its `V` is
+0 when the file has that column.
+
 ## Covariates and SNP-variance weights
 
 With `--covar`, genome-wide LD scores are computed from genotypes adjusted for the
