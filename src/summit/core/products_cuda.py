@@ -413,8 +413,8 @@ class CudaProducts(Products):
         return block.extra["missing"]
 
     def _person_check(self, block: Block, variants, u, v, one, lo: int, hi: int):
-        """one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 over `variants` for people lo..hi-1, and zeros or `one`
-        for those that pad the last word."""
+        """one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 over `variants` for people lo..hi-1; the last word is padded
+        with people who have no copies."""
         cp = self.xp
         count = (hi - lo + 15) // 16
         out = cp.empty(count * 16, dtype=cp.uint64)
@@ -519,7 +519,8 @@ class CudaProducts(Products):
         u = self._weights(count)
         weights = (words.view(cp.uint64) * u[:, None]).sum(axis=0)
         absent = cp.zeros(variants.size, dtype=cp.uint64)
-        absent[cp.asarray(gaps)] = weights[variants.size:]
+        if gaps.size:
+            absent[cp.asarray(gaps)] = weights[variants.size:]
         listed = cp.asarray(variants, dtype=cp.int32)
         for _ in range(2):
             check = self._person_check(block, listed, weights[: variants.size], absent, 0, lo, hi)
@@ -571,7 +572,8 @@ class CudaProducts(Products):
         rows, width = first.width + gaps_first.size, second.width + gaps_second.size
         u = self._weights(rows)
         absent = cp.zeros(first.width, dtype=cp.uint64)
-        absent[cp.asarray(gaps_first)] = u[first.width:]
+        if gaps_first.size:
+            absent[cp.asarray(gaps_first)] = u[first.width:]
         for _ in range(2):
             person = self._person_check(first, cp.arange(first.width, dtype=cp.int32), u[: first.width], absent, 0, 0, self.n)
             expected = cp.zeros(2 * second.width, dtype=cp.uint64)

@@ -7,6 +7,8 @@ SUMMIT_TEST_DEVICE=cuda to run it on a GPU as well. Synthetic data only.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -210,6 +212,40 @@ def test_plan_takes_its_width_from_the_device():
         plan(device_memory_bytes=4 << 30)
     with pytest.raises(ValueError, match="devices form"):
         plan(rhs_policy="precompute")
+
+
+def test_blocks_in_flight_write_into_memory_that_is_still_there(tmp_path):
+    """When one device fails, the other finishes its block. The arrays it writes must not have been freed. A process of
+    its own gives freed arrays back to the system at once (MALLOC_MMAP_THRESHOLD_), and looks the address up."""
+    script = f"""
+import pathlib, sys, time
+sys.path[:0] = {sys.path!r}
+import numpy as np
+import test_generalized_gxe_device as T
+from summit.core.products import ProductError
+from summit.ldscore.generalized_gxe_device import _Worker
+
+whole = _Worker.target
+def target(self, start, packed, record):
+    if start == 16:
+        raise ProductError("a wrong product")
+    if start == 32:
+        time.sleep(0.5)
+        for name in ("magnitude", "result"):
+            at = self.out[name].ctypes.data
+            ranges = [line.split()[0].split("-") for line in open("/proc/self/maps")]
+            print(name, any(int(a, 16) <= at < int(b, 16) for a, b in ranges), flush=True)
+        return
+    whole(self, start, packed, record)
+_Worker.target = target
+try:
+    T._run(T._case(pathlib.Path({str(tmp_path)!r}), 53, m=1024), ("cpu", "cpu"))
+except ProductError as error:
+    print(error)
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                            env={**os.environ, "MALLOC_MMAP_THRESHOLD_": "4096"})
+    assert result.stdout.splitlines() == ["magnitude True", "result True", "a wrong product"], result.stderr[-2000:]
 
 
 def test_a_failing_block_stops_the_run_after_the_others_end(tmp_path, monkeypatch):

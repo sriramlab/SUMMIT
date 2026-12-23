@@ -97,6 +97,51 @@ def test_products_do_not_depend_on_the_device_or_the_tiles(digits):
             assert all(np.array_equal(x, y) for x, y in zip(seen, now)), (device, chunk)
 
 
+@pytest.mark.parametrize("kept", ["all", "most", "few", "shuffled", "last"])
+def test_the_codes_of_the_people_kept(kept):
+    """Rows of a file are packed again for the people kept, whatever runs of neighbours they form."""
+    rng = np.random.default_rng(3)
+    for n_total in (5, 31, 32, 33, 64, 129, 1000, 4099):
+        codes = rng.integers(0, 4, (7, (n_total + 3) // 4 * 4), dtype=np.uint8)
+        packed = codes[:, 0::4] | codes[:, 1::4] << 2 | codes[:, 2::4] << 4 | codes[:, 3::4] << 6
+        rows = {"all": np.arange(n_total), "most": np.flatnonzero(rng.random(n_total) < 0.97), "last": np.arange(2, n_total),
+                "few": np.flatnonzero(rng.random(n_total) < 0.1), "shuffled": rng.permutation(n_total)}[kept]
+        rows = rows if rows.size > 1 else np.array([1, 4])
+        p, order = open_products("cpu", n_total, rows), rng.permutation(7)[:5]
+        found = p.block(packed, order).packed
+        unpacked = (found[:, :, None] >> np.array([0, 2, 4, 6], np.uint8) & 3).reshape(5, -1)
+        np.testing.assert_array_equal(unpacked[:, : rows.size], codes[order][:, rows])
+        assert (unpacked[:, rows.size:] == 3).all() and found.shape[1] == (rows.size + 3) // 4
+
+
+def test_sums_are_exact_beyond_the_53_bits_of_a_double():
+    rng = np.random.default_rng(6)
+    n = 150_000
+    counts = rng.binomial(2, [[0.45], [0.02], [0.9]], (3, n)).astype(np.uint8)
+    counts[1][rng.random(n) < 0.01] = 3
+    b = 1.0 + rng.random(n)                                                # its words are up to 2^38 and add up to 2^54
+    p = open_products("cpu", n)
+    block = p.block(plink_bytes(counts))
+    words = [int(q) for q in np.rint(np.ldexp(b, word_bits(FINE) - 1))]
+    for j, row in enumerate(counts.tolist()):
+        product = sum(q * x for q, x in zip(words, row) if x < 3)
+        called = sum(q for q, x in zip(words, row) if x < 3)
+        assert product > 1 << 53 or j == 1
+        expected = (float(product) - float(called) * block.mean[j]) * block.inverse_sd[j] * 2.0 ** (1 - word_bits(FINE))
+        assert next(p.transpose(block, p.columns(b)))[0, 0, j] == expected
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_requests_without_columns(device):
+    counts, rows, g, rng = simulate(4)
+    p = open_products(device, counts.shape[1])
+    b = p.block(plink_bytes(counts))
+    none, two = p.columns(np.empty((403, 0)), rng.standard_normal((403, 3))), p.columns(rng.standard_normal((403, 2)))
+    values = list(p.transpose(b, none, two, (two, 1, 1)))
+    assert [value.shape for value in values] == [(3, 0, 37), (1, 2, 37), (0, 2, 37)]
+    np.testing.assert_array_equal(p.to_host(values[1]), p.to_host(next(p.transpose(b, two))))
+
+
 def test_columns_refuse_values_the_word_cannot_hold():
     p = open_products("cpu", 40)
     with pytest.raises(ValueError, match="finite"):
@@ -108,22 +153,32 @@ def test_columns_refuse_values_the_word_cannot_hold():
 
 
 @pytest.mark.parametrize("device", [d for d in DEVICES if d != "cpu"])
-@pytest.mark.parametrize("name", ["transpose", "forward", "gram"])
-def test_a_wrong_product_is_computed_again_and_two_stop(device, name, monkeypatch):
-    """One flipped bit in one entry of a matrix product, once or every time."""
+@pytest.mark.parametrize("name, fault", [(name, fault) for name in ("transpose", "forward", "gram", "cross")
+                                         for fault in ("product", "genotypes")] + [("squares", "product")])
+def test_a_wrong_product_is_computed_again_and_two_stop(device, name, fault, monkeypatch):
+    """One flipped bit in one entry of a matrix product, or one wrong genotype in it, once or every time."""
     counts, rows, g, rng = simulate(9, n_total=3000, m=40)
     p = open_products(device, 3000, rows)
     b, c, w = p.block(plink_bytes(counts)), p.columns(rng.standard_normal((3000, 4))), rng.standard_normal((3, 40))
-    call = {"transpose": lambda: next(p.transpose(b, c)), "forward": lambda: p.forward(b, w), "gram": lambda: p.gram(b)}[name]
-    right, multiply, faults = p.to_host(call()), type(p)._multiply, [1]
+    other = p.block(plink_bytes(counts)[3:20])
+    call = {"transpose": lambda: next(p.transpose(b, c)), "forward": lambda: p.forward(b, w), "gram": lambda: p.gram(b),
+            "cross": lambda: p.gram(b, other), "squares": lambda: p.squares(b, np.abs(w))}[name]
+    where = {"product": "_run" if name == "squares" else "_multiply", "genotypes": "_codes_as_bytes"}[fault]
+    right, whole, faults = p.to_host(call()), getattr(type(p), where), [1]
 
-    def faulty(self, x, y, out, **options):
-        multiply(self, x, y, out, **options)
-        if faults[0]:
-            faults[0] -= 1
-            out[out.shape[0] // 2, 2] ^= 1 << 9
+    def faulty(self, *arguments, **options):
+        whole(self, *arguments, **options)
+        if where == "_run" and arguments[0] != "person_squares" or not faults[0]:
+            return
+        faults[0] -= 1
+        if fault == "genotypes":
+            arguments[-1][5, 7] ^= 1
+        elif where == "_run":
+            arguments[-1][11] ^= 1
+        else:
+            arguments[2][arguments[2].shape[0] // 2, 2] ^= 1 << 9
 
-    monkeypatch.setattr(type(p), "_multiply", faulty)
+    monkeypatch.setattr(type(p), where, faulty)
     np.testing.assert_array_equal(p.to_host(call()), right)
     assert p.checks["recomputed_products"] == 1
     faults[0] = 100

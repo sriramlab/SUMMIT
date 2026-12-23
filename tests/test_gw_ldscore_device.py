@@ -12,7 +12,7 @@ import pytest
 pgenlib = pytest.importorskip("pgenlib")
 
 from summit import gwldcore
-from summit.core.genotype import PgenFile, pgen_has_dosages
+from summit.core.genotype import BedFile, GenotypeError, PgenFile, pgen_has_dosages
 from summit.core.devices import DeviceError, resolve_devices
 from summit.ldscore import gw_ldscore, gw_ldscore_device
 from test_pgen_gwld import _Log, _write_dosage_pgen, _write_hardcall_pgen, _write_matching_bed
@@ -86,6 +86,17 @@ def test_rounds_blocks_and_tiles_do_not_matter(data, tmp_path, monkeypatch, devi
     found = _run(data, tmp_path / "b", devices, monkeypatch=monkeypatch)
     assert any("rounds of two passes" in line for line in found.log.messages)
     _compare(expected, found, 1e-10)
+
+
+def test_a_file_that_changes_during_the_run_is_refused(data, tmp_path, monkeypatch):
+    whole = BedFile.read_into
+
+    def read_into(self, out, start, part=0):
+        whole(self, out, start, part)
+        monkeypatch.setattr(self, "_state", None)
+    monkeypatch.setattr(BedFile, "read_into", read_into)
+    with pytest.raises(GenotypeError, match="changed while it was being read"):
+        _run(data, tmp_path / "a", ("cpu",), monkeypatch=monkeypatch)
 
 
 def test_the_plan_fits_the_memory(data):

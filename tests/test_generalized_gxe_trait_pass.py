@@ -5,6 +5,7 @@ The pass runs with NumPy here; set SUMMIT_TEST_DEVICE=cuda to run it on a GPU as
 from __future__ import annotations
 
 import os
+from contextlib import closing
 
 import numpy as np
 import pytest
@@ -100,6 +101,31 @@ def test_the_pass_matches_the_dense_statistics(tmp_path, devices, contiguous, wi
         assert compact.per_variant is None and compact.person_level is None
         for name in SUMS:                                                        # keeping rows changes no sum
             np.testing.assert_array_equal(getattr(compact, name), getattr(found, name), err_msg=name)
+
+
+@pytest.mark.parametrize("devices", DEVICES, ids="+".join)
+def test_a_study_without_fixed_effects(tmp_path, devices):
+    n_total, m, run, standardized, people, axes = _study(tmp_path)
+    none = dict(fixed_basis=run["fixed_basis"][:, :0])
+    with closing(G.open_genotypes(G.resolve_genotypes(tmp_path / "bed"), n_total, m)) as reader:
+        found, _ = generalized_gxe_trait_pass(reader, devices=devices, variant_block_width=16, **{**run, **none})
+    _compare(found, _expected(standardized, {**people, **none}, axes))
+
+
+def test_a_file_that_changes_during_the_pass_is_refused(tmp_path):
+    n_total, m, run, *_ = _study(tmp_path)
+
+    class Changing(G.BedFile):
+        def read_into(self, out, start, part=0):
+            super().read_into(out, start, part)
+            os.utime(self.path, ns=(1, 1))
+
+    reader = Changing(str(tmp_path / "bed.bed"), n_total, m)
+    try:
+        with pytest.raises(G.GenotypeError, match="changed while it was being read"):
+            generalized_gxe_trait_pass(reader, **run)
+    finally:
+        reader.close()
 
 
 def test_rows_support_other_annotations_and_variants(tmp_path):
