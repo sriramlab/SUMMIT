@@ -12,6 +12,7 @@ import tempfile
 import time
 import weakref
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Sequence
@@ -26,6 +27,9 @@ from ._pinned_genotype import (
     DescriptorBEDReader, descriptor_directory, open_pinned_file, read_metadata_table,
 )
 from .. import utils
+from ..core.devices import choose_devices, free_device_memory
+from ..core.genotype import BedFile, PgenFile, pgen_has_dosages
+from ..core.products import FINE, STANDARD
 from .genotype_source import (
     PgenBlockReader,
     read_fam_sample_ids,
@@ -34,7 +38,8 @@ from .genotype_source import (
     resolve_genotype_input,
     validate_variant_metadata,
 )
-
+from .gw_ldscore_device import ld_score_sums
+from .gwe_ldscore_device import ContextInputs, together
 
 
 def _canonical_bfile_prefix(x: str) -> str:
@@ -1104,7 +1109,6 @@ class GenomewideEnvLDScore:
             f"(mode={self.memory_budget['mode']}); total-process budget request="
             f"{self.gxe_total_memory_request}."
         )
-        self.device = str(device).strip().lower()
         self.impute_method = str(impute_method).strip().lower()
         if self.impute_method != "mean":
             raise ValueError("The current Python GxE LD-score implementation supports only impute_method='mean'.")
@@ -1141,7 +1145,11 @@ class GenomewideEnvLDScore:
         requested_native_backend = str(native_backend).strip().lower()
         if requested_native_backend not in ("python", "direct"):
             raise ValueError("native_backend must be 'python' or 'direct'.")
-        if self.genotype_format == "pgen":
+        self.devices = choose_devices(device, [name for name, on in (
+            ("native_backend='direct'", requested_native_backend == "direct"),
+            ("PGEN dosages (plink2 --make-pgen erase-dosage writes the hard calls)",
+             self.genotype_format == "pgen" and pgen_has_dosages(self.pgen_path))) if on], self.log._log)
+        if self.genotype_format == "pgen" and not self.devices:
             unsupported = []
             if requested_native_backend != "python":
                 unsupported.append("native-direct execution")
@@ -1152,10 +1160,6 @@ class GenomewideEnvLDScore:
                     "PGEN GxE input currently supports the ordinary Python monolithic "
                     "sample-standardized path only; unsupported: " + ", ".join(unsupported) + "."
                 )
-        if self.device != "cpu":
-            self.log._log(f"[gxe] device='{device}' requested, but this Python implementation is CPU-only. Falling back to CPU.")
-            self.device = "cpu"
-
         if seed is None:
             self.root_seed = int(np.random.SeedSequence().generate_state(1, dtype=np.uint64)[0])
             self.log._log(f"[seed] No seed provided; using generated root seed {self.root_seed}")
@@ -1404,17 +1408,8 @@ class GenomewideEnvLDScore:
                         self.native_strict_feature_moment_verification,
                         self.native_feature_moment_integrity_reason,
                     ) = _native_strict_feature_moment_verification_policy(build_info)
-                    intercept = np.ones((self.nsamp, 1), dtype=np.float64)
-                    q_basis = _orthonormalize_columns(
-                        np.column_stack([intercept, self.C_int])
-                    )
-                    expected_rank = self.p_eff + 1
-                    if q_basis.shape != (self.nsamp, expected_rank):
-                        raise RuntimeError(
-                            "Complete native GxE projection basis lost rank: "
-                            f"expected {(self.nsamp, expected_rank)}, got {q_basis.shape}."
-                        )
-                    q_basis = np.asfortranarray(q_basis, dtype=np.float64)
+                    q_basis = np.asfortranarray(self._projection_basis(), dtype=np.float64)
+                    expected_rank = q_basis.shape[1]
                     native_row_sel = np.asarray(self.row_sel, dtype=np.int64)
                     workspace_bytes = int(self.native_workspace_gib * (1024 ** 3))
                     self._native_context = _gxeldcore.DirectContext(
@@ -1464,7 +1459,7 @@ class GenomewideEnvLDScore:
             f"[env] Using environment '{self.env_name}' with {self.nsamp} samples; "
             f"effective covariate rank={self.p_eff}; correlation df={self.df_corr}."
         )
-        if self.genotype_format == "pgen":
+        if self.genotype_format == "pgen" and not self.devices:
             self._pgen_reader = PgenBlockReader(
                 pgen_path=self.pgen_path,
                 raw_sample_ct=self.nsamp_total,
@@ -2111,39 +2106,25 @@ class GenomewideEnvLDScore:
         else:
             counts = np.asarray(counts, dtype=np.int64)
         estimators = getattr(self, "_shared_missingness_estimators", (self,))
+        some = np.flatnonzero(counts > 0)
+        absent = np.asarray(mask[:, some], dtype=np.float64).T
         for estimator in estimators:
-            estimator.genotype_missing_call_count[blk_start:blk_end] = counts
-            correlations = []
-            for target in (estimator.env, estimator.pheno):
-                result = np.zeros(blk_end - blk_start, dtype=np.float64)
-                if target is not None:
+            sums = np.zeros((2, blk_end - blk_start), dtype=np.float64)
+            for row, target in zip(sums, (estimator.env, estimator.pheno)):
+                if target is not None and some.size:
                     centered = np.asarray(target, dtype=np.float64)
-                    centered = centered - centered.mean()
-                    target_norm = float(np.linalg.norm(centered))
-                    valid = (
-                        (counts > 0)
-                        & (counts < estimator.nsamp)
-                        & (target_norm > 0.0)
-                    )
-                    if np.any(valid):
-                        missing_norm = np.sqrt(
-                            counts[valid]
-                            * (1.0 - counts[valid] / float(estimator.nsamp))
-                        )
-                        numerator = (
-                            np.asarray(mask[:, valid], dtype=np.float64).T
-                            @ centered
-                        )
-                        result[valid] = numerator / (
-                            missing_norm * target_norm
-                        )
-                correlations.append(result)
-            estimator.genotype_missing_environment_correlation[
-                blk_start:blk_end
-            ] = correlations[0]
-            estimator.genotype_missing_phenotype_correlation[
-                blk_start:blk_end
-            ] = correlations[1]
+                    row[some] = absent @ (centered - centered.mean())
+            estimator._store_genotype_missingness(blk_start, blk_end, counts, sums)
+
+    def _store_genotype_missingness(self, blk_start: int, blk_end: int, counts: np.ndarray, sums: np.ndarray) -> None:
+        """Counts of missing calls, and their correlation with the environment and the phenotype from the sums of the
+        centered values over the people with a missing call (one row each)."""
+        self.genotype_missing_call_count[blk_start:blk_end] = counts
+        spread = np.sqrt(counts * (1.0 - counts / float(self.nsamp)))
+        for row, target, stored in zip(sums, (self.env, self.pheno), (self.genotype_missing_environment_correlation,
+                                                                      self.genotype_missing_phenotype_correlation)):
+            norm = 0.0 if target is None else float(np.linalg.norm(target - np.mean(target))) * spread
+            stored[blk_start:blk_end] = np.divide(row, norm, out=np.zeros(blk_end - blk_start), where=np.greater(norm, 0.0))
 
     def _missing_genotype_diagnostics(self) -> dict[str, float | int | str | bool]:
         """Summarize documented warning thresholds for cohort-mean imputation."""
@@ -2192,6 +2173,14 @@ class GenomewideEnvLDScore:
                 else "no_threshold_exceedance_observed"
             ),
         }
+
+    def _projection_basis(self) -> np.ndarray:
+        """Orthonormal columns for the fixed effects: the intercept, the environment and the covariates."""
+        basis = _orthonormalize_columns(np.column_stack([np.ones((self.nsamp, 1), dtype=np.float64), self.C_int]))
+        expected = self.nsamp, self.C_int.shape[1] + 1
+        if basis.shape != expected:
+            raise RuntimeError(f"The GxE projection basis lost rank: expected {expected}, got {basis.shape}.")
+        return basis
 
     def _project_and_center_inplace(self, M: np.ndarray) -> np.ndarray:
         if self.p_eff > 0:
@@ -2278,79 +2267,89 @@ class GenomewideEnvLDScore:
                 )
             )
 
-        self.inv_sqrt_resvar_x_all = arrays["scale_x"]
-        self.inv_sqrt_resvar_w_all = arrays["scale_w"]
-        self.norm_x_all = arrays["norm_x"]
-        self.norm_w_all = arrays["norm_w"]
-        self.diag_nxe_x_all = arrays["diag_nxe_x"]
-        self.diag_nxe_w_all = arrays["diag_nxe_w"]
-        self.corr_xw_all = arrays["corr_xw"]
-        self.score_x_all = None
-        self.score_w_all = None
-        trace_x = (
-            float(self.df_corr)
-            * (np.asarray(self.annot, dtype=np.float64).T @ self.norm_x_all)
-            / self.nsnps_bin
-        )
-        trace_w = (
-            float(self.df_corr)
-            * (np.asarray(self.annot, dtype=np.float64).T @ self.norm_w_all)
-            / self.nsnps_bin
-        )
-        max_norm_error_x = float(np.max(np.abs(self.norm_x_all - 1.0)))
-        max_norm_error_w = float(np.max(np.abs(self.norm_w_all - 1.0)))
-        if max(max_leak_x, max_leak_w) > 1.0e-9:
-            raise RuntimeError(
-                "Native projected GxE features leak into the fixed-effect span: "
-                f"X={max_leak_x:.6g}, W={max_leak_w:.6g}."
-            )
-        if max(max_norm_error_x, max_norm_error_w) > 1.0e-9:
-            raise RuntimeError(
-                "Native post-projection GxE normalization failed: "
-                f"X={max_norm_error_x:.6g}, W={max_norm_error_w:.6g}."
-            )
-        self.feature_diagnostics = {
-            "valid_additive_columns": int(self.nsnps),
-            "valid_interaction_columns": int(self.nsnps),
-            "max_projection_leakage_additive": max_leak_x,
-            "max_projection_leakage_interaction": max_leak_w,
-            "min_norm_additive_over_rank": float(np.min(self.norm_x_all)),
-            "max_norm_additive_over_rank": float(np.max(self.norm_x_all)),
-            "min_norm_interaction_over_rank": float(np.min(self.norm_w_all)),
-            "max_norm_interaction_over_rank": float(np.max(self.norm_w_all)),
-            "max_norm_error_additive": max_norm_error_x,
-            "max_norm_error_interaction": max_norm_error_w,
-            "kernel_traces_additive": trace_x.tolist(),
-            "kernel_traces_interaction": trace_w.tolist(),
-            "max_trace_error_additive": float(np.max(np.abs(trace_x - self.df_corr))),
-            "max_trace_error_interaction": float(np.max(np.abs(trace_w - self.df_corr))),
-            "repaired_additive_moment_columns": int(
-                repaired_feature_moment_columns
-            ),
-            "repaired_feature_moment_columns": int(
-                repaired_feature_moment_columns
-            ),
-            "strict_feature_moment_verification": bool(
-                self.native_strict_feature_moment_verification
-            ),
-            "feature_moment_integrity_mode": (
+        return self._store_features(
+            arrays, max_leak_x, max_leak_w, "native",
+            repaired_additive_moment_columns=int(repaired_feature_moment_columns),
+            repaired_feature_moment_columns=int(repaired_feature_moment_columns),
+            strict_feature_moment_verification=bool(self.native_strict_feature_moment_verification),
+            feature_moment_integrity_mode=(
                 "strict_duplicate"
                 if self.native_strict_feature_moment_verification
                 else "deterministic_disjoint_output_tiled_gemm"
             ),
-            "feature_moment_integrity_reason": (
-                self.native_feature_moment_integrity_reason
-            ),
+            feature_moment_integrity_reason=self.native_feature_moment_integrity_reason,
+        )
+
+    def _store_features(
+        self, arrays: Mapping[str, np.ndarray], leak_x: float, leak_w: float, route: str, **more
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Keep what a reference stores about the projected features and return their scales. `leak_x` and `leak_w` are
+        the largest shares of a norm left in the span of the fixed effects."""
+        self.inv_sqrt_resvar_x_all = arrays["scale_x"]
+        self.inv_sqrt_resvar_w_all = arrays["scale_w"]
+        self.norm_x_all, self.norm_w_all = arrays["norm_x"], arrays["norm_w"]
+        self.diag_nxe_x_all, self.diag_nxe_w_all = arrays["diag_nxe_x"], arrays["diag_nxe_w"]
+        self.corr_xw_all = arrays["corr_xw"]
+        self.score_x_all, self.score_w_all = arrays.get("score_x"), arrays.get("score_w")
+        tolerance = 1.0e-9
+        if max(leak_x, leak_w) > tolerance:
+            raise RuntimeError(
+                "Projected GxE features leak into the fixed-effect span: "
+                f"max additive={leak_x:.6g}, max interaction={leak_w:.6g}, tolerance={tolerance:.6g}."
+            )
+        error_x, error_w = (float(np.max(np.abs(norm - 1.0))) for norm in (self.norm_x_all, self.norm_w_all))
+        if self.kernel_mode == "standardized_projected" and max(error_x, error_w) > tolerance:
+            raise RuntimeError(
+                "Post-projection SUMMIT feature normalization failed: "
+                f"max additive norm error={error_x:.6g}, max interaction norm error={error_w:.6g}, "
+                f"tolerance={tolerance:.6g}."
+            )
+        weights = np.asarray(self.annot, dtype=np.float64).T
+        trace_x, trace_w = (float(self.df_corr) * (weights @ norm) / self.nsnps_bin
+                            for norm in (self.norm_x_all, self.norm_w_all))
+        self.feature_diagnostics = {
+            "valid_additive_columns": int(self.nsnps),
+            "valid_interaction_columns": int(self.nsnps),
+            "max_projection_leakage_additive": float(leak_x),
+            "max_projection_leakage_interaction": float(leak_w),
+            "min_norm_additive_over_rank": float(np.min(self.norm_x_all)),
+            "max_norm_additive_over_rank": float(np.max(self.norm_x_all)),
+            "min_norm_interaction_over_rank": float(np.min(self.norm_w_all)),
+            "max_norm_interaction_over_rank": float(np.max(self.norm_w_all)),
+            "max_norm_error_additive": error_x,
+            "max_norm_error_interaction": error_w,
+            "kernel_traces_additive": trace_x.tolist(),
+            "kernel_traces_interaction": trace_w.tolist(),
+            "max_trace_error_additive": float(np.max(np.abs(trace_x - self.df_corr))),
+            "max_trace_error_interaction": float(np.max(np.abs(trace_w - self.df_corr))),
+            **more,
         }
         self.feature_diagnostics.update(self._missing_genotype_diagnostics())
+        repaired = more.get("repaired_feature_moment_columns")
         self.log._log(
-            "[gxe:native:invariants] max fixed-effect leakage "
-            f"X={max_leak_x:.3e}, W={max_leak_w:.3e}; "
-            f"max norm error X={max_norm_error_x:.3e}, W={max_norm_error_w:.3e}; "
-            "integrity-repaired feature-moment columns="
-            f"{repaired_feature_moment_columns}."
+            f"[gxe:{route}:invariants] max fixed-effect leakage X={leak_x:.3e}, W={leak_w:.3e}; "
+            f"max norm error X={error_x:.3e}, W={error_w:.3e}"
+            + ("." if repaired is None else f"; integrity-repaired feature-moment columns={repaired}.")
         )
         return self.inv_sqrt_resvar_x_all, self.inv_sqrt_resvar_w_all
+
+    def _require_feature_variance(self, start: int, variance_x: np.ndarray, variance_w: np.ndarray) -> None:
+        """Stop at variants whose projected features do not vary."""
+        good = np.isfinite([variance_x, variance_w]) & (np.asarray([variance_x, variance_w]) > self.eps_var)
+        bad = np.flatnonzero(~good.all(axis=0))
+        if not bad.size:
+            return
+        examples = []
+        for offset in bad[:5]:
+            index = start + int(offset)
+            name = str(self.snplist.iloc[index]["SNP"]) if self.snplist is not None else str(index)
+            failed = [kind for kind, fine in zip(("additive", "interaction"), good[:, offset]) if not fine]
+            examples.append(f"{name} ({'+'.join(failed)})")
+        raise ValueError(
+            f"{bad.size} variant feature(s) in block [{start}:{start + len(variance_x)}) have zero or invalid "
+            "projected variance. GxE kernel normalization cannot retain zero columns; "
+            f"QC/remove these variants and regenerate the complete bundle. Examples: {', '.join(examples)}."
+        )
 
     def _precompute_residual_variances_python(self) -> tuple[np.ndarray, np.ndarray]:
         self.log._log("[gxe] Precomputing projected feature norms and NxE diagonals in a single pass.")
@@ -2363,8 +2362,6 @@ class GenomewideEnvLDScore:
         corr_xw = np.zeros(self.nsnps, dtype=np.float64)
         score_x = np.zeros(self.nsnps, dtype=np.float64) if self.pheno is not None else None
         score_w = np.zeros(self.nsnps, dtype=np.float64) if self.pheno is not None else None
-        bad_x = 0
-        bad_w = 0
         max_projection_leakage_x = 0.0
         max_projection_leakage_w = 0.0
         blocks = self._make_compute_blocks()
@@ -2372,44 +2369,13 @@ class GenomewideEnvLDScore:
             G = self._read_genotype_block(s, e)
 
             X = self._prepare_additive_block(s, e, G=G, apply_scale=False, out_dtype=np.float64)
-            ssx = np.sum(X * X, axis=0, dtype=np.float64)
-            varx = ssx / float(self.df_corr)
-            good_x = np.isfinite(varx) & (varx > self.eps_var)
-            if self.kernel_mode == "standardized_projected":
-                inv_x[s:e][good_x] = 1.0 / np.sqrt(varx[good_x])
-            else:
-                inv_x[s:e][good_x] = 1.0
-            inv_x[s:e][~good_x] = 0.0
-            bad_x += int((~good_x).sum())
-
+            varx = np.sum(X * X, axis=0, dtype=np.float64) / float(self.df_corr)
             W = self._prepare_interaction_block(s, e, G=G, apply_scale=False, out_dtype=np.float64)
-            ssw = np.sum(W * W, axis=0, dtype=np.float64)
-            varw = ssw / float(self.df_corr)
-            good_w = np.isfinite(varw) & (varw > self.eps_var)
-            invalid = ~(good_x & good_w)
-            if np.any(invalid):
-                local = np.flatnonzero(invalid)
-                examples = []
-                for offset in local[:5]:
-                    idx = s + int(offset)
-                    snp = str(self.snplist.iloc[idx]["SNP"]) if self.snplist is not None else str(idx)
-                    failed = []
-                    if not good_x[offset]:
-                        failed.append("additive")
-                    if not good_w[offset]:
-                        failed.append("interaction")
-                    examples.append(f"{snp} ({'+'.join(failed)})")
-                raise ValueError(
-                    f"{int(invalid.sum())} variant feature(s) in block [{s}:{e}) have zero or invalid "
-                    "projected variance. GxE kernel normalization cannot retain zero columns; "
-                    f"QC/remove these variants and regenerate the complete bundle. Examples: {', '.join(examples)}."
-                )
-            if self.kernel_mode == "standardized_projected":
-                inv_w[s:e][good_w] = 1.0 / np.sqrt(varw[good_w])
-            else:
-                inv_w[s:e][good_w] = 1.0
-            inv_w[s:e][~good_w] = 0.0
-            bad_w += int((~good_w).sum())
+            varw = np.sum(W * W, axis=0, dtype=np.float64) / float(self.df_corr)
+            self._require_feature_variance(s, varx, varw)
+            standardized = self.kernel_mode == "standardized_projected"
+            inv_x[s:e] = 1.0 / np.sqrt(varx) if standardized else 1.0
+            inv_w[s:e] = 1.0 / np.sqrt(varw) if standardized else 1.0
 
             X *= inv_x[s:e].reshape(1, -1)
             W *= inv_w[s:e].reshape(1, -1)
@@ -2449,69 +2415,13 @@ class GenomewideEnvLDScore:
                 score_x[s:e] = (X.T @ self.pheno) / root_r
                 score_w[s:e] = (W.T @ self.pheno) / root_r
 
-            del G, X, W, ex, ew, ssx, ssw, final_ssx, final_ssw, varx, varw, good_x, good_w
+            del G, X, W, ex, ew, final_ssx, final_ssw, varx, varw
 
-        if bad_x > 0 or bad_w > 0:
-            raise RuntimeError("Internal error: invalid projected feature columns escaped validation.")
-        self.norm_x_all = norm_x
-        self.norm_w_all = norm_w
-        self.diag_nxe_x_all = diag_x
-        self.diag_nxe_w_all = diag_w
-        self.corr_xw_all = corr_xw
-        self.score_x_all = score_x
-        self.score_w_all = score_w
-        trace_x = (
-            float(self.df_corr)
-            * (np.asarray(self.annot, dtype=np.float64).T @ norm_x)
-            / self.nsnps_bin
-        )
-        trace_w = (
-            float(self.df_corr)
-            * (np.asarray(self.annot, dtype=np.float64).T @ norm_w)
-            / self.nsnps_bin
-        )
-        max_norm_error_x = float(np.max(np.abs(norm_x - 1.0)))
-        max_norm_error_w = float(np.max(np.abs(norm_w - 1.0)))
-        projection_tolerance = 1.0e-9
-        if max(max_projection_leakage_x, max_projection_leakage_w) > projection_tolerance:
-            raise RuntimeError(
-                "Projected GxE features leak into the fixed-effect span: "
-                f"max additive={max_projection_leakage_x:.6g}, "
-                f"max interaction={max_projection_leakage_w:.6g}, "
-                f"tolerance={projection_tolerance:.6g}."
-            )
-        if self.kernel_mode == "standardized_projected":
-            norm_tolerance = 1.0e-9
-            if max(max_norm_error_x, max_norm_error_w) > norm_tolerance:
-                raise RuntimeError(
-                    "Post-projection SUMMIT feature normalization failed: "
-                    f"max additive norm error={max_norm_error_x:.6g}, "
-                    f"max interaction norm error={max_norm_error_w:.6g}, "
-                    f"tolerance={norm_tolerance:.6g}."
-                )
-        self.feature_diagnostics = {
-            "valid_additive_columns": int(self.nsnps - bad_x),
-            "valid_interaction_columns": int(self.nsnps - bad_w),
-            "max_projection_leakage_additive": max_projection_leakage_x,
-            "max_projection_leakage_interaction": max_projection_leakage_w,
-            "min_norm_additive_over_rank": float(np.min(norm_x)),
-            "max_norm_additive_over_rank": float(np.max(norm_x)),
-            "min_norm_interaction_over_rank": float(np.min(norm_w)),
-            "max_norm_interaction_over_rank": float(np.max(norm_w)),
-            "max_norm_error_additive": max_norm_error_x,
-            "max_norm_error_interaction": max_norm_error_w,
-            "kernel_traces_additive": trace_x.tolist(),
-            "kernel_traces_interaction": trace_w.tolist(),
-            "max_trace_error_additive": float(np.max(np.abs(trace_x - self.df_corr))),
-            "max_trace_error_interaction": float(np.max(np.abs(trace_w - self.df_corr))),
-        }
-        self.feature_diagnostics.update(self._missing_genotype_diagnostics())
-        self.log._log(
-            "[gxe:invariants] max fixed-effect leakage "
-            f"X={max_projection_leakage_x:.3e}, W={max_projection_leakage_w:.3e}; "
-            f"max norm error X={max_norm_error_x:.3e}, W={max_norm_error_w:.3e}."
-        )
-        return np.asarray(inv_x, dtype=np.float64), np.asarray(inv_w, dtype=np.float64)
+        arrays = dict(scale_x=inv_x, scale_w=inv_w, norm_x=norm_x, norm_w=norm_w, diag_nxe_x=diag_x, diag_nxe_w=diag_w,
+                      corr_xw=corr_xw)
+        if self.pheno is not None:
+            arrays.update(score_x=score_x, score_w=score_w)
+        return self._store_features(arrays, max_projection_leakage_x, max_projection_leakage_w, "python")
 
     def _generate_random_block(self, L: int, v_count: int, blk_start: int, v_start: int) -> np.ndarray:
         Z = np.empty((L, v_count), dtype=np.float64, order="F")
@@ -2987,17 +2897,7 @@ class GenomewideEnvLDScore:
 
     def _nxe_reference_statistics(self) -> tuple[np.ndarray, np.ndarray]:
         """Return compact exact statistics for ``P diag(e**2) P`` traces."""
-        n = self.nsamp
-        intercept = np.ones((n, 1), dtype=np.float64) / math.sqrt(float(n))
-        q_full = _orthonormalize_columns(
-            np.column_stack([intercept, self.C_int])
-        )
-        expected_rank = int(self.C_int.shape[1]) + 1
-        if q_full.shape != (n, expected_rank):
-            raise RuntimeError(
-                "Fixed-effect basis lost rank while constructing exact NxE trace statistics: "
-                f"expected {(n, expected_rank)}, got {q_full.shape}."
-            )
+        q_full = self._projection_basis()
         d = np.asarray(self.env * self.env, dtype=np.float64)
         qdq = q_full.T @ (d[:, None] * q_full)
         trace_terms = np.asarray(
@@ -3387,7 +3287,9 @@ class GenomewideEnvLDScore:
         self._assert_output_paths_available()
         self.log._log(f"num_vecs: {self.nvecs}, step_size: {self.step_size}, seed: {self.root_seed}")
         self.log._log(f"Using {self.rand_dist} random vectors.")
-        if self.native_backend == "direct":
+        if self.devices:
+            self.log._log(f"[backend] genotype products on {', '.join(self.devices)}.")
+        elif self.native_backend == "direct":
             self.log._log(
                 "[backend] Bounded native direct BED algebra; Python remains the oracle/fallback."
             )
@@ -3397,6 +3299,10 @@ class GenomewideEnvLDScore:
             "[target] Estimating the full XX/XW/WX/WW directional trace basis "
             f"for environment '{self.env_name}' (kernel_mode={self.kernel_mode})."
         )
+
+        if self.devices:
+            scores, = device_scores([self])
+            return self._finalize_ldscore_outputs(scores)
 
         self.native_phase_timings = {}
         feature_started = time.perf_counter()
@@ -3857,6 +3763,33 @@ class GenomewideEnvLDScore:
         scores = {name: value / float(self.nvecs) for name, value in accum.items()}
         return self._finalize_ldscore_outputs(scores)
 
+    def _device_inputs(self) -> ContextInputs:
+        """What the GPUs need of this environment."""
+        return ContextInputs(
+            rows=self.row_sel, n=self.nsamp, ddof=self.ddof, covariates=self._projection_basis(),
+            annotations=self.annot, variance_weights=False, smallest_variance=self.eps_var, vectors=self.nvecs,
+            digits=STANDARD if self.dtype is np.float32 else FINE, context=self.env, phenotype=self.pheno,
+            hwe=self.genotype_scale == "hwe", unit_variance=self.kernel_mode == "standardized_projected")
+
+    def _take_device_sums(self, sums) -> dict[str, np.ndarray]:
+        """Store what the GPUs found about the features and people; returns the four directional scores."""
+        facts = sums.facts
+        square_sums, same_vector, leakage = together(sums.people)
+        self._store_genotype_missingness(0, self.nsnps, facts["missing"], facts["missing_sums"])
+        arrays = {f"{name}_{family}": facts[fact][row] for row, family in enumerate("xw") for name, fact in
+                  (("scale", "inverse_sd"), ("norm", "norm"), ("diag_nxe", "diagonal"))}
+        if self.pheno is not None:
+            # A .pgen block counts the other allele than the reference's A1.
+            sign = -1.0 if self.genotype_format == "pgen" else 1.0
+            arrays.update(score_x=sign * facts["scores"][0], score_w=sign * facts["scores"][1])
+        self._store_features(dict(arrays, corr_xw=facts["correlation"]), *leakage, "device")
+        self._vtiles_used = [(0, self.nvecs)]
+        self.resource_estimates = {"devices": len(self.devices)}
+        self.population_same_individual_products = None if self.nvecs < 2 else \
+            self._finalize_population_diagonal_moments(square_sums, same_vector)
+        squares = sums.squares.reshape(self.nsnps, 4, self.nbins) / float(self.nvecs)
+        return {name: squares[:, index] for index, name in enumerate(("xx", "xw", "wx", "ww"))}
+
     def _finalize_ldscore_outputs(
         self,
         scores: Mapping[str, np.ndarray],
@@ -3968,4 +3901,59 @@ class GenomewideEnvLDScore:
         log_path = Path(self.outpath + ".gxe.log")
         if log_path.is_file():
             os.chmod(log_path, 0o600)
+
+def device_scores(estimators: Sequence[GenomewideEnvLDScore]) -> list[dict[str, np.ndarray]]:
+    """Both passes on the GPUs for the environments of `estimators`, which share people, annotations and random vectors,
+    with the vectors of a CPU run. Returns the directional scores of each."""
+    first = estimators[0]
+    if any(not np.array_equal(other.row_sel, first.row_sel) for other in estimators[1:]):
+        raise ValueError("Environments of one run need the same people; run environments with other missing values apart.")
+    step, threads = first.step_size, max(1, min(16, first.num_threads))
+
+    def draw(start: int, stop: int) -> np.ndarray:
+        return np.concatenate(list(drawers.map(
+            lambda s: first._generate_random_block(min(step, stop - s), first.nvecs, s, 0), range(start, stop, step))))
+
+    def check(number: int, start: int, facts: Mapping[str, np.ndarray]) -> None:
+        estimators[number]._require_feature_variance(start, *facts["variance"])
+
+    path = first._stable_genotype_paths[".bed" if first.genotype_format == "bed" else ".pgen"]
+    genotypes = (BedFile if first.genotype_format == "bed" else PgenFile)(path, first.nsamp_total, first.nsnps)
+    try:
+        with ThreadPoolExecutor(threads) as drawers, tqdm(
+                total=100, desc="GxE-LD progress", unit="%", disable=not first.verbose,
+                bar_format="{l_bar}{bar}| {elapsed}<{remaining}") as bar:
+            sums = ld_score_sums(
+                first.devices, genotypes, [estimator._device_inputs() for estimator in estimators], draw, step=step,
+                free_bytes=free_device_memory(first.devices), reader_threads=threads, check=check,
+                progress=lambda share: bar.update(min(100 * share, 100 - bar.n)),
+                log=lambda text: first.log._log(f"[device] {text}"))
+    finally:
+        genotypes.close()
+    return [estimator._take_device_sums(result) for estimator, result in zip(estimators, sums)]
+
+
+def generate_references_on_devices(estimators: Sequence[GenomewideEnvLDScore], batch_manifest: str | Path) -> Path:
+    """One reference per environment from shared genotype blocks, and the list of them in `batch_manifest`."""
+    target = Path(batch_manifest).expanduser().resolve()
+    first = estimators[0]
+    if target.exists() and not first.overwrite:
+        raise FileExistsError(f"Refusing existing multi-environment manifest: {target}.")
+    for estimator in estimators:
+        estimator._assert_output_paths_available()
+        estimator._assert_construction_genotype_state()
+    names = [estimator.env_name for estimator in estimators]
+    first.log._log(f"[gxe:multi] {len(names)} environments share every genotype block: {', '.join(names)}.")
+    references = []
+    for estimator, scores in zip(estimators, device_scores(estimators)):
+        estimator._compute_ldscore(lambda: estimator._finalize_ldscore_outputs(scores))
+        references.append({"environment": estimator.env_name, "reference": os.path.relpath(
+            Path(f"{estimator.outpath}.gxe.ref.json").resolve(), start=target.parent)})
+    first._atomic_json({
+        "kind": "summit.gxe.multi_environment_reference_batch", "schema_version": 1, "execution": "devices",
+        "devices": list(first.devices), "num_environments": len(names), "common_complete_case_samples": first.nsamp,
+        "num_variants": first.nsnps, "references": references}, str(target))
+    return target
+
+
 GenomewideGxELDScore = GenomewideEnvLDScore

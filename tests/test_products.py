@@ -68,6 +68,12 @@ def test_products_match_dense_arithmetic(device, case):
         np.testing.assert_allclose(p.to_host(p.forward(b, w[:, 3:8], np.arange(3, 8))), w[:, 3:8] @ h[:, 3:8].T, atol=1e-8)
         a = np.abs(w) * (rng.random(w.shape) < 0.5)
         np.testing.assert_allclose(p.to_host(p.squares(b, a)), a @ np.square(h).T, rtol=1e-11, atol=1e-11)
+        columns = right[:, :, None] * left[:, None, :]
+        np.testing.assert_allclose(p.to_host(p.transpose_squares(b, fine)),
+                                   np.einsum("ij,isf->sfj", np.square(h), columns), rtol=0, atol=1e-7)
+        called = (counts if rows is None else counts[:, rows]) < 3
+        np.testing.assert_allclose(p.to_host(p.called_sums(b, fine)),
+                                   np.einsum("ji,isf->sfj", called if perm is None else called[perm], columns), atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.gram(b)), h.T @ h, atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.gram(b, p.block(plink_bytes(counts)[4:20]))), h.T @ g[:, 4:20], atol=1e-8)
 
@@ -85,7 +91,8 @@ def test_products_do_not_depend_on_the_device_or_the_tiles(digits):
             whole = p.to_host(next(p.transpose(b, (c, 0, 6))))
             parts = [p.to_host(v) for v in p.transpose(b, (c, 0, 2), (c, 2, 6))]
             assert np.array_equal(np.concatenate(parts), whole)
-            now = (whole, p.to_host(p.forward(b, w)), p.to_host(p.gram(b)))
+            now = (whole, *(p.to_host(v) for v in (p.forward(b, w), p.gram(b), p.transpose_squares(b, c),
+                                                   p.called_sums(b, c))))
             seen = seen or now
             assert all(np.array_equal(x, y) for x, y in zip(seen, now)), (device, chunk)
 

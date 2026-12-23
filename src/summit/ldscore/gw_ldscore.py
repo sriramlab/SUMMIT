@@ -24,7 +24,7 @@ from threadpoolctl import threadpool_limits
 
 from .._early_numa import attest_numa_policy_request
 from ..core.genotype import BedFile, PgenFile, pgen_has_dosages
-from ..core.devices import free_device_memory, parse_device, resolve_devices
+from ..core.devices import choose_devices, free_device_memory
 from ..core.products import FINE, STANDARD
 from .gw_ldscore_device import LDScoreInputs, ld_score_sums
 
@@ -1385,7 +1385,11 @@ class GenomewideLDScore:
             self.log._log(f"[gwldcore] set_num_threads failed (non-fatal): {e}")
 
         self.dtype = np.float32 if dtype in (np.float32, 'float32', 'f4') else np.float64
-        self.devices = self._choose_devices(device)
+        self.devices = choose_devices(device, [name for name, on in (
+            ("HWE imputation (--impute-method hwe)", self.impute_method == "hwe"),
+            ("--correct-skew", self.correct_skew), ("--write-kmoments", self.write_kmoments),
+            ("PGEN dosages (plink2 --make-pgen erase-dosage writes the hard calls)",
+             self.genotype_format == "pgen" and pgen_has_dosages(self.pgen_path))) if on], self.log._log)
 
         self.start_time = utils._get_time()
         self.log._log("Genome-wide LD score calculation started at: " + utils._get_timestr(self.start_time))
@@ -1522,24 +1526,6 @@ class GenomewideLDScore:
                 f"buffer={self._pgen_reader.block_capacity}x{self.nsamp} "
                 f"({buffer_mib:.2f} MiB), dtype={np.dtype(self.dtype).name}."
             )
-
-    def _choose_devices(self, device) -> tuple[str, ...]:
-        """The GPUs of a --device value; none for the CPU. "auto" uses the CPU for what the GPUs do not support."""
-        devices = resolve_devices(device)
-        if not devices:
-            return ()
-        problems = [name for name, on in (
-            ("HWE imputation (--impute-method hwe)", self.impute_method == "hwe"),
-            ("--correct-skew", self.correct_skew), ("--write-kmoments", self.write_kmoments),
-            ("PGEN dosages (plink2 --make-pgen erase-dosage writes the hard calls)",
-             self.genotype_format == "pgen" and pgen_has_dosages(self.pgen_path))) if on]
-        if not problems:
-            self.log._log(f"[device] genotype products on {', '.join(devices)}")
-            return devices
-        if parse_device(device) != "auto":
-            raise ValueError(f"--device {device} does not support {', '.join(problems)}. Use --device cpu.")
-        self.log._log(f"[device] {', '.join(problems)} runs on the CPU; the GPUs are not used.")
-        return ()
 
     def close(self):
         reader = getattr(self, "_pgen_reader", None)
@@ -2116,15 +2102,15 @@ class GenomewideLDScore:
         try:
             with ThreadPoolExecutor(threads) as drawers, \
                     tqdm(total=100, desc="GW-LD progress", unit="%", bar_format="{l_bar}{bar}| {elapsed}<{remaining}") as bar:
-                sums = ld_score_sums(
-                    self.devices, genotypes, inputs, draw, step=step, free_bytes=free_device_memory(self.devices),
+                sums, = ld_score_sums(
+                    self.devices, genotypes, [inputs], draw, step=step, free_bytes=free_device_memory(self.devices),
                     by_variant=self.write_ld_mc_var, reader_threads=threads,
                     progress=lambda share: bar.update(min(100 * share, 100 - bar.n)),
                     log=lambda text: self.log._log(f"[device] {text}"))
         finally:
             genotypes.close()
         if self.snp_var_weights:
-            self.snp_var = sums.variance_share
+            self.snp_var = sums.facts["variance_share"]
             self._apply_snp_var_weights()
         return sums.squares, sums.fourth_total if self.estimate_mc_noise else None, sums.fourth
 

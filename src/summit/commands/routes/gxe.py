@@ -45,8 +45,8 @@ def _ldscore_gxe(ctx: Context) -> list[Call]:
                                     f"(its columns are {', '.join(columns)})")
     if not chosen and len(columns) > 1:
         chosen = columns
-    names = ["geno", "contexts", "covar", "annot", "threads", "memory_gib", "seed", "block_size", "out", "quiet",
-             "overwrite"]
+    names = ["geno", "contexts", "covar", "annot", "device", "threads", "memory_gib", "seed", "block_size", "out",
+             "quiet", "overwrite"]
     tokens = tokens_for(ctx, sorted(names, key=order), dict(FLAG, geno="--geno", contexts="--env", covar="--covar",
                                                                annot="--annot", overwrite="--gxe-overwrite"))
     if chosen and not (len(chosen) == 1 and columns == chosen):
@@ -96,8 +96,8 @@ keyword("nxe", "context-dependent noise; always part of gxe", rank=2, requires="
 route("ldscore", "gxe", {
     "": Step((), "LD scores of the genotype-by-context features, one model per context column "
                  "(OUT.gxe.ref.json lists the files)",
-             {n: None for n in ("geno", "contexts", "context", "covar", "annot", "threads", "memory_gib", "seed",
-                                "block_size", "quiet", "overwrite")},
+             {n: None for n in ("geno", "contexts", "context", "covar", "annot", "device", "threads", "memory_gib",
+                                "seed", "block_size", "quiet", "overwrite")},
              ("geno", "contexts", "out"), build=_ldscore_gxe, older="--geno --env")},
       status=VALIDATED, note="one context per model, one model per context column; models with several contexts at "
                              "once run through the Python API")

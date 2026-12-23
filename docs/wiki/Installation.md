@@ -114,8 +114,8 @@ summit ldscore --geno ref/geno --device cuda --out ld/ref
 `--device cuda` uses every GPU the job can see, `--device cuda:0,1` the ones listed, and `--device auto` uses GPUs when
 there are any. The default is `cpu`. A command that is given `cuda` stops when no GPU can be used. The products are
 computed in exact integer arithmetic, so CPU and GPU results agree to rounding, and each GPU product is checked and
-recomputed once if a check fails. `--device` is an option of `summit ldscore`, `summit ldmatrix`, `summit finemap` and
-the LD-score reference of SUMMIT-GxE with several contexts.
+recomputed once if a check fails. `--device` is an option of `summit ldscore`, `summit ldscore gxe`, `summit ldmatrix`,
+`summit finemap` and the LD-score reference of SUMMIT-GxE with several contexts.
 
 ## Tested environments and hardware
 

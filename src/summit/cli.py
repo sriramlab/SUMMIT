@@ -186,7 +186,7 @@ from .ldscore.gw_ldscore import (
     _validate_openmp_placement_build_contract,
     apply_env,
 )
-from .ldscore.gwe_ldscore import GenomewideEnvLDScore
+from .ldscore.gwe_ldscore import GenomewideEnvLDScore, generate_references_on_devices
 from .ldscore.gxe_multi import (
     combine_multi_environment_reference_batches,
     generate_multi_environment_references,
@@ -1017,6 +1017,10 @@ def _make_low_level_env(args):
             }
         )
     return low_level
+
+
+def _on_devices(args) -> bool:
+    return bool(resolve_devices(getattr(args, "device", "cpu")))
 
 
 def _make_gxe_generator(args, log, verbose_on, low_level, *, env_col=None, out_path=None,
@@ -1866,7 +1870,8 @@ def _dispatch_gxe_multi_reference(args, log, verbose_on, low_level):
         raise ValueError(
             "--gxe-env-cols names collide after filename normalization."
         )
-    layout = _parallel_environment_layout(args, columns)
+    on_devices = _on_devices(args)
+    layout = None if on_devices else _parallel_environment_layout(args, columns)
     if (
         bool(getattr(args, "gxe_explicit_openmp_placement", False))
         and getattr(args, "_gxe_group_worker_authenticated", False) is not True
@@ -1885,7 +1890,7 @@ def _dispatch_gxe_multi_reference(args, log, verbose_on, low_level):
     # is resolved once here: resolved per context, it would follow the memory the earlier contexts already hold.
     explicit = explicit_options(sys.argv[1:])
     dtype = getattr(args, "dtype", None)
-    if dtype is not None and np.dtype(dtype) != np.dtype(np.float64):
+    if dtype is not None and np.dtype(dtype) != np.dtype(np.float64) and not on_devices:
         if "--dtype" in explicit:
             raise ValueError(f"Several contexts in one run need --dtype float64 (got --dtype {dtype}).")
         args.dtype = "float64"
@@ -1910,14 +1915,16 @@ def _dispatch_gxe_multi_reference(args, log, verbose_on, low_level):
                     native_backend="python",
                 )
             )
-        manifest = generate_multi_environment_references(
-            estimators,
-            batch_manifest=(
-                args._gxe_multi_batch_manifest or f"{args.out}.gxe.multi.json"
-            ),
-            requested_backend=args.gxe_native_backend,
-            full_precision_layout="current",
-        )
+        batch_manifest = args._gxe_multi_batch_manifest or f"{args.out}.gxe.multi.json"
+        if estimators[0].devices:
+            manifest = generate_references_on_devices(estimators, batch_manifest)
+        else:
+            manifest = generate_multi_environment_references(
+                estimators,
+                batch_manifest=batch_manifest,
+                requested_backend=args.gxe_native_backend,
+                full_precision_layout="current",
+            )
         log._log(
             f"[gxe:multi] wrote {len(estimators)} independent references and "
             f"batch manifest {manifest}."
@@ -1958,6 +1965,7 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
         unified_native_reference = bool(
             args.gxe_native_backend == "direct"
             and args.gxe_pheno is None
+            and not _on_devices(args)
         )
         gwe = _make_gxe_generator(
             args,
@@ -1965,7 +1973,7 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
             verbose_on,
             low_level,
             env_col=single_env_col,
-            native_backend=("python" if unified_native_reference else None),
+            native_backend=("python" if unified_native_reference or _on_devices(args) else None),
         )
         try:
             if unified_native_reference:
@@ -3303,9 +3311,9 @@ def main():
     if args.genome_build is not None:
         parser.error("--genome-build applies to binary preparation in this command")
     if args.device != "cpu":
-        if args.geno is None or args.env is not None or args.ld_wind_kb is not None:
-            parser.error("--device is for genome-wide LD scores (--geno without --env and --ld-wind-kb); the other "
-                         "commands run on the CPU")
+        if args.geno is None or args.gxe_score_reference is not None or args.ld_wind_kb is not None:
+            parser.error("--device is for genome-wide LD scores (--geno, with or without --env, and without "
+                         "--ld-wind-kb); the other commands run on the CPU")
         try:
             resolve_devices(args.device)
         except DeviceError as exc:

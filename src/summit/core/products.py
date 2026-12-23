@@ -25,7 +25,7 @@ array primitives. Both run the code below, so a test on a machine without a GPU 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Iterator, Sequence
 
 import numpy as np
@@ -198,6 +198,34 @@ class Products:
         for lo in range(0, self.n, self.chunk):
             hi = min(self.n, lo + self.chunk)
             yield lo, hi, self._forward(block, variants, variants[gaps], lo, hi, words, base, unit)
+
+    def transpose_squares(self, block: Block, columns: Columns):
+        """sum_i b_i g_ij^2 for every column: S x F x variants.
+
+        x^2 = x + 2 [x = 2], so with S2 the sum of b over people with two alleles and C over people with a call it is
+        s_j^2 (2 S2 + (m - m^2) C) + s_j (1 - 2m) g_j'b."""
+        xp = self.xp
+        mean = block.mean
+        linear = next(self.transpose(block, columns))
+        twos = next(self.transpose(self._recoded(block, True, -0.5 * (mean - mean * mean)), columns))
+        varies = np.where(block.varies, block.inverse_sd, 0.0)
+        return twos * xp.asarray(2.0 * varies * varies) + linear * xp.asarray(varies * (1.0 - 2.0 * mean))
+
+    def called_sums(self, block: Block, columns: Columns):
+        """The sum of every column over the people with a call at each variant: S x F x variants."""
+        return next(self.transpose(self._recoded(block, False, np.full(block.width, -1.0)), columns))
+
+    def _recoded(self, block: Block, twos: bool, mean: np.ndarray) -> Block:
+        """The block that counts 1 for two alleles (`twos`), or 0 for everyone, and 0 for the other called people; not
+        rescaled, and centred at `mean`. Its missing calls are those of the block."""
+        kind = block.packed.dtype.type
+        bit = kind(np.iinfo(kind).max // 3)                              # the low bit of every two-bit code
+        packed = self.xp.empty_like(block.packed)
+        for a in range(0, block.width, 256):
+            low = block.packed[a: a + 256]
+            high = low >> kind(1)
+            packed[a: a + 256] = ((high | ~low) & bit) << kind(1) | ((low | high) & bit if twos else bit)
+        return replace(block, packed=packed, mean=mean, inverse_sd=np.ones(block.width))
 
     def squares(self, block: Block, weights):
         """sum_j w_kj g_ij^2 for each person i and row k of `weights` (sets x variants): sets x people."""

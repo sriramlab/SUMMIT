@@ -104,6 +104,7 @@ context definition.
 | `--block-size` | number of SNPs read from the genotype file at a time | 1,000 |
 | `--memory-gib` | memory budget in GiB for the random-vector panels | chosen from free memory |
 | `--dtype` | storage precision of the random-vector panels, `float32` or `float64` | `float32` |
+| `--device` | where the genotype products run, `cpu`, `cuda`, `cuda:0,1` or `auto` ([GPUs](Installation.md#gpus)) | `cpu` |
 
 `--dtype` sets how this one-context reference stores its random-vector panels.
 It is separate from the target precision of the SUMMIT-GxE reference of several
@@ -123,8 +124,8 @@ for each column, all built in one pass over the genotypes. `--context age,bmi`
 limits the run to the listed columns of the `--contexts` table, and the
 selected columns must be complete in the same people. With `--out REF`, the
 run writes `REF.age.gxe.ref.json`, `REF.bmi.gxe.ref.json` and the index
-`REF.gxe.multi.json`. It keeps the random-vector panels in `float64` and
-refuses an explicit `--dtype float32`. With `--out SCORES`,
+`REF.gxe.multi.json`. On the CPU it keeps the random-vector panels in
+`float64` and refuses an explicit `--dtype float32`. With `--out SCORES`,
 `summit sumstats gxe --ldscores REF` then scores each trait against every
 context and writes `SCORES.age.TRAIT.*` and `SCORES.bmi.TRAIT.*`. With
 `--context age` it scores against that context alone. The same wide context

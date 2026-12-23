@@ -54,6 +54,20 @@ def resolve_devices(request: str = "cpu") -> tuple[str, ...]:
     return tuple(f"cuda:{number}" for number in numbers)
 
 
+def choose_devices(request: str, unsupported: Sequence[str], log) -> tuple[str, ...]:
+    """The GPUs of a --device value for a run with these features that GPUs do not support: "auto" then stays on the
+    CPU, and a request for GPUs is refused. Logs what was chosen."""
+    devices = resolve_devices(request)
+    if devices and unsupported:
+        if parse_device(request) != "auto":
+            raise ValueError(f"--device {request} does not support {', '.join(unsupported)}. Use --device cpu.")
+        log(f"[device] {', '.join(unsupported)} runs on the CPU; the GPUs are not used.")
+        return ()
+    if devices:
+        log(f"[device] genotype products on {', '.join(devices)}")
+    return devices
+
+
 def free_device_memory(devices: Sequence[str]) -> int:
     """Free bytes on the GPU of `devices` that has the least."""
     if not devices:

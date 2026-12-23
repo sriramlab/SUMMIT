@@ -82,7 +82,7 @@ def test_rounds_blocks_and_tiles_do_not_matter(data, tmp_path, monkeypatch, devi
     expected = _run(data, tmp_path / "a", devices, monkeypatch=monkeypatch)
     monkeypatch.setattr(gw_ldscore_device, "WIDEST_BLOCK", 16)
     monkeypatch.setattr(gw_ldscore_device, "TILE", 9)
-    monkeypatch.setattr(gw_ldscore_device, "plan", lambda free, inputs, count, step, n: (3 * step, 11))
+    monkeypatch.setattr(gw_ldscore_device, "plan", lambda free, studies, count, step, n: (3 * step, 11))
     found = _run(data, tmp_path / "b", devices, monkeypatch=monkeypatch)
     assert any("rounds of two passes" in line for line in found.log.messages)
     _compare(expected, found, 1e-10)
@@ -90,12 +90,12 @@ def test_rounds_blocks_and_tiles_do_not_matter(data, tmp_path, monkeypatch, devi
 
 def test_the_plan_fits_the_memory(data):
     inputs = gw_ldscore_device.LDScoreInputs(None, 490_000, 1, np.empty((490_000, 0)), np.empty((10, 97)), True, 1e-10, 100, 3)
-    width, vectors = gw_ldscore_device.plan(44 << 30, inputs, 1, 1000, 490_000)
+    width, vectors = gw_ldscore_device.plan(44 << 30, [inputs], 1, 1000, 490_000)
     assert width == 8000 and 60 <= vectors <= 100
-    assert gw_ldscore_device.plan(44 << 30, inputs, 4, 1000, 490_000) == (8000, 25)
-    assert 1 <= gw_ldscore_device.plan(10 << 30, inputs, 1, 1000, 490_000)[1] < vectors
+    assert gw_ldscore_device.plan(44 << 30, [inputs], 4, 1000, 490_000) == (8000, 25)
+    assert 1 <= gw_ldscore_device.plan(10 << 30, [inputs], 1, 1000, 490_000)[1] < vectors
     with pytest.raises(MemoryError, match="GiB of free GPU memory"):
-        gw_ldscore_device.plan(1 << 30, inputs, 1, 1000, 490_000)
+        gw_ldscore_device.plan(1 << 30, [inputs], 1, 1000, 490_000)
 
 
 @pytest.mark.parametrize("devices", DEVICES)
@@ -131,7 +131,7 @@ def test_pack_calls():
 
 
 def test_unsupported_work_stops_or_stays_on_the_cpu(data, tmp_path, monkeypatch):
-    monkeypatch.setattr(gw_ldscore, "resolve_devices", lambda request: () if request == "cpu" else ("cpu",))
+    monkeypatch.setattr("summit.core.devices.resolve_devices", lambda request: () if request == "cpu" else ("cpu",))
     with pytest.raises(ValueError, match="--correct-skew.*--device cpu"):
         _run(data, tmp_path / "a", correct_skew=True, snp_var_weights=False, device="cuda")
     run = _run(data, tmp_path / "b", correct_skew=True, snp_var_weights=False, device="auto")
