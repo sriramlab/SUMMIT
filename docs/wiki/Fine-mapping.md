@@ -44,7 +44,9 @@ ways.
 
 The SNP classes have to be those of the LD scores of the fit. A fit with one class
 needs no `--annot`. It gives every variant the same prior probability and adds the
-small effects.
+small effects. A variant that `--annot` does not list gets the average prior
+probability, and the command warns about it. Keep the log of the heritability fit
+beside its `.jack` file, because it says where the jackknife blocks lie.
 
 ## The people of the LD matrix
 
@@ -67,8 +69,11 @@ The command also falls back to a single effect, and says so, when nearly identic
 variants have contradictory statistics, which happens when an allele is turned or the
 matrix belongs to other people. It stops when the fitted residual variance exceeds
 1.01. It warns when the strongest variant of a credible set lies within 50 kb of the
-end of the region. `OUT.finemap.json` records the checks, and `summit report
-OUT.finemap.json` prints them.
+end of the region. It also warns when the variants explain more than 10% of the
+variance together and more than four times what any of them explains alone. Many
+independent signals can do this, for example near the gene of a protein, and so can a
+turned allele or a matrix of other people. `OUT.finemap.json` records the checks, and
+`summit report OUT.finemap.json` prints them.
 
 All variants of the matrix take part in the fit. The command warns when the strongest
 variant of a credible set has fewer than 20 minor alleles, because the statistic of a

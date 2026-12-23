@@ -24,6 +24,7 @@ LARGEST_INFLATION = 2.0                              # residual variance beyond 
 EDGE = 50_000                                        # base pairs from the end of the region
 FEW_COPIES = 20                                      # minor alleles (in the smaller group of a binary trait) to rely on z
 SPARE = 1.0                                          # log Bayes factor below which an effect is spare
+MANY_TIMES = 4.0                                     # joint over largest single variance explained that calls for a check
 GPU_VARIANTS = 4000                                  # region size from which --device auto uses the GPU
 SAME_SAMPLE = 0.9                                    # smallest N of a variant relative to the largest
 
@@ -210,7 +211,7 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
         part = np.ones(p)                            # of a variant's variance that the called genotypes and covariates leave
         if "LEFT" in variants:
             part = (variants.LEFT * variants.CALLED / region.people).to_numpy(np.float64)[rows]
-        shape = n * prior.mean_variance * weights * part
+        shape = n * prior.mean_variance * prior.background[rows] * part
         record["prior"] = dict(h2=prior.h2, spread=prior.spread, blocks_left_out=prior.blocks, unknown=prior.unknown)
 
     wrong, size = contradictions(R, z)
@@ -258,6 +259,11 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
         say(f"{trait}: the region explains more than half of the variance (residual {record['residual_variance']:.2f})")
     if record.get("misfit", 0.0) > 6.0:
         warn(f"{trait}: after the fit a variant is {record['misfit']:.1f} standard errors from what its neighbours predict")
+    explained, alone = 1.0 - record.get("residual_variance", 1.0), float((host_z ** 2).max()) / n
+    if in_sample and explained > max(0.1, MANY_TIMES * alone):
+        warn(f"{trait}: together the variants explain {explained:.0%} of the variance and none explains more than {alone:.1%} "
+             "alone. Many independent signals can do this, and so can a turned allele or LD that comes from other people; "
+             "check both")
 
     sets = single.credible_sets(result, R, coverage=options.coverage, purity=options.purity)
     if reason is not None:

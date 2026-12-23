@@ -179,6 +179,25 @@ def _h2_results(prefix: str, trait: str) -> tuple[float | None, float | None]:
         return None, None
 
 
+def _h2_fit_of(path: Path, trait: str | None) -> tuple[str | None, str | None, str | None]:
+    """(OUT, trait, text of OUT.log) of a replicate dump OUT.TRAIT.jack; None for what is not found."""
+    if trait is None:
+        splits = _dump_prefix(path, r".+")
+    else:
+        splits = [(str(path)[: -len(f".{trait}.jack")], trait)] if path.name.endswith(f".{trait}.jack") else []
+    for candidate, name in splits:
+        if os.path.isfile(candidate + ".results.tsv") or os.path.isfile(candidate + ".log"):
+            return candidate, name, _read_text(candidate + ".log")
+    return None, splits[-1][1] if splits and trait is None else trait, None
+
+
+def h2_block_starts(path: str | os.PathLike) -> list[str] | None:
+    """The first SNP of each jackknife block of an h2 fit, from the log beside its dump; None when it does not say."""
+    _, trait, log = _h2_fit_of(Path(path), None)
+    found = re.search(r"\[jackknife\] blocks of " + re.escape(trait) + r" start at SNPs (.+)$", log, re.M) if log else None
+    return found.group(1).split() if found else None
+
+
 def h2_model(path: str | os.PathLike, *, trait: str | None = None, block_sizes: Sequence[float] | None = None,
              equal_weights: bool = False, snp_axis: str | None = None) -> Model:
     """The model of an h2 fit from its replicate dump OUT.PHEN.jack (``summit --h2 ... --write-jack``).
@@ -192,18 +211,7 @@ def h2_model(path: str | os.PathLike, *, trait: str | None = None, block_sizes: 
     columns, full, reps = read_dump(p)
     if columns[-1:] != ["total_h2"] or not any(c.startswith("sigma_g_") for c in columns):
         raise ModelError(f"{path}: not an h2 replicate dump (columns sigma_g_..., total_h2)")
-    if trait is None:
-        splits = _dump_prefix(p, r".+")
-    else:
-        splits = [(str(p)[: -len(f".{trait}.jack")], trait)] if p.name.endswith(f".{trait}.jack") else []
-    prefix = None
-    for candidate, name in splits:
-        if os.path.isfile(candidate + ".results.tsv") or os.path.isfile(candidate + ".log"):
-            prefix, trait = candidate, name
-            break
-    if prefix is None and splits and trait is None:
-        trait = splits[-1][1]
-    log = _read_text(None if prefix is None else prefix + ".log")
+    prefix, trait, log = _h2_fit_of(p, trait)
     n_snps = start = None
     if log is not None and trait is not None:
         m = re.search(r"Matched (\d+) SNPs in phenotype " + re.escape(trait) + r" out of", log)

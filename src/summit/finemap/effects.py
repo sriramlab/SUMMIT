@@ -21,6 +21,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 LOG_SCALES = np.linspace(-7.0, 14.0, 43)            # grid of log V, for effects with |z| up to about a thousand
+BAND = 256                                           # rows of R converted to double precision at a time
+TRIAL_SWEEPS = 200                                   # of a fit that may be set aside
 DROPPED = 1e-6                                       # total change of the effects a product may leave out, z scale
 
 
@@ -124,8 +126,14 @@ def log_probabilities(xp, weights):
 
 
 def product(H, columns):
-    """columns @ H (H is symmetric) in the precision of H, as float64."""
-    return (columns.astype(H.dtype) @ H).astype(np.float64)
+    """columns @ H, summed in double precision, a band of rows of H at a time. R is kept in single precision, whose rounding
+    in these sums would be as large as the noise at |z| of some hundreds."""
+    if H.dtype == np.float64:
+        return columns @ H
+    total = 0.0
+    for a in range(0, len(H), BAND):
+        total = total + columns[..., a: a + BAND] @ H[a: a + BAND].astype(np.float64)
+    return total
 
 
 def _change(xp, H, change):
@@ -136,7 +144,7 @@ def _change(xp, H, change):
 
 
 def fit(H, u, weights, *, effects: int = 10, start: Fit | None = None, people: float | None = None, noise: float = 1.0,
-        xp=np, tolerance: float = 1e-3, max_sweeps: int = 200) -> Fit:
+        xp=np, tolerance: float = 1e-3, max_sweeps: int = 1000) -> Fit:
     """Fit the model with prior probabilities proportional to `weights`.
 
     H and u are divided by `noise`. With `people` (the plain model, H = R and u = z) the noise is estimated, as
@@ -207,6 +215,7 @@ def fit(H, u, weights, *, effects: int = 10, start: Fit | None = None, people: f
 def refine(H, u, weights, first: Fit, sets: list, **options) -> Fit:
     """Leave each credible set out of the prior, fit, and fit again from there with the full prior; keep the result with
     the highest objective. This leaves solutions in which one variant stands for two."""
+    trial = dict(options, max_sweeps=TRIAL_SWEEPS)
     best = first
     for members in sets:
         reduced = np.array(weights, dtype=np.float64)
@@ -214,13 +223,13 @@ def refine(H, u, weights, first: Fit, sets: list, **options) -> Fit:
         if not reduced.any():
             continue
         try:
-            without = fit(H, u, reduced, start=None, **options)
-            again = fit(H, u, weights, start=without, **options)
+            without = fit(H, u, reduced, start=None, **trial)
+            again = fit(H, u, weights, start=without, **trial)
         except FitError:
             continue
         if again.objective > best.objective + 1e-3:
             best = again
-    return best
+    return best if best.converged or best is first else fit(H, u, weights, start=best, **options)
 
 
 @dataclass

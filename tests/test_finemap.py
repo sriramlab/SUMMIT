@@ -209,6 +209,16 @@ def test_fit_on_the_gpu_is_that_on_the_cpu(device):
         np.testing.assert_allclose(one, other, atol=1e-4)
 
 
+def test_strong_statistics_keep_their_precision():
+    """R is stored in single precision; at |z| of hundreds its products still have to be sums in double precision."""
+    R, z, n = small_region(8, n=20000, spread=60.0, causal=4)
+    stored = R.astype(np.float32)
+    columns = np.random.default_rng(0).normal(size=(3, len(z))) * 1e5
+    np.testing.assert_allclose(effects.product(stored, columns), columns @ stored.astype(np.float64), rtol=1e-12)
+    exact, found = (effects.fit(H, z, np.ones(len(z)), people=n) for H in (stored.astype(np.float64), stored))
+    np.testing.assert_allclose(found.inclusion(), exact.inclusion(), atol=1e-9)
+
+
 def test_contradictions_are_found():
     R, z, _ = small_region(7)
     R = np.block([[R, R[:, :1]], [R[:1], np.ones((1, 1))]]).astype(np.float32)          # the first variant twice
@@ -228,7 +238,8 @@ def test_prior_leaves_the_region_out_and_adds_up(fitted):
     everything = prior.variant_prior(dump, annotation, names)
     assert everything.blocks == 30 and everything.mean_variance * len(names) == pytest.approx(everything.h2)
     here = prior.variant_prior(dump, annotation, np.append(names[800:810], "unheard"))
-    assert here.blocks == 1 and here.unknown == 1 and here.enrichment[-1] == prior.FLOOR
+    assert here.blocks == 1 and here.unknown == 1 and here.enrichment[-1] == 1.0
+    assert here.background[-1] == prior.FLOOR and np.array_equal(here.background[:-1], here.enrichment[:-1])
     from summit.inference.model_file import h2_model
     model = h2_model(dump)
     classes = table[["rest", "special"]].to_numpy(float)
@@ -241,6 +252,42 @@ def test_prior_leaves_the_region_out_and_adds_up(fitted):
     assert classes[800:810, 1].any() and here.enrichment[:-1].max() > 1.5
     with pytest.raises(prior.PriorError, match="2 SNP classes"):
         prior.variant_prior(dump, None, names)
+
+
+def test_prior_finds_the_blocks_of_the_fit(fitted, tmp_path):
+    """The fit's log lists where its blocks start, so that an annotation with more SNPs than the fit changes nothing."""
+    from summit.inference.model_file import h2_block_starts
+    path, _ = fitted
+    table = pd.read_csv(path / "classes.annot", sep="\t")
+    names, dump = table.SNP.to_numpy(), str(path / "h2.y.jack")
+    assert h2_block_starts(dump) == list(names[::70])
+    region = names[1400:1410]
+    expected = prior.variant_prior(dump, str(path / "classes.annot"), region)
+    more = pd.concat([table.iloc[:700], table.iloc[700:1400].assign(SNP=[f"extra{i}" for i in range(700)]), table.iloc[700:]])
+    more.to_csv(tmp_path / "more.annot", sep="\t", index=False)
+    found = prior.variant_prior(dump, str(tmp_path / "more.annot"), region)
+    assert found.blocks == expected.blocks == 1 and found.mean_variance == expected.mean_variance
+    np.testing.assert_allclose(found.enrichment, expected.enrichment, rtol=0.05)
+    assert not np.allclose(found.enrichment, prior.variant_prior(dump, str(path / "classes.annot"), names).enrichment[1400:1410])
+
+
+def test_a_joint_fit_that_explains_too_much_is_named(fitted):
+    """A turned allele without a near-identical partner leaves no contradictory pair, and the effects around it explain
+    far more together than any variant does alone."""
+    from summit.finemap.statistics import Region
+    R, z, n = small_region(9, n=3000, p=100, spread=5.0)
+    lines = []
+    log = type("Log", (), dict(info=lambda self, text: None, warn=lambda self, text: lines.append(text)))()
+    p = len(z)
+    variants = pd.DataFrame(dict(SNP=[f"v{i}" for i in range(p)], CHR=1, BP=np.arange(p) * 1000 + 1, COUNTED="A", OTHER="G",
+                                 MAC=1000.0, CALLED=float(n)))
+    region = Region("r", variants, R.astype(np.float32), dict(covariate_columns=1, people=n), True, None)
+    turned = z.copy()
+    turned[np.abs(z).argmax()] *= -1
+    for statistics, expected in ((z, False), (turned, True)):
+        lines.clear()
+        run.finemap_trait(region, pd.DataFrame(dict(ROW=np.arange(p), Z=statistics, N=float(n))), "y", in_sample=True, log=log)
+        assert any("turned allele" in line for line in lines) == expected
 
 
 def read(prefix):

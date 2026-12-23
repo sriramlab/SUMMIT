@@ -487,6 +487,9 @@ class Sumrhe:
             H2ResultWriter.save_jackknife_text(fit, jack_path)
             if self.log is not None:
                 self.log._log(f"Saved jackknife replicate dump to {jack_path}")
+                if self.jackknife_spec.mode == "block":
+                    self.log._log(f"[jackknife] blocks of {phen_name} start at SNPs "
+                                  + " ".join(str(snp) for snp in tv.snps[jk.starts]))
 
         return fit
 

@@ -159,6 +159,8 @@ def _priors(args, region, traits, log) -> dict:
             continue
         prior = priors[trait]
         log.info(f"{trait}: genome-wide h2 {prior.h2:.3f} ({prior.trait}); enrichment of the region's variants "
-                 f"{prior.enrichment.min():.2f} to {prior.enrichment.max():.2f}, {prior.blocks} jackknife block(s) left out"
-                 + (f"; {prior.unknown} variant(s) not in --annot get the smallest prior" if prior.unknown else ""))
+                 f"{prior.enrichment.min():.2f} to {prior.enrichment.max():.2f}, {prior.blocks} jackknife block(s) left out")
+        if prior.unknown:
+            log.warn(f"{trait}: {prior.unknown} of the region's {len(prior.enrichment)} variants are not in --annot; they take "
+                     "the prior of the average variant")
     return priors
