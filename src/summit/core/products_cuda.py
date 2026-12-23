@@ -1,0 +1,422 @@
+"""The array primitives of `summit.core.products` on an NVIDIA GPU, through CuPy.
+
+Two-bit genotype codes cross the bus; everything else is formed on the GPU. The rounded columns are split into balanced
+base-256 digits, x'q is one int8 x int8 -> int32 matrix product per run of people (cuBLAS), and the digits are put back
+together in 64-bit integers. Missing calls are summed by a kernel that visits only them, or by extra rows of the matrix
+product where a variant misses many people.
+
+Every product is checked with integers and no tolerance. For the transpose product and random 64-bit weights u,
+u'(X'q) = (Xu)'q modulo 2^64, where Xu is computed from the two-bit codes by a different kernel, so decoding is covered
+too; one wrong output always shows. The forward product carries one more column, a signed sum of the others. A failed
+product is computed again once and then stops the run.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Sequence
+
+import numpy as np
+
+from .products import FINE, Block, Columns, ProductError, Products, factor_type, word_bits
+
+DENSE_MISSING = 0.05                    # missing calls above this share are summed by the matrix product
+CHECK_DIGITS = 7
+SPAN = 16                               # right-hand columns one form_digits block handles
+INSTALL = ("GPU runs need CuPy for the installed CUDA version: python -m pip install 'cupy-cuda12x[ctk]' (or "
+           "cupy-cuda13x[ctk]), or conda install -c conda-forge cupy")
+
+SOURCE = r"""
+typedef unsigned int u32; typedef unsigned long long u64; typedef long long i64;
+#define LOW 0x55555555u
+#define TWO(w)  (~((w) | ((w) >> 1)) & LOW)
+#define HET(w)  (((w) >> 1) & ~(w) & LOW)
+#define MISS(w) ((w) & ~((w) >> 1) & LOW)
+__device__ __forceinline__ u64 warp_sum(u64 v) {
+    for (int o = 16; o; o >>= 1) v += __shfl_down_sync(0xffffffffu, v, o);
+    return v;
+}
+
+// PLINK bytes -> words of the codes of 16 retained people, padded with code 3 (no column-5 allele).
+extern "C" __global__ void load_codes(const unsigned char* raw, i64 stride, const int* rows, int whole, int n, int words,
+                                      const int* order, i64 total, u32* out) {
+    i64 id = (i64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= total) return;
+    int j = id / words, k = id % words; u32 w = 0;
+    const unsigned char* g = raw + (i64)order[j] * stride;
+    for (int t = 0; t < 16; ++t) {
+        int i = 16 * k + t; u32 c = 3;
+        if (i < n) { int r = whole ? i : rows[i]; c = (g[r >> 2] >> (2 * (r & 3))) & 3; }
+        w |= c << (2 * t);
+    }
+    out[id] = w;
+}
+
+// Missing, heterozygous and two-allele people of each variant.
+extern "C" __global__ void count_codes(const u32* packed, int words, int* out) {
+    int j = blockIdx.y, miss = 0, het = 0, two = 0;
+    for (int k = (blockIdx.x * blockDim.x + threadIdx.x) * 8, e = k + 8; k < e && k < words; ++k) {
+        u32 w = packed[(i64)j * words + k];
+        miss += __popc(MISS(w)); het += __popc(HET(w)); two += __popc(TWO(w));
+    }
+    u64 a = warp_sum(((u64)miss << 32) | (u32)het), b = warp_sum((u64)two);
+    if ((threadIdx.x & 31) == 0) {
+        atomicAdd(out + 3 * j, (int)(a >> 32)); atomicAdd(out + 3 * j + 1, (int)a); atomicAdd(out + 3 * j + 2, (int)b);
+    }
+}
+
+// Allele counts (what = 0) or missing calls (what = 1) as bytes, one row per listed variant.
+extern "C" __global__ void decode(const u32* packed, int words, int first, int count, const int* variants, i64 total,
+                                  int what, u32* out) {
+    i64 id = (i64)blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= total) return;
+    u32 w = packed[(i64)variants[id / count] * words + first + id % count];
+    u32 v = what ? MISS(w) : (TWO(w) << 1) | HET(w);
+    for (int q = 0; q < 4; ++q) {
+        u32 b = (v >> (8 * q)) & 0xff;
+        b = (b | (b << 12)) & 0x000f000fu;
+        out[4 * id + q] = (b | (b << 6)) & 0x03030303u;
+    }
+}
+
+// one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 for every person.
+extern "C" __global__ void person_check(const u32* packed, int words, int variants, const u64* u, const u64* v, u64 one,
+                                        u64* out) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= words) return;
+    u64 a[16];
+    for (int t = 0; t < 16; ++t) a[t] = one;
+    for (int j = 0; j < variants; ++j) {
+        u32 w = packed[(i64)j * words + k], two = TWO(w), het = HET(w), miss = MISS(w);
+        u64 uj = u[j], vj = v[j];
+        for (int t = 0; t < 16; ++t) {
+            u32 b = 1u << (2 * t);
+            if (two & b) a[t] += 2 * uj; else if (het & b) a[t] += uj; else if (miss & b) a[t] += vj;
+        }
+    }
+    for (int t = 0; t < 16; ++t) out[16 * k + t] = a[t];
+}
+
+// sum_j table_j[code] over the listed variants, in order, for every person.
+extern "C" __global__ void person_squares(const u32* packed, int words, int n, const int* variants, int count,
+                                          const double* table, double* out) {
+    int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= words) return;
+    double a[16];
+    for (int t = 0; t < 16; ++t) a[t] = 0;
+    for (int j = 0; j < count; ++j) {
+        u32 w = packed[(i64)variants[j] * words + k];
+        const double* value = table + 4 * j;
+        for (int t = 0; t < 16; ++t) a[t] += value[(w >> (2 * t)) & 3];
+    }
+    for (int t = 0; t < 16; ++t) if (16 * k + t < n) out[16 * k + t] += a[t];
+}
+
+#ifdef DIGITS
+#if DIGITS == 3
+typedef float real; typedef int word;
+#define ROUND(x) ((int)rintf(x))
+#define BIAS 0x808080
+#else
+typedef double real; typedef i64 word;
+#define ROUND(x) ((i64)rint(x))
+#define BIAS 0x8080808080LL
+#endif
+
+// The balanced base-256 digits of q = rint(left_if * right_is * scale_sf): rows [digit][s][f], one byte per person,
+// and sum_i check_i q_i modulo 2^64 per column.
+extern "C" __global__ void form_digits(const real* left, const real* right, int F, int S, int first, int people, int padded,
+                                       int s0, int columns, const real* scale, const u64* check, signed char* out,
+                                       u64* sums) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x; bool on = i < people, write = i < padded;
+    const real* l = left + (i64)(first + (on ? i : 0)) * F; const real* r = right + (i64)(first + (on ? i : 0)) * S + s0;
+    u64 c = on ? check[first + i] : 0;
+    i64 plane = (i64)columns * F * padded;
+    for (int s = blockIdx.y * SPAN; s < (int)(blockIdx.y + 1) * SPAN && s < columns; ++s) {
+        real value = r[s];
+        for (int f = 0; f < F; ++f) {
+            int column = s * F + f;
+            real b = l[f] * value;
+            word q = on ? ROUND(b * scale[column]) : 0;
+            word d = (q + BIAS) ^ BIAS;
+            if (write) {
+                signed char* o = out + (i64)column * padded + i;
+                for (int g = 0; g < DIGITS; ++g) o[g * plane] = (signed char)(d >> (8 * g));
+            }
+            u64 part = warp_sum(c * (u64)(i64)q);
+            if ((threadIdx.x & 31) == 0) atomicAdd(sums + column, part);
+        }
+    }
+}
+
+// Sum of q over the missing calls of each variant: words with a missing call, listed by variant.
+extern "C" __global__ void missing_sums(const u32* packed, int words, const i64* where, const i64* offsets, int variants,
+                                        const real* left, const real* right, int F, int S, int s0, int columns,
+                                        const real* scale, i64* out) {
+    int j = blockIdx.x, s = blockIdx.y * blockDim.x + threadIdx.x;
+    if (offsets[j] == offsets[j + 1] || s >= columns) return;
+    for (int f0 = 0; f0 < F; f0 += 8) {
+        int width = F - f0 < 8 ? F - f0 : 8;
+        i64 a[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        for (i64 p = offsets[j]; p < offsets[j + 1]; ++p) {
+            int k = (int)(where[p] - (i64)j * words);
+            for (u32 m = MISS(packed[where[p]]); m; m &= m - 1) {
+                int i = 16 * k + (__ffs(m) - 1) / 2;
+                real value = right[(i64)i * S + s0 + s]; const real* l = left + (i64)i * F + f0;
+                for (int f = 0; f < width; ++f) { real b = l[f] * value; a[f] += ROUND(b * scale[s * F + f0 + f]); }
+            }
+        }
+        for (int f = 0; f < width; ++f) out[(i64)(s * F + f0 + f) * variants + j] = a[f];
+    }
+}
+#endif
+"""
+
+
+def _cupy():
+    try:
+        import cupy
+        import cupy_backends.cuda.libs.cublas  # noqa: F401
+    except ImportError as error:
+        raise ProductError(f"{INSTALL} ({error})") from None
+    return cupy
+
+
+@lru_cache(maxsize=None)
+def _module(digits: int):
+    options = ("-std=c++14", "-fmad=false") + ((f"-DDIGITS={digits}", f"-DSPAN={SPAN}") if digits else ())
+    return _cupy().RawModule(code=SOURCE, options=options)
+
+
+def gpu_count() -> int:
+    """GPUs CuPy can use, 0 without CuPy or a driver."""
+    try:
+        return int(_cupy().cuda.runtime.getDeviceCount())
+    except Exception:                                                   # no CuPy, no driver, or no device
+        return 0
+
+
+class CudaProducts(Products):
+    def __init__(self, n_total: int, rows=None, *, device: str = "cuda", column_bytes: int = 1 << 30, **options) -> None:
+        cp = self.xp = _cupy()
+        if gpu_count() == 0:
+            raise ProductError(f"no usable NVIDIA GPU was found. {INSTALL}")
+        self.gpu = cp.cuda.Device(int(device.partition(":")[2] or 0))
+        self.device = f"cuda:{self.gpu.id}"
+        self.column_bytes = int(column_bytes)
+        super().__init__(n_total, rows, **options)
+
+    # ------------------------------------------------------------------------------------------------ primitives
+    def _setup(self) -> None:
+        cp = self.xp
+        self.gpu.use()
+        if self.n >= 1 << 23:
+            raise ProductError("the GPU products add up to 8,388,607 people in 32 bits; this cohort is larger")
+        self.words = (self.n + 15) // 16
+        self._rows = cp.asarray(self.rows if not self.whole else np.zeros(1), dtype=cp.int32)
+        rng = np.random.default_rng(20261222)                             # weights of the integrity checks
+        self._weights = lambda size: rng.integers(0, 1 << 64, size, dtype=np.uint64) | np.uint64(1)
+
+    def activate(self) -> None:
+        """Make this GPU the current one of the calling thread."""
+        self.gpu.use()
+
+    def finish(self) -> None:
+        self.xp.cuda.get_current_stream().synchronize()
+
+    def to_host(self, values) -> np.ndarray:
+        return self.xp.asnumpy(values)
+
+    def _run(self, name: str, items: int, group: int, *args, tasks: int = 1, digits: int = 0) -> None:
+        """Launch a kernel on `tasks` rows (blockIdx.y) of enough blocks of `group` threads to cover `items`."""
+        _module(digits).get_function(name)(((items + group - 1) // group, tasks), (group, 1), args)
+
+    def _place(self, values, kind):
+        cp = self.xp
+        values = cp.asarray(values)
+        return cp.array(values.reshape(values.shape[0], -1), dtype=kind, order="C", copy=True)
+
+    def _load(self, packed: np.ndarray, order):
+        cp = self.xp
+        width = packed.shape[0]
+        raw = cp.asarray(packed)
+        order = cp.asarray(np.arange(width) if order is None else order, dtype=cp.int32)
+        out = cp.empty((width, self.words), dtype=cp.uint32)
+        self._run("load_codes", width * self.words, 256, raw, np.int64(packed.shape[1]), self._rows,
+                  np.int32(self.whole), np.int32(self.n), np.int32(self.words), order, np.int64(out.size), out)
+        return out
+
+    def _count(self, packed):
+        cp = self.xp
+        out = cp.zeros((packed.shape[0], 3), dtype=cp.int32)
+        self._run("count_codes", (self.words + 7) // 8, 256, packed, np.int32(self.words), out, tasks=packed.shape[0])
+        return tuple(cp.asnumpy(out).astype(np.int64).T)
+
+    def _codes_as_bytes(self, block: Block, variants, lo: int, hi: int, missing: bool, out) -> None:
+        count = (hi - lo + 15) // 16
+        self._run("decode", variants.size * count, 256, block.packed, np.int32(self.words), np.int32(lo // 16),
+                  np.int32(count), variants, np.int64(variants.size * count), np.int32(missing), out)
+
+    def _plane(self, block: Block, start: int, stop: int, lo: int, hi: int, missing: bool, kind=None):
+        cp = self.xp
+        out = cp.empty((stop - start, (hi - lo + 15) // 16 * 16), dtype=cp.int8)
+        self._codes_as_bytes(block, cp.arange(start, stop, dtype=cp.int32), lo, hi, missing, out)
+        return out
+
+    def _multiply(self, a, b, out, *, transpose: bool, add: bool) -> None:
+        """int32 matrix product of byte rows: out[c, j] = sum_i a[j, i] b[c, i], or out[c, i] = sum_j a[j, i] b[c, j]."""
+        from cupy.cuda import device
+        from cupy_backends.cuda.libs import cublas
+        one, beta = np.array(1, np.int32), np.array(int(add), np.int32)
+        rows, inner = (a.shape[0], a.shape[1]) if transpose else (a.shape[1], a.shape[0])
+        cublas.gemmEx(device.get_cublas_handle(), int(transpose), 0, rows, b.shape[0], inner, one.ctypes.data,
+                      a.data.ptr, 3, a.shape[1], b.data.ptr, 3, b.shape[1], beta.ctypes.data, out.data.ptr, 10,
+                      out.shape[1], cublas.CUBLAS_COMPUTE_32I, -1)
+
+    def _missing_words(self, block: Block, skip: np.ndarray):
+        """Positions of the code words with a missing call, by variant, leaving out the variants of `skip`."""
+        if "missing" not in block.extra:
+            cp = self.xp
+            step = max(1, (1 << 26) // self.words)
+            parts = []
+            for a in range(0, block.width, step):
+                codes = block.packed[a: a + step]
+                bits = codes & ~(codes >> 1) & 0x55555555
+                if skip[a: a + step].any():
+                    bits[cp.asarray(np.flatnonzero(skip[a: a + step]))] = 0
+                parts.append(cp.flatnonzero(bits) + a * self.words)
+            where = cp.concatenate(parts).astype(cp.int64)
+            block.extra["missing"] = where, cp.searchsorted(
+                where, cp.arange(block.width + 1, dtype=cp.int64) * self.words).astype(cp.int64)
+        return block.extra["missing"]
+
+    def _transpose_sums(self, block: Block, requests: Sequence[tuple[Columns, int, int]], repeated: bool = False):
+        cp = self.xp
+        width = block.width
+        lost = self.n - block.observed
+        dense = np.flatnonzero(lost > DENSE_MISSING * self.n)
+        sparse = bool((lost[lost <= DENSE_MISSING * self.n] > 0).any())
+        height = width + 1 + dense.size                                 # allele counts, ones, missing calls
+        u, v, one = self._weights(width), self._weights(width), self._weights(1)[0]
+        u, v = cp.asarray(u), cp.asarray(v)
+        check = cp.empty(self.words * 16, dtype=cp.uint64)
+        self._run("person_check", self.words, 256, block.packed, np.int32(self.words), np.int32(width), u, v, one, check)
+        tiles = []
+        for number, (columns, s0, s1) in enumerate(requests):
+            step = max(1, self.column_bytes // (columns.digits * columns.shape[1] * self.chunk))
+            for a in range(s0, s1, step):
+                e = min(s1, a + step)
+                count = (e - a) * columns.shape[1]
+                scale = cp.ldexp(cp.ones((), columns.right.dtype), word_bits(columns.digits) - columns.exponent[a:e])
+                tiles.append((number, columns, a, e, cp.ascontiguousarray(scale.astype(columns.right.dtype)),
+                              cp.zeros((columns.digits * count, height), dtype=cp.int32), cp.zeros(count, dtype=cp.uint64)))
+        dense_rows = cp.asarray(dense, dtype=cp.int32)
+        every = cp.arange(width, dtype=cp.int32)
+        for lo in range(0, self.n, self.chunk):
+            hi = min(self.n, lo + self.chunk)
+            padded = (hi - lo + 15) // 16 * 16
+            plane = cp.empty((height, padded), dtype=cp.int8)
+            self._codes_as_bytes(block, every, lo, hi, False, plane)
+            plane[width] = 1
+            if dense.size:
+                self._codes_as_bytes(block, dense_rows, lo, hi, True, plane[width + 1:])
+            for _, columns, a, e, scale, product, sums in tiles:
+                digits = cp.empty((product.shape[0], padded), dtype=cp.int8)
+                self._run("form_digits", padded, 256, columns.left, columns.right,
+                          np.int32(columns.shape[1]), np.int32(columns.shape[0]), np.int32(lo), np.int32(hi - lo),
+                          np.int32(padded), np.int32(a), np.int32(e - a), scale, check, digits, sums,
+                          tasks=(e - a + SPAN - 1) // SPAN, digits=columns.digits)
+                self._multiply(plane, digits, product, transpose=True, add=True)
+        del plane, digits, check
+        for number, request in enumerate(requests):
+            parts = []
+            for index, tile in enumerate(tiles):
+                if tile is not None and tile[0] == number:
+                    parts.append(self._integers(block, tile, lost, dense, dense_rows, sparse, u, v, one))
+                    tiles[index] = tile = None                          # frees the digit products
+            self.checks["checked_products"] += len(parts)
+            if not all(bool(part[3]) for part in parts):
+                if repeated:
+                    raise ProductError(f"{self.device}: a genotype product failed its integrity check twice; the GPU or "
+                                       "its memory is not reliable")
+                self.checks["recomputed_products"] += 1
+                block.extra.pop("missing", None)
+                yield from self._transpose_sums(block, [request], repeated=True)
+                continue
+            yield parts[0][:3] if len(parts) == 1 else tuple(cp.concatenate([p[i] for p in parts]) for i in range(3))
+
+    def _integers(self, block: Block, tile, lost, dense, dense_rows, sparse: bool, u, v, one):
+        """x'q, sum of q, and sum of q over the missing calls of one tile, and whether its check holds."""
+        cp = self.xp
+        width = block.width
+        _, columns, a, e, scale, product, sums = tile
+        total = product[: sums.size].astype(cp.int64)
+        for d in range(1, columns.digits):
+            total += product[d * sums.size: (d + 1) * sums.size].astype(cp.int64) << 8 * d
+        missing = cp.zeros((sums.size, width), dtype=cp.int64)
+        if sparse:
+            where, offsets = self._missing_words(block, lost > DENSE_MISSING * self.n)
+            self._run("missing_sums", width * 128, 128, block.packed, np.int32(self.words), where,
+                      offsets, np.int32(width), columns.left, columns.right, np.int32(columns.shape[1]),
+                      np.int32(columns.shape[0]), np.int32(a), np.int32(e - a), scale, missing,
+                      tasks=(e - a + 127) // 128, digits=columns.digits)
+        if dense.size:
+            missing[:, dense_rows] = total[:, width + 1:]
+        found = total[:, width].astype(cp.uint64) * one
+        found += (total[:, :width].view(cp.uint64) * u).sum(axis=1)
+        if sparse or dense.size:
+            found += (missing.view(cp.uint64) * v).sum(axis=1)
+        return total[:, :width], total[:, width], missing, (found == sums).all()
+
+    def _digits(self, words, digits: int, columns: int):
+        """Balanced base-256 digits of int64 words (rows x columns), digit after digit, padded to `columns`."""
+        cp = self.xp
+        bias = sum(128 << 8 * d for d in range(digits))
+        shifted = (words + bias) ^ bias
+        out = cp.zeros((digits * words.shape[0], columns), dtype=cp.int8)
+        for d in range(digits):
+            out[d * words.shape[0]: (d + 1) * words.shape[0], : words.shape[1]] = (shifted >> 8 * d).astype(cp.int8)
+        return out
+
+    def _forward_sum(self, block: Block, start: int, stop: int, lo: int, hi: int, words, missing: bool):
+        cp = self.xp
+        count = words.shape[0]
+        signs = cp.asarray(np.random.default_rng(count).choice([-1, 1], count), dtype=cp.int64)
+        padded = (stop - start + 3) // 4 * 4
+        right = cp.concatenate([self._digits(words, FINE, padded),
+                                self._digits((words * signs[:, None]).sum(axis=0, keepdims=True), CHECK_DIGITS, padded)])
+        for _ in range(2):
+            plane = self._plane(block, start, stop, lo, hi, missing)
+            parts = cp.empty((right.shape[0], plane.shape[1]), dtype=cp.int32)
+            self._multiply(plane, right, parts, transpose=False, add=False)
+            out = parts[:count].astype(cp.int64)
+            for d in range(1, FINE):
+                out += parts[d * count: (d + 1) * count].astype(cp.int64) << 8 * d
+            other = sum(parts[FINE * count + d].astype(cp.int64) << 8 * d for d in range(CHECK_DIGITS))
+            self.checks["checked_products"] += 1
+            if bool(((out * signs[:, None]).sum(axis=0) == other).all()):
+                return out[:, : hi - lo]
+            self.checks["recomputed_products"] += 1
+        raise ProductError(f"{self.device}: a genotype product failed its integrity check twice; the GPU or its memory is "
+                           "not reliable")
+
+    def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
+        cp = self.xp
+        out = cp.zeros((weights.shape[0], self.n))
+        for k in range(weights.shape[0]):
+            used = np.flatnonzero(weights[k])
+            if used.size:
+                self._run("person_squares", self.words, 256, block.packed, np.int32(self.words), np.int32(self.n),
+                          cp.asarray(used, dtype=cp.int32), np.int32(used.size),
+                          cp.asarray(table[used] * weights[k, used, None]), out[k])
+        return out
+
+    def _count_products(self, first: Block, second: Block, missing_first: bool, missing_second: bool):
+        cp = self.xp
+        out = cp.zeros((first.width, second.width), dtype=cp.int32)
+        for lo in range(0, self.n, self.chunk):
+            hi = min(self.n, lo + self.chunk)
+            a = self._plane(first, 0, first.width, lo, hi, missing_first)
+            b = (a if second is first and missing_first == missing_second
+                 else self._plane(second, 0, second.width, lo, hi, missing_second))
+            self._multiply(b, a, out, transpose=True, add=True)
+        return out
