@@ -56,13 +56,19 @@ PROBE_COVARIANCE_CHOICES = ("auto", "on", "off")
 PROBE_COVARIANCE_METHOD = "delete_one_probe_column_jackknife_v1"
 
 CONTEXT_FOURTH_MOMENT_WARNING = 5.0
+# How the native kernels accumulate the target products, by precision, as their telemetry names it. The FP32 one
+# works in person chunks.
+NATIVE_ACCUMULATION = {
+    "fp64": "fp64_dgemm_v1",
+    "fp32": "fp32_sgemm_per_person_chunk_fp64_across_chunks_v1",
+}
 # Recorded for references written before the build record existed: they all
 # used dense Rademacher probes and the FP64 target product.
 LEGACY_REFERENCE_BUILD = {
     "schema": REFERENCE_BUILD_SCHEMA,
     "probe_design": "dense",
     "target_precision": "fp64",
-    "target_accumulation": "fp64_dgemm_v1",
+    "target_accumulation": NATIVE_ACCUMULATION["fp64"],
     "target_person_chunk": None,
     "probe_column_diagnostic": False,
     "same_person_control_variate": None,
@@ -93,11 +99,12 @@ def reference_build_record(
 
     ``same_person_control_variate`` names the control variate subtracted from the random-vector numerators
     (summit.ldscore.generalized_gxe_control_variate), None for references built without it. ``target_accumulation``
-    names the products of a GPU build; the native ones follow from the precision, and in FP32 work in person chunks.
+    names how the target products were summed; None stands for the native kernels at this precision.
     """
     if target_precision not in {"fp64", "fp32"}:
         raise ValueError("target_precision must be 'fp64' or 'fp32'")
-    if target_precision == "fp32" and target_accumulation is None:
+    accumulation = target_accumulation if target_accumulation is not None else NATIVE_ACCUMULATION[target_precision]
+    if accumulation == NATIVE_ACCUMULATION["fp32"]:
         if (
             isinstance(target_person_chunk, bool)
             or not isinstance(target_person_chunk, int)
@@ -114,15 +121,7 @@ def reference_build_record(
         "root_seed": int(root_seed),
         "probe_offset": int(probe_offset),
         "target_precision": target_precision,
-        "target_accumulation": (
-            target_accumulation
-            if target_accumulation is not None
-            else (
-                "fp32_sgemm_per_person_chunk_fp64_across_chunks_v1"
-                if target_precision == "fp32"
-                else "fp64_dgemm_v1"
-            )
-        ),
+        "target_accumulation": accumulation,
         "target_person_chunk": (
             int(target_person_chunk) if target_person_chunk else None
         ),
