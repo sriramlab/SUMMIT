@@ -63,7 +63,7 @@ def contiguous_blocks(num_variants, count):
     from types import SimpleNamespace
     from summit.inference.jackknife import JackknifeDesign, JackknifeSpec
     if type(count) is not int or not 2 <= count <= num_variants:
-        raise ValueError("person cross-block covariance needs 2 <= blocks <= SNPs")
+        raise ValueError("SNP blocks: need 2 <= blocks <= SNPs")
     view = SimpleNamespace(nsnps=num_variants)
     return np.asarray(JackknifeDesign.from_trace_view(view, JackknifeSpec.parse(count)).unit_id, dtype=np.int64)
 

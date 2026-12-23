@@ -174,7 +174,8 @@ output arrays.
 
 `summit reference plan` sizes the reference of SUMMIT-GxE with several contexts.
 The reference keeps the sums of its per-SNP LD scores within the `--njack` blocks,
-and the plan adds the per-SNP scores themselves only with `--per-variant-panel`
+and the plan adds the per-SNP scores themselves only with `--per-variant-panel`.
+`--device-count` and `--device-memory-gib` size a run on GPUs
 ([Multiple environments](Multiple-environments.md#running-summit-gxe)).
 
 G×E also provides `--gxe-native-workspace-gib`, the workspace of each call to the
@@ -283,6 +284,7 @@ See [G×E models](GxE-models.md), and for PCGC [Generalized G×E PCGC](Generaliz
 |---|---|
 | `--gxe-max-condition` | Largest condition number accepted for the normal equations of a G×E fit in `summit fit gxe` and `summit --gxe-fit-batch` (default 1e12). A full fit or jackknife replicate above it, or of deficient rank, stops the run. |
 | `--gxe-native-backend` | `direct` selects the compiled G×E code in place of the NumPy default. It reads BED input and needs `--rand-dist rademacher` ([G×E models](GxE-models.md#native-backend-on-linux-and-macos)). |
+| `--binary-ld-blocks N` | In `summit fit binary gxe --geno`, the number of contiguous SNP blocks within which the reference moments are summed (default 200, or that of `--binary-crossblock-blocks`). It is the largest `--njack` that a later fit of the moments can use ([Generalized G×E PCGC](Generalized-GxE-PCGC.md#fit-the-saved-moments)). |
 | `--binary-crossblock-blocks N` | In `summit fit binary gxe --geno`, also stores sums over participants, without any participant rows. From them the fit adds the covariance between SNP blocks that arises because every block uses the same participants. It helps only when people outnumber SNPs about 8 to 1 or more. Fit with the same block count by leaving out `--njack` ([Generalized G×E PCGC](Generalized-GxE-PCGC.md#standard-errors)). |
 | `--allow-ill-conditioned-gxe` | Fits such systems anyway by a minimum-norm least-squares (pseudoinverse) solve and records `"identifiable": false` in `.gxe.fit.json`. |
 | `--gxe-missing-values` | Comma-separated tokens read as missing in the context, covariate and phenotype files of `summit ldscore gxe` and `summit sumstats gxe` (default `-9,NA,NaN,nan,.,None,null`). `summit ldscore gxe` drops people with a missing value. `summit sumstats gxe` stops instead, because its traits must be complete for everyone in the sample of the LD scores. |

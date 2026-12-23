@@ -97,8 +97,15 @@ def _kernel_metric(summary, masses, q):
 
 @dataclass(frozen=True)
 class GxEMoments:
+    """Trait and LD moments of the binary G by E fit.
+
+    The LD side is one of two forms. ``ldscores`` holds a row for every SNP.
+    ``block_ldscores`` holds, for each block of SNPs in ``ld_blocks``, the sum of
+    those rows weighted by the annotations (blocks by components by components),
+    which is all the fit and its jackknife use.
+    """
     annotations: np.ndarray
-    ldscores: np.ndarray
+    ldscores: np.ndarray | None
     rhs_rows: np.ndarray
     num_contexts: int
     n_samples: int
@@ -111,6 +118,8 @@ class GxEMoments:
     external_reference_covariance: np.ndarray | None = None
     external_context_gram: np.ndarray | None = None
     crossblock_moments: object | None = None
+    ld_blocks: np.ndarray | None = None
+    block_ldscores: np.ndarray | None = None
 
     def __post_init__(self):
         if type(self.num_contexts) is not int or self.num_contexts < 1:
@@ -120,8 +129,23 @@ class GxEMoments:
         rhs = finite_array("context score rows", self.rhs_rows, 2)
         a = annotations_array(self.annotations, len(rhs))
         p = len(context_pairs(self.num_contexts))
-        ld = finite_array("offdiagonal context LD rows", self.ldscores, 3)
-        if rhs.shape != (len(a), p) or ld.shape != (len(a), p, a.shape[1]*p):
+        c = a.shape[1]*p
+        rows = self.ldscores is not None
+        if rows == (self.block_ldscores is not None) or rows == (self.ld_blocks is not None):
+            raise ValueError("give LD scores by SNP, or their block sums with the blocks")
+        if rows:
+            ld = finite_array("offdiagonal context LD rows", self.ldscores, 3)
+            expected = (len(a), p, c)
+        else:
+            from .crossblock import canonical_blocks
+            ids = canonical_blocks(self.ld_blocks)
+            ld = finite_array("block sums of context LD rows", self.block_ldscores, 3)
+            if len(ids) != len(a) or not np.array_equal(ids, self.ld_blocks):
+                raise ValueError("LD-score blocks must number every SNP's block in order of appearance")
+            expected = (int(ids.max())+1, c, c)
+            ids.setflags(write=False)
+            object.__setattr__(self, "ld_blocks", ids)
+        if rhs.shape != (len(a), p) or ld.shape != expected:
             raise ValueError("contextual PCGC moment axes disagree")
         metric = finite_array("population context second moment", self.population_second_moment, 2)
         if metric.shape != (self.num_contexts, self.num_contexts) or not np.allclose(metric, metric.T, rtol=1e-12, atol=1e-14):
@@ -131,7 +155,7 @@ class GxEMoments:
         variance = float(self.population_liability_variance)
         if not np.isfinite(variance) or variance <= 0:
             raise ValueError("population liability variance must be finite and positive")
-        for name, value in (("annotations", a), ("ldscores", ld), ("rhs_rows", rhs),
+        for name, value in (("annotations", a), ("ldscores" if rows else "block_ldscores", ld), ("rhs_rows", rhs),
                             ("population_second_moment", metric)):
             object.__setattr__(self, name, readonly(value))
         object.__setattr__(self, "population_liability_variance", variance)
@@ -198,10 +222,51 @@ class GxEMoments:
         mass = np.repeat(a.sum(axis=0), len(self.pairs))
         if np.any(mass <= 0):
             raise ValueError("variant deletion empties an annotation")
-        ld = self.ldscores[retained]
-        directed = (a.T @ ld.reshape(len(a), -1)).reshape(self.component_count, self.component_count)
+        if self.ldscores is not None:
+            directed = (a.T @ self.ldscores[retained].reshape(len(a), -1)).reshape(self.component_count, self.component_count)
+        elif isinstance(retained, slice):
+            directed = self.block_ldscores.sum(axis=0)
+        else:
+            size = np.bincount(self.ld_blocks)
+            kept = np.bincount(self.ld_blocks, weights=retained).astype(size.dtype)
+            if np.any((kept != 0) & (kept != size)):
+                raise ValueError("LD scores were summed by SNP block; retain or leave out whole blocks")
+            directed = self.block_ldscores[kept > 0].sum(axis=0)
         rhs = (a.T @ self.rhs_rows[retained]).reshape(-1)
         return directed, rhs, mass
+
+    def jackknife_blocks(self, count):
+        """SNP blocks for a jackknife with this many blocks.
+
+        Contiguous blocks of SNPs, or contiguous groups of the blocks the LD
+        scores were summed in.
+        """
+        from .crossblock import contiguous_blocks
+        if self.ldscores is not None:
+            return contiguous_blocks(len(self.annotations), count)
+        stored = len(self.block_ldscores)
+        if count == stored:
+            return np.asarray(self.ld_blocks)
+        if count > stored:
+            raise ValueError(f"the LD scores were summed in {stored} SNP blocks, which is the largest number the "
+                             f"jackknife can use; prepare the moments with more blocks for {count}")
+        return contiguous_blocks(stored, count)[self.ld_blocks]
+
+    def block_sums(self, ids, labels, directed):
+        """Directed LD sums and annotation masses of each jackknife block."""
+        if self.ldscores is not None:
+            return reduce_generalized_gxe_reference_for_inference(
+                directional_ldscores=self.ldscores, annotations=self.annotations,
+                variant_block_ids=ids, block_labels=labels, expected_directed_numerator=directed)
+        first = np.unique(self.ld_blocks, return_index=True)[1]
+        group = ids[first]
+        if not np.array_equal(group[self.ld_blocks], ids):
+            raise ValueError("jackknife blocks must be made of whole blocks the LD scores were summed in")
+        bd = np.zeros((len(labels), *directed.shape))
+        np.add.at(bd, group, self.block_ldscores)
+        bm = np.column_stack([np.bincount(ids, weights=column, minlength=len(labels)) for column in self.annotations.T])
+        error = float(np.linalg.norm(bd.sum(axis=0)-directed)/max(1., np.linalg.norm(directed)))
+        return bd, bm, error
 
     def equations(self, retained=None):
         directed, rhs, mass = self.raw_equations(retained)
@@ -251,10 +316,7 @@ def fit_gxe(moments, *, block_ids=None,native=True,threads=None):
         if len(labels) < 2:
             raise ValueError("jackknife requires at least two nonempty blocks")
         directed, raw_rhs, mass = moments.raw_equations()
-        bd, bm, reconstruction = reduce_generalized_gxe_reference_for_inference(
-            directional_ldscores=moments.ldscores, annotations=moments.annotations,
-            variant_block_ids=ids, block_labels=tuple(map(str, labels)),
-            expected_directed_numerator=directed)
+        bd, bm, reconstruction = moments.block_sums(ids, tuple(map(str, labels)), directed)
         br = np.empty((len(labels), moments.component_count))
         p = len(moments.pairs)
         for a in range(moments.annotations.shape[1]):
@@ -360,17 +422,47 @@ def _quartic_plan(q):
 
 
 
-def _gxe_reserved_bytes(n, m, q, k):
+def _ld_bytes(m, q, k, blocks):
+    """One copy of the LD scores: a row per SNP, or sums over blocks of SNPs."""
+    p = q*(q+1)//2
+    return 8*(blocks*(k*p)**2 if blocks else m*p*k*p)
+
+
+def _gxe_reserved_bytes(n, m, q, k, blocks=0):
     from math import comb
     p = q*(q+1)//2
-    reserve = 8*(3*m*p*k*p + 3*m*p + 3*m*k + n*(4*q+2*p+comb(q+3,4)) + 4*(k*p)**2)
+    reserve = 3*_ld_bytes(m, q, k, blocks) + 8*(3*m*p + 3*m*k + n*(4*q+2*p+comb(q+3,4)) + 4*(k*p)**2)
     return reserve + (reserve+6)//7 + 64*1024**2
+
+
+def _ld_blocks(ld_blocks, crossblock_ids, m):
+    """Blocks to sum the LD scores in, or None for a row per SNP."""
+    from .crossblock import resolve_blocks
+    ids = resolve_blocks(ld_blocks, m)
+    if ids is not None and crossblock_ids is not None and not np.array_equal(ids, crossblock_ids):
+        raise ValueError("the LD scores and the cross-block correction must use the same SNP blocks")
+    return ids
+
+
+class _BlockSums:
+    """Annotation-weighted sums of LD-score rows over blocks of SNPs."""
+
+    def __init__(self, annotations, ids, pairs):
+        self.a, self.ids, k = annotations, ids, annotations.shape[1]
+        self.values = np.zeros((int(ids.max())+1, k*pairs, k*pairs))
+
+    def add(self, start, stop, rows):
+        ids = self.ids[start:stop]
+        for block in np.unique(ids):
+            chosen = ids == block
+            self.values[block] += (self.a[start:stop][chosen].T @ rows[chosen].reshape(chosen.sum(), -1)
+                                   ).reshape(self.values.shape[1:])
 
 
 def plan_gxe_reference(*, num_samples, num_variants, num_contexts, num_annotations,
                        probes=256, memory_bytes=2**30, block_size=256, threads=1,
                        genotype_format="bed", sampling_partners=0, risk_rank=0, architecture_probes=0,
-                       crossblock_blocks=0):
+                       crossblock_blocks=0, ld_blocks=0):
     """Dimension-only workspace admission; no genotypes, risks, or arrays."""
     from math import comb
     from dataclasses import replace
@@ -380,9 +472,9 @@ def plan_gxe_reference(*, num_samples, num_variants, num_contexts, num_annotatio
         num_annotations=k, num_probes=probes, memory_limit_bytes=memory_bytes,
         threads=threads, genotype_format=genotype_format,
         preferred_variant_block_width=block_size,
-        preferred_rhs_tile_columns=q*q*min(probes,64), rhs_policy="tiled")
+        preferred_rhs_tile_columns=q*q*min(probes,64), rhs_policy="tiled", write_directional_panel=not ld_blocks)
     p, t, b = q*(q+1)//2, comb(q+3,4), min(block_size,m)
-    reserve = _gxe_reserved_bytes(n,m,q,k)
+    reserve = _gxe_reserved_bytes(n,m,q,k,ld_blocks)
     if crossblock_blocks:
         from .crossblock import crossblock_workspace_bytes
         reserve += crossblock_workspace_bytes(n,m,q,k,crossblock_blocks,risk_rank,block_size)
@@ -394,8 +486,8 @@ def plan_gxe_reference(*, num_samples, num_variants, num_contexts, num_annotatio
         reserve += 8*(4*probes*(k*p)**2+4*b*(min(probes,64)+k)+k*min(probes,64))
     elif architecture_probes:
         raise ValueError("architecture inference requires individual-sampling partners")
-    score = 8*((n+m)*(q+p)+n*b+n*k+m*t*k+n*t+(n+b)*(p+t*k)+p*(n+k))
-    output = 8*m*p*k*p
+    score = 8*((n+m)*(q+p)+n*b+n*k+(b if ld_blocks else m)*t*k+n*t+(n+b)*(p+t*k)+p*(n+k))
+    output = 0 if ld_blocks else _ld_bytes(m, q, k, 0)
     budget = memory_bytes-reserve-score-output
     if budget <= 0:
         raise MemoryError("contextual PCGC memory cannot accommodate output and score buffers")
@@ -411,8 +503,12 @@ def prepare_gxe_moments(operator, annotations, risk, contexts, method="pcgc", *,
                         population_second_moment=None, population_liability_variance=None,
                         population_kernel_second_moment=None,
                         sampling_partners=0, sampling_seed=0, risk_covariates=None, architecture_probes=0,
-                        crossblock_blocks=None, memory_bytes=2**30, **options):
+                        crossblock_blocks=None, ld_blocks=None, memory_bytes=2**30, **options):
     """Two passes, variant-axis probes, exact same-person removal in every row.
+
+    ld_blocks (a number of contiguous SNP blocks, or the block of each SNP)
+    keeps the LD scores as sums over these blocks, whose size does not grow
+    with the number of SNPs. Without it every SNP keeps its row.
 
     crossblock_blocks (an inference block count or SNP block IDs) records the
     participant rows needed for calibrated jackknife intervals. Fitting with
@@ -430,12 +526,14 @@ def prepare_gxe_moments(operator, annotations, risk, contexts, method="pcgc", *,
     monomials, indices = _quartic_plan(q)
     # Reserve the resident engine output, ownership copies, and our inputs.
     # The generalized engine's planner budgets its source/scratch separately.
-    reserve = _gxe_reserved_bytes(n, m, q, k)
     sampler = None
     probe_collector = None
     risk_rank = 0 if risk_covariates is None else finite_array("risk inference covariates",risk_covariates,2).shape[1]+1
     from .crossblock import resolve_blocks, crossblock_workspace_bytes
     crossblock_ids = resolve_blocks(crossblock_blocks, m)
+    ld_ids = _ld_blocks(ld_blocks, crossblock_ids, m)
+    ld_count = 0 if ld_ids is None else int(ld_ids.max())+1
+    reserve = _gxe_reserved_bytes(n, m, q, k, ld_count)
     if crossblock_ids is not None:
         reserve += crossblock_workspace_bytes(n,m,q,k,int(crossblock_ids.max())+1,risk_rank,options.get("block_size",256))
     if sampling_partners:
@@ -455,7 +553,7 @@ def prepare_gxe_moments(operator, annotations, risk, contexts, method="pcgc", *,
         probes=options.get("probes",256), memory_bytes=memory_bytes,
         block_size=options.get("block_size",256), threads=options.get("threads",1),
         genotype_format=operator.genotype_format,sampling_partners=sampling_partners,risk_rank=risk_rank,architecture_probes=architecture_probes,
-        crossblock_blocks=0 if crossblock_ids is None else int(crossblock_ids.max())+1)
+        crossblock_blocks=0 if crossblock_ids is None else int(crossblock_ids.max())+1, ld_blocks=ld_count)
     response = risk.z/(risk.sensitivity/sd) if method == "pcgc-inverse" else risk.z
     accumulator = None
     if crossblock_ids is not None:
@@ -480,19 +578,27 @@ def prepare_gxe_moments(operator, annotations, risk, contexts, method="pcgc", *,
         operator = CrossBlockOperator(operator, accumulator)
     fourth = np.column_stack([np.prod(psi[:, term], axis=1) for term in monomials])
     finite_array("context fourth products", fourth)
+    factors = np.array([1 if u == v else 2 for u, v in context_pairs(q)])
+    def remove_same_person(rows, diagonal_rows):
+        # The source same-person diagonal is accumulated in pass 1, then scored
+        # in pass 2. A full same-person Gram subtraction alone is wrong for JK.
+        for target in range(p):
+            for source in range(p):
+                rows[:, target, source::p] -= factors[target]*factors[source]*diagonal_rows[:, indices[target, source], :]/n**2
+        return rows
+    sums = None if ld_ids is None else _BlockSums(a, ld_ids, p)
+    def sink(start, stop, rows, diagonal_rows):
+        sums.add(start, stop, remove_same_person(np.array(rows), diagonal_rows))
     ref, scored, plan = generalized_reference(operator, a, psi, responses=responses,
+        row_sink=None if sums is None else sink,
         diagonal_responses=diagonal, diagonal_weights=fourth, collect_diagonal_rows=True,
         kernel_summary_weights=population_kernel_weights(phi,risk),
         probe_product_sink=probe_collector,
         memory_bytes=memory_bytes-reserve, admit_resident_output=True, **options)
-    ld = np.array(ref.directional_ldscores, copy=True)
-    factors = np.array([1 if u == v else 2 for u, v in ref.pair_table])
-    # The source same-person diagonal is accumulated in pass 1, then scored
-    # in pass 2. A full same-person Gram subtraction alone is wrong for JK.
-    for target in range(p):
-        for source in range(p):
-            correction = scored.reference_diagonal_rows[:, indices[target, source], :]
-            ld[:, target, source::p] -= factors[target]*factors[source]*correction/n**2
+    if tuple(ref.pair_table) != context_pairs(q):
+        raise RuntimeError("the reference uses another order of the context pairs")
+    ld = None if sums is not None else remove_same_person(
+        np.array(ref.directional_ldscores), scored.reference_diagonal_rows)
     rhs = np.column_stack([factors[j]*scored.scores[:, u]*scored.scores[:, v]-scored.diagonals[:, j]
                            for j, (u, v) in enumerate(ref.pair_table)])
     metric, variance = population_metric(phi, risk, sd, second_moment=population_second_moment,
@@ -504,7 +610,8 @@ def prepare_gxe_moments(operator, annotations, risk, contexts, method="pcgc", *,
     crossblock = accumulator.finalize() if accumulator is not None else None
     moments = GxEMoments(a, ld, rhs, q, n, method, metric, variance, km, sampling,
                          None if probe_collector is None else probe_collector.deviations(),
-                         crossblock_moments=crossblock)
+                         crossblock_moments=crossblock, ld_blocks=ld_ids,
+                         block_ldscores=None if sums is None else sums.values)
     diagnostics = dict(genotype_passes=operator.observed_passes, reference_kind="study_specific_context_variant_probes",
                        liability_scale_contract=SCALE_CONTRACT, liability_sd_range=[float(sd.min()), float(sd.max())],
                        context_sha256=array_sha256(phi), liability_sd_sha256=array_sha256(sd),
@@ -566,12 +673,14 @@ def prepare_gxe_external(operator, reference_operator, annotations, risk, contex
                          population_second_moment=None, population_liability_variance=None,
                          population_kernel_second_moment=None,
                          sampling_partners=0, sampling_seed=0, risk_covariates=None, architecture_probes=0,
-                         crossblock_blocks=None, memory_bytes=2**30, block_size=256, threads=1, native=True, **options):
+                         crossblock_blocks=None, ld_blocks=None, memory_bytes=2**30, block_size=256, threads=1,
+                         native=True, **options):
     """External-LD approximation with two complete reference traversals.
 
     Study scoring uses one traversal, or two with sampling inference.
     Caller must align SNPs/alleles/scales and exclude overlapping people.
     prepare_gxe_from_source enforces these identities for file-backed inputs.
+    ld_blocks is that of prepare_gxe_moments.
     """
     if set(options)-{"probes", "seed"}:
         raise ValueError("external contextual reference only accepts probes and seed as reference options")
@@ -585,14 +694,16 @@ def prepare_gxe_external(operator, reference_operator, annotations, risk, contex
     a = annotations_array(annotations, operator.num_variants)
     n, m, q, k = len(phi), len(a), phi.shape[1], a.shape[1]
     p = q*(q+1)//2
-    reserve = 8*(3*m*p*k*p + 3*m*p + 3*m*k + n*(3*q+3*p+4*min(block_size,m)) + 4*(k*p)**2 + p*k + min(block_size,m)*p)
-    reserve += (reserve+6)//7 + 64*1024**2
     sampler = None
     probe_collector = None
     reference_sampler = None
     risk_rank = 0 if risk_covariates is None else finite_array("risk inference covariates",risk_covariates,2).shape[1]+1
     from .crossblock import resolve_blocks, crossblock_workspace_bytes
     crossblock_ids = resolve_blocks(crossblock_blocks, m)
+    ld_ids = _ld_blocks(ld_blocks, crossblock_ids, m)
+    reserve = 3*_ld_bytes(m, q, k, 0 if ld_ids is None else int(ld_ids.max())+1)
+    reserve += 8*(3*m*p + 3*m*k + n*(3*q+3*p+4*min(block_size,m)) + 4*(k*p)**2 + p*k + min(block_size,m)*p)
+    reserve += (reserve+6)//7 + 64*1024**2
     if crossblock_ids is not None:
         reserve += crossblock_workspace_bytes(n,m,q,k,int(crossblock_ids.max())+1,risk_rank,block_size)
     if sampling_partners:
@@ -661,7 +772,11 @@ def prepare_gxe_external(operator, reference_operator, annotations, risk, contex
                                         block_size=block_size, threads=threads, native=native,
                                         probe_square_sink=None if probe_collector is None else probe_collector.add_squared,**options)
     factor = context_pair_gram(psi)
-    ld = (pop[:, None, :, None]*factor[None, :, None, :]/n**2).reshape(m, p, k*p)
+    if ld_ids is None:
+        ld, sums = (pop[:, None, :, None]*factor[None, :, None, :]/n**2).reshape(m, p, k*p), None
+    else:
+        ld, sums = None, np.array([np.kron(a[chosen].T@pop[chosen], factor)/n**2
+                                   for chosen in (ld_ids == j for j in range(int(ld_ids.max())+1))])
     sampling = None
     if sampler is not None:
         operator.begin_pass(2)
@@ -683,7 +798,8 @@ def prepare_gxe_external(operator, reference_operator, annotations, risk, contex
     crossblock = accumulator.finalize() if accumulator is not None else None
     moments = GxEMoments(a, ld, rhs, q, n, "pcgc-ld", metric, variance, km, sampling,deviations,
         None if reference_sampler is None else reference_sampler.covariance(),
-        None if reference_sampler is None else factor, crossblock_moments=crossblock)
+        None if reference_sampler is None else factor, crossblock_moments=crossblock,
+        ld_blocks=ld_ids, block_ldscores=sums)
     diagnostics = dict(reference_kind="external_population_risk_context_factorization_approximation",
                        factorization_contract=EXTERNAL_CONTRACT, study_genotype_passes=operator.observed_passes,
                        reference_genotype_passes=reference_operator.observed_passes,

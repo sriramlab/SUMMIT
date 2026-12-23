@@ -67,7 +67,7 @@ def reference_provenance(options):
 class ScoredOperator:
     """Add batched raw trait products to the existing second genotype pass."""
     def __init__(self, operator, responses, tn, nn, *, diagonal_annotations=None, diagonal_weights=None,
-                 diagonal_responses=None, kernel_summary_weights=None):
+                 diagonal_responses=None, kernel_summary_weights=None, retain_rows=True):
         self.operator, self.tn, self.nn = operator, tn, nn
         self.responses = np.asfortranarray(finite_array("score responses", responses, 2))
         with np.errstate(over='ignore', invalid='ignore'):
@@ -88,7 +88,10 @@ class ScoredOperator:
             if len(self.diagonal_weights) != operator.num_samples or not self.diagonal_weights.shape[1]:
                 raise ValueError("diagonal weights must match the sample axis and have nonempty columns")
             self.kernel_diagonal_numerators = np.zeros((operator.num_samples, diagonal_annotations.shape[1]))
-            self.reference_diagonal_rows = np.empty((operator.num_variants, self.diagonal_weights.shape[1], diagonal_annotations.shape[1]))
+            # Rows of every SNP, or of the block read last when they are not kept.
+            self.reference_diagonal_rows = (np.empty((operator.num_variants, self.diagonal_weights.shape[1], diagonal_annotations.shape[1]))
+                                            if retain_rows else None)
+            self.retain_rows = retain_rows
 
     def __getattr__(self, name):
         return getattr(self.operator, name)
@@ -126,18 +129,28 @@ class ScoredOperator:
             r = self.response_squares.shape[1]
             self.diagonals[start:stop] = values[:, :r]
             if self.diagonal_annotations is not None:
-                self.reference_diagonal_rows[start:stop] = values[:, r:].reshape(stop-start, *self.reference_diagonal_rows.shape[1:])
+                rows = values[:, r:].reshape(stop-start, self.diagonal_weights.shape[1], self.diagonal_annotations.shape[1])
+                if self.retain_rows:
+                    self.reference_diagonal_rows[start:stop] = rows
+                else:
+                    self.reference_diagonal_rows = rows
         return block
 
 
 def generalized_reference(operator, annotations, basis, *, responses=None, probes=256,
                           seed=0, threads=1, memory_bytes=2**30, block_size=256, native=True,
                           collect_diagonal_rows=False, diagonal_responses=None, diagonal_weights=None,
-                          admit_resident_output=False, kernel_summary_weights=None, probe_product_sink=None):
+                          admit_resident_output=False, kernel_summary_weights=None, probe_product_sink=None,
+                          row_sink=None):
     """Exactly two genotype traversals; risk fitting/scale preparation precede it.
 
     There is intentionally no projection argument: applying P D X would change
     the binary moment and create non-diagonal residual noise.
+
+    ``row_sink(start, stop, rows, diagonal_rows)`` receives the LD scores of
+    each block of SNPs with their same-person rows. The panel over all SNPs is
+    then not formed, and memory does not grow with contexts and annotations
+    times SNPs.
     """
     a = annotations_array(annotations, operator.num_variants)
     phi = finite_array("basis", basis, 2)
@@ -173,11 +186,11 @@ def generalized_reference(operator, annotations, basis, *, responses=None, probe
         if collect_diagonal_rows:
             diagonal_weights = finite_array("diagonal weights", diagonal_weights, 2)
             q, k = diagonal_weights.shape[1], a.shape[1]
-            score_bytes += 8*(n*k + m*q*k + n*q + (n+b)*(s+q*k))
+            score_bytes += 8*(n*k + (m if row_sink is None else b)*q*k + n*q + (n+b)*(s+q*k))
     if memory_bytes <= score_bytes:
         raise MemoryError("memory budget cannot accommodate PCGC score buffers")
     output_bytes = (8*operator.num_variants*(phi.shape[1]*(phi.shape[1]+1)//2)**2*a.shape[1]
-                    if admit_resident_output else 0)
+                    if admit_resident_output and row_sink is None else 0)
     planning_budget = memory_bytes-score_bytes-output_bytes
     if planning_budget <= 0:
         raise MemoryError("memory budget cannot accommodate resident contextual output")
@@ -186,7 +199,8 @@ def generalized_reference(operator, annotations, basis, *, responses=None, probe
         num_basis=phi.shape[1], num_annotations=a.shape[1], num_probes=probes,
         memory_limit_bytes=planning_budget, genotype_format=operator.genotype_format, threads=threads,
         preferred_variant_block_width=block_size,
-        preferred_rhs_tile_columns=phi.shape[1]**2 * min(probes, 64), rhs_policy="tiled"))
+        preferred_rhs_tile_columns=phi.shape[1]**2 * min(probes, 64), rhs_policy="tiled",
+        write_directional_panel=row_sink is None))
     if admit_resident_output:
         from dataclasses import replace
         plan = replace(plan, memory_limit_bytes=memory_bytes-score_bytes)
@@ -199,7 +213,8 @@ def generalized_reference(operator, annotations, basis, *, responses=None, probe
                                   diagonal_annotations=a if collect_diagonal_rows else None,
                                   diagonal_weights=diagonal_weights,
                                   diagonal_responses=diagonal_responses,
-                                  kernel_summary_weights=kernel_summary_weights)
+                                  kernel_summary_weights=kernel_summary_weights,
+                                  retain_rows=row_sink is None)
         operator.pcgc_score_buffer_bytes = score_bytes
     fixed = np.empty((operator.num_samples, 0))
     names = tuple(f"annotation_{i}" for i in range(a.shape[1]))
@@ -211,7 +226,11 @@ def generalized_reference(operator, annotations, basis, *, responses=None, probe
         annotation_tile_width=(plan.tiling["source_annotation_batch_width"] if admit_resident_output else a.shape[1]),
         probe_tile_width=(min(probes, plan.tiling["source_probe_tile_width"]) if admit_resident_output else min(probes, 64)),
         native_probe_module=module if native else False).execute()
+    scored = operator
+    def sink(start, stop, rows):
+        row_sink(start, stop, rows, getattr(scored, "reference_diagonal_rows", None))
     p2 = GeneralizedGxEPass2Executor(
+        row_complete_sink=None if row_sink is None else sink, retain_rows=row_sink is None,
         pass1_result=p1, genotype_operator=operator, basis=phi, fixed_effect_basis=fixed,
         annotations=a, annotation_names=names, work_plan=plan, tn_operator=tn,
         probe_tile_width=(min(probes, plan.tiling["rhs_tile_columns"]//phi.shape[1]**2)

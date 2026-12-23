@@ -191,7 +191,7 @@ class ProtectedTNOperator:
 
 @dataclass(frozen=True)
 class GeneralizedGxEPass2Result:
-    directional_ldscores: Array
+    directional_ldscores: Array | None    # None when the rows went to ``row_complete_sink``
     directed_numerator: Array
     symmetric_numerator: Array
     genetic_gram: Array
@@ -225,7 +225,11 @@ class GeneralizedGxEPass2Executor:
         component_diagonal_sample_tile_width: int = 1024,
         row_complete_sink: RowCompleteSink | None = None,
         probe_product_sink: Callable | None = None,
+        retain_rows: bool = True,
     ) -> None:
+        if not retain_rows and row_complete_sink is None:
+            raise ValueError("rows that are not kept need a row_complete_sink")
+        self._retain_rows = bool(retain_rows)
         if not isinstance(pass1_result, GeneralizedGxEPass1Result):
             raise TypeError("pass1_result must be a generalized pass-1 result")
         pass1_result.ledger.validate_pass1_barrier()
@@ -305,6 +309,7 @@ class GeneralizedGxEPass2Executor:
             raise ValueError("work plan genotype format does not match its operator")
         expected_output_bytes = (
             m * len(pair_index) * len(component_index) * np.dtype(np.float64).itemsize
+            if self._retain_rows else 0
         )
         if work_plan.output_size_bytes < expected_output_bytes:
             raise ValueError("Stage 05 requires an admitted FP64 directional panel")
@@ -480,9 +485,8 @@ class GeneralizedGxEPass2Executor:
             )
         phase_seconds["rhs_precompute"] = time.perf_counter() - rhs_started
 
-        directional = np.empty(
-            (m, p_count, c_count), dtype=np.float64, order="C"
-        )
+        directional = (np.empty((m, p_count, c_count), dtype=np.float64, order="C")
+                       if self._retain_rows else None)
         directed = np.zeros((c_count, c_count), dtype=np.float64)
         component_diagonal_numerator = np.zeros(
             (c_count, n), dtype=np.float64
@@ -682,7 +686,8 @@ class GeneralizedGxEPass2Executor:
             if not np.all(np.isfinite(lrow)):
                 ledger.record_integrity_failure()
                 raise RuntimeError("per-variant directional scores are non-finite")
-            directional[row_start:row_stop] = lrow
+            if directional is not None:
+                directional[row_start:row_stop] = lrow
 
             reduction_started = time.perf_counter()
             block_reduction = np.einsum(
@@ -766,12 +771,12 @@ class GeneralizedGxEPass2Executor:
             ("component_kernel_diagonal", component_kernel_diagonal),
             ("same_person", same_person),
         ):
-            if not np.all(np.isfinite(value)):
+            if value is not None and not np.all(np.isfinite(value)):
                 raise RuntimeError(f"{name} is non-finite after pass 2")
         phase_seconds["postprocess"] = time.perf_counter() - post_started
         phase_seconds["pass2_total"] = time.perf_counter() - total_started
 
-        directional = _readonly(directional)
+        directional = None if directional is None else _readonly(directional)
         directed = _readonly(directed)
         symmetric = _readonly(symmetric)
         genetic_gram = _readonly(genetic_gram)
@@ -780,7 +785,7 @@ class GeneralizedGxEPass2Executor:
         )
         same_person = _readonly(np.ascontiguousarray(same_person))
         allocation_ledger = {
-            "directional_panel_bytes": directional.nbytes,
+            "directional_panel_bytes": 0 if directional is None else directional.nbytes,
             "directed_numerator_bytes": directed.nbytes,
             "precomputed_rhs_bytes": (
                 0 if precomputed_rhs is None else precomputed_rhs.nbytes

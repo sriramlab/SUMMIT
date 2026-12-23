@@ -50,7 +50,12 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--genotype-format", choices=("bed", "pgen"), required=True)
     plan.add_argument("--num-threads", dest="threads", type=int, default=1)
     plan.add_argument("--fixed-effect-rank", type=int, default=0)
-    plan.add_argument("--block-size", dest="variant_block_width", type=int, default=4096)
+    plan.add_argument("--block-size", dest="variant_block_width", type=int, default=None,
+                      help="SNPs read and processed together; default 4096, or on GPUs what their memory holds.")
+    plan.add_argument("--device-count", type=int, default=0,
+                      help="GPUs the run would use (default 0, the processor).")
+    plan.add_argument("--device-memory-gib", dest="device_memory_bytes", type=gib_bytes, default=0,
+                      help="Free memory of each GPU in GiB, needed with --device-count.")
     plan.add_argument(
         "--component-diagonal-sample-tile-width", type=int, default=1024
     )
@@ -167,6 +172,8 @@ def _strata_count(value: str) -> int:
 
 def _plan(args: argparse.Namespace) -> dict:
     panel = args.per_variant_panel or args.mode == "composable"
+    if (args.device_count > 0) != (args.device_memory_bytes > 0):
+        raise ValueError("--device-count and --device-memory-gib go together")
     work = plan_generalized_gxe_variant_work(
         GeneralizedGxEPlanInputs(
             num_samples=args.num_samples,
@@ -196,6 +203,8 @@ def _plan(args: argparse.Namespace) -> dict:
             num_variant_partitions=args.num_chromosomes if args.variant_layer else 0,
             same_person_control_variate=args.same_person_control_variate,
             third_moments=bool(args.third_moments),
+            device_count=args.device_count,
+            device_memory_bytes=args.device_memory_bytes,
         )
     )
     return {

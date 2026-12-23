@@ -105,7 +105,7 @@ Preparation writes two NumPy archives with the prefix
 
 | File | Contents |
 |---|---|
-| `results/disease_gxe.moments.binary.ldscores.npz` | the directional reference moments, the annotations, and any arrays of reference uncertainty |
+| `results/disease_gxe.moments.binary.ldscores.npz` | the directional reference moments summed within blocks of SNPs, the annotations, and any arrays of reference uncertainty |
 | `results/disease_gxe.moments.binary.sumstats.npz` | per-SNP products of the trait scores for each context pair, population moments of the contexts, and any summaries for the optional standard errors |
 
 Both the reference moments and the trait score products (`rhs_rows`) have
@@ -140,7 +140,12 @@ summit fit binary gxe --sumstats results/disease_gxe.moments \
 written with `--binary-output-format combined`. Use the same `--method` as
 for the moments. Fitting writes `results/disease_gxe_100_blocks.binary.json`
 and needs no genotypes. The archives can be refitted with other `--njack`
-values, each with a new output prefix. The
+values, each with a new output prefix. Preparation sums the reference moments
+within 200 contiguous blocks of SNPs, or the number given by
+`--binary-ld-blocks`, so their size does not grow with the number of SNPs. A
+fit uses these blocks or, with a smaller `--njack`, groups of consecutive
+ones. Files written by earlier versions hold the moments of every SNP and
+still work with any `--njack`. The
 [input guide](Input-files.md#files-used-for-inference) compares the file
 formats across workflows.
 
@@ -329,7 +334,9 @@ annotations and 64 random vectors, it raised preparation time from 24.7 to
 `summit.context.binary` exposes `prepare_gxe_moments`,
 `prepare_gxe_external`, `fit_gxe`, `evaluate_contexts` and
 `plan_gxe_reference`. File-backed preparation is available through
-`summit.pcgc.gxe_io.prepare_gxe_from_source`.
+`summit.pcgc.gxe_io.prepare_gxe_from_source`. In Python the moments hold a
+row for every SNP unless `ld_blocks` gives the number of blocks, or the block
+of each SNP, to sum them in.
 `summit.pcgc.split_io.write_split_artifact` and `load_split_artifact` save
 and reload the separate files.
 

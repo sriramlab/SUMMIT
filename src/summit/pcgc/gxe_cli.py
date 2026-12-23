@@ -7,7 +7,8 @@ from .gxe_io import prepare_gxe_from_source
 
 OPTIONS = {"--binary-context-columns", "--binary-unit-liability", "--binary-liability-sd-column",
            "--binary-ld-factorization", "--binary-genotype-covariates", "--binary-reference-covariates",
-           "--binary-sampling-partners", "--binary-architecture-probes", "--binary-crossblock-blocks"}
+           "--binary-sampling-partners", "--binary-architecture-probes", "--binary-crossblock-blocks",
+           "--binary-ld-blocks"}
 
 
 def add_arguments(group):
@@ -25,10 +26,23 @@ def add_arguments(group):
         help="Experimental individual-sampling SEs: partner draws per person (>=2); 0 retains the SNP-block jackknife.")
     group.add_argument("--binary-architecture-probes",type=int,default=0,
         help="Experimental Gaussian SNP-effect uncertainty: variant probes per family (>=2), with individual-sampling SEs.")
+    group.add_argument("--binary-ld-blocks",type=int,default=None,
+        help="Contiguous SNP blocks that the LD scores are summed in, and the largest --njack of the fit (default 200).")
     group.add_argument("--binary-crossblock-blocks",type=int,default=None,
         help="Adds a between-block term to the SNP-block jackknife standard errors, worth it when N/M is about 8 or "
              "more. Preparation stores sums over people for this many SNP blocks (use the fit's --njack, default "
              "200); the stored arrays are aggregates. 0 or omitted: off.")
+
+
+def ldscore_blocks(args, num_variants, crossblock):
+    """Blocks of SNPs that the LD scores are summed in, which are the jackknife's."""
+    from .cli import DEFAULT_BINARY_NJACK
+    if args.binary_ld_blocks is not None and crossblock and args.binary_ld_blocks != crossblock:
+        raise ValueError("--binary-ld-blocks and --binary-crossblock-blocks must agree")
+    count = args.binary_ld_blocks or crossblock or min(DEFAULT_BINARY_NJACK, num_variants)
+    if not 2 <= count <= num_variants:
+        raise ValueError("--binary-ld-blocks must be an integer from 2 to the SNP count")
+    return count
 
 
 def crossblock_block_count(requested, num_variants):
@@ -93,6 +107,7 @@ def prepare(args):
         a, annot_names = annotation_table(args.annot, source)
         options = dict(probes=args.nvecs, seed=args.seed, memory_bytes=int(args.memory_gib*2**30))
         crossblock = crossblock_block_count(args.binary_crossblock_blocks, len(a))
+        options["ld_blocks"] = ldscore_blocks(args, len(a), crossblock)
         if crossblock:
             options.update(crossblock_blocks=crossblock, risk_covariates=risk_covariates)
         if args.binary_sampling_partners:

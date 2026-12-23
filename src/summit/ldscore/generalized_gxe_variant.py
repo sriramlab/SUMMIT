@@ -371,8 +371,8 @@ class GeneralizedGxEPlanInputs:
     rhs_policy: str = "auto"
     # Whether the run holds (and may write) the M x P x C per-SNP panel. The
     # native executor holds it only when it is planned; without it the fit's
-    # block numerators come from num_inference_blocks group sums. The
-    # Python reference executors always need the panel.
+    # block numerators come from num_inference_blocks group sums, and the
+    # Python executor hands its rows to a sink.
     write_directional_panel: bool = True
     # Jackknife blocks whose sums of the per-SNP rows (J x C x C) the native
     # executor accumulates during pass 2; 0 accumulates none.
@@ -1299,8 +1299,14 @@ def plan_generalized_gxe_variant_work(
             if selected is not None:
                 break
     if selected is None:
+        panel = _checked_product("per-SNP panel bytes", inputs.output_storage_bytes, inputs.num_variants,
+                                 inputs.num_annotations, *(2*[inputs.num_basis*(inputs.num_basis+1)//2]))
         raise MemoryError(
             "memory limit cannot admit fixed global sources and minimum two-pass tiles"
+            + (f"; the per-SNP LD scores of every component alone take {panel/1e9:,.0f} GB, which a reference "
+               "that stores their sums within the jackknife blocks does not hold (composable references need them; "
+               "build one reference with all annotation columns instead)"
+               if inputs.write_directional_panel and 2*panel > inputs.memory_limit_bytes else "")
         )
 
     (

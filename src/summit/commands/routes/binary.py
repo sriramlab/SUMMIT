@@ -13,6 +13,20 @@ def _pcgc_files(prefix: str) -> tuple[str, str]:
 
 
 
+def _ld_blocks(ctx: Context) -> list[str]:
+    """The moments of the G×E fit are summed within blocks of SNPs: those of --njack when the fit follows."""
+    njack = ctx.args.njack
+    if njack is None or not extra_value(ctx.extra, "--binary-context-columns"):
+        return []
+    stored = extra_value(ctx.extra, "--binary-ld-blocks") or extra_value(ctx.extra, "--binary-crossblock-blocks")
+    if stored in (None, "0"):
+        return ["--binary-ld-blocks", str(njack)]
+    if str(njack).isdigit() and stored.isdigit() and int(njack) > int(stored):
+        raise core_cli.CommandError(f"--njack {njack} is more than the {stored} SNP blocks the moments are summed in; "
+                                    "raise that number or lower --njack")
+    return []
+
+
 def _fit_binary(ctx: Context) -> list[Call]:
     """summit fit binary: PCGC from saved moments, or from genotypes and a table of people (both steps)."""
     a = ctx.args
@@ -24,7 +38,7 @@ def _fit_binary(ctx: Context) -> list[Call]:
                                         "with case status and risks) and --out")
         prep = method + ["--make-binary-sumstats", a.pheno, "--geno", a.geno, "--out", a.out + ".moments"]
         prep += tokens_for(ctx, ["annot", "seed", "block_size", "memory_gib"], dict(FLAG, annot="--annot")) + common
-        prep += ctx.extra
+        prep += ctx.extra + _ld_blocks(ctx)
         if extra_value(ctx.extra, "--binary-output-format") == "combined":
             inputs = ["--h2", a.out + ".moments.binary.npz"]
         else:

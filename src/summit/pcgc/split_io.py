@@ -19,7 +19,7 @@ LDSCORES_SUFFIX = ".binary.ldscores.npz"
 SUMSTATS_KIND = "summit.pcgc.sumstats"
 REFERENCE_KIND = "summit.pcgc.reference"
 _REFERENCE_ARRAYS = frozenset((
-    "annotations", "ldscores", "same_person", "reference_probe_deviations",
+    "annotations", "ldscores", "ld_blocks", "block_ldscores", "same_person", "reference_probe_deviations",
     "external_reference_covariance", "external_context_gram",
 ))
 _SHARED_FIELDS = (
@@ -68,10 +68,7 @@ def _layout(header):
         arrays = additive.ARRAYS
         required = (*_SHARED_FIELDS, "covariate_variance")
     elif header.get("kind") == contextual.KIND:
-        features = contextual._manifest_features(header)
-        arrays = contextual.ARRAYS + tuple(
-            name for feature in features for name in contextual.FEATURE_ARRAYS[feature]
-        )
+        arrays = contextual.feature_arrays(contextual._manifest_features(header))
         required = (*_SHARED_FIELDS, *_CONTEXT_FIELDS, "population_liability_variance")
     else:
         raise ValueError("unsupported PCGC moment format")

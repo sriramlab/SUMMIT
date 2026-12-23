@@ -15,6 +15,7 @@ from .genotype import scaled_file_operator
 KIND = "summit.pcgc.context_moments"
 CONTRACT = "unprojected_population_scaled_context_offdiagonal_pcgc_v1"
 ARRAYS = ("annotations", "ldscores", "rhs_rows", "population_second_moment")
+BLOCK_LDSCORES = "snp_block_ldscores"    # sums over blocks of SNPs take the place of "ldscores"
 KERNEL_ARRAY = "population_kernel_second_moment"
 SAMPLING_ARRAYS = ("sampling_constant","sampling_linear","sampling_quadratic")
 ARCHITECTURE_ARRAYS = ("architecture_left","architecture_right")
@@ -26,6 +27,7 @@ CROSSBLOCK_NUISANCE_FIELDS = ("nuisance_jacobian","nuisance_context","score_infl
 CROSSBLOCK_ARRAYS = tuple("crossblock_"+name for name in CROSSBLOCK_FIELDS)
 CROSSBLOCK_NUISANCE_ARRAYS = tuple("crossblock_"+name for name in CROSSBLOCK_NUISANCE_FIELDS)
 FEATURE_ARRAYS = {
+    BLOCK_LDSCORES: ("ld_blocks", "block_ldscores"),
     "population_kernel_metric": (KERNEL_ARRAY,),
     "individual_sampling_covariance": SAMPLING_ARRAYS,
     "gaussian_architecture_covariance": ARCHITECTURE_ARRAYS,
@@ -39,6 +41,8 @@ FEATURE_ARRAYS = {
 
 def _features(moments):
     result = []
+    if moments.block_ldscores is not None:
+        result.append(BLOCK_LDSCORES)
     if moments.population_kernel_second_moment is not None:
         result.append("population_kernel_metric")
     if moments.sampling_moments is not None:
@@ -76,8 +80,14 @@ def _manifest_features(header):
     return tuple(features)
 
 
+def feature_arrays(features):
+    """Names of the arrays that moments with these features hold."""
+    base = tuple(name for name in ARRAYS if name != "ldscores" or BLOCK_LDSCORES not in features)
+    return base+tuple(name for feature in features for name in FEATURE_ARRAYS[feature])
+
+
 def _arrays(moments):
-    return ARRAYS+tuple(name for feature in _features(moments) for name in FEATURE_ARRAYS[feature])
+    return feature_arrays(_features(moments))
 
 
 def _array_value(moments,name):
@@ -200,7 +210,7 @@ def load_gxe_artifact(path):
         if not isinstance(h, dict) or h.get("kind") != KIND:
             raise ValueError("not a contextual PCGC artifact")
         features = _manifest_features(h)
-        arrays = ARRAYS+tuple(name for feature in features for name in FEATURE_ARRAYS[feature])
+        arrays = feature_arrays(features)
         if len(data.files) != len(arrays)+1 or set(data.files) != set(arrays)|{"manifest_json"}:
             raise ValueError("contextual PCGC archive members do not match the contract")
         return _artifact_from_arrays(h, data)
@@ -209,7 +219,7 @@ def load_gxe_artifact(path):
 def _artifact_from_arrays(h, data):
     """Reconstruct contextual moments after checking archive members."""
     features = _manifest_features(h)
-    arrays = ARRAYS+tuple(name for feature in features for name in FEATURE_ARRAYS[feature])
+    arrays = feature_arrays(features)
     names = ("n_samples", "num_contexts", "method", "population_liability_variance")
     if not set(names) <= set(h):
         raise ValueError("contextual PCGC moment metadata are incomplete")
@@ -228,6 +238,7 @@ def _artifact_from_arrays(h, data):
         architecture = ({**{k:data[k] for k in ARCHITECTURE_ARRAYS},"architecture_probes":h.get("architecture_probes")} if "gaussian_architecture_covariance" in features else {})
         if "hoeffding_pair_covariance" in features: architecture.update({k:data[k] for k in PAIR_ARRAYS})
         values["sampling_moments"] = SamplingMoments(**{k.removeprefix("sampling_"):data[k] for k in SAMPLING_ARRAYS},n_samples=h["n_samples"],**architecture)
+    values.setdefault("ldscores")
     m = GxEMoments(**values, **{k:h[k] for k in names})
     return GxEArtifact(m, h)
 

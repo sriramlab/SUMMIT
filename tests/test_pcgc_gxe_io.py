@@ -79,7 +79,9 @@ def test_actual_cli_preparation_and_fit_all_modes(tmp_path,method,sampling):
         options=dict(basis=risk.sensitivity[:,None],coefficients=[1.]) if method=="pcgc-basis" else {}
         expected,_=prepare_gxe_moments(Operator(x),np.ones((len(axis.ids),1)),risk,phi,method,
             liability_sd=1.3,probes=251,seed=836,block_size=37,native=False,**options)
-        np.testing.assert_allclose(artifact.moments.ldscores,expected.ldscores,atol=2e-12)
+        # One annotation and fewer than 200 SNPs: each SNP is a block, and its sum is its row.
+        assert artifact.moments.ldscores is None and len(axis.ids) < 200
+        np.testing.assert_allclose(artifact.moments.block_ldscores,expected.ldscores,atol=2e-12)
         np.testing.assert_allclose(artifact.moments.rhs_rows,expected.rhs_rows,atol=2e-10)
     assert main(["--binary-method",method,"--h2",str(summary),"--ldscores",str(reference),
                  "--njack","8","--out",str(tmp_path/"fit")])==0

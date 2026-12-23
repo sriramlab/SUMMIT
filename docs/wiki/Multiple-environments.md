@@ -37,6 +37,9 @@ summit reference plan --samples 300000 --variants 450000 --basis 10 \
   --num-threads 8
 ```
 
+For a run on GPUs, add their number with `--device-count` and the free memory
+of each in GiB with `--device-memory-gib`.
+
 Its `work_plan` gives the expected peak memory (`peak_resident_bytes`), which
 the plan keeps within the budget, and the size of the written reference
 (`output_size_bytes`). The fit uses the per-SNP directional LD scores only
@@ -69,8 +72,19 @@ in the plan), from which the fit estimates the error that the random vectors
 add ([Outputs and standard errors](#outputs-and-standard-errors)). They take
 about 50 MB with 128 random vectors.
 
-The reference step requires PLINK BED input and the native module described
-in [Installation](Installation.md). The helpers below are in
+Both steps take `device`, with the values of `--device`
+([GPUs](Installation.md#gpus)): `"cpu"` (the default), `"cuda"`, `"cuda:0,1"`
+or `"auto"`. The results are the same up to rounding. On GPUs the memory of the
+process stays small, because the genotypes are decoded there.
+
+The steps read a PLINK 1 file (`.bed`, `.bim`, `.fam`) or a PLINK 2 file
+(`.pgen`, `.pvar`, `.psam`) with hard calls, and need the native module
+described in [Installation](Installation.md). Leave out SNPs that do not vary
+among the people of the model. The reference counts them in its annotation
+masses, which would overstate the genetic variance, and warns with their
+number. In sequence data, a minimum allele count among these people does this.
+
+The helpers below are in
 `scripts/generalized_gxe/workflow.py`. The installed package does not include
 this file, and the code below runs from the root of a SUMMIT checkout. It
 reads the genotypes `geno/cohort.bed`, `.bim` and `.fam` and three tables,
@@ -125,7 +139,7 @@ from workflow import (
 from summit import gxeldcore
 from summit.ldscore.generalized_gxe_fit_v1 import fit_generalized_gxe_variant_model_v1
 
-axes = read_plink_axes("geno/cohort")  # cohort.bed, .bim and .fam
+axes = read_plink_axes("geno/cohort")  # cohort.bed, .bim and .fam, or cohort.pgen, .pvar and .psam
 
 
 def table(path):  # the columns of an FID IID table, in FAM order
@@ -267,12 +281,25 @@ budgets it (`--no-variant-layer`, `--variant-strata`, `--chromosomes`), and
 `summit reference inspect` reports it. A reference built without it says so
 when a fit asks to drop SNPs.
 
-The trait summary must cover the same SNPs. One made on all SNPs is summed
-again over the kept SNPs from its per-SNP statistics, which is exact, but its
-person-level sums belong to all SNPs, so the N×E coefficients then get no
-standard error. Passing the same `snps` or `exclude_snps` to
-`run_trait_batch` forms the trait statistics on the kept SNPs, with every
-term of the standard errors.
+The trait summary must cover the same SNPs. Passing the same `snps` or
+`exclude_snps` to `run_trait_batch` forms the trait statistics on the kept
+SNPs, with every term of the standard errors. A summary made on all SNPs can
+also be summed again over the kept SNPs when it holds its per-SNP statistics,
+which is exact, but its person-level sums belong to all SNPs, so the N×E
+coefficients then get no standard error. `run_trait_batch` keeps the per-SNP
+statistics when they take at most 4 GiB, and `per_variant=True` or `False`
+decides otherwise.
+
+The rows of the SNPs left out are estimated from the variant layer, and the
+fit's `target_matching` record gives the share of each block's sum that they
+make up. In simulated sequence data (8,000 people, 114,000 SNPs, 69% of them
+with MAF below 0.01), the estimates stayed within 0.25 standard errors of
+those from the exact rows when SNPs were left out at random, below a MAF
+threshold, or mostly among rare SNPs as after imputation. Leaving out the 60%
+of rare SNPs with the lowest LD scores moved one component of the rare class
+by 1.1 standard errors. When a study lacks most of a SNP class and what it
+lacks depends on LD, leave that class out of the interpretation or build the
+reference from the study's SNPs.
 
 The jackknife keeps the reference's blocks, each weighted by the SNPs it
 keeps; a block left without SNPs leaves the jackknife, with a
@@ -486,7 +513,10 @@ same access rules as the genotypes.
 
 `compose_generalized_gxe_variant_references_v1`, from
 `summit.ldscore.generalized_gxe_reference_v1`, combines annotation columns of
-composable references without reading genotypes again. It takes a list of
+composable references without reading genotypes again. The per-SNP scores make
+these references large, 44 GB for 450,000 SNPs, 10 basis columns and 4
+classes, and about 970 GB for ten million SNPs. For sequence data, build one
+reference with all annotation columns instead. It takes a list of
 pairs of a reference and the names of the columns to keep, with new
 jackknife blocks (`variant_block_ids`, `block_labels`) and the output `mode`.
 Blocks can therefore be changed after a composable reference is built, and the

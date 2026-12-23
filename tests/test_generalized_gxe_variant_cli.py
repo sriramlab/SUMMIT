@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from summit.ldscore.generalized_gxe_reference_v1 import (
     write_generalized_gxe_variant_reference_v1,
 )
@@ -77,3 +79,16 @@ def test_inspect_validates_and_summarizes_closed_artifact(
     }
     assert result["pass_ledger"]["observed_reference_genotype_passes"] == 2
     assert result["per_variant_panel"]["storage"] == "omitted"
+
+
+def test_plan_covers_gpus_and_names_the_panel_that_does_not_fit(capsys) -> None:
+    # 490,000 people, ten million variants, ten contexts and four SNP classes on one 45 GiB GPU.
+    size = ["plan", "--samples", "490000", "--variants", "10000000", "--basis", "10", "--annotations", "4",
+            "--nvecs", "128", "--memory-gib", "200", "--genotype-format", "pgen", "--num-threads", "8"]
+    assert main([*size, "--device-count", "1", "--device-memory-gib", "45"]) == 0
+    work = json.loads(capsys.readouterr().out)["work_plan"]
+    assert work["tiling"]["device_count"] == 1 and work["output_size_bytes"] < 2e9
+    with pytest.raises(ValueError, match="go together"):
+        main([*size, "--device-count", "1"])
+    with pytest.raises(MemoryError, match="alone take 968 GB"):
+        main([*size, "--mode", "composable"])
