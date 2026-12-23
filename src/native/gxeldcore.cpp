@@ -16244,6 +16244,9 @@ NB_MODULE(gxeldcore, module) {
              &GeneralizedGxELDScoreDirectContext::configure_third_moments)
         .def("configure_same_person_control_variate",
              &GeneralizedGxELDScoreDirectContext::configure_same_person_control_variate)
+        .def("configure_device",
+             &GeneralizedGxELDScoreDirectContext::configure_device,
+             nb::arg("engine"))
         .def("info", &GeneralizedGxELDScoreDirectContext::info)
         .def("progress", &GeneralizedGxELDScoreDirectContext::progress)
         .def(

@@ -14,7 +14,9 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from summit.core.products import FINE, STANDARD
 from summit.ldscore.generalized_gxe_control_variate import CONTROL_VARIATE_ROW_TILE_ELEMENTS, MIN_FITTED_PROBES
+from summit.ldscore.generalized_gxe_device import SLOTS, device_plan
 
 GENERALIZED_GXE_VARIANT_REFERENCE_KIND = (
     "summit.generalized_gxe.variant_ldscore_reference"
@@ -340,6 +342,8 @@ _VARIANT_IDENTIFIER_BYTES = 32
 """Planned bytes per SNP for the variant layer's identifiers (ID, alleles,
 position, chromosome); the stored size depends on the ID and allele lengths."""
 
+DEFAULT_VARIANT_BLOCK_WIDTH = 4096
+
 DEFAULT_VARIANT_LAYER_STRATA = 10
 """Minor-allele-frequency strata per chromosome and annotation in the variant
 layer."""
@@ -356,7 +360,9 @@ class GeneralizedGxEPlanInputs:
     genotype_format: str
     fixed_effect_rank: int = 0
     threads: int = 1
-    preferred_variant_block_width: int = 4096
+    # None: DEFAULT_VARIANT_BLOCK_WIDTH, or on devices the widest block that
+    # fits their memory.
+    preferred_variant_block_width: int | None = None
     preferred_rhs_tile_columns: int | None = None
     preferred_source_probe_tile_width: int | None = None
     preferred_source_annotation_batch_width: int | None = None
@@ -421,6 +427,12 @@ class GeneralizedGxEPlanInputs:
     # of the native executor and to False for the ordered layout of the
     # Python reference executors, which do not form it.
     same_person_control_variate: bool | None = None
+    # Devices that form the genotype products of the native executor
+    # (summit.ldscore.generalized_gxe_device; 0: none, the processor does),
+    # and the free memory of the smallest. target_precision "fp32" then means
+    # the 22-bit fixed-point word and "fp64" the 38-bit one.
+    device_count: int = 0
+    device_memory_bytes: int = 0
 
     @property
     def effective_third_moments(self) -> bool:
@@ -447,7 +459,8 @@ class GeneralizedGxEPlanInputs:
     def effective_target_precision(self) -> str:
         """The target precision used: the request, or the layout's default."""
         if self.target_precision is None:
-            return default_target_precision(self.target_layout)
+            return (DEFAULT_TARGET_PRECISION if self.device_count
+                    else default_target_precision(self.target_layout))
         return self.target_precision
 
     @property
@@ -467,7 +480,6 @@ class GeneralizedGxEPlanInputs:
             "num_probes",
             "memory_limit_bytes",
             "threads",
-            "preferred_variant_block_width",
             "output_storage_bytes",
             "component_diagonal_sample_tile_width",
         ):
@@ -476,8 +488,13 @@ class GeneralizedGxEPlanInputs:
             "fixed_effect_rank", self.fixed_effect_rank, allow_zero=True
         )
         for name in ("num_traits", "num_residual_components", "num_inference_blocks",
-                     "variant_layer_strata", "num_variant_partitions"):
+                     "variant_layer_strata", "num_variant_partitions", "device_count", "device_memory_bytes"):
             _require_positive_int(name, getattr(self, name), allow_zero=True)
+        if self.preferred_variant_block_width is not None:
+            _require_positive_int("preferred_variant_block_width", self.preferred_variant_block_width)
+        if self.device_count and (self.target_layout != "symmetric" or self.num_traits or self.rhs_policy == "precompute"):
+            raise ValueError("devices form the symmetric target layout, without fused trait statistics or a precomputed "
+                             "right-hand side")
         if bool(self.variant_layer_strata) != bool(self.num_variant_partitions):
             raise ValueError("variant_layer_strata and num_variant_partitions must both be positive or zero")
         if self.variant_layer_strata > 255:
@@ -618,6 +635,19 @@ class GeneralizedGxEWorkPlan:
             "peak_resident_bytes": self.peak_resident_bytes,
             "memory_limit_bytes": self.memory_limit_bytes,
         }
+
+
+# Host arrays that hold decoded genotypes or their products, which a run on devices does not form.
+_HOST_PRODUCT_ARRAYS = (
+    "pass1_source_rhs", "pass1_source_contribution", "pass2_rhs", "decoded_genotype_block",
+    "singleton_annotation_source_genotype", "cross_sketch_block", "pair_reduction_scratch",
+    "pair_reduction_tile_scratch", "target_row_block", "component_diagonal_weighted_fixed_basis",
+    "component_diagonal_projection_coefficients", "component_diagonal_fixed_tile", "component_diagonal_feature_tile",
+    "component_diagonal_genotype_tile", "component_diagonal_pair_tile", "component_diagonal_annotation_product",
+    "target_correction_block", "protected_rhs_snapshot", "fp32_decoded_genotype_block", "fp32_chunk_output",
+    "fp32_left_checksum_vectors", "gemm_integrity_left_projection", "component_diagonal_permuted_coefficients",
+    "component_diagonal_weighted_left", "component_diagonal_annotation_columns", "probe_diagnostic_tile",
+)
 
 
 def _memory_candidate(
@@ -930,6 +960,17 @@ def _memory_candidate(
         memory["fused_trait_pair_tile"] = one_pair_tile
         memory["fused_trait_score_tile"] = _checked_product("trait score tile", 8, v, q, t)
         memory["fused_trait_information_tile"] = _checked_product("trait information tile", 8, v, h)
+    if inputs.device_count:
+        for name in _HOST_PRODUCT_ARRAYS:
+            memory.pop(name, None)
+        # Per block in flight its PLINK bytes, probe signs and finished rows;
+        # one device's sketches, and its sums behind the kernel diagonals.
+        memory["device_blocks"] = _checked_product(
+            "device block bytes", SLOTS * inputs.device_count, v, -(-n // 4) + b + 8 * p * c)
+        memory["device_context_products"] = memory["context_products"]
+        memory["device_sources"] = _checked_product("device sketch bytes", 8, n, k, b)
+        memory["device_diagonal_sums"] = _checked_product(
+            "device diagonal bytes", 8 * (inputs.device_count + 1), n, k, q + 1)
     subtotal = sum(memory.values())
     if subtotal > _MAX_INT64:
         raise OverflowError("resident memory subtotal exceeds signed 64-bit range")
@@ -1046,7 +1087,7 @@ def plan_generalized_gxe_variant_work(
         output_size += _checked_product("fused trait output bytes", 8, m,
             q*inputs.num_traits+p*inputs.num_residual_components)
 
-    preferred_variant_width = min(inputs.preferred_variant_block_width, m)
+    preferred_variant_width = min(inputs.preferred_variant_block_width or DEFAULT_VARIANT_BLOCK_WIDTH, m)
     preferred_target_batch = min(
         k,
         _TARGET_ANNOTATION_BATCH_LIMIT
@@ -1194,7 +1235,24 @@ def plan_generalized_gxe_variant_work(
     selected: tuple[
         int, int, int, int, int, bool, dict[str, int], int
     ] | None = None
-    if inputs.rhs_policy in {"auto", "precompute"}:
+    device: dict[str, int] = {}
+    if inputs.device_count:
+        device = device_plan(
+            inputs.device_memory_bytes, n=n, q=q, r=inputs.fixed_effect_rank, k=k, families=families, probes=b,
+            digits=STANDARD if inputs.effective_target_precision == "fp32" else FINE,
+        )
+        if not device["block"]:
+            raise MemoryError(
+                f"this reference needs {device['standing_bytes'] / 0.85 / 2**30:.1f} GiB of GPU memory before any block "
+                f"of variants, and a GPU has {inputs.device_memory_bytes / 2**30:.1f} GiB free; use fewer random "
+                "vectors, annotations or contexts, or a larger GPU"
+            )
+        variant_width = min(inputs.preferred_variant_block_width or device["block"], device["block"], m)
+        while selected is None and variant_width:
+            selected = candidate_at(variant_width=variant_width, probe_tile_width=b, source_probe_tile_width=b,
+                                    rhs_precomputed=False)
+            variant_width //= 2
+    elif inputs.rhs_policy in {"auto", "precompute"}:
         selected = candidate_at(
             variant_width=preferred_variant_width,
             probe_tile_width=preferred_probe_tile_width,
@@ -1223,7 +1281,7 @@ def plan_generalized_gxe_variant_work(
                     rhs_precomputed=True,
                 )
 
-    if selected is None and inputs.rhs_policy != "precompute":
+    if selected is None and inputs.rhs_policy != "precompute" and not inputs.device_count:
         for variant_width, probe_tile_width, source_probe_tile_width in tiled_ladder():
             selected = candidate_at(
                 variant_width=variant_width,
@@ -1385,9 +1443,11 @@ def plan_generalized_gxe_variant_work(
                     if inputs.target_person_chunk is not None
                     else DEFAULT_FP32_TARGET_PERSON_CHUNK,
                 )
-                if inputs.effective_target_precision == "fp32"
+                if inputs.effective_target_precision == "fp32" and not inputs.device_count
                 else None
             ),
+            "device_count": inputs.device_count,
+            "device_scratch_bytes": device.get("scratch_bytes", 0),
             "probe_column_diagnostic": inputs.effective_probe_column_diagnostic,
             "third_moments": inputs.effective_third_moments,
             "same_person_control_variate": inputs.effective_same_person_control_variate,

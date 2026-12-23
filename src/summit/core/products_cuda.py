@@ -22,6 +22,8 @@ from .products import FINE, Block, Columns, ProductError, Products, factor_type,
 DENSE_MISSING = 0.05                    # missing calls above this share are summed by the matrix product
 CHECK_DIGITS = 7
 SPAN = 16                               # right-hand columns one form_digits block handles
+SPREAD = 8                              # left-hand columns one missing_sums thread handles
+ROWS = 16                               # cuBLAS is 4 times slower when an output column is not a multiple of 16 long
 INSTALL = ("GPU runs need CuPy for the installed CUDA version: python -m pip install 'cupy-cuda12x[ctk]' (or "
            "cupy-cuda13x[ctk]), or conda install -c conda-forge cupy")
 
@@ -148,28 +150,32 @@ extern "C" __global__ void form_digits(const real* left, const real* right, int 
     }
 }
 
-// Sum of q over the missing calls of each variant: words with a missing call, listed by variant.
+// Sum of q over the missing calls of each variant: words with a missing call, listed by variant. A thread keeps one
+// right-hand column and SPREAD left-hand columns, so that only the person's factors are read inside the loop.
 extern "C" __global__ void missing_sums(const u32* packed, int words, const i64* where, const i64* offsets, int variants,
                                         const real* left, const real* right, int F, int S, int s0, int columns,
                                         const real* scale, i64* out) {
-    int j = blockIdx.x, s = blockIdx.y * blockDim.x + threadIdx.x;
-    if (offsets[j] == offsets[j + 1] || s >= columns) return;
-    for (int f0 = 0; f0 < F; f0 += 8) {
-        int width = F - f0 < 8 ? F - f0 : 8;
-        i64 a[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        for (i64 p = offsets[j]; p < offsets[j + 1]; ++p) {
-            int k = (int)(where[p] - (i64)j * words);
-            for (u32 m = MISS(packed[where[p]]); m; m &= m - 1) {
-                int i = 16 * k + (__ffs(m) - 1) / 2;
-                real value = right[(i64)i * S + s0 + s]; const real* l = left + (i64)i * F + f0;
-                for (int f = 0; f < width; ++f) { real b = l[f] * value; a[f] += ROUND(b * scale[s * F + f0 + f]); }
-            }
+    int j = blockIdx.x, id = blockIdx.y * blockDim.x + threadIdx.x, s = id % columns, f0 = id / columns * SPREAD;
+    if (offsets[j] == offsets[j + 1] || f0 >= F) return;
+    int width = F - f0 < SPREAD ? F - f0 : SPREAD;
+    real c[SPREAD]; i64 a[SPREAD];
+    for (int f = 0; f < SPREAD; ++f) { c[f] = f < width ? scale[s * F + f0 + f] : 0; a[f] = 0; }
+    for (i64 p = offsets[j]; p < offsets[j + 1]; ++p) {
+        i64 at = where[p]; int k = (int)(at - (i64)j * words);
+        for (u32 m = MISS(packed[at]); m; m &= m - 1) {
+            i64 i = 16 * k + (__ffs(m) - 1) / 2;
+            real value = right[i * S + s0 + s]; const real* l = left + i * F + f0;
+            for (int f = 0; f < SPREAD; ++f) if (f < width) { real b = l[f] * value; a[f] += ROUND(b * c[f]); }
         }
-        for (int f = 0; f < width; ++f) out[(i64)(s * F + f0 + f) * variants + j] = a[f];
     }
+    for (int f = 0; f < SPREAD; ++f) if (f < width) out[(i64)(s * F + f0 + f) * variants + j] = a[f];
 }
 #endif
 """
+
+
+def _padded(count: int, multiple: int) -> int:
+    return -(-count // multiple) * multiple
 
 
 def _cupy():
@@ -183,7 +189,9 @@ def _cupy():
 
 @lru_cache(maxsize=None)
 def _module(digits: int):
-    options = ("-std=c++14", "-fmad=false") + ((f"-DDIGITS={digits}", f"-DSPAN={SPAN}") if digits else ())
+    options = ("-std=c++14", "-fmad=false")
+    if digits:
+        options += (f"-DDIGITS={digits}", f"-DSPAN={SPAN}", f"-DSPREAD={SPREAD}")
     return _cupy().RawModule(code=SOURCE, options=options)
 
 
@@ -196,13 +204,12 @@ def gpu_count() -> int:
 
 
 class CudaProducts(Products):
-    def __init__(self, n_total: int, rows=None, *, device: str = "cuda", column_bytes: int = 1 << 30, **options) -> None:
+    def __init__(self, n_total: int, rows=None, *, device: str = "cuda", **options) -> None:
         cp = self.xp = _cupy()
         if gpu_count() == 0:
             raise ProductError(f"no usable NVIDIA GPU was found. {INSTALL}")
         self.gpu = cp.cuda.Device(int(device.partition(":")[2] or 0))
         self.device = f"cuda:{self.gpu.id}"
-        self.column_bytes = int(column_bytes)
         super().__init__(n_total, rows, **options)
 
     # ------------------------------------------------------------------------------------------------ primitives
@@ -223,8 +230,13 @@ class CudaProducts(Products):
     def finish(self) -> None:
         self.xp.cuda.get_current_stream().synchronize()
 
-    def to_host(self, values) -> np.ndarray:
-        return self.xp.asnumpy(values)
+    def to_host(self, values, out: np.ndarray | None = None) -> np.ndarray:
+        return self.xp.ascontiguousarray(values).get(out=out)
+
+    def host_buffer(self, shape, kind) -> np.ndarray:
+        size = int(np.prod(shape))
+        memory = self.xp.cuda.alloc_pinned_memory(size * np.dtype(kind).itemsize)
+        return np.frombuffer(memory, dtype=kind, count=size).reshape(shape)
 
     def _run(self, name: str, items: int, group: int, *args, tasks: int = 1, digits: int = 0) -> None:
         """Launch a kernel on `tasks` rows (blockIdx.y) of enough blocks of `group` threads to cover `items`."""
@@ -238,7 +250,8 @@ class CudaProducts(Products):
     def _load(self, packed: np.ndarray, order):
         cp = self.xp
         width = packed.shape[0]
-        raw = cp.asarray(packed)
+        raw = cp.empty(packed.shape, dtype=cp.uint8)
+        raw.set(np.ascontiguousarray(packed))
         order = cp.asarray(np.arange(width) if order is None else order, dtype=cp.int32)
         out = cp.empty((width, self.words), dtype=cp.uint32)
         self._run("load_codes", width * self.words, 256, raw, np.int64(packed.shape[1]), self._rows,
@@ -257,8 +270,10 @@ class CudaProducts(Products):
                   np.int32(count), variants, np.int64(variants.size * count), np.int32(missing), out)
 
     def _plane(self, block: Block, start: int, stop: int, lo: int, hi: int, missing: bool, kind=None):
+        """One row per variant, then rows of zeros up to a multiple of ROWS."""
         cp = self.xp
-        out = cp.empty((stop - start, (hi - lo + 15) // 16 * 16), dtype=cp.int8)
+        out = cp.empty((_padded(stop - start, ROWS), _padded(hi - lo, 16)), dtype=cp.int8)
+        out[stop - start:] = 0
         self._codes_as_bytes(block, cp.arange(start, stop, dtype=cp.int32), lo, hi, missing, out)
         return out
 
@@ -295,14 +310,15 @@ class CudaProducts(Products):
         lost = self.n - block.observed
         dense = np.flatnonzero(lost > DENSE_MISSING * self.n)
         sparse = bool((lost[lost <= DENSE_MISSING * self.n] > 0).any())
-        height = width + 1 + dense.size                                 # allele counts, ones, missing calls
+        used = width + 1 + dense.size                                   # allele counts, ones, missing calls
+        height = _padded(used, ROWS)
         u, v, one = self._weights(width), self._weights(width), self._weights(1)[0]
         u, v = cp.asarray(u), cp.asarray(v)
         check = cp.empty(self.words * 16, dtype=cp.uint64)
         self._run("person_check", self.words, 256, block.packed, np.int32(self.words), np.int32(width), u, v, one, check)
         tiles = []
         for number, (columns, s0, s1) in enumerate(requests):
-            step = max(1, self.column_bytes // (columns.digits * columns.shape[1] * self.chunk))
+            step = max(1, self.scratch_bytes // (columns.digits * columns.shape[1] * self.chunk))
             for a in range(s0, s1, step):
                 e = min(s1, a + step)
                 count = (e - a) * columns.shape[1]
@@ -313,10 +329,11 @@ class CudaProducts(Products):
         every = cp.arange(width, dtype=cp.int32)
         for lo in range(0, self.n, self.chunk):
             hi = min(self.n, lo + self.chunk)
-            padded = (hi - lo + 15) // 16 * 16
+            padded = _padded(hi - lo, 16)
             plane = cp.empty((height, padded), dtype=cp.int8)
             self._codes_as_bytes(block, every, lo, hi, False, plane)
             plane[width] = 1
+            plane[used:] = 0
             if dense.size:
                 self._codes_as_bytes(block, dense_rows, lo, hi, True, plane[width + 1:])
             for _, columns, a, e, scale, product, sums in tiles:
@@ -358,9 +375,9 @@ class CudaProducts(Products):
             self._run("missing_sums", width * 128, 128, block.packed, np.int32(self.words), where,
                       offsets, np.int32(width), columns.left, columns.right, np.int32(columns.shape[1]),
                       np.int32(columns.shape[0]), np.int32(a), np.int32(e - a), scale, missing,
-                      tasks=(e - a + 127) // 128, digits=columns.digits)
+                      tasks=((e - a) * -(-columns.shape[1] // SPREAD) + 127) // 128, digits=columns.digits)
         if dense.size:
-            missing[:, dense_rows] = total[:, width + 1:]
+            missing[:, dense_rows] = total[:, width + 1: width + 1 + dense.size]
         found = total[:, width].astype(cp.uint64) * one
         found += (total[:, :width].view(cp.uint64) * u).sum(axis=1)
         if sparse or dense.size:
@@ -381,11 +398,11 @@ class CudaProducts(Products):
         cp = self.xp
         count = words.shape[0]
         signs = cp.asarray(np.random.default_rng(count).choice([-1, 1], count), dtype=cp.int64)
-        padded = (stop - start + 3) // 4 * 4
+        padded = _padded(stop - start, ROWS)
         right = cp.concatenate([self._digits(words, FINE, padded),
                                 self._digits((words * signs[:, None]).sum(axis=0, keepdims=True), CHECK_DIGITS, padded)])
         for _ in range(2):
-            plane = self._plane(block, start, stop, lo, hi, missing)
+            plane = self._plane(block, start, stop, lo, hi, missing)      # variants padded like the digits
             parts = cp.empty((right.shape[0], plane.shape[1]), dtype=cp.int32)
             self._multiply(plane, right, parts, transpose=False, add=False)
             out = parts[:count].astype(cp.int64)
@@ -412,11 +429,11 @@ class CudaProducts(Products):
 
     def _count_products(self, first: Block, second: Block, missing_first: bool, missing_second: bool):
         cp = self.xp
-        out = cp.zeros((first.width, second.width), dtype=cp.int32)
+        out = cp.zeros((_padded(first.width, ROWS), _padded(second.width, ROWS)), dtype=cp.int32)
         for lo in range(0, self.n, self.chunk):
             hi = min(self.n, lo + self.chunk)
             a = self._plane(first, 0, first.width, lo, hi, missing_first)
             b = (a if second is first and missing_first == missing_second
                  else self._plane(second, 0, second.width, lo, hi, missing_second))
             self._multiply(b, a, out, transpose=True, add=True)
-        return out
+        return out[: first.width, : second.width]

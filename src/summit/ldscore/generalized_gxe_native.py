@@ -16,6 +16,8 @@ from summit.context.spec import (
     ContextComponentIndex,
     ContextPairIndex,
 )
+from summit.core.products import FINE, STANDARD
+from summit.ldscore.generalized_gxe_device import GeneralizedGxEDeviceEngine, device_inputs
 from summit.ldscore.generalized_gxe_pass2 import build_pair_product_plan
 from summit.ldscore.generalized_gxe_control_variate import apply_control_variate
 from summit.ldscore.generalized_gxe_third_moments import THIRD_MOMENT_ARRAY_NAMES
@@ -179,8 +181,13 @@ class GeneralizedGxENativeBEDExecutor:
         variant_group_count: int | None = None,
         variant_partition_ids: Sequence[int] | Array | None = None,
         variant_strata: int = 0,
+        devices: Sequence[str] = (),
     ) -> None:
-        """``publish_directional_panel`` keeps the M x P x C per-SNP panel;
+        """``devices`` names the devices that form the genotype products
+        (summit.ldscore.generalized_gxe_device), for example ("cuda:0",
+        "cuda:1"); the plan must budget as many. Empty: the native kernels.
+
+        ``publish_directional_panel`` keeps the M x P x C per-SNP panel;
         None follows the work plan (``write_directional_panel``). Without it
         the run never holds the panel. ``variant_group_ids`` (one group in
         ``0..variant_group_count-1`` per variant, the jackknife blocks) adds
@@ -375,8 +382,13 @@ class GeneralizedGxENativeBEDExecutor:
         target_precision = str(tiling.get("target_precision", "fp64"))
         if target_precision not in {"fp64", "fp32"}:
             raise NotImplementedError("target_precision must be 'fp64' or 'fp32'")
+        devices = tuple(devices)
+        if len(devices) != int(tiling.get("device_count", 0)):
+            raise ValueError("work plan does not budget the requested devices (device_count must match)")
+        if devices and backend != "dense":
+            raise ValueError("devices replace the dense backend")
         target_person_chunk = 0
-        if target_precision == "fp32":
+        if target_precision == "fp32" and not devices:
             if backend != "dense":
                 raise ValueError(
                     "the FP32 target product needs the dense backend; plan "
@@ -387,7 +399,7 @@ class GeneralizedGxENativeBEDExecutor:
             )
         probe_column_diagnostic = bool(tiling.get("probe_column_diagnostic", False))
         control_variate = bool(tiling.get("same_person_control_variate", False))
-        _, family_count = context_product_families(basis_value)
+        family, family_count = context_product_families(basis_value)
         if family_count > int(tiling["target_family_count"]):
             raise ValueError(
                 "work plan budgets fewer context product families than the basis has"
@@ -553,7 +565,7 @@ class GeneralizedGxENativeBEDExecutor:
             qualification_fault_delta=float(fault_delta),
             variant_start=variant_start,
             variant_stop=variant_start + m,
-            target_precision=target_precision,
+            target_precision="fp64" if devices else target_precision,
             target_person_chunk=target_person_chunk,
             probe_column_diagnostic=probe_column_diagnostic,
         )
@@ -605,6 +617,21 @@ class GeneralizedGxENativeBEDExecutor:
                     "control variate; rebuild the native module"
                 )
             configure_variate()
+        self._target_precision = target_precision
+        self._engine = None
+        if devices:
+            self._engine = GeneralizedGxEDeviceEngine(
+                devices,
+                device_inputs(
+                    rows=rows, ddof=ddof, basis=basis_value, fixed=fixed_value, annotations=annotation_value,
+                    family=family, product_offsets=product_offsets, product_terms=product_terms,
+                    probes=probe_spec.probe_count, digits=STANDARD if target_precision == "fp32" else FINE,
+                    per_probe=probe_column_diagnostic,
+                ),
+                reader_threads=min(8, threads),
+                scratch_bytes=int(tiling["device_scratch_bytes"]),
+            )
+            self._context.configure_device(self._engine)
         self._control_variate = control_variate
         self._control_variate_threads = threads
         self._control_variate_ddof = ddof
@@ -883,14 +910,18 @@ class GeneralizedGxENativeBEDExecutor:
     ) -> GeneralizedGxENativeResult:
         if not isinstance(show_progress, bool):
             raise TypeError("show_progress must be boolean")
-        if show_progress:
-            raw = self._run_with_progress(
-                stream=sys.stderr if progress_stream is None else progress_stream,
-                poll_interval_seconds=float(poll_interval_seconds),
-                status_interval_seconds=float(status_interval_seconds),
-            )
-        else:
-            raw = dict(self._context.run())
+        try:
+            if show_progress:
+                raw = self._run_with_progress(
+                    stream=sys.stderr if progress_stream is None else progress_stream,
+                    poll_interval_seconds=float(poll_interval_seconds),
+                    status_interval_seconds=float(status_interval_seconds),
+                )
+            else:
+                raw = dict(self._context.run())
+        finally:
+            if self._engine is not None:
+                self._engine.close()
         shapes = {name: tuple(value) for name, value in dict(raw["shapes"]).items()}
 
         def reshape(name: str) -> Array:
@@ -1021,6 +1052,8 @@ class GeneralizedGxENativeBEDExecutor:
         ):
             raise RuntimeError("native two-pass ledger is not a clean completion")
         telemetry = dict(raw["telemetry"])
+        if self._engine is not None:
+            telemetry["target_precision"] = self._target_precision
         if telemetry.get("schema") != (
             "summit.generalized_gxe.native_execution_telemetry.v2"
         ):
@@ -1033,7 +1066,7 @@ class GeneralizedGxENativeBEDExecutor:
             "exact_component_kernel_diagonal_v1"
         ):
             raise RuntimeError("native execution used an unsupported same-person method")
-        if self._backend == "dense" and int(
+        if self._backend == "dense" and self._engine is None and int(
             telemetry.get("integrity_audit_count", 0)
         ) < 2:
             raise RuntimeError("native dense execution lacks phase checksum audits")

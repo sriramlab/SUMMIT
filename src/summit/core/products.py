@@ -99,7 +99,9 @@ class Products:
     device = "cpu"
     xp = np
 
-    def __init__(self, n_total: int, rows=None, *, ddof: int = 1, person_chunk: int = PERSON_CHUNK) -> None:
+    def __init__(self, n_total: int, rows=None, *, ddof: int = 1, person_chunk: int = PERSON_CHUNK,
+                 scratch_bytes: int = 1 << 30) -> None:
+        """`scratch_bytes` bounds the memory a GPU uses at once for the digits of the columns."""
         self.n_total = int(n_total)
         rows = np.arange(self.n_total) if rows is None else np.asarray(rows, dtype=np.int64).reshape(-1)
         if not rows.size or rows.min() < 0 or rows.max() >= self.n_total:
@@ -111,6 +113,7 @@ class Products:
         if self.n <= self.ddof or person_chunk < 16:
             raise ValueError("too few people")
         self.chunk = int(person_chunk) // 16 * 16
+        self.scratch_bytes = int(scratch_bytes)
         self.checks = {"checked_products": 0, "recomputed_products": 0}
         self._setup()
 
@@ -247,8 +250,16 @@ class Products:
     def finish(self) -> None:
         """Wait for the work queued on the device."""
 
-    def to_host(self, values) -> np.ndarray:
-        return np.asarray(values)
+    def to_host(self, values, out: np.ndarray | None = None) -> np.ndarray:
+        """`values` as a NumPy array, written into `out` when given."""
+        if out is None:
+            return np.asarray(values)
+        out[...] = values
+        return out
+
+    def host_buffer(self, shape, kind) -> np.ndarray:
+        """Host memory from and to which this device copies fastest."""
+        return np.empty(shape, dtype=kind)
 
     def _place(self, values, kind):
         return np.array(values, dtype=kind, order="C", ndmin=2, copy=True)
