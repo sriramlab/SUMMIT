@@ -192,6 +192,17 @@ def test_release_check_of_handoffs(tmp_path, capsys):
         np.savez(path, manifest_json=np.array(json.dumps(manifest)))
         assert main(["report", str(path), "--release-check"]) == code
         assert said in capsys.readouterr().out
+    path = tmp_path / "rare.generalized-gxe-variant-ldscore-v1.npz"
+    head = np.array(json.dumps({"publication_mode": "aggregate", "axes": {"samples": {"count": 5000}}}))
+    copies = np.array([0, 10000, 5000, 1, 19, 20, 10000 - 3])
+    np.savez(path, manifest_json=head, affine_mean=copies / 5000, directional_ldscores=np.ones((7, 1)))
+    assert main(["report", str(path), "--release-check"]) == 1
+    assert "minor-allele count from 1 to below 20: 3" in capsys.readouterr().out
+    np.savez(path, manifest_json=head, affine_mean=copies[[0, 1, 2, 5]] / 5000)
+    assert main(["report", str(path), "--release-check"]) == 0
+    np.savez(path, manifest_json=head, directional_ldscores=np.ones((7, 1)))
+    assert main(["report", str(path), "--release-check"]) == 1
+    assert "allele counts the file does not hold: 7" in capsys.readouterr().out
     pgs = tmp_path / "weights"
     pgs.mkdir()
     (pgs / "COMPLETE.json").write_text(json.dumps({"kind": "summit.prediction.models"}))

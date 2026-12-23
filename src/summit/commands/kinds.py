@@ -500,6 +500,20 @@ def _gxe_reference_counts(d: dict) -> list[Count]:
     return [Count("people in the reference", int(n))] if isinstance(n, int) else []
 
 
+def _gxe_reference_rare(path: Path, minimum: int) -> list[Count]:
+    """The variants whose minor-allele count is from 1 to below minimum. The reference stores each variant's mean allele
+    count, so a variant with missing calls has at most the count found here."""
+    with np.load(path, allow_pickle=False) as archive:
+        if "affine_mean" not in archive:                        # an older file, or one without values for single variants
+            held = [name for name in ("directional_ldscores", "variant_layer_ldscores") if name in archive]
+            return [Count("variants whose allele counts the file does not hold", len(archive[held[0]]), flag=True)] if held else []
+        mean = archive["affine_mean"].astype(np.float64)
+        people = json.loads(str(archive["manifest_json"].item()))["axes"]["samples"]["count"]
+    mac = np.rint(people * np.minimum(mean, 2.0 - mean))
+    count = int(np.sum((mac >= 1) & (mac < minimum)))
+    return [Count(f"variants with a minor-allele count from 1 to below {minimum}", count, flag=count > 0)]
+
+
 def _show_by_engine(d: dict, out) -> int:
     from .translate import run_engine
 
@@ -675,7 +689,7 @@ def _register() -> None:
     register(Kind("pgs", "polygenic-score weights", _is_pgs, _describe_pgs, _show_by_engine, counts=_pgs_counts,
                   engine=lambda p: ["pgs", "inspect", str(p)]))
     register(Kind("gxe-reference", "G×E reference", _is_gxe_reference, _describe_gxe_reference, _show_by_engine,
-                  content=_gxe_reference_content, counts=_gxe_reference_counts,
+                  content=_gxe_reference_content, counts=_gxe_reference_counts, rare=_gxe_reference_rare,
                   engine=lambda p: ["reference", "inspect", str(p)]))
     register(_model_kind("gxe-fit-npz", "SUMMIT-GxE fit.npz", _is_fit_file, _load_fit_file,
                          read_as="a SUMMIT-GxE fit.npz"))
