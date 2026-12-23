@@ -376,6 +376,8 @@ class PgenFile:
             raise GenotypeError(
                 f"{self.path} holds {found} variants, but its .pvar lists "
                 f"{self.n_variants}; the three files do not belong together")
+        if pgen_has_dosages(self.path):
+            warnings.warn(f"{self.path} holds dosages, and this step reads each as its nearest genotype", stacklevel=2)
 
     def _part(self, part: int):
         """A reader and its buffer. A pgenlib reader serves one thread at a time."""

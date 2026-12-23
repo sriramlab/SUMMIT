@@ -619,8 +619,7 @@ def _describe_region_file(path: Path) -> dict:
 
 
 def _show_ldmatrix(d: dict, out) -> int:
-    print(f"{d['path']}: LD matrix of {d['region']}, {d['n_snps']} variants, {d['people']} people, aggregate statistics only",
-          file=out)
+    print(f"{d['path']}: LD matrix of {d['region']}, {d['n_snps']} variants, {d['people']} people", file=out)
     print(f"made by summit {d['summit_version']}, {d['created']}; {d['covariate_columns']} covariate columns including the "
           "intercept", file=out)
     print(f"traits: {', '.join(d['traits']) or 'none'}", file=out)
@@ -647,6 +646,18 @@ def _ldmatrix_counts(d: dict) -> list[Count]:
     for trait, cases in d.get("cases", {}).items():
         counts += [Count(f"{trait} cases", cases), Count(f"{trait} controls", d["people"] - cases)]
     return counts
+
+
+def _region_rare(suffix: str):
+    """The variants with a minor-allele count from 1 to below the minimum in the table PREFIX + suffix beside a file."""
+    def rare(path: Path, minimum: int) -> list[Count]:
+        import pandas as pd
+
+        table = str(path).rsplit(".", 2)[0] + suffix
+        mac = pd.read_csv(table, sep="\t", usecols=["SNP", "MAC"]).drop_duplicates("SNP").MAC
+        count = int(((mac >= 1) & (mac < minimum)).sum())
+        return [Count(f"variants with a minor-allele count from 1 to below {minimum}", count, flag=count > 0)]
+    return rare
 
 
 # ------------------------------------------------------------------------------------------------ registry
@@ -677,9 +688,9 @@ def _register() -> None:
     register(_model_kind("gxe-fit", "G×E fit (OUT.gxe.fit.json)", _is_gxe_fit_json, _load_gxe_fit,
                          read_as="a G×E fit"))
     register(Kind("ldmatrix", "LD matrix of a region (OUT.matrix.json)", _is_region_file(".matrix.json", "ldmatrix"),
-                  _describe_region_file, _show_ldmatrix, counts=_ldmatrix_counts))
+                  _describe_region_file, _show_ldmatrix, counts=_ldmatrix_counts, rare=_region_rare(".snps.tsv")))
     register(Kind("finemap", "fine-mapping of a region (OUT.finemap.json)", _is_region_file(".finemap.json", "finemap"),
-                  _describe_region_file, _show_finemap))
+                  _describe_region_file, _show_finemap, rare=_region_rare(".pip.tsv")))
     register(Kind("epistasis-direction", "frozen interaction direction (summit epistasis train-direction, "
                   "direction.json)", _is_direction, _describe_direction, _show_direction, content=_direction_content,
                   counts=_direction_counts))

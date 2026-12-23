@@ -7,6 +7,7 @@ import sys
 from typing import Sequence
 
 from ..core import cli as core_cli
+from ..core.artifacts import DEFAULT_MIN_COUNT
 from ..core.devices import DEVICE_HELP, DeviceError, device_name
 from ..core.genotype import GenotypeError
 from ..core.tables import TableError
@@ -22,7 +23,8 @@ the association statistics of the same people are written beside the matrix. sum
 Every trait asked for shares one matrix, so the people are those with all of the traits and covariates. Run traits that
 were measured in different people one at a time.
 
-The outputs hold aggregates only:
+Every variant that varies among these people is kept. The rows of a variant with a few carriers can describe those
+people, so run summit report OUT.matrix.json --release-check before sharing the outputs:
   OUT.ld.npz        the matrix (R, single precision) and the variant names (snps)
   OUT.snps.tsv      the variants, with counted allele, frequency and minor-allele count
   OUT.z.tsv         BETA, SE, Z and N of every trait and variant (with --pheno)
@@ -44,8 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
     core_cli.add_cohort_options(parser)
     region = parser.add_argument_group("region")
     region.add_argument("--region", metavar="CHR:START-END", help="base pairs, both ends included")
-    region.add_argument("--min-mac", type=int, default=20, metavar="N",
-                        help="leave out variants with a minor-allele count below N (default 20)")
+    region.add_argument("--min-mac", type=int, default=1, metavar="N",
+                        help="leave out variants with a minor-allele count below N (default: keep every variant that varies)")
     region.add_argument("--device", type=device_name, default="cpu", help=DEVICE_HELP)
     core_cli.add_run_options(parser)
     return parser
@@ -116,8 +118,11 @@ def _run(args, argv) -> int:
         use_people_with_every_trait(cohort, log)
         ld = matrix.region_ld(cohort, here, device=devices[0] if devices else "cpu", min_mac=args.min_mac, log=log)
         for why, count in ld.left_out.items():
-            if count:
-                log.info(f"{count} variant(s) left out: {why}")
+            log.info(f"{count} variant(s) left out: {why}")
+        few = int((ld.variants.MAC < DEFAULT_MIN_COUNT).sum())
+        if few:
+            log.info(f"{few} variant(s) have a minor-allele count below {DEFAULT_MIN_COUNT}. Their rows can describe single "
+                     "people, so run summit report --release-check before sharing the files")
         header = core_io.make_header("ldmatrix", 1, command="ldmatrix", content=core_io.SHAREABLE, region=args.region)
         for path in matrix.write_region(args.out, ld, header=header):
             log.info(f"wrote {path}")

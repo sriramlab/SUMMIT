@@ -31,10 +31,27 @@ separately.
 | `OUT.z.tsv` | `BETA`, `SE`, `Z` and `N` of each trait and variant |
 | `OUT.matrix.json` | the region, the number of people and the variants left out |
 
-Variants with a minor-allele count below 20 (`--min-mac`) are left out, as are
-variants that the covariates explain almost completely. The files hold aggregate
-statistics only. [`summit finemap`](Fine-mapping.md) reads them. `--device cuda`
-runs the genotype products on a GPU ([GPUs](Installation.md#gpus)).
+Every variant that varies among these people is kept, however rare. A causal
+variant that is missing from the matrix gives its signal to the variants correlated
+with it, and fine-mapping then names the wrong variant with confidence. Only
+variants without variation are left out, because they have no correlation, and
+`OUT.matrix.json` records their number. The matrix takes 4 bytes per pair of
+variants, 40 GB for 100,000 variants.
+
+The rows of a variant with a few carriers can describe those people. Before the
+files leave the place where the genotypes are, run the
+[release check](Reports.md#release-check):
+
+```bash
+summit report fm/region1.matrix.json --release-check --min-count 20
+```
+
+It counts the variants with a minor-allele count below the minimum. `--min-mac 20`
+makes a matrix without them. For fine-mapping, fit on every variant first and
+withhold rows from the results.
+
+[`summit finemap`](Fine-mapping.md) reads the files. `--device cuda` runs the
+genotype products on a GPU ([GPUs](Installation.md#gpus)).
 
 ## Admixed samples without genotypes
 

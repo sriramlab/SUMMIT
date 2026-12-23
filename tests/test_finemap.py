@@ -325,7 +325,65 @@ def test_ldmatrix_shares_people_and_reports_cases(fitted, tmp_path):
     summit("finemap", "--ld", tmp_path / "r", "--trait", "ill", "--out", tmp_path / "r", "--quiet")
     pip, _, (record,) = read(tmp_path / "r")
     variants = pd.read_csv(tmp_path / "r.snps.tsv", sep="\t")
-    enough = variants.MAC * info["cases"]["ill"] / info["people"] >= 20
-    assert record["variants"] == enough.sum() < len(variants) and pip.SNP.tolist() == variants.SNP[enough].tolist()
+    few = variants.MAC * info["cases"]["ill"] / info["people"] < 20
+    assert pip.SNP.tolist() == variants.SNP.tolist() and pip.MAC.tolist() == variants.MAC.tolist()
+    assert 0 < record["few_copies"] == few.sum() < len(variants) == record["variants"]
     for name in ("r.matrix.json", "r.finemap.json"):
         summit("report", tmp_path / name)
+
+
+def test_every_variant_that_varies_is_kept(tmp_path, capsys):
+    """One carrier is enough to stay, in the matrix and in the fit; the release check counts the rows that show few people."""
+    from summit.entrypoint import main
+    rng = np.random.default_rng(5)
+    n = 1200
+    X = rng.binomial(2, rng.uniform(0.1, 0.5, 30), (n, 30)).astype(float)
+    X[:, 3], X[:, 4], X[:, 5] = 0, 2, 0
+    X[0, 3] = X[[1, 2], 5] = 1                                       # one carrier, no variation, two carriers
+    X[rng.random(n) < 0.3, 6] = np.nan                               # few calls
+    ids = [f"p{i}" for i in range(n)]
+    people = pd.DataFrame({"FID": ["f" + i for i in ids], "IID": ids})
+    people.assign(y=0.3 * X[:, 10] + rng.normal(size=n)).to_csv(tmp_path / "pheno.tsv", sep="\t", index=False)
+    write_bed(tmp_path / "all", X, chrom=np.full(30, 1), pos=1000 * np.arange(1, 31))
+    data = ("--geno", tmp_path / "all", "--pheno", tmp_path / "pheno.tsv", "--region", "1:1-40000", "--quiet")
+    summit("ldmatrix", *data, "--out", tmp_path / "r")
+    info = json.loads((tmp_path / "r.matrix.json").read_text())
+    variants = pd.read_csv(tmp_path / "r.snps.tsv", sep="\t")
+    assert info["variants_left_out"] == {"no variation among these people": 1}
+    assert variants.SNP.tolist() == [f"v{j}" for j in range(30) if j != 4] and variants.MAC[[3, 4]].tolist() == [1, 2]
+    dense = np.where(np.isfinite(X), X, np.nanmean(X, axis=0))[:, [j for j in range(30) if j != 4]]
+    np.testing.assert_allclose(np.load(tmp_path / "r.ld.npz")["R"], np.corrcoef(dense.T), atol=2e-6)
+    summit("sumstats", *data[:4], "--out", tmp_path / "gwas", "--quiet")
+    for name, more in (("own", ()), ("gwas", ("--sumstats", tmp_path / "gwas.sumstats"))):
+        summit("finemap", "--ld", tmp_path / "r", *more, "--out", tmp_path / name, "--quiet")
+        pip, sets, (record,) = read(tmp_path / name)
+        assert len(pip) == 29 and sets.LEAD.tolist() == ["v10"] and record["few_copies"] == 2
+        assert record["model"] == "several effects" and record["without_statistics"] == 0
+    for name in ("r.matrix.json", "own.finemap.json"):
+        capsys.readouterr()
+        assert main(["report", str(tmp_path / name), "--release-check"]) == 1
+        assert "minor-allele count from 1 to below 20: 2" in capsys.readouterr().out
+    people.assign(FID="other", y=1.0).to_csv(tmp_path / "others.tsv", sep="\t", index=False)
+    command = ["ldmatrix", *map(str, data[:2]), "--pheno", str(tmp_path / "others.tsv"), *map(str, data[4:])]
+    assert main([*command, "--out", str(tmp_path / "none")]) == 2 and "by family and individual ID" in capsys.readouterr().err
+    summit("ldmatrix", *data, "--min-mac", 20, "--out", tmp_path / "common")
+    summit("report", tmp_path / "common.matrix.json", "--release-check")
+    assert json.loads((tmp_path / "common.matrix.json").read_text())["variants_left_out"][
+        "minor-allele count below 20"] == 2
+
+
+def test_statistics_of_fewer_people_give_one_effect(fitted):
+    """N below what the missing calls explain means other people; a variant without a statistic is reported."""
+    path, large = fitted
+    region = statistics.read_region(str(path / "region"))
+    tables, _ = statistics.trait_tables(region)
+    table = tables["y"].copy()
+    table.loc[5, "N"] *= 0.7
+    result = run.finemap_trait(region, table, "y", in_sample=True)
+    assert result.record["model"] == "one effect" and "1 variant(s) were measured" in result.record["why_one_effect"]
+    assert len(result.variants) == len(table)
+    region.variants.loc[table.ROW[5], "CALLED"] = int(0.7 * region.people)
+    assert run.finemap_trait(region, table, "y", in_sample=True).record["model"] == "several effects"
+    table.loc[8, "Z"] = np.nan
+    result = run.finemap_trait(region, table, "y", in_sample=True)
+    assert result.record["without_statistics"] == 1 and len(result.variants) == len(table) - 1

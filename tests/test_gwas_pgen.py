@@ -77,6 +77,22 @@ def test_pgen_bytes_equal_the_bed(data):
         assert np.array_equal(got[:, -1] & 0b11, want[:, -1] & 0b11)     # the last byte holds one person
 
 
+def test_dosages_are_announced(tmp_path):
+    import pgenlib
+    import warnings
+
+    dosages = np.array([[0.0, 1.2, 2.0, 0.4], [0.9, 0.0, 1.0, 1.6]], dtype=np.float32)
+    with pgenlib.PgenWriter(bytes(tmp_path / "soft.pgen"), sample_ct=4, variant_ct=2, nonref_flags=False,
+                            dosage_present=True) as writer:
+        writer.append_dosages_batch(dosages)
+    with pytest.warns(UserWarning, match="nearest genotype"):
+        genotype.PgenFile(tmp_path / "soft.pgen", 4, 2)
+    write_pgen(tmp_path / "hard", np.array([[0.0, 1.0], [2.0, 1.0], [1.0, 0.0]]), ["a", "b", "c"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        genotype.PgenFile(tmp_path / "hard.pgen", 3, 2)
+
+
 def test_sumstats_from_pgen_equal_the_bed(data):
     kw = dict(binary=True, options=Options(block=32, firth_threshold=0.05))
     from_bed = _run(data, data["prefix"], "from_bed", **kw)

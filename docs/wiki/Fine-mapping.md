@@ -70,14 +70,20 @@ matrix belongs to other people. It stops when the fitted residual variance excee
 end of the region. `OUT.finemap.json` records the checks, and `summit report
 OUT.finemap.json` prints them.
 
-For 0/1 traits, variants with fewer than 20 expected minor alleles in the smaller of the
-two groups are left out, and effects are on the scale of the linear regression.
+All variants of the matrix take part in the fit. The command warns when the strongest
+variant of a credible set has fewer than 20 minor alleles, because the statistic of a
+variant with so few carriers can be far from normal. For 0/1 traits it counts the minor
+alleles expected in the smaller of the two groups, and effects are on the scale of the
+linear regression. It also warns when variants of the matrix have no statistic in
+`--sumstats`, since their signals would go to the variants correlated with them. When
+some variants were measured in many fewer people than their missing calls explain, the
+command reports a single effect.
 
 ## Output
 
 | File | Content |
 |---|---|
-| `OUT.pip.tsv` | one row per trait and variant, with `PIP`, `PIP_FLAT`, the number of its credible set (`SET`, 0 for none), and the posterior mean and standard deviation of its effect |
+| `OUT.pip.tsv` | one row per trait and variant, with the minor-allele count (`MAC`, empty with `--reference-ld`), `PIP`, `PIP_FLAT`, the number of its credible set (`SET`, 0 for none), and the posterior mean and standard deviation of its effect |
 | `OUT.credible_sets.tsv` | one row per credible set, with its strongest variant, size, position, coverage, the smallest correlation between two members (`PURITY`) and the log10 Bayes factor of the effect |
 | `OUT.finemap.json` | the model, the checks and their results |
 

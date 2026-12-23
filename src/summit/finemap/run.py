@@ -22,7 +22,7 @@ MOST_EFFECTS = 40
 DUPLICATE = 0.999                                    # |correlation| from which two variants must have the same statistic
 LARGEST_INFLATION = 2.0                              # residual variance beyond which a reference matrix gives one effect
 EDGE = 50_000                                        # base pairs from the end of the region
-MIN_CASE_COUNT = 20                                  # expected minor alleles in the smaller group of a binary trait
+FEW_COPIES = 20                                      # minor alleles (in the smaller group of a binary trait) to rely on z
 SPARE = 1.0                                          # log Bayes factor below which an effect is spare
 GPU_VARIANTS = 4000                                  # region size from which --device auto uses the GPU
 SAME_SAMPLE = 0.9                                    # smallest N of a variant relative to the largest
@@ -43,8 +43,8 @@ class Result:
     record: dict = field(default_factory=dict)
 
 
-PIP_COLUMNS = ["TRAIT", "SNP", "CHR", "BP", "COUNTED", "OTHER", "Z", "N", "PRIOR", "PIP", "PIP_FLAT", "SET", "EFFECT",
-               "EFFECT_SD", "BETA", "BETA_SD"]
+PIP_COLUMNS = ["TRAIT", "SNP", "CHR", "BP", "COUNTED", "OTHER", "MAC", "Z", "N", "PRIOR", "PIP", "PIP_FLAT", "SET",
+               "EFFECT", "EFFECT_SD", "BETA", "BETA_SD"]
 SET_COLUMNS = ["TRAIT", "SET", "LEAD", "LEAD_PIP", "SIZE", "CHR", "START", "END", "COVERAGE", "PURITY", "LOG10_BF"]
 
 
@@ -174,27 +174,26 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
     record = dict(trait=trait, in_sample=in_sample)
     variants, c = region.variants, float(region.info.get("covariate_columns", 1))
     table = table[np.isfinite(table.Z) & np.isfinite(table.N) & (table.N > c + 1)]
-    largest = float(table.N.max())
-    enough = (table.N >= SAME_SAMPLE * largest).to_numpy()
-    reason = None
-    if not enough.all():
-        lead = int(np.argmax(np.abs(table.Z.to_numpy())))
-        if not enough[lead]:
-            reason = "the strongest variant was measured in far fewer people than the others"
-        else:
-            table = table[enough]
-        warn(f"{trait}: {int((~enough).sum())} variant(s) with less than {SAME_SAMPLE:.0%} of the largest N "
-             + ("" if reason else "left out"))
-    cases = (region.info.get("cases") or {}).get(trait)
-    if cases and "MAC" in variants:
-        smaller = min(cases, region.people - cases) / region.people
-        few = variants.MAC.to_numpy()[table.ROW] * smaller < MIN_CASE_COUNT
-        if few.any():
-            say(f"{trait}: {int(few.sum())} variant(s) with fewer than {MIN_CASE_COUNT} expected minor alleles in the "
-                "smaller group left out")
-            table = table[~few]
     if len(table) < 2:
         raise RegionError(f"{trait}: fewer than two variants can be used")
+    record["without_statistics"] = len(variants) - len(table)
+    if record["without_statistics"]:
+        warn(f"{trait}: {record['without_statistics']} of the region's {len(variants)} variants have no statistic; if one of "
+             "them has an effect, the fit gives it to the variants correlated with it")
+    # Missing calls lower a variant's N, and its correlations in a matrix of the same people. Other differences in N do not
+    # show in the matrix.
+    largest = float(table.N.max())
+    called = variants.CALLED.to_numpy(np.float64)[table.ROW] / region.people if in_sample else 1.0
+    enough = (table.N >= SAME_SAMPLE * largest * called).to_numpy()
+    reason = None
+    if not enough.all():
+        reason = (f"{int((~enough).sum())} variant(s) were measured in less than {SAME_SAMPLE:.0%} of the people of the others, "
+                  "and the correlations of the matrix do not hold between different people")
+    cases = (region.info.get("cases") or {}).get(trait)
+    mac = variants.MAC.to_numpy(np.float64)[table.ROW] if in_sample else np.full(len(table), np.nan)
+    copies, where = mac, ""
+    if cases:
+        copies, where = mac * min(cases, region.people - cases) / region.people, " expected in the smaller group"
     rows = table.ROW.to_numpy(np.int64)
     p, n = len(rows), largest - c
     whole = p == len(variants) and np.array_equal(rows, np.arange(p))
@@ -263,20 +262,26 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
     sets = single.credible_sets(result, R, coverage=options.coverage, purity=options.purity)
     if reason is not None:
         sets = sets or _unfiltered(result, R, options)
-    return Result(*_tables(region, table, trait, rows, n, weights, result, other, sets, warn), record)
+    if in_sample:
+        record["few_copies"] = int((copies < FEW_COPIES).sum())
+    for number, found in enumerate(sets, start=1):
+        if copies[found.members[0]] < FEW_COPIES:
+            warn(f"{trait}: the strongest variant of credible set {number} has {copies[found.members[0]]:.0f} minor "
+                 f"alleles{where}; a statistic from so few carriers can be far from normal, so confirm it with another test")
+    return Result(*_tables(region, table, trait, rows, n, mac, weights, result, other, sets, warn), record)
 
 
 def _unfiltered(result, R, options):
     return single.credible_sets(result, R, coverage=options.coverage, purity=0.0)
 
 
-def _tables(region, table, trait, rows, n, weights, result, other, sets, warn):
+def _tables(region, table, trait, rows, n, mac, weights, result, other, sets, warn):
     here = region.variants.iloc[rows].reset_index(drop=True)
     pip = single._numbers(result.inclusion())
     mean = single._numbers(result.effects.sum(axis=0)) / np.sqrt(n)
     sd = np.sqrt(np.maximum(single._numbers(result.variance()), 0.0) / n)
     frame = here[["SNP", "CHR", "BP", "COUNTED", "OTHER"]].assign(
-        TRAIT=trait, Z=table.Z.to_numpy(), N=table.N.to_numpy(), PRIOR=weights / weights.sum(), PIP=pip,
+        TRAIT=trait, MAC=mac, Z=table.Z.to_numpy(), N=table.N.to_numpy(), PRIOR=weights / weights.sum(), PIP=pip,
         PIP_FLAT=pip if other is None else single._numbers(other.inclusion()), SET=0, EFFECT=mean, EFFECT_SD=sd,
         BETA=np.nan, BETA_SD=np.nan)
     if "SE" in table:                                # from standardized genotypes to copies of the counted allele

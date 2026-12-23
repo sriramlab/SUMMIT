@@ -15,8 +15,10 @@ of files.
 
 PGEN input must contain biallelic diploid variants and a plain-text PVAR. Stored
 fractional dosages are retained, and missing values are mean-imputed, except in
-`summit sumstats`, which reads hard calls (each dosage rounded to the nearest
-genotype, as `plink2 --make-bed` would write it) with the ALT allele as A1. Convert BGEN
+`summit sumstats`, `summit ldmatrix` and the steps of
+[Multiple environments](Multiple-environments.md). These read hard calls (each dosage
+rounded to the nearest genotype, as `plink2 --make-bed` would write it) with the ALT
+allele as A1, and warn when a file holds dosages. Convert BGEN
 or compressed PVAR input before running SUMMIT. If both genotype formats share a
 prefix, give the file name of the one to use.
 
@@ -36,6 +38,7 @@ The table lists the formats that each command reads.
 | `summit ldscore relatives --step traces` or `--step longrange` | yes | no |
 | `summit ldscore ancestry --step merge`, `summit fit ancestry --step test`, `summit fit direct` | yes | no |
 | `summit ldscore admixed`, `summit ldmatrix admixed` | yes | yes |
+| `summit ldmatrix` with no keyword | yes | yes, as hard calls |
 | `summit sumstats` with no keyword, `binary` or `quantile` | yes | yes, as hard calls |
 | `summit sumstats gxe`, `summit sumstats relatives` | yes | no |
 | `summit sumstats ancestry` | no | phased PGEN with local-ancestry calls |

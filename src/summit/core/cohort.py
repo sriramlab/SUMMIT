@@ -55,6 +55,9 @@ def read_cohort(geno: str, pheno: str | None, traits: Sequence[str] | None = Non
         use &= np.any(np.isfinite(Y_all), axis=1)
     if keep is not None:
         use &= tables.keep_mask(tables.read_keep(keep), fid, iid)
+    if not use.any():
+        raise tables.TableError(f"no one in {geno} has all of the data asked for; the tables are matched to the genotypes by "
+                                "family and individual ID")
     return Cohort(files, bim, n_fam, ph, trait_names, cov_names, Y_all, C_all, np.flatnonzero(use))
 
 

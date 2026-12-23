@@ -8,8 +8,9 @@ covariates are projected out. For variants j and k with projected genotypes x_j 
 and each trait gets the estimates of the regression of its residuals on x_j. The LD matrix and the statistics then share
 the people, the covariates, the rule for missing calls and the counted alleles, which is what fine-mapping needs.
 
-The products come from exact genotype counts (summit.core.products), on the CPU or on a GPU. The outputs are aggregate:
-no value refers to fewer people than the smallest minor-allele count kept.
+The products come from exact genotype counts (summit.core.products), on the CPU or on a GPU. Every variant that varies
+once the covariates are taken out is kept. The rows of a variant with a few carriers can describe those people, which the
+release check (summit report --release-check) looks for before the files are shared.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from ..core.products import open_products
 
 FORMAT = "summit-ld-matrix"
 STATISTICS = ["TRAIT", "SNP", "CHR", "BP", "COUNTED", "OTHER", "BETA", "SE", "Z", "N"]
-LARGEST_VIF = 50.0                                   # variants the covariates explain beyond this are left out, as in the GWAS
+SMALLEST_LEFT = 1e-6                                 # share of a variant's variation below which what is left is rounding
 
 
 @dataclass
@@ -36,7 +37,7 @@ class RegionLD:
     statistics: pd.DataFrame     # STATISTICS, one row per trait and variant; empty without traits
     people: int
     covariate_columns: int       # with the intercept
-    left_out: dict
+    left_out: dict               # {why: variants}
     cases: dict                  # {trait: people in the higher group} of the traits coded 0/1 or 1/2
 
 
@@ -56,10 +57,11 @@ def _packed(genotypes, positions: np.ndarray, width: int):
         yield whole if len(whole) == part.size else whole[part - part[0]]
 
 
-def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min_mac: int = 20, width: int | None = None,
+def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min_mac: int = 1, width: int | None = None,
               log=None) -> RegionLD:
     """LD of the variants at `positions` (rows of the .bim, ascending) among the people cohort.rows, and the statistics of
-    every trait of the cohort, which all of these people must have."""
+    every trait of the cohort, which all of these people must have. Variants without variation have no correlation and are
+    left out; `min_mac` leaves out more."""
     rows, Y = cohort.rows, cohort.Y[cohort.rows]
     design = covariate_design(cohort.C[rows], cohort.covariates)
     if design.dropped and log:
@@ -79,7 +81,7 @@ def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min
 
     # one pass over the region: counts, covariate and trait products; the bytes of the variants kept stay in memory
     columns = p.columns(np.column_stack([design.basis, residual / np.sqrt(squares)]))
-    counted, called, products, common, kept, stored = [], [], [], [], [], []
+    counted, called, products, varies, common, kept, stored = [], [], [], [], [], [], []
     for packed in _packed(genotypes, positions, width):
         block = p.block(packed)
         product = p.to_host(next(p.transpose(block, columns)))[0]
@@ -88,15 +90,18 @@ def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min
         counted.append(copies)
         called.append(block.observed)
         products.append(np.vstack([product, left, block.inverse_sd]))
-        common.append((np.minimum(copies, 2 * block.observed - copies) >= min_mac) & block.varies)
-        kept.append(common[-1] & (left > 1.0 / LARGEST_VIF))
+        varies.append(block.varies)
+        common.append(block.varies & (np.minimum(copies, 2 * block.observed - copies) >= min_mac))
+        kept.append(common[-1] & (left > SMALLEST_LEFT))
         stored.append(packed[kept[-1]])
     genotypes.require_unchanged()
     genotypes.close()
     counted, called, kept = (np.concatenate(parts) for parts in (counted, called, kept))
-    products, rare = np.concatenate(products, axis=1), int((~np.concatenate(common)).sum())
-    left_out = {f"minor-allele count below {min_mac}": rare,
-                "explained by the covariates": int((~kept).sum()) - rare}
+    products, varies, common = np.concatenate(products, axis=1), np.concatenate(varies), np.concatenate(common)
+    left_out = {"no variation among these people": int((~varies).sum()),
+                f"minor-allele count below {min_mac}": int((varies & ~common).sum()),
+                "no variation once the covariates are taken out": int((common & ~kept).sum())}
+    left_out = {why: count for why, count in left_out.items() if count}
     m = int(kept.sum())
     if m < 2:
         raise GenotypeError(f"{m} of the region's {positions.size} variants can be used "
