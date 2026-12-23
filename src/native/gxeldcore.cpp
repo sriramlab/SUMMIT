@@ -8906,7 +8906,7 @@ private:
             if (m2 < 0.0 && m2 > -1.0e-12) m2 = 0.0;
             const int denom = n_ - ddof_;
             const double inverse_sd = (denom > 0 && m2 > 0.0)
-                ? std::sqrt(static_cast<double>(denom) / m2)
+                ? varying_scale(std::sqrt(static_cast<double>(denom) / m2))
                 : 1.0;
             if (affine_mean != nullptr) {
                 // DirectContext standardizes the BIM A1 dosage, which is the

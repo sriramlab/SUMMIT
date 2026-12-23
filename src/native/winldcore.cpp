@@ -930,37 +930,6 @@ static nb_numpy_mat2f<double> compute_windowed_ld_chr_impl(
     return ld_out;
 }
 
-static nb_numpy_vec1<double> compute_maf_bed_impl(const std::string& bed_prefix,
-                                                  const std::string& fam_path,
-                                                  int nsnps,
-                                                  int step_size,
-                                                  nb::object row_sel_obj)
-{
-    if (nsnps < 0)
-        throw std::runtime_error("nsnps must be >= 0");
-    if (step_size <= 0)
-        throw std::runtime_error("step_size must be > 0");
-
-    const std::string bed_path = bed_prefix + ".bed";
-    const int64_t N_total = count_lines_cached(fam_path);
-    const std::vector<int>& rows = parse_row_sel(row_sel_obj, N_total);
-    if (rows.empty())
-        throw std::runtime_error("No rows selected in compute_maf_bed");
-
-    double* mp = nullptr;
-    auto maf_out = make_owned_numpy_vec1<double>((size_t) nsnps, &mp);
-
-    nb::gil_scoped_release nogil;
-    std::vector<double> maf_blk;
-    for (int s = 0; s < nsnps; s += step_size) {
-        check_for_interrupt();
-        const int e = std::min(nsnps, s + step_size);
-        compute_maf_block(bed_path, fam_path, s, e, rows, maf_blk);
-        std::memcpy(mp + (size_t) s, maf_blk.data(), (size_t) (e - s) * sizeof(double));
-    }
-    return maf_out;
-}
-
 NB_MODULE(winldcore, m) {
     summit_require_lp64_blas_runtime();
     m.doc() = "C++ core for deterministic windowed LD scores";
@@ -986,10 +955,4 @@ NB_MODULE(winldcore, m) {
           nb::arg("impute_seed") = nb::none(),
           nb::arg("panel_cols") = 0,
           nb::arg("cache_mb") = -1);
-    m.def("compute_maf_bed", &compute_maf_bed_impl,
-          nb::arg("bed_prefix"),
-          nb::arg("fam_path"),
-          nb::arg("nsnps"),
-          nb::arg("step_size"),
-          nb::arg("row_sel") = nb::none());
 }

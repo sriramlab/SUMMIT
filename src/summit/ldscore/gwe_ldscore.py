@@ -1916,7 +1916,7 @@ class GenomewideEnvLDScore:
         standardize_cpu_started = time.process_time()
 
         G = np.asarray(G, dtype=np.float64)
-        if G.shape == (blk_end - blk_start, self.nsamp):
+        if G.shape != (self.nsamp, blk_end - blk_start):
             G = G.T
         if G.shape != (self.nsamp, blk_end - blk_start):
             raise RuntimeError(

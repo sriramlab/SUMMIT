@@ -40,7 +40,7 @@ static void prediction_hardcall_scale(nb_mat2f_ro<int8_t> raw,
             ss += counts[v]*centered*centered;
         }
         mean.data()[j] = mu;
-        inverse.data()[j] = ss > 0 ? std::sqrt(static_cast<double>(n-ddof)/ss) : 1.;
+        inverse.data()[j] = ss > 0 ? varying_scale(std::sqrt(static_cast<double>(n-ddof)/ss)) : 1.;
     }
     if (invalid) throw std::runtime_error("Invalid genotype code in hard-call scale input");
 }

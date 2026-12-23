@@ -438,6 +438,7 @@ def estimate_scale(source, rows, variants, *, ddof=1, block_size=512, threads=1,
     The denominator is N-ddof after training-mean imputation, including missing
     rows, matching DirectContext. Call before requesting an exact architecture
     reference; never substitute this for missing reference affine provenance.
+    Scale 1 marks a variant without variation (summit.context.masses).
     """
     rows = indices(rows, name="scale rows", size=len(source.samples))
     variants = indices(variants, name="scale variants", size=len(source.variants.ids))
@@ -468,7 +469,8 @@ def estimate_scale(source, rows, variants, *, ddof=1, block_size=512, threads=1,
         centered = np.where(observed, calls - mu, 0)
         ss = np.einsum("ij,ij->j", centered, centered)
         mean[start:start+len(v)] = mu
-        inv[start:start+len(v)] = np.sqrt(np.divide(len(rows)-ddof, ss, out=np.ones_like(ss), where=ss > 0))
+        inverse = np.sqrt(np.divide(len(rows)-ddof, ss, out=np.ones_like(ss), where=ss > 0))
+        inv[start:start+len(v)] = np.where((ss > 0) & (inverse == 1), np.nextafter(1., 2.), inverse)
     return GenotypeScale(mean, inv, source.variants.subset(variants).identity,
         digest([source.samples[int(i)] for i in rows]),
         {"method": "training_mean_imputed_variance", "source": source.identity}, ddof)

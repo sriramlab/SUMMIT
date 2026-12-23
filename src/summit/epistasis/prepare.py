@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from summit.context.fixed import thin_rank_revealing_fixed_effect_basis
+from summit.context.masses import without_variation
 from summit.core.jackknife import weighted_block_sizes
 from summit.context.oracle import (
     DELETED_GRAM_NORMALIZATION_LABEL, resolve_deleted_gram_normalization, retained_target_gram,
@@ -41,18 +42,22 @@ def fit_scale(source, rows, *, method="hwe", block_size=256, threads=1,
         raise ValueError("scale must be hwe or empirical")
     scale = estimate_scale(source, rows, np.arange(len(source.variants.ids)),
                            block_size=block_size, threads=threads, memory_bytes=memory_bytes)
-    variance = scale.mean * (1 - scale.mean / 2)
-    if method == "empirical":
-        return scale
-    return GenotypeScale(scale.mean, 1 / np.sqrt(np.where(variance > 0, variance, 1.0)), scale.variant_identity,
+    return scale if method == "empirical" else hwe_scale(scale, source)
+
+
+def hwe_scale(scale, source):
+    """The Hardy-Weinberg scale at the means of an empirical one; a variant without variation keeps scale 1."""
+    flat = without_variation(scale.mean, scale.inverse_scale)
+    variance = np.where(flat, 1.0, scale.mean * (1 - scale.mean / 2))
+    return GenotypeScale(scale.mean, 1 / np.sqrt(variance), scale.variant_identity,
                          scale.sample_identity, {"method": "study_mean_imputed_hwe",
                          "source": source.identity}, ddof=0)
 
 
 def weights_of_varying(annotations, scale):
     """Named SNP weights, 0 for the variants that do not vary among the people of ``scale``."""
-    varies = (scale.mean > 0) & (scale.mean < 2)
-    result = {name: np.where(varies, weight, 0.0) for name, weight in annotations.items()}
+    flat = without_variation(scale.mean, scale.inverse_scale)
+    result = {name: np.where(flat, 0.0, weight) for name, weight in annotations.items()}
     empty = [name for name, weight in result.items() if not np.any(weight > 0)]
     if empty:
         raise ValueError(f"no variant of the annotation(s) {', '.join(empty)} varies among the analysed people")
@@ -62,7 +67,8 @@ def weights_of_varying(annotations, scale):
 def require_variation(names, variants, scale):
     """The loci that a test names must vary among the people of ``scale``."""
     lookup = {v: i for i, v in enumerate(variants.ids)}
-    fixed = [name for name in dict.fromkeys(names) if name in lookup and not 0 < scale.mean[lookup[name]] < 2]
+    flat = without_variation(scale.mean, scale.inverse_scale)
+    fixed = [name for name in dict.fromkeys(names) if name in lookup and flat[lookup[name]]]
     if fixed:
         raise ValueError(f"{', '.join(fixed)} cannot be tested: the genotype does not vary among the analysed people")
 

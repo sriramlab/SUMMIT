@@ -94,6 +94,10 @@ def test_moment_covariance_matches_brute_force_with_two_annotations() -> None:
     observed, diagnostics = crossblock_moment_covariance(index, omegas, _inputs(traces, phi))
     np.testing.assert_allclose(observed, _brute_force(index, omegas, traces, phi), rtol=1e-12, atol=1e-10)
     assert diagnostics["jackknife_blocks"] == 5
+    emptied = np.concatenate([traces[:2], np.zeros((1, 2, 2)), traces[2:]])      # a block without variants that vary
+    same, diagnostics = crossblock_moment_covariance(index, omegas, _inputs(emptied, phi))
+    np.testing.assert_allclose(same, observed, rtol=1e-12)
+    assert diagnostics["jackknife_blocks"] == 5
 
 
 def test_null_moment_covariance_reduces_to_exposure_covariance() -> None:

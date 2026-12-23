@@ -111,6 +111,26 @@ def test_stream_kernels_match_dense_oracle(native):
     assert acc.diagnostics['kernel_checksum_repairs'] == 0
 
 
+@pytest.mark.parametrize('method', ['empirical', 'hwe'])
+def test_background_variants_without_variation_have_no_weight(method):
+    from summit.epistasis.prepare import hwe_scale
+    source, raw, ctx, out, cov = simulated()
+    raw = raw.copy()
+    raw[:, [40, 41, 42, 43]] = [0, 1, 2, -127]
+    source = ArrayGenotypeSource(raw, source.samples, source.variants, hard_calls=True)
+    plan = build_plan(np.arange(len(raw)), ctx, out, cov, scales=('raw',), pattern_scales=(), n_groups=6, seed=5)
+    kept, found = np.delete(np.arange(90), [40, 41, 42, 43]), []
+    for variants in (None, kept):
+        bg = background_axis(source, variants=variants, n_blocks=9)
+        scale = estimate_scale(source, plan.rows, bg.variants)
+        found.append(accumulate(source, plan, hwe_scale(scale, source) if method == 'hwe' else scale, bg, block_size=17,
+                                native=False))
+    whole, fewer = found
+    assert whole.block_weight.sum() == fewer.block_weight.sum() == 86
+    for pair in whole.kernels:
+        np.testing.assert_allclose(whole.kernels[pair], fewer.kernels[pair], rtol=1e-12, atol=1e-13)
+
+
 def prototype_hoeffding(t):
     """Reference formula from the frozen prototype (explicit off-diagonal masks)."""
     g = t.shape[1]

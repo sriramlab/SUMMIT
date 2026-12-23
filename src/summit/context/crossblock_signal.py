@@ -109,7 +109,8 @@ class CrossBlockSignalInputs:
 
     @property
     def block_count(self) -> int:
-        return int(self.block_traces.shape[0])
+        """Blocks that hold a variant with weight; the jackknife leaves the others out."""
+        return int(np.any(self.block_traces != 0.0, axis=(1, 2)).sum())
 
 
 def block_traces_from_ld_scalars(

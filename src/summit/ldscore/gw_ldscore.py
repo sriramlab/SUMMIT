@@ -1595,8 +1595,10 @@ class GenomewideLDScore:
     def _apply_snp_var_weights(self):
         """Weight every annotation column by V, so partner SNPs enter the LD scores with weight a_jk V_j."""
         v = np.asarray(self.snp_var, dtype=np.float64)
-        self.annot_mass = np.asarray(self.nsnps_bin, dtype=np.float64).copy()
-        weighted = np.asarray(self.annot, dtype=np.float64) * v[:, None]
+        annot = np.asarray(self.annot, dtype=np.float64)
+        self.annot_mass = (annot * (v > 0.0)[:, None]).sum(axis=0) if (v <= 0.0).any() else \
+            np.asarray(self.nsnps_bin, dtype=np.float64).copy()
+        weighted = annot * v[:, None]
         self.nsnps_bin = weighted.sum(axis=0, dtype=np.float64)
         self.annot = np.ascontiguousarray(weighted.astype(self.dtype, copy=False))
         q = np.quantile(v, [0.0, 0.01, 0.5])

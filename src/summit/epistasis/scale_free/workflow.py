@@ -228,11 +228,8 @@ def run(manifest, out, *, threads=1, memory_bytes=16 * 2**30, block_size=1024, n
         scale = estimate_scale(source, rows, background.variants, ddof=1, block_size=256, threads=threads,
                                memory_bytes=memory_bytes)
         if spec.get('genotype_scale') == 'hwe':
-            from summit.prediction.spec import GenotypeScale
-            variance = scale.mean * (1 - scale.mean / 2)
-            inverse = np.divide(1., np.sqrt(variance), out=np.ones_like(variance), where=variance > 0)
-            scale = GenotypeScale(scale.mean, inverse, scale.variant_identity, scale.sample_identity,
-                                  {'method': 'study_mean_imputed_hwe', 'source': source.identity}, ddof=0)
+            from summit.epistasis.prepare import hwe_scale
+            scale = hwe_scale(scale, source)
         print(f'scale-free genotype scale fitted, {perf_counter() - started:.0f} s', file=sys.stderr, flush=True)
         width = plan_block_size(plan, len(rows), memory_bytes=memory_bytes, block_size=block_size)
         result = accumulate(source, plan, scale, background, block_size=width, threads=threads, native=native,

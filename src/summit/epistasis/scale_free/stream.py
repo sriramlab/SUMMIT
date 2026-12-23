@@ -153,13 +153,16 @@ def accumulate(source, plan, scale, background, *, block_size=1024, threads=1, n
     """Traverse the background once and return the kernel accumulation.
 
     scale: GenotypeScale over background.variants (positions match), fitted
-    on the pass rows or supplied from a population reference.
+    on the pass rows or supplied from a population reference. A variant without
+    variation there has weight 0.
     """
+    from summit.context.masses import weights_of_varying_variants
     from summit.ldscore.matrix_products import MatrixProducts
     from summit.prediction.genotype import RawBlockStream, StandardizedBlock, native_module
 
     if len(scale.mean) != len(background.variants):
         raise ValueError('genotype scale must align to the background variants')
+    annotations = weights_of_varying_variants(background.weights, scale.mean, scale.inverse_scale)
     module = native_module() if native else None
     products = MatrixProducts(native=native, threads=threads)
     products.left.begin_execution()
@@ -203,14 +206,14 @@ def accumulate(source, plan, scale, background, *, block_size=1024, threads=1, n
             tick = perf_counter()
             segments = _segments(background.blocks[start:start + width])
             for j0, j1, block in segments:
-                block_weight[:, block] += background.weights[start + j0:start + j1].sum(axis=0)
+                block_weight[:, block] += annotations[start + j0:start + j1].sum(axis=0)
 
             def kernel_task(task, segments=segments, start=start):
                 p, a, b0, b1 = task
                 ls, rs = plan.kinds[PAIRS[p][0]], plan.kinds[PAIRS[p][1]]
                 fixed = 0
                 for j0, j1, block in segments:
-                    w = background.weights[start + j0:start + j1, a]
+                    w = annotations[start + j0:start + j1, a]
                     if w.sum() == 0:
                         continue
                     left = scores[ls.start + b0:ls.start + b1, :, j0:j1]

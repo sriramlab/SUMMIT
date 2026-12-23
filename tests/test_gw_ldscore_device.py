@@ -189,17 +189,20 @@ def test_resolving_devices(monkeypatch):
 @pytest.mark.parametrize("covariates", [False, True])
 def test_heritability_does_not_change_with_variants_that_do_not_vary(tmp_path, monkeypatch, window, covariates):
     """`summit ldscore`, `summit sumstats` and `summit fit` on a file, and on the same file with as many variants again
-    that nobody, everybody, or no call carries."""
+    that nobody, everybody, or no call carries, for which every person is heterozygous, or which a covariate determines."""
     from summit.entrypoint import main
     rng, people, variants = np.random.default_rng(6), 900, 400
     calls = rng.binomial(2, rng.uniform(0.05, 0.5, variants)[:, None], (variants, people)).astype(np.int8)
     calls[1:] = np.where(rng.random((variants - 1, people)) < 0.4, calls[:-1], calls[1:])
-    added = np.repeat(np.array([0, 2, -9, 0], np.int8), variants // 4)[:, None] * np.ones((1, people), np.int8)
+    group = (rng.random(people) < 0.4).astype(np.int8)
+    added = np.repeat(np.array([0, 2, -9, 1], np.int8), variants // 4)[:, None] * np.ones((1, people), np.int8)
+    if covariates:
+        added[-30:] = group
     x = calls.T - calls.mean(axis=1)
     y = (x / x.std(axis=0)) @ rng.normal(size=variants) * np.sqrt(0.5 / variants) + rng.normal(size=people) * np.sqrt(0.5)
     ids = pd.DataFrame({"FID": [f"f{i}" for i in range(people)], "IID": [f"i{i}" for i in range(people)]})
     ids.assign(y=y).to_csv(tmp_path / "y.pheno", sep="\t", index=False)
-    ids.assign(c=rng.normal(size=people)).to_csv(tmp_path / "c.cov", sep="\t", index=False)
+    ids.assign(c=rng.normal(size=people), group=group).to_csv(tmp_path / "c.cov", sep="\t", index=False)
     monkeypatch.setenv("SUMMIT_NUMACTL_WRAPPED", "1")
 
     def run(*arguments):

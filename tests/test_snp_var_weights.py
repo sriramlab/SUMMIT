@@ -98,7 +98,7 @@ def test_v_column_is_one_minus_adjusted_r2_and_weights_partner_snps(tmp_path):
     np.testing.assert_allclose(est.snp_var, v, rtol=1e-6, atol=1e-9)
     assert est.snp_var[7] == 0.0
     np.testing.assert_allclose(df["V"].to_numpy(), v, atol=1e-6)
-    assert np.loadtxt(tmp_path / "v.gw.M") == pytest.approx(G.shape[1])
+    assert np.loadtxt(tmp_path / "v.gw.M") == G.shape[1] - 1                     # the monomorphic variant counts nowhere
 
     # the same LD scores as an ordinary run with V as a continuous annotation and the same probes
     ann = _meta(G.shape[1])

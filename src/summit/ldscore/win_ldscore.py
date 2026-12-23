@@ -14,6 +14,8 @@ import pandas as pd
 from bed_reader import open_bed
 
 from .. import utils
+from ..core.genotype import BedFile
+from ..core.products import open_products
 from .genotype_source import (
     PgenBlockReader,
     check_bed_size,
@@ -41,6 +43,8 @@ except Exception as package_error:  # pragma: no cover
         winldcore = None
         _WINLDCORE_IMPORT_ERROR = e
 
+
+SMALLEST_SHARE = 1e-10       # of a variant's variance left by the covariates; below it only rounding is left
 
 # -------------------- env / perf helpers --------------------
 
@@ -701,42 +705,51 @@ class WindowedLDScore:
             raise RuntimeError("Existing PGEN decode buffer is smaller than the requested panel.")
         return reader
 
-    def _compute_maf(self) -> np.ndarray:
-        if self.genotype_format == "pgen":
-            self.log._log("[win][pgen] Computing dosage MAF for .win.M_5_50.")
-            cache_bytes = self.cache_bytes
-            panel_cols = _window_panel_cols(
-                self.nsamp, self.chunk_size, self.panel_cols, cache_bytes
-            )
-            reader = self._ensure_pgen_reader(panel_cols)
-            maf = np.zeros(self.nsnps, dtype=np.float64)
-            for s in range(0, self.nsnps, panel_cols):
-                e = min(self.nsnps, s + panel_cols)
-                dosage = reader.read_dosage_block(s, e)
-                valid = np.isfinite(dosage) & (dosage >= 0.0) & (dosage <= 2.0)
-                nobs = valid.sum(axis=0, dtype=np.int64)
-                sums = np.where(valid, dosage, 0.0).sum(axis=0, dtype=np.float64)
-                freq = np.divide(
-                    sums,
-                    2.0 * nobs,
-                    out=np.zeros(e - s, dtype=np.float64),
-                    where=nobs > 0,
-                )
-                np.clip(freq, 0.0, 1.0, out=freq)
-                maf[s:e] = np.minimum(freq, 1.0 - freq)
-            return maf
+    def _variant_facts(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Minor-allele frequency of every variant, and whether it has variance left among these people: its calls differ,
+        and the covariates do not determine them."""
+        maf, varies = np.zeros(self.nsnps, dtype=np.float64), np.zeros(self.nsnps, dtype=bool)
+        self.log._log(f"[win] Allele frequencies and variances of {self.nsnps:,} variants.")
+        blocks = self._pgen_facts() if self.genotype_format == "pgen" else self._bed_facts()
+        for s, e, freq, differs, explained in blocks:
+            maf[s:e] = np.minimum(freq, 1.0 - freq)
+            varies[s:e] = differs & (1.0 - explained > SMALLEST_SHARE)
+        return maf, varies
 
-        self.log._log("[win] Computing MAF for .win.M_5_50 via C++ core.")
-        step = int(max(1024, min(self.nsnps, self.chunk_size)))
-        with _set_parallelism(omp_threads=self.num_threads, blas_threads=1, decode_threads_cap=self.num_threads):
-            maf = winldcore.compute_maf_bed(
-                bed_prefix=self.bed_prefix,
-                fam_path=self.fam_path,
-                nsnps=int(self.nsnps),
-                step_size=step,
-                row_sel=(self.row_sel if self.row_sel is not None else None),
-            )
-        return np.asarray(maf, dtype=np.float64, order="C")
+    def _bed_facts(self):
+        """(start, stop, allele frequency, whether the calls differ, share of the variance that the covariates explain)."""
+        genotypes = BedFile(self.bed_prefix + ".bed", self.nsamp0, self.nsnps)
+        try:
+            products = open_products("cpu", self.nsamp0, self.row_sel, ddof=0)
+            covariates = None if self.C is None else products.columns(self.C)
+            for s in range(0, self.nsnps, 1024):
+                e = min(self.nsnps, s + 1024)
+                with _set_parallelism(omp_threads=self.num_threads, blas_threads=1, decode_threads_cap=self.num_threads):
+                    block = products.block(genotypes.variant_bytes(s, e))
+                    explained = 0.0 if covariates is None else np.square(
+                        next(products.transpose(block, covariates))).sum(axis=(0, 1)) / self.nsamp
+                calls = 2.0 * np.maximum(block.observed, 1)
+                freq = (2 * block.observed - block.heterozygous - 2 * block.homozygous) / calls
+                yield s, e, freq, block.varies, explained
+        finally:
+            genotypes.close()
+
+    def _pgen_facts(self):
+        """As `_bed_facts`, from dosages."""
+        step = _window_panel_cols(self.nsamp, self.chunk_size, self.panel_cols, self.cache_bytes)
+        reader = self._ensure_pgen_reader(step)
+        for s in range(0, self.nsnps, step):
+            e = min(self.nsnps, s + step)
+            dosage = reader.read_dosage_block(s, e)
+            valid = np.isfinite(dosage) & (dosage >= 0.0) & (dosage <= 2.0)
+            mean = np.where(valid, dosage, 0.0).sum(axis=0) / np.maximum(valid.sum(axis=0), 1)
+            differs = np.where(valid, dosage, -np.inf).max(axis=0) > np.where(valid, dosage, np.inf).min(axis=0)
+            explained = 0.0
+            if self.C is not None:
+                centered = np.where(valid, dosage - mean, 0.0)
+                squares = np.square(centered).sum(axis=0)
+                explained = np.square(self.cov_R @ centered).sum(axis=0) / np.where(differs, squares, 1.0)
+            yield s, e, np.clip(mean / 2.0, 0.0, 1.0), differs, explained
 
     @staticmethod
     def _accumulate_pgen_self(
@@ -992,15 +1005,16 @@ class WindowedLDScore:
 
         ld_all = np.zeros((self.nsnps, self.nbins), dtype=np.float64)
 
-        # A variant that does not vary among these people has no correlation with any other: it gets weight 0 here, and
-        # its own LD score is not defined.
-        maf = self._compute_maf()
-        flat = maf == 0.0
+        # A variant without variance has no correlation with any other: it gets weight 0 here, and its own LD score is not
+        # defined.
+        maf, varies = self._variant_facts()
+        flat = ~varies
         if flat.any():
             self.annot = np.array(self.annot, copy=True, order="C")
             self.annot[flat] = 0.0
-            self.log._log(f"[win] {int(flat.sum()):,} of {flat.size:,} variants do not vary among these people. Their LD "
-                          "scores are not defined (nan in the output) and they count in no other LD score.")
+            self.log._log(f"[win] {int(flat.sum()):,} of {flat.size:,} variants do not vary among these people"
+                          f"{'' if self.C is None else ' beyond their covariates'}. Their LD scores "
+                          "are not defined (nan in the output) and they count in no other LD score.")
 
         for chrom, s, e in blocks:
             n_chunks = max(1, (int(e) - int(s) + self.chunk_size - 1) // self.chunk_size)

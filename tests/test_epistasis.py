@@ -300,7 +300,8 @@ def test_pair_artifacts_and_common_effect_cohort_combination(tmp_path):
 
 
 def test_markers_without_variation_change_no_estimate(tmp_path):
-    """Markers that nobody, everybody, or no call carries, added to the file: the same exact moments and fits."""
+    """Markers that nobody, everybody, or no call carries, or for which everyone is heterozygous, added to the file: the
+    same exact moments and fits."""
     pytest.importorskip("summit.gxeldcore")
     import json
     from bed_reader import to_bed
@@ -308,7 +309,7 @@ def test_markers_without_variation_change_no_estimate(tmp_path):
     n, m = 80, 12
     rng = np.random.default_rng(822)
     raw, ids = rng.binomial(2, .4, (n, m)).astype(float), [str(i) for i in range(n)]
-    added = np.array([[0., 2., np.nan]]) * np.ones((n, 1))
+    added = np.array([[0., 2., np.nan, 1.]]) * np.ones((n, 1))
     (tmp_path/"samples.tsv").write_text("FID IID\n"+"".join(f"{i} {i}\n" for i in ids))
     (tmp_path/"pheno.tsv").write_text("FID IID a\n"+"".join(f"{i} {i} {v}\n" for i, v in zip(ids, rng.normal(size=n))))
     jobs = [dict(id="v0", additive_annotations=["all"], components=[dict(name="epi", target="v0", background="all")]),
@@ -339,9 +340,10 @@ def test_markers_without_variation_change_no_estimate(tmp_path):
     for whole, fewer in zip(fits("whole", np.column_stack([raw, added]), jobs), fits("fewer", raw, jobs)):
         assert len(numbers(fewer)) > 5
         np.testing.assert_allclose(numbers(whole), numbers(fewer), rtol=1e-8, atol=1e-10)
-    with pytest.raises((ValueError, SystemExit)):
-        fits("target", np.column_stack([raw, added]),
-             [dict(id="v0", additive_annotations=["all"], components=[dict(name="epi", target="v12", background="all")])])
+    for target in ("v12", "v15"):
+        with pytest.raises((ValueError, SystemExit)):
+            fits(target, np.column_stack([raw, added]),
+                 [dict(id="v0", additive_annotations=["all"], components=[dict(name="epi", target=target, background="all")])])
 
 
 def test_cli_manifest_native_preparation_and_inference(tmp_path):

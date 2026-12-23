@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -29,6 +30,14 @@ struct BedMappingCacheInfo {
 
 BedMappingCacheInfo bed_mapping_cache_info();
 void clear_bed_mapping_cache();
+
+// The 1 / sd of a variant that varies. Scale 1 is how a variant without
+// variation is known (summit.context.masses.without_variation), so one that
+// varies takes the next number above it.
+inline double varying_scale(double inverse_sd)
+{
+    return inverse_sd == 1.0 ? std::nextafter(1.0, 2.0) : inverse_sd;
+}
 
 enum class ImputeMode : int {
     Mean = 0,
@@ -141,14 +150,6 @@ void read_block_mailman_mean_memory(
     const std::vector<int>& rows,
     int ddof,
     MailmanPackedBlock& out);
-
-void compute_maf_block(
-    const std::string& bed_path,
-    const std::string& fam_path,
-    int blk_start,
-    int blk_end,
-    const std::vector<int>& rows,
-    std::vector<double>& maf);
 
 template <typename T>
 inline void read_block_standardized(

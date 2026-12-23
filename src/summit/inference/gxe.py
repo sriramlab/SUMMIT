@@ -2200,7 +2200,7 @@ def _fit_prepared_trait(
     # weighs its share of the fit's SNPs (those with features), so unequal blocks such as chromosomes enter with their size. Proportions are
     # recomputed in every replicate and take the same weights.
     sizes = prepared.block_sizes
-    if sizes.shape != (len(deleted_equations),) or np.any(sizes <= 0.0):
+    if sizes.shape != (len(deleted_equations),) or np.any(sizes < 0.0) or np.count_nonzero(sizes) < 2:
         raise RuntimeError("GxE jackknife blocks and their SNP counts disagree.")
     coefficient_jackknife = delete_one(fit.coefficients, coefficient_replicates, sizes)
     proportion_jackknife = delete_one(fit.proportions, proportion_replicates, sizes)

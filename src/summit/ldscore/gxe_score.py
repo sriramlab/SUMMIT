@@ -672,7 +672,7 @@ def _read_genotype_block(
         genotype = np.asarray(genotype, dtype=np.float64)
     genotype = np.asarray(genotype, dtype=np.float64)
     expected_shape = (len(row_selection), end - start)
-    if genotype.shape == expected_shape[::-1]:
+    if genotype.shape != expected_shape:
         genotype = genotype.T
     if genotype.shape != expected_shape:
         raise RuntimeError(
