@@ -92,11 +92,12 @@ def reference_build_record(
     """The manifest record of how the reference's Gram was estimated.
 
     ``same_person_control_variate`` names the control variate subtracted from the random-vector numerators
-    (summit.ldscore.generalized_gxe_control_variate), None for references built without it.
+    (summit.ldscore.generalized_gxe_control_variate), None for references built without it. ``target_accumulation``
+    names the products of a GPU build; the native ones follow from the precision, and in FP32 work in person chunks.
     """
     if target_precision not in {"fp64", "fp32"}:
         raise ValueError("target_precision must be 'fp64' or 'fp32'")
-    if target_precision == "fp32":
+    if target_precision == "fp32" and target_accumulation is None:
         if (
             isinstance(target_person_chunk, bool)
             or not isinstance(target_person_chunk, int)
@@ -104,7 +105,7 @@ def reference_build_record(
         ):
             raise ValueError("an FP32 build records a positive person chunk")
     elif target_person_chunk not in (None, 0):
-        raise ValueError("an FP64 build has no person chunk")
+        raise ValueError("only a native FP32 build has a person chunk")
     return {
         "schema": REFERENCE_BUILD_SCHEMA,
         "probe_design": "dense",
@@ -123,7 +124,7 @@ def reference_build_record(
             )
         ),
         "target_person_chunk": (
-            int(target_person_chunk) if target_precision == "fp32" else None
+            int(target_person_chunk) if target_person_chunk else None
         ),
         "probe_column_diagnostic": bool(probe_column_diagnostic),
         "same_person_control_variate": (

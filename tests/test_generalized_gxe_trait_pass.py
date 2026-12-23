@@ -257,6 +257,47 @@ def test_the_workflow_reads_either_format_with_very_rare_variants(tmp_path):
     np.testing.assert_array_equal(fit2.raw_standard_errors, fit.raw_standard_errors)
 
 
+@pytest.mark.parametrize("devices", DEVICES)
+def test_the_workflow_on_devices(tmp_path, monkeypatch, devices):
+    """Reference, trait pass, saved files and fit of the workflow with its products on devices, against the native ones."""
+    from summit import gxeldcore
+    from summit.ldscore.generalized_gxe_fit_v1 import fit_generalized_gxe_variant_model_v1
+    from summit.ldscore.generalized_gxe_reference_v1 import load_generalized_gxe_variant_reference_v1
+    from test_generalized_gxe_variant_layer import _threads, _workflow
+
+    wf, rng = _workflow(), np.random.default_rng(17)
+    monkeypatch.setattr(wf, "resolve_devices", lambda device: () if device == "cpu" else devices)
+    monkeypatch.setattr(wf, "free_device_memory", lambda devices: 8 << 30)
+    n, m = 200, 160
+    counts = rng.binomial(2, rng.uniform(0.1, 0.9, m), size=(n, m)).astype(float)
+    H.write_bed(tmp_path / "study", counts)
+    e = rng.normal(size=n)
+    basis = np.column_stack([np.ones(n), (e - e.mean()) / e.std()])
+    fixed = np.linalg.qr(basis)[0]
+    residual, residual_names, _ = wf.symmetric_context_residual_basis(basis)
+    blocks, labels = wf.balanced_inference_block_ids(m, 8)
+    axes = wf.read_plink_axes(tmp_path / "study")
+    shared = dict(axes=axes, basis=basis, fixed=fixed, annotations=np.ones((m, 1)), annotation_names=("all",),
+                  inference_block_ids=blocks, inference_block_labels=labels, residual_names=residual_names)
+    fits = {}
+    for name, device, precision in (("native", "cpu", "fp64"), ("long", "cuda", "fp64"), ("short", "cuda", None)):
+        options = {} if precision is None else {"target_precision": precision}
+        run = wf.run_reference(basis_names=("one", "e"), probes=16, seed=5, threads=_threads(), memory_bytes=1 << 30,
+                               native_module=gxeldcore, device=device, output=tmp_path / f"{name}.ref", **options, **shared)
+        trait, *_ = wf.run_trait_batch(reference_run=run, phenotypes=rng_phenotypes(n, basis), trait_names=("a", "b"),
+                                       residual_basis=residual, device=device, output=tmp_path / f"{name}.trait", **shared)
+        saved = load_generalized_gxe_variant_reference_v1(next(tmp_path.glob(f"{name}.ref*")))
+        build = saved.reference_build
+        assert build == run.artifact.reference_build
+        fits[name] = fit_generalized_gxe_variant_model_v1(saved, trait, trait_selector="a")
+        if device != "cpu":
+            assert build["target_accumulation"] == f"fixed_point_{38 if name == 'long' else 22}_bit_words_exact_sums_v1"
+            assert build["target_person_chunk"] is None and build["target_precision"] == ("fp64" if name == "long" else "fp32")
+    for name, tolerance in (("long", 1e-8), ("short", 1e-4)):
+        for field in ("raw_coefficients", "raw_standard_errors"):
+            np.testing.assert_allclose(getattr(fits[name], field), getattr(fits["native"], field), rtol=tolerance, err_msg=field)
+
+
 def test_variants_without_variation_change_no_estimate(tmp_path):
     """Variants that nobody, everybody or no call carries, added to the file: the same estimates and standard errors."""
     from summit import gxeldcore

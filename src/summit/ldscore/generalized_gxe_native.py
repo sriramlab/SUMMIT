@@ -1075,7 +1075,8 @@ class GeneralizedGxENativeBEDExecutor:
         telemetry = dict(raw["telemetry"])
         telemetry["variants_without_variation"] = without_variation
         if self._engine is not None:
-            telemetry["target_precision"] = self._target_precision
+            telemetry.update(target_precision=self._target_precision, target_person_chunk=None,
+                             target_accumulation=self._engine.accumulation)
         if telemetry.get("schema") != (
             "summit.generalized_gxe.native_execution_telemetry.v2"
         ):

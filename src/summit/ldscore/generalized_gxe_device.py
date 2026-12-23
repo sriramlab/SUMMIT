@@ -30,7 +30,7 @@ import numpy as np
 
 from ..core.blocks import BlockPipeline
 from ..core.genotype import BedFile
-from ..core.products import FINE, PERSON_CHUNK, STANDARD, factor_type, open_products
+from ..core.products import FINE, PERSON_CHUNK, STANDARD, factor_type, open_products, word_bits
 
 WIDEST_BLOCK = 16384
 
@@ -397,6 +397,11 @@ class GeneralizedGxEDeviceEngine:
         self._blocks.each(lambda worker: worker.diagonals(total, np.arange(k)[worker.index:: len(self.devices)],
                                                           out["diagonal"]))
         return sum(worker.missing_calls for worker in self._blocks.workers)
+
+    @property
+    def accumulation(self) -> str:
+        """How the reference's record names the target products."""
+        return f"fixed_point_{word_bits(self.inputs.digits)}_bit_words_exact_sums_v1"
 
     def evidence(self) -> dict:
         return {**self._blocks.evidence(), "target_digits": self.inputs.digits}

@@ -1386,7 +1386,7 @@ def build_generalized_gxe_variant_reference_from_native_v1(
         root_seed=probe_spec.root_seed,
         probe_offset=probe_spec.probe_offset,
         target_precision=precision,
-        target_person_chunk=int(chunk) if precision == "fp32" else None,
+        target_person_chunk=int(chunk) if chunk else None,
         probe_column_diagnostic=probe_columns is not None,
         target_accumulation=telemetry.get("target_accumulation"),
         same_person_control_variate=(
