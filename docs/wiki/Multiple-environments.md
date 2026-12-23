@@ -80,10 +80,10 @@ process stays small, because the genotypes are decoded there.
 The steps read a PLINK 1 file (`.bed`, `.bim`, `.fam`) or a PLINK 2 file
 (`.pgen`, `.pvar`, `.psam`) with hard calls, either of them also split by
 chromosome (`geno/chr@`), and need the native module
-described in [Installation](Installation.md). Leave out SNPs that do not vary
-among the people of the model. The reference counts them in its annotation
-masses, which would overstate the genetic variance, and warns with their
-number. In sequence data, a minimum allele count among these people does this.
+described in [Installation](Installation.md). Keep every SNP of the file. One
+that does not vary among the people of the model carries no information. It
+keeps its row in the reference with annotation weight 0, and the estimates are
+those of the other SNPs. The run prints how many there are.
 
 The helpers below are in
 `scripts/generalized_gxe/workflow.py`. The installed package does not include

@@ -100,15 +100,18 @@ def differ_only_in_rounding(left: object, right: object, *, relative: float = 1.
     return bool(np.all(np.abs(a - b) <= relative * scale))
 
 
-def weights_of_varying_variants(annotations: object, mean: object, inverse_scale: object) -> np.ndarray:
-    """The annotations with weight 0 for every variant whose calls are all the same (or all missing) among the
-    reference's people. `mean` and `inverse_scale` are the reference's standardization, which gives such a variant mean
-    0, 1 or 2 and scale 1. Its standardized column is 0, so it keeps its row and counts in no mass.
-
-    The input itself is returned when every weighted variant varies."""
-    weights = np.asarray(annotations, dtype=np.float64)
+def without_variation(mean: object, inverse_scale: object) -> np.ndarray:
+    """Which variants have calls that are all the same (or all missing) among a reference's people. Its standardization
+    gives them mean 0, 1 or 2 and scale 1."""
     mean = np.asarray(mean)
-    flat = (np.asarray(inverse_scale) == 1.0) & ((mean == 0.0) | (mean == 1.0) | (mean == 2.0))
+    return (np.asarray(inverse_scale) == 1.0) & ((mean == 0.0) | (mean == 1.0) | (mean == 2.0))
+
+
+def weights_of_varying_variants(annotations: object, mean: object, inverse_scale: object) -> np.ndarray:
+    """The annotations with weight 0 for the variants `without_variation`. Their standardized columns are 0, so they
+    keep their rows and count in no mass. The input itself is returned when every weighted variant varies."""
+    weights = np.asarray(annotations, dtype=np.float64)
+    flat = without_variation(mean, inverse_scale)
     if flat.shape != weights.shape[:1]:
         raise ValueError("annotations and the reference's standardization have different variants")
     if not np.any(weights[flat]):

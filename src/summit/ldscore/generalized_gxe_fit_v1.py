@@ -1067,11 +1067,11 @@ def fit_generalized_gxe_variant_model_v1(
         raise ValueError("rtol must be finite and positive")
     matched = reference.target_restriction is not None or reference.block_merge is not None
     groups = reference.block_labels
-    sizes = None
-    if matched:
+    sizes = reference.block_target_counts
+    fewer = matched or int(sizes.sum()) < reference.n_variants      # target SNPs left out, or without variation
+    if fewer:
         # Blocks keep their places with the target SNPs they keep; a block
         # without any leaves the jackknife (summit.core.jackknife).
-        sizes = reference.block_target_counts
         live = (sizes > 0) & (np.sum(reference.block_annotation_mass, axis=1) > 0.0)
         note_emptied_blocks([label for label, alive in zip(groups, live) if not alive])
         groups = tuple(label for label, alive in zip(groups, live) if alive)
@@ -1079,13 +1079,12 @@ def fit_generalized_gxe_variant_model_v1(
     if len(groups) < 2:
         raise ValueError("every-block jackknife requires at least two blocks")
     counts = reference.group_variant_counts
-    if not matched:
+    if not fewer:
         if np.any(counts <= 0):
             raise ValueError("every-block jackknife requires nonempty blocks")
-        if int(np.max(counts) - np.min(counts)) > 1:
-            # Blocks of unequal size, such as equal blocks within each chromosome, take the size-weighted
-            # delete-one formula that restricted fits use; balanced blocks keep equal weights.
-            sizes = np.asarray(counts, dtype=np.int64)
+        # Blocks of unequal size, such as equal blocks within each chromosome, take the size-weighted
+        # delete-one formula that restricted fits use; balanced blocks keep equal weights.
+        sizes = np.asarray(counts, dtype=np.int64) if int(np.max(counts) - np.min(counts)) > 1 else None
     assembled = assemble_generalized_gxe_normal_equation_batch_v1(
         reference,
         trait,

@@ -257,6 +257,45 @@ def test_the_workflow_reads_either_format_with_very_rare_variants(tmp_path):
     np.testing.assert_array_equal(fit2.raw_standard_errors, fit.raw_standard_errors)
 
 
+def test_variants_without_variation_change_no_estimate(tmp_path):
+    """Variants that nobody, everybody or no call carries, added to the file: the same estimates and standard errors."""
+    from summit import gxeldcore
+    from summit.ldscore.generalized_gxe_fit_v1 import fit_generalized_gxe_variant_model_v1
+    from test_generalized_gxe_variant_layer import _threads, _workflow
+
+    wf, rng = _workflow(), np.random.default_rng(13)
+    n, m, flat = 200, 160, 24
+    counts = rng.binomial(2, rng.uniform(0.1, 0.9, m), size=(n, m)).astype(float)
+    counts[rng.random(counts.shape) < 0.01] = np.nan
+    added = np.repeat([[0.0, 2.0, 1.0, np.nan]], flat // 4, axis=0).ravel()[None, :] * np.ones((n, 1))
+    added[:30, :4] = np.nan                                                      # some calls missing, the rest equal
+    e = rng.normal(size=n)
+    basis = np.column_stack([np.ones(n), (e - e.mean()) / e.std()])
+    fixed = np.linalg.qr(basis)[0]
+    residual, residual_names, _ = wf.symmetric_context_residual_basis(basis)
+    blocks, labels = wf.balanced_inference_block_ids(m, 8)
+    made = []
+    for name, extra in (("whole", added), ("fewer", added[:, :0])):
+        H.write_bed(tmp_path / name, np.column_stack([counts, extra]))
+        axes, more = wf.read_plink_axes(tmp_path / name), extra.shape[1]
+        shared = dict(basis=basis, fixed=fixed, annotation_names=("odd", "even"), inference_block_labels=labels,
+                      annotations=np.column_stack([np.arange(m + more) % 2, np.arange(m + more) % 2 == 0]).astype(float),
+                      inference_block_ids=np.append(blocks, np.full(more, blocks[-1])), residual_names=residual_names)
+        run = wf.run_reference(axes=axes, basis_names=("one", "e"), probes=16, seed=5, threads=_threads(),
+                               memory_bytes=1 << 30, native_module=gxeldcore, target_precision="fp64", **shared)
+        trait, *_ = wf.run_trait_batch(axes=axes, reference_run=run, phenotypes=rng_phenotypes(n, basis),
+                                       trait_names=("a", "b"), residual_basis=residual, **shared)
+        made.append((run.artifact, trait, fit_generalized_gxe_variant_model_v1(run.artifact, trait, trait_selector="a")))
+    (reference, trait, fit), (reference2, trait2, fit2) = made
+    assert reference.n_variants == trait.n_variants == m + flat
+    np.testing.assert_array_equal(reference.annotation_masses, [m / 2, m / 2])
+    np.testing.assert_array_equal(reference.block_target_counts, reference2.block_target_counts)
+    for one, two in ((reference.genetic_gram, reference2.genetic_gram), (reference.same_person, reference2.same_person),
+                     (trait.genetic_rhs, trait2.genetic_rhs), (fit.raw_coefficients, fit2.raw_coefficients),
+                     (fit.raw_standard_errors, fit2.raw_standard_errors)):
+        np.testing.assert_allclose(one, two, rtol=1e-9, atol=1e-12)
+
+
 def rng_phenotypes(n, basis):
     rng = np.random.default_rng(12)
     return rng.normal(size=(n, 2)) * (1.0 + 0.3 * np.abs(basis[:, 1:]))

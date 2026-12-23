@@ -15,7 +15,7 @@ import pytest
 
 from summit.context.masses import annotation_masses
 from summit.core import genotype as G
-from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor, InvariantVariantsWarning
+from summit.ldscore.generalized_gxe_native import GeneralizedGxENativeBEDExecutor
 from summit.ldscore.generalized_gxe_variant import (
     GeneralizedGxEPlanInputs,
     GlobalVariantProbeSpec,
@@ -138,16 +138,25 @@ def test_singletons_and_invariant_variants(tmp_path, devices, precision, toleran
     case = prefix, basis, *rest
     invariant = np.array([np.ptp(column) == 0 for column in counts.T])
     assert invariant.sum() == 4
-    with pytest.warns(InvariantVariantsWarning, match="4 of 48 variants do not vary"):
-        expected = _run(case, ())
-    with pytest.warns(InvariantVariantsWarning):
-        found = _run(case, devices, precision=precision)
+    expected, found = _run(case, ()), _run(case, devices, precision=precision)
     assert np.all(np.isfinite(expected.group_directed_numerator))
     _compare(expected, found, tolerance)
-    # They add nothing: without weight in the annotations, only the masses change.
+    # The reference is the one with annotation weight 0 for the variants that do not vary, in every array.
     rest[1] = rest[1] * ~invariant[:, None]
-    without = _run((prefix, basis, *rest), devices, precision=precision)
-    np.testing.assert_allclose(without.group_directed_numerator, found.group_directed_numerator, rtol=tolerance / 10)
+    for having, run in ((expected, ()), (found, devices)):
+        without = _run((prefix, basis, *rest), run, precision="fp64" if run == () else precision)
+        assert having.telemetry["variants_without_variation"] == 4 and without.telemetry["variants_without_variation"] == 0
+        np.testing.assert_array_equal(having.annotation_masses, annotation_masses(rest[1]))
+        _compare(without, having, 1e-14)
+
+
+def test_an_annotation_needs_a_variant_that_varies(tmp_path):
+    prefix, basis, *rest = _case(tmp_path, 67)
+    counts = np.random.default_rng(8).binomial(2, 0.3, size=(basis.shape[0], rest[1].shape[0])).astype(float)
+    counts[:, rest[1][:, 1] > 0] = 0.0
+    H.write_bed(prefix, counts)
+    with pytest.raises(RuntimeError, match="no variant of annotation 2 varies"):
+        _run((prefix, basis, *rest), ())
 
 
 @pytest.mark.parametrize("devices", [()] + DEVICES)

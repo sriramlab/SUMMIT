@@ -29,7 +29,7 @@ from summit.context.oracle import (
     validate_context_second_moments,
 )
 from summit.context.masses import matches_annotation_masses
-from summit.context.masses import group_annotation_masses
+from summit.context.masses import group_annotation_masses, without_variation
 from summit.context.reference import ReferenceMoments
 from summit.context.schema import GenotypeScalePlanV1
 from summit.context.spec import (
@@ -911,12 +911,11 @@ class GeneralizedGxEVariantReferenceArtifactV1:
 
     @property
     def block_target_counts(self) -> np.ndarray:
-        """Target SNPs each jackknife block keeps (the block sizes of the size-weighted jackknife)."""
-        result = np.bincount(
-            self.variant_block_ids,
-            weights=self.target_mask_bool.astype(np.float64),
-            minlength=len(self.block_labels),
-        ).astype(np.int64)
+        """Target SNPs that vary and that each jackknife block keeps (the sizes of the size-weighted jackknife)."""
+        keep = self.target_mask_bool
+        if self.affine_mean is not None:
+            keep = keep & ~without_variation(self.affine_mean, self.affine_inverse_scale)
+        result = np.bincount(self.variant_block_ids[keep], minlength=len(self.block_labels)).astype(np.int64)
         result.setflags(write=False)
         return result
 
