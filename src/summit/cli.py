@@ -13,7 +13,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .cli_options import ArgumentParser, device_name, explicit_options
+from .cli_options import ArgumentParser, explicit_options
+from .core.devices import DEVICE_HELP, DeviceError, device_name, resolve_devices
 
 
 def _canonicalize_cpu_affinity_mask(values):
@@ -877,11 +878,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     runtime.add_argument("--device", type=device_name, default="cpu",
-                        help=("Device for BED genome-wide LD scores: cpu (default). cuda and cuda:N need a "
-                              "separately built gwldcore_cuda module, which this release does not provide; without it "
-                              "the command stops."))
-    runtime.add_argument("--use-tp32", action="store_true", default=False,
-                        help="Allow TF32 arithmetic on the GPU in --dtype float32 runs.")
+                        help=f"For genome-wide LD scores, {DEVICE_HELP}.")
     runtime.add_argument("--numa-mode", default="interleave", choices=["interleave", "membind", "cpunodebind", "preferred"],
                         help="NUMA policy over --numa-nodes (default interleave).")
     runtime.add_argument("--numa-nodes", default="all",
@@ -2047,7 +2044,6 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
         low_level=low_level,
         target_mem=args.memory_gib,
         device=args.device,
-        use_tp32=args.use_tp32,
         correct_skew=args.correct_skew,
         write_kmoments=args.write_kmoments,
         estimate_mc_noise=(not args.skip_ld_mc),
@@ -3306,12 +3302,14 @@ def main():
             parser.error(str(exc))
     if args.genome_build is not None:
         parser.error("--genome-build applies to binary preparation in this command")
-    if str(args.device).startswith("cuda"):
+    if args.device != "cpu":
+        if args.geno is None or args.env is not None or args.ld_wind_kb is not None:
+            parser.error("--device is for genome-wide LD scores (--geno without --env and --ld-wind-kb); the other "
+                         "commands run on the CPU")
         try:
-            import gwldcore_cuda  # noqa: F401  (built separately; not part of this release)
-        except ImportError:
-            parser.error(f"--device {args.device} needs the GPU module gwldcore_cuda, which this release does not "
-                         "build or ship. Use --device cpu (the default).")
+            resolve_devices(args.device)
+        except DeviceError as exc:
+            parser.error(f"--device {args.device}: {exc}")
     try:
         _validate_explicit_openmp_placement_request(args)
     except ValueError as exc:

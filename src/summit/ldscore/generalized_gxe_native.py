@@ -623,12 +623,12 @@ class GeneralizedGxENativeBEDExecutor:
             self._engine = GeneralizedGxEDeviceEngine(
                 devices,
                 device_inputs(
-                    rows=rows, ddof=ddof, basis=basis_value, fixed=fixed_value, annotations=annotation_value,
-                    family=family, product_offsets=product_offsets, product_terms=product_terms,
-                    probes=probe_spec.probe_count, digits=STANDARD if target_precision == "fp32" else FINE,
-                    per_probe=probe_column_diagnostic,
+                    descriptor=descriptors[".bed"], variant_start=variant_start, rows=rows, ddof=ddof,
+                    basis=basis_value, fixed=fixed_value, annotations=annotation_value, family=family,
+                    product_offsets=product_offsets, product_terms=product_terms, probes=probe_spec.probe_count,
+                    digits=STANDARD if target_precision == "fp32" else FINE,
                 ),
-                reader_threads=min(8, threads),
+                reader_threads=min(16, threads),
                 scratch_bytes=int(tiling["device_scratch_bytes"]),
             )
             self._context.configure_device(self._engine)

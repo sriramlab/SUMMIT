@@ -7,7 +7,7 @@ import os
 import numpy as np
 import pytest
 
-from summit.core.products import FINE, STANDARD, open_products, word_bits
+from summit.core.products import FINE, STANDARD, ProductError, open_products, word_bits
 
 DEVICES = ["cpu"] + [d for d in os.environ.get("SUMMIT_TEST_DEVICE", "").split(",") if d]
 LUT = np.array([3, 2, 0, 1], np.uint8)      # column-5 allele count (3: missing) -> PLINK code
@@ -54,7 +54,7 @@ def test_products_match_dense_arithmetic(device, case):
         h = g if perm is None else g[:, perm]
         b = p.block(plink_bytes(counts), perm)
         right, left = rng.standard_normal((n, 7)) * 3, rng.standard_normal((n, 3))
-        fine, coarse = p.columns(right, left), p.columns(right, left, digits=STANDARD)
+        fine, coarse = p.columns(left, right), p.columns(left, right, digits=STANDARD)
         truth = np.einsum("ij,is,if->sfj", h, right, left)
         norm = np.sqrt((h ** 2).sum(0))
         size = np.abs(right[:, :, None] * left[:, None, :]).max(0)[:, :, None]
@@ -65,7 +65,7 @@ def test_products_match_dense_arithmetic(device, case):
         w = rng.standard_normal((4, h.shape[1]))
         w[2] = 0
         np.testing.assert_allclose(p.to_host(p.forward(b, w)), w @ h.T, atol=1e-8)
-        np.testing.assert_allclose(p.to_host(p.forward(b, w[:, 3:8], 3, 8)), w[:, 3:8] @ h[:, 3:8].T, atol=1e-8)
+        np.testing.assert_allclose(p.to_host(p.forward(b, w[:, 3:8], np.arange(3, 8))), w[:, 3:8] @ h[:, 3:8].T, atol=1e-8)
         a = np.abs(w) * (rng.random(w.shape) < 0.5)
         np.testing.assert_allclose(p.to_host(p.squares(b, a)), a @ np.square(h).T, rtol=1e-11, atol=1e-11)
         np.testing.assert_allclose(p.to_host(p.gram(b)), h.T @ h, atol=1e-8)
@@ -81,7 +81,7 @@ def test_products_do_not_depend_on_the_device_or_the_tiles(digits):
     for device in DEVICES:
         for chunk in (65536, 1024, 16):
             p = open_products(device, 5000, rows, person_chunk=chunk)
-            b, c = p.block(plink_bytes(counts)), p.columns(right, left, digits=digits)
+            b, c = p.block(plink_bytes(counts)), p.columns(left, right, digits=digits)
             whole = p.to_host(next(p.transpose(b, (c, 0, 6))))
             parts = [p.to_host(v) for v in p.transpose(b, (c, 0, 2), (c, 2, 6))]
             assert np.array_equal(np.concatenate(parts), whole)
@@ -98,3 +98,27 @@ def test_columns_refuse_values_the_word_cannot_hold():
         p.columns(np.full((40, 1), 1e-37), digits=STANDARD)
     with pytest.raises(ValueError, match="one row per retained person"):
         p.columns(np.ones((39, 1)))
+
+
+@pytest.mark.parametrize("device", [d for d in DEVICES if d != "cpu"])
+@pytest.mark.parametrize("name", ["transpose", "forward"])
+def test_a_wrong_product_is_computed_again_and_two_stop(device, name, monkeypatch):
+    """One flipped bit in one entry of a matrix product, once or every time."""
+    counts, rows, g, rng = simulate(9, n_total=3000, m=40)
+    p = open_products(device, 3000, rows)
+    b, c, w = p.block(plink_bytes(counts)), p.columns(rng.standard_normal((3000, 4))), rng.standard_normal((3, 40))
+    call = (lambda: next(p.transpose(b, c))) if name == "transpose" else (lambda: p.forward(b, w))
+    right, multiply, faults = p.to_host(call()), type(p)._multiply, [1]
+
+    def faulty(self, x, y, out, **options):
+        multiply(self, x, y, out, **options)
+        if faults[0]:
+            faults[0] -= 1
+            out[1, 2] ^= 1 << 9
+
+    monkeypatch.setattr(type(p), "_multiply", faulty)
+    np.testing.assert_array_equal(p.to_host(call()), right)
+    assert p.checks["recomputed_products"] == 1
+    faults[0] = 100
+    with pytest.raises(ProductError, match="failed its integrity check twice"):
+        call()

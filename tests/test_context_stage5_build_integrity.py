@@ -47,16 +47,6 @@ _APPROVED_VENDOR_ENTRIES = Counter(
         ("src/native/gwldcore.cpp", "gemm_col_major_nn", "cblas_sgemm"): 1,
         ("src/native/gwldcore.cpp", "gemm_col_major_tn", "cblas_dgemm"): 1,
         ("src/native/gwldcore.cpp", "gemm_col_major_tn", "cblas_sgemm"): 1,
-        (
-            "src/native/gwldcore_cuda.cu",
-            "host_gemm_col_major_nn",
-            "cblas_dgemm",
-        ): 1,
-        (
-            "src/native/gwldcore_cuda.cu",
-            "host_gemm_col_major_nn",
-            "cblas_sgemm",
-        ): 1,
         ("src/native/winldcore.cpp", "gemm_col_major_nn", "cblas_dgemm"): 1,
         ("src/native/winldcore.cpp", "gemm_col_major_nn", "cblas_sgemm"): 1,
         ("src/native/winldcore.cpp", "gemm_col_major_tn", "cblas_dgemm"): 1,

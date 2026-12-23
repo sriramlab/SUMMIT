@@ -1180,7 +1180,6 @@ def test_fractional_pgen_gxe_matches_independent_oracle_with_shuffled_sample_fil
     "kwargs, message",
     [
         ({"impute_method": "hwe"}, "HWE imputation"),
-        ({"device": "cuda"}, "CUDA"),
         ({"correct_skew": True}, "skew correction"),
         ({"write_kmoments": True}, "K-moment"),
         ({"ddof": 2}, "requires ddof=1"),

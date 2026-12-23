@@ -63,11 +63,17 @@ class Block:
     def width(self) -> int:
         return int(self.observed.size)
 
+    @property
+    def varies(self) -> np.ndarray:
+        """Whether the observed calls of each variant differ."""
+        copies = self.heterozygous + 2 * self.homozygous
+        return (self.heterozygous + 4 * self.homozygous) * self.observed != copies * copies
+
 
 @dataclass
 class Columns:
     """Person columns b[s, f] = left[:, f] * right[:, s], kept as their two factors with one binary scale per column.
-    A plain matrix is `right` with a left factor of ones."""
+    A plain matrix is `left` with one right-hand column of ones."""
     left: object                        # people x F
     right: object                       # people x S
     exponent: object                    # S x F, e of the word
@@ -129,60 +135,68 @@ class Products:
         mean, inverse = standardization(self.n, self.ddof, observed, heterozygous, homozygous)
         return Block(codes, observed, mean, inverse, heterozygous, homozygous)
 
-    def columns(self, right, left=None, *, digits: int = FINE) -> Columns:
-        """Place person columns: `right` (people x S), optionally times every column of `left` (people x F)."""
+    def columns(self, left, right=None, *, digits: int = FINE) -> Columns:
+        """Place person columns: `left` (people x F), or every column of `left` times every column of `right`
+        (people x S)."""
         kind = factor_type(digits)
-        right = self._place(right, kind)
-        left = self._place(np.ones((self.n, 1)) if left is None else left, kind)
+        left = self._place(left, kind)
+        right = self._place(np.ones((self.n, 1)) if right is None else right, kind)
         if right.shape[0] != self.n or left.shape[0] != self.n:
             raise ValueError("person columns need one row per retained person")
         xp = self.xp
-        largest = xp.zeros((right.shape[1], left.shape[1]), dtype=kind)
+        many, few = (left, right) if left.shape[1] >= right.shape[1] else (right, left)
+        largest = xp.zeros((few.shape[1], many.shape[1]), dtype=kind)
         for lo in range(0, self.n, self.chunk):
-            r = right[lo: lo + self.chunk]
-            for f in range(left.shape[1]):
-                largest[:, f] = xp.maximum(largest[:, f], xp.abs(left[lo: lo + self.chunk, f: f + 1] * r).max(axis=0))
+            part = many[lo: lo + self.chunk]
+            for c in range(few.shape[1]):
+                largest[c] = xp.maximum(largest[c], xp.abs(part * few[lo: lo + self.chunk, c: c + 1]).max(axis=0))
+        largest = largest if many is left else largest.T
         if not bool(xp.isfinite(largest).all()):
             raise ValueError("person columns must be finite")
         exponent = xp.where(largest > 0, xp.frexp(largest)[1], word_bits(digits))
         limit = 100 if kind is np.float32 else 900
         if bool((xp.abs(word_bits(digits) - exponent) > limit).any()):
             raise ValueError("a person column is too small or too large for the fixed-point word")
-        return Columns(left, right, exponent.astype(xp.int32), int(digits))
+        return Columns(left, right, xp.ascontiguousarray(exponent.astype(xp.int32)), int(digits))
 
     # ------------------------------------------------------------------------------------------------ products
-    def transpose(self, block: Block, *requests: tuple[Columns, int, int]) -> Iterator[object]:
-        """G'b for ranges of columns. Each request (columns, s0, s1) yields a float64 array (s1 - s0) x F x variants.
-        The genotypes are decoded once for all requests."""
-        sums = self._transpose_sums(block, requests)
-        for (columns, s0, s1), total in zip(requests, sums):
-            yield self._standardize(block, columns, s0, s1, total)
+    def transpose(self, block: Block, *requests: Columns | tuple[Columns, int, int]) -> Iterator[object]:
+        """G'b for columns, or for the range s0..s1-1 of their right-hand factor, given as (columns, s0, s1). Each
+        request yields a float64 array (s1 - s0) x F x variants. The genotypes are decoded once for all requests."""
+        requests = [(c, 0, c.shape[0]) if isinstance(c, Columns) else c for c in requests]
+        if not requests:
+            return
+        for (columns, s0, s1), value in zip(requests, self._transpose(block, requests)):
+            yield value.reshape(s1 - s0, columns.shape[1], block.width)
 
-    def forward(self, block: Block, weights, start: int = 0, stop: int | None = None):
-        """Gb for variants start..stop-1 of the block. `weights` is columns x variants (float64); returns
-        columns x people. Uses the FINE word with one scale per column."""
+    def forward(self, block: Block, weights, variants=None):
+        """Gb over `variants` of the block (positions; default: all). `weights` is columns x variants (float64);
+        returns columns x people. Uses the FINE word with one scale per column."""
         out = self.xp.empty((len(weights), self.n), dtype=self.xp.float64)
-        for lo, hi, value in self.forward_runs(block, weights, start, stop):
+        for lo, hi, value in self.forward_runs(block, weights, variants):
             out[:, lo:hi] = value
         return out
 
-    def forward_runs(self, block: Block, weights, start: int = 0, stop: int | None = None):
-        """As forward, one run of people at a time: (lo, hi, columns x (hi - lo))."""
+    def forward_runs(self, block: Block, weights, variants=None):
+        """As forward, one run of people at a time: (lo, hi, columns x (hi - lo)).
+
+        With b_j = w_j s_j, sum_j w_j g_ij = sum_j x_ij b_j + sum_j missing_ij m_j b_j - sum_j m_j b_j. The words of
+        b_j and of m_j b_j share one scale per column, so each person's value is one exact integer sum."""
         xp = self.xp
-        stop = block.width if stop is None else stop
+        variants = np.arange(block.width) if variants is None else np.asarray(variants, dtype=np.int64)
         b = xp.asarray(weights, dtype=xp.float64)
-        if b.ndim != 2 or b.shape[1] != stop - start:
+        if b.ndim != 2 or b.shape[1] != variants.size:
             raise ValueError("forward weights must be columns x variants")
-        scaled = b * xp.asarray(block.inverse_sd[start:stop])
-        counted, unit = self._fixed(scaled)
-        shifted, shift_unit = self._fixed(scaled * xp.asarray(block.mean[start:stop]))
-        missing = bool((block.observed[start:stop] < self.n).any())
-        base = shifted.sum(axis=1)[:, None]
+        # A column of G without variation is 0; its weight must not take up the word of the others.
+        b = b * xp.asarray(np.where(block.varies, block.inverse_sd, 0.0)[variants])
+        words, unit = self._fixed(xp.concatenate([b, b * xp.asarray(block.mean[variants])], axis=1))
+        counted, shifted = words[:, : variants.size], words[:, variants.size:]
+        base = shifted.sum(axis=1)
+        gaps = np.flatnonzero(block.observed[variants] < self.n)
+        words = xp.concatenate([counted, shifted[:, xp.asarray(gaps)]], axis=1) if gaps.size else counted
         for lo in range(0, self.n, self.chunk):
             hi = min(self.n, lo + self.chunk)
-            value = self._forward_sum(block, start, stop, lo, hi, counted, False).astype(xp.float64) * unit[:, None]
-            offset = base - self._forward_sum(block, start, stop, lo, hi, shifted, True) if missing else base
-            yield lo, hi, value - offset.astype(xp.float64) * shift_unit[:, None]
+            yield lo, hi, self._forward(block, variants, variants[gaps], lo, hi, words, base, unit)
 
     def squares(self, block: Block, weights):
         """sum_j w_kj g_ij^2 for each person i and row k of `weights` (sets x variants): sets x people."""
@@ -217,8 +231,14 @@ class Products:
         return out * xp.asarray(first.inverse_sd)[:, None] * xp.asarray(second.inverse_sd)[None, :]
 
     # -------------------------------------------------------------------------------- the word, for both devices
+    def _units(self, columns: Columns, s0: int, s1: int):
+        """The value of one unit of the words of columns (s, f), s0 <= s < s1."""
+        xp = self.xp
+        return xp.ldexp(xp.ones((s1 - s0, columns.shape[1])),
+                        columns.exponent[s0:s1] - word_bits(columns.digits)).reshape(-1)
+
     def _fixed(self, values):
-        """Integer words and units of the rows of a float64 matrix (FINE)."""
+        """Integer words and units (powers of two) of the rows of a float64 matrix (FINE)."""
         xp = self.xp
         bits = word_bits(FINE)
         largest = xp.abs(values).max(axis=1)
@@ -227,19 +247,6 @@ class Products:
         exponent = xp.where(largest > 0, xp.frexp(largest)[1], bits)
         words = xp.rint(xp.ldexp(values, (bits - exponent)[:, None])).astype(xp.int64)
         return words, xp.ldexp(xp.ones_like(largest), exponent - bits)
-
-    def _standardize(self, block: Block, columns: Columns, s0: int, s1: int, total):
-        """float64 g_j'b from the integer sums (x'q, sum of q, sum of q over missing calls)."""
-        xp = self.xp
-        product, column_sum, missing_sum = total
-        value = (column_sum[:, None] - missing_sum).astype(xp.float64)
-        value *= xp.asarray(block.mean)[None, :]
-        value = product.astype(xp.float64) - value
-        value *= xp.asarray(block.inverse_sd)[None, :]
-        unit = xp.ldexp(xp.ones((s1 - s0, columns.shape[1])),
-                        columns.exponent[s0:s1] - word_bits(columns.digits)).reshape(-1)
-        value *= unit[:, None]
-        return value.reshape(s1 - s0, columns.shape[1], block.width)
 
     # ---------------------------------------------------------------------------------------- array primitives (CPU)
     def _setup(self) -> None:
@@ -296,7 +303,8 @@ class Products:
             out[:, f] = np.rint(left[:, f: f + 1] * right * scale[None, :, f]).T
         return out.reshape(-1, hi - lo)
 
-    def _transpose_sums(self, block: Block, requests: Sequence[tuple[Columns, int, int]]):
+    def _transpose(self, block: Block, requests: Sequence[tuple[Columns, int, int]]) -> Iterator[object]:
+        """g_j'b of each request, columns (in the order s, f) x variants, from the exact integer sums."""
         width = block.width
         gaps = bool((block.observed < self.n).any())
         sums = [(np.zeros(((s1 - s0) * c.shape[1], width), np.int64), np.zeros((s1 - s0) * c.shape[1], np.int64),
@@ -313,17 +321,23 @@ class Products:
                 column_sum += q.sum(axis=1).astype(np.int64)
                 if gaps:
                     missing_sum += (q @ m.T).astype(np.int64)
-        return sums
+        for (columns, s0, s1), (product, column_sum, missing_sum) in zip(requests, sums):
+            value = (column_sum[:, None] - missing_sum).astype(np.float64) * block.mean
+            value = (product.astype(np.float64) - value) * block.inverse_sd
+            yield value * self._units(columns, s0, s1)[:, None]
 
-    def _forward_sum(self, block: Block, start: int, stop: int, lo: int, hi: int, words, missing: bool):
-        """Integer sum over variants of a plane times the words: columns x people."""
-        out = np.zeros((words.shape[0], hi - lo), np.int64)
-        step = 1 << (52 - word_bits(FINE))
-        for a in range(start, stop, step):
-            e = min(stop, a + step)
-            plane = self._plane(block, a, e, lo, hi, missing, np.float64)
-            out += (words[:, a - start: e - start].astype(np.float64) @ plane).astype(np.int64)
-        return out
+    def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, lo: int, hi: int, words, base, unit):
+        """(sum over `variants` of allele counts times `words`, plus the sum over the variants `gaps` of missing calls
+        times the words after them, minus `base`) * unit, for people lo..hi-1: columns x people."""
+        total = -np.repeat(base[:, None], hi - lo, axis=1)
+        for listed, table, offset in ((variants, self._allele, 0), (gaps, self._absent, variants.size)):
+            step = 1 << (52 - word_bits(FINE))
+            for a in range(0, len(listed), step):
+                part = listed[a: a + step]
+                plane = table[block.packed[part, lo // 4: (hi + 3) // 4]].reshape(len(part), -1)[:, : hi - lo]
+                total += (words[:, offset + a: offset + a + len(part)].astype(np.float64)
+                          @ plane.astype(np.float64)).astype(np.int64)
+        return total.astype(np.float64) * unit[:, None]
 
     def _square_sums(self, block: Block, table: np.ndarray, weights: np.ndarray):
         out = np.zeros((weights.shape[0], self.n))

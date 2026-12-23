@@ -1349,10 +1349,10 @@ public:
         control_variate_ = true;
     }
 
-    // Sends the genotype products of both passes to an engine written in
-    // Python (summit.ldscore.generalized_gxe_device, which documents the
-    // calls); the passes themselves, the barrier and every sum over variants
-    // stay here.
+    // Sends the genotype work of both passes to an engine written in Python
+    // (summit.ldscore.generalized_gxe_device, which documents the calls);
+    // the passes, the barrier between them and everything derived from
+    // their sums stay here.
     void configure_device(nb::object engine) {
         std::lock_guard<std::mutex> guard(mutex_);
         if (state_ != State::constructed || device_engine_.is_valid()) {
@@ -1885,15 +1885,11 @@ private:
     bool ends_partition(int stop, int64_t partition) const;
     void execute_device_pass1();
     void execute_device_pass2();
-    void collect_device_rows();
-    nb::object device_packed_view(int start, int stop) const;
-    void release_packed_range(int start, int stop) const noexcept;
     void add_partition_traces(
         int start, int width, const double* squared_norms, int64_t partition
     );
-    void reduce_target_rows(
-        int start, int width, const double* rows, const double* magnitudes,
-        const double* results
+    void record_cancellation(
+        int variants, const double* magnitudes, const double* results
     );
     void accumulate_partition_traces(
         int start,
@@ -1970,7 +1966,6 @@ private:
     nb::object device_engine_;
     nb::object device_evidence_;
     std::vector<double> device_squared_norm_;
-    std::vector<double> directed_block_;
     int rows_ = 0;
     int variants_ = 0;
     int variant_start_ = 0;
@@ -3321,30 +3316,6 @@ bool GeneralizedGxELDScoreDirectContext::ends_partition(
         || variant_partition_ids_[static_cast<size_t>(stop)] != partition;
 }
 
-nb::object GeneralizedGxELDScoreDirectContext::device_packed_view(
-    int start, int stop
-) const {
-    const size_t bytes = reader_->bytes_per_snp_;
-    return device_view<const uint8_t>(
-        reader_->bed_base_ + 3U
-            + static_cast<size_t>(variant_start_ + start) * bytes,
-        {static_cast<size_t>(stop - start), bytes}
-    );
-}
-
-void GeneralizedGxELDScoreDirectContext::release_packed_range(
-    int start, int stop
-) const noexcept {
-#if defined(__linux__)
-    const size_t bytes = reader_->bytes_per_snp_;
-    madvise_dontneed_consumed_range(
-        reader_->bed_base_, reader_->bed_size_,
-        3U + static_cast<size_t>(variant_start_ + start) * bytes,
-        static_cast<size_t>(stop - start) * bytes
-    );
-#endif
-}
-
 void GeneralizedGxELDScoreDirectContext::execute_device_pass1() {
     const size_t variants = static_cast<size_t>(variants_);
     const size_t probes = static_cast<size_t>(probes_);
@@ -3395,11 +3366,10 @@ void GeneralizedGxELDScoreDirectContext::execute_device_pass1() {
         {
             nb::gil_scoped_acquire gil;
             device_engine_.attr("source")(
-                start, device_packed_view(start, stop),
+                start, stop,
                 device_view(signs.data(), {static_cast<size_t>(width), probes})
             );
         }
-        release_packed_range(start, stop);
         observed_variant_visits_ += width;
         ++observed_block_reads_;
         if (third_moments_ && ends_partition(stop, partition)) {
@@ -6092,6 +6062,7 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
     std::vector<double> lsum;
     std::vector<double> block_magnitude;
     std::vector<double> block_result;
+    std::vector<double> directed_block;
     ComponentDiagonalWorkspace component_workspace;
     std::unique_ptr<NativeGemmOutputAllocation> dense_cross;
     GeneralizedUninitializedFloatBuffer genotype_fp32;
@@ -6180,6 +6151,15 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
         ),
         static_cast<size_t>(target_annotation_batch_width_),
         "generalized pass-2 reduction arena"
+    ));
+    directed_block.reserve(checked_mul(
+        checked_mul(
+            static_cast<size_t>(annotations_count_),
+            static_cast<size_t>(pairs_),
+            "generalized directed block"
+        ),
+        static_cast<size_t>(components_),
+        "generalized directed block"
     ));
     const int64_t sample_tiles =
         (static_cast<int64_t>(rows_) + same_person_sample_tile_width_ - 1) /
@@ -6748,9 +6728,107 @@ void GeneralizedGxELDScoreDirectContext::execute_pass2() {
             }
             prepared.reset();
         }
-        reduce_target_rows(
-            start, width, lrow.data(), block_magnitude.data(),
-            block_result.data()
+        record_cancellation(
+            width, block_magnitude.data(), block_result.data()
+        );
+        set_progress(
+            ProgressPhase::pass2, ProgressSubphase::output_reduction,
+            block, block, start, stop, 0, width
+        );
+        const auto output_reduction_wall = std::chrono::steady_clock::now();
+        const double output_reduction_cpu = process_cpu_seconds_now();
+        const int directed_columns = checked_blas_dim(
+            checked_mul(
+                static_cast<size_t>(pairs_),
+                static_cast<size_t>(components_),
+                "generalized directed aggregation columns"
+            ),
+            "generalized directed aggregation columns"
+        );
+        const size_t directional_block_offset = checked_mul(
+            static_cast<size_t>(start),
+            static_cast<size_t>(directed_columns),
+            "generalized directional block offset"
+        );
+        int invalid_lrow = 0;
+        double* const directional_destination = publish_directional_panel_
+            ? directional_.data() + directional_block_offset
+            : nullptr;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(threads_) reduction(|:invalid_lrow)
+#endif
+        for (int64_t index = 0;
+             index < static_cast<int64_t>(lrow.size()); ++index) {
+            const double value = lrow[static_cast<size_t>(index)];
+            invalid_lrow |= !std::isfinite(value);
+            if (directional_destination != nullptr) {
+                directional_destination[index] = value;
+            }
+        }
+        if (invalid_lrow != 0) {
+            throw std::runtime_error(
+                "Generalized directional target row is non-finite"
+            );
+        }
+        // lrow now holds the finished rows of this tile. They are copied
+        // into the panel only when it is published, summed within the
+        // variant groups when groups are configured, and reduced to the
+        // variant layer (per-SNP intercepts and stratum sums) when it is.
+        if (variant_group_count_ > 0) {
+            accumulate_group_directed(
+                start, width, lrow.data(), directed_columns
+            );
+        }
+        if (variant_layer_strata_ > 0) {
+            accumulate_variant_layer(
+                start, width, lrow.data(), directed_columns
+            );
+        }
+        directed_block.resize(checked_mul(
+            static_cast<size_t>(annotations_count_),
+            static_cast<size_t>(directed_columns),
+            "generalized directed block"
+        ));
+        const MatrixFingerprint lrow_fingerprint =
+            fingerprint_row_major_matrix(
+                width, directed_columns, lrow.data(), directed_columns,
+                threads_
+            );
+        const auto directed_wall = std::chrono::steady_clock::now();
+        const double directed_cpu = process_cpu_seconds_now();
+        const int64_t directed_repairs = dgemm_row_tn_partitioned(
+            annotations_count_, directed_columns, width,
+            annotation_values_.data()
+                + static_cast<size_t>(start)
+                    * static_cast<size_t>(annotations_count_),
+            annotations_count_, lrow.data(), directed_columns,
+            directed_block.data(), directed_columns, threads_,
+            lrow_fingerprint
+        );
+        const double directed_wall_seconds =
+            generalized_elapsed_seconds(directed_wall);
+        const double directed_cpu_seconds = std::max(
+            0.0, process_cpu_seconds_now() - directed_cpu
+        );
+        directed_aggregation_wall_seconds_ += directed_wall_seconds;
+        directed_aggregation_cpu_seconds_ += directed_cpu_seconds;
+        record_gemm_shape(
+            "pass2_directed_aggregation_tn", true,
+            annotations_count_, directed_columns, width,
+            directed_wall_seconds, directed_cpu_seconds
+        );
+        repaired_columns_ += directed_repairs;
+        for (size_t index = 0; index < directed_block.size(); ++index) {
+            directed_[index] += directed_block[index];
+        }
+        reduction_wall_seconds_ +=
+            generalized_elapsed_seconds(output_reduction_wall);
+        reduction_cpu_seconds_ += std::max(
+            0.0, process_cpu_seconds_now() - output_reduction_cpu
+        );
+        set_progress(
+            ProgressPhase::pass2, ProgressSubphase::output_reduction,
+            block + 1, block, start, stop, width, width
         );
     }
     finish_pass2();
@@ -6783,25 +6861,12 @@ void GeneralizedGxELDScoreDirectContext::finish_pass2() {
     }
 }
 
-// Ends a pass-2 block: `rows` holds the finished target rows L_j of variants
-// start .. start + width - 1 (width x P x C). They are kept in the panel when
-// it is published, and added to the group sums, the variant layer and the
-// directed numerator. `magnitudes` and `results` are each variant's sums of
-// squares before and after the rank-R correction.
-void GeneralizedGxELDScoreDirectContext::reduce_target_rows(
-    int start, int width, const double* rows, const double* magnitudes,
-    const double* results
+// `magnitudes` and `results` are the sums of squares of each variant's target
+// products before and after the rank-R correction.
+void GeneralizedGxELDScoreDirectContext::record_cancellation(
+    int variants, const double* magnitudes, const double* results
 ) {
-    const int stop = start + width;
-    const int64_t block = start / variant_block_width_;
-    const size_t elements = checked_mul(
-        checked_mul(
-            static_cast<size_t>(width), static_cast<size_t>(pairs_),
-            "generalized target row block"
-        ),
-        static_cast<size_t>(components_), "generalized target row block"
-    );
-    for (int variant = 0; variant < width; ++variant) {
+    for (int variant = 0; variant < variants; ++variant) {
         const double magnitude = magnitudes[variant];
         const double result = results[variant];
         symmetric_magnitude_squared_ +=
@@ -6818,177 +6883,104 @@ void GeneralizedGxELDScoreDirectContext::reduce_target_rows(
             ++symmetric_high_cancellation_rows_;
         }
     }
+}
 
-    set_progress(
-        ProgressPhase::pass2, ProgressSubphase::output_reduction,
-        block, block, start, stop, 0, width
-    );
-    const auto output_reduction_wall = std::chrono::steady_clock::now();
-    const double output_reduction_cpu = process_cpu_seconds_now();
-    const int directed_columns = checked_blas_dim(
-        checked_mul(
-            static_cast<size_t>(pairs_),
-            static_cast<size_t>(components_),
-            "generalized directed aggregation columns"
-        ),
-        "generalized directed aggregation columns"
-    );
-    const size_t directional_block_offset = checked_mul(
-        static_cast<size_t>(start),
-        static_cast<size_t>(directed_columns),
-        "generalized directional block offset"
-    );
-    int invalid_lrow = 0;
-    double* const directional_destination = publish_directional_panel_
-        ? directional_.data() + directional_block_offset
-        : nullptr;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads_) reduction(|:invalid_lrow)
-#endif
-    for (int64_t index = 0;
-         index < static_cast<int64_t>(elements); ++index) {
-        const double value = rows[index];
-        invalid_lrow |= !std::isfinite(value);
-        if (directional_destination != nullptr) {
-            directional_destination[index] = value;
+void GeneralizedGxELDScoreDirectContext::execute_device_pass2() {
+    const size_t m = static_cast<size_t>(variants_);
+    const size_t n = static_cast<size_t>(rows_);
+    const size_t k = static_cast<size_t>(annotations_count_);
+    const size_t p = static_cast<size_t>(pairs_);
+    const size_t b = static_cast<size_t>(probes_);
+    const size_t c = static_cast<size_t>(components_);
+    const size_t s = static_cast<size_t>(variant_layer_strata_);
+    std::vector<double> magnitudes(m, 0.0);
+    std::vector<double> results(m, 0.0);
+    {
+        nb::gil_scoped_acquire gil;
+        // The arrays the engine fills; it writes the per-variant ones block
+        // by block and the others in `finish`.
+        nb::dict out;
+        out["magnitude"] = device_view(magnitudes.data(), {m});
+        out["result"] = device_view(results.data(), {m});
+        out["directed"] = device_view(directed_.data(), {k, p, k, p});
+        out["diagonal"] = device_view(
+            component_kernel_diagonal_.data(), {c, n}
+        );
+        if (publish_directional_panel_) {
+            out["panel"] = device_view(directional_.data(), {m, p, k, p});
         }
+        if (variant_group_count_ > 0) {
+            out["groups"] = device_view(group_directed_.data(), {
+                static_cast<size_t>(variant_group_count_), k, p, k, p
+            });
+        }
+        if (s > 0) {
+            out["intercept"] = device_view(variant_intercept_.data(), {m, k});
+            out["strata"] = device_view(stratum_directed_.data(), {
+                static_cast<size_t>(variant_partition_count_), k, s, p, k, p
+            });
+        }
+        if (control_variate_) {
+            out["square_mass"] = device_view(
+                person_square_mass_.data(), {k, n}
+            );
+        }
+        if (probe_column_diagnostic_) {
+            out["per_probe"] = device_view(
+                probe_directed_.data(), {b, k, p, k, p}
+            );
+        }
+        device_engine_.attr("seal")(
+            device_view(base_sources_.data(), {k, b, n}),
+            device_view(fixed_coefficients_.data(), {
+                k, b, static_cast<size_t>(q_),
+                static_cast<size_t>(fixed_rank_)
+            }),
+            variant_group_count_ > 0
+                ? device_view(variant_group_ids_.data(), {m}) : nb::none(),
+            s > 0 ? device_view(variant_partition_ids_.data(), {m})
+                  : nb::none(),
+            s > 0 ? device_view(variant_stratum_.data(), {m, k}) : nb::none(),
+            out
+        );
+        for (int start = 0; start < variants_;
+             start += variant_block_width_) {
+            const int stop = std::min(variants_, start + variant_block_width_);
+            const int64_t block = start / variant_block_width_;
+            check_cancelled();
+            set_progress(
+                ProgressPhase::pass2, ProgressSubphase::target_product,
+                block, block, start, stop, 0, 1
+            );
+            device_engine_.attr("target")(start, stop);
+            observed_variant_visits_ += stop - start;
+            ++observed_block_reads_;
+        }
+        missing_calls_ += nb::cast<int64_t>(
+            device_engine_.attr("finish")()
+        );
+        device_evidence_ = device_engine_.attr("evidence")();
+        const int64_t checked = nb::cast<int64_t>(
+            device_evidence_["checked_products"]
+        );
+        independent_integrity_audit_count_ += checked;
+        integrity_audit_count_ += checked;
     }
-    if (invalid_lrow != 0) {
+    // `finish` was the engine's last write into this context's memory.
+    std::vector<double>().swap(device_squared_norm_);
+    record_cancellation(variants_, magnitudes.data(), results.data());
+    const auto finite = [](const std::vector<double>& values) {
+        return std::all_of(values.begin(), values.end(), [](double value) {
+            return std::isfinite(value);
+        });
+    };
+    if (!finite(directed_) || !finite(group_directed_) ||
+        !finite(stratum_directed_) || !finite(variant_intercept_) ||
+        !finite(directional_)) {
         throw std::runtime_error(
             "Generalized directional target row is non-finite"
         );
     }
-    // rows holds the finished rows of this tile. They are copied
-    // into the panel only when it is published, summed within the
-    // variant groups when groups are configured, and reduced to the
-    // variant layer (per-SNP intercepts and stratum sums) when it is.
-    if (variant_group_count_ > 0) {
-        accumulate_group_directed(
-            start, width, rows, directed_columns
-        );
-    }
-    if (variant_layer_strata_ > 0) {
-        accumulate_variant_layer(
-            start, width, rows, directed_columns
-        );
-    }
-    directed_block_.resize(checked_mul(
-        static_cast<size_t>(annotations_count_),
-        static_cast<size_t>(directed_columns),
-        "generalized directed block"
-    ));
-    const MatrixFingerprint lrow_fingerprint =
-        fingerprint_row_major_matrix(
-            width, directed_columns, rows, directed_columns,
-            threads_
-        );
-    const auto directed_wall = std::chrono::steady_clock::now();
-    const double directed_cpu = process_cpu_seconds_now();
-    const int64_t directed_repairs = dgemm_row_tn_partitioned(
-        annotations_count_, directed_columns, width,
-        annotation_values_.data()
-            + static_cast<size_t>(start)
-                * static_cast<size_t>(annotations_count_),
-        annotations_count_, rows, directed_columns,
-        directed_block_.data(), directed_columns, threads_,
-        lrow_fingerprint
-    );
-    const double directed_wall_seconds =
-        generalized_elapsed_seconds(directed_wall);
-    const double directed_cpu_seconds = std::max(
-        0.0, process_cpu_seconds_now() - directed_cpu
-    );
-    directed_aggregation_wall_seconds_ += directed_wall_seconds;
-    directed_aggregation_cpu_seconds_ += directed_cpu_seconds;
-    record_gemm_shape(
-        "pass2_directed_aggregation_tn", true,
-        annotations_count_, directed_columns, width,
-        directed_wall_seconds, directed_cpu_seconds
-    );
-    repaired_columns_ += directed_repairs;
-    for (size_t index = 0; index < directed_block_.size(); ++index) {
-        directed_[index] += directed_block_[index];
-    }
-    reduction_wall_seconds_ +=
-        generalized_elapsed_seconds(output_reduction_wall);
-    reduction_cpu_seconds_ += std::max(
-        0.0, process_cpu_seconds_now() - output_reduction_cpu
-    );
-    set_progress(
-        ProgressPhase::pass2, ProgressSubphase::output_reduction,
-        block + 1, block, start, stop, width, width
-    );
-}
-
-void GeneralizedGxELDScoreDirectContext::collect_device_rows() {
-    // Called with the GIL held.
-    nb::tuple done = nb::cast<nb::tuple>(device_engine_.attr("collect")());
-    using View = nb::ndarray<nb::numpy, const double, nb::c_contig>;
-    const int start = nb::cast<int>(done[0]);
-    const View rows = nb::cast<View>(done[1]);
-    const View magnitudes = nb::cast<View>(done[2]);
-    const View results = nb::cast<View>(done[3]);
-    const size_t width = magnitudes.size();
-    if (start < 0 || width == 0 || results.size() != width ||
-        static_cast<size_t>(start) + width > static_cast<size_t>(variants_) ||
-        rows.size() != width * static_cast<size_t>(pairs_)
-            * static_cast<size_t>(components_)) {
-        throw std::runtime_error("The device engine returned a wrong block");
-    }
-    nb::gil_scoped_release release;
-    reduce_target_rows(
-        start, static_cast<int>(width), rows.data(), magnitudes.data(),
-        results.data()
-    );
-}
-
-void GeneralizedGxELDScoreDirectContext::execute_device_pass2() {
-    const size_t k = static_cast<size_t>(annotations_count_);
-    const size_t b = static_cast<size_t>(probes_);
-    const size_t c = static_cast<size_t>(components_);
-    const size_t n = static_cast<size_t>(rows_);
-    nb::gil_scoped_acquire gil;
-    device_engine_.attr("seal")(
-        device_view(base_sources_.data(), {k, b, n}),
-        device_view(fixed_coefficients_.data(), {
-            k, b, static_cast<size_t>(q_), static_cast<size_t>(fixed_rank_)
-        })
-    );
-    for (int start = 0; start < variants_; start += variant_block_width_) {
-        const int stop = std::min(variants_, start + variant_block_width_);
-        const int64_t block = start / variant_block_width_;
-        while (nb::cast<bool>(device_engine_.attr("full")())) {
-            collect_device_rows();
-        }
-        check_cancelled();
-        set_progress(
-            ProgressPhase::pass2, ProgressSubphase::target_product,
-            progress_completed_blocks_.load(std::memory_order_relaxed),
-            block, start, stop, 0, 1
-        );
-        device_engine_.attr("target")(start, device_packed_view(start, stop));
-        release_packed_range(start, stop);
-        observed_variant_visits_ += stop - start;
-        ++observed_block_reads_;
-    }
-    while (nb::cast<bool>(device_engine_.attr("pending")())) {
-        collect_device_rows();
-    }
-    missing_calls_ += nb::cast<int64_t>(device_engine_.attr("finish")(
-        device_view(component_kernel_diagonal_.data(), {c, n}),
-        control_variate_
-            ? device_view(person_square_mass_.data(), {k, n}) : nb::none(),
-        probe_column_diagnostic_
-            ? device_view(probe_directed_.data(), {b, c, c}) : nb::none()
-    ));
-    // `finish` was the engine's last write into this context's memory.
-    std::vector<double>().swap(device_squared_norm_);
-    device_evidence_ = device_engine_.attr("evidence")();
-    const int64_t checked = nb::cast<int64_t>(
-        device_evidence_["checked_products"]
-    );
-    independent_integrity_audit_count_ += checked;
-    integrity_audit_count_ += checked;
 }
 
 void GeneralizedGxELDScoreDirectContext::finalize_scientific_outputs() {

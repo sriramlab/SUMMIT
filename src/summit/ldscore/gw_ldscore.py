@@ -23,6 +23,10 @@ from contextlib import contextmanager, nullcontext
 from threadpoolctl import threadpool_limits
 
 from .._early_numa import attest_numa_policy_request
+from ..core.genotype import BedFile, PgenFile, pgen_has_dosages
+from ..core.devices import free_device_memory, parse_device, resolve_devices
+from ..core.products import FINE, STANDARD
+from .gw_ldscore_device import LDScoreInputs, ld_score_sums
 
 from .genotype_source import (
     PgenBlockReader,
@@ -272,20 +276,6 @@ def _validated_thread_capacity(cfg: Mapping, caller_affinity_capacity: int) -> i
         expected_threads=expected_threads,
     )
     return int(attestation["effective_openmp_capacity"])
-
-
-def _parse_device_str(s: str) -> tuple[str, int | None]:
-    from ..cli_options import parse_device
-
-    return parse_device(s)
-
-
-def _pick_cuda_index_auto(gcu):
-    gpus = gcu.list_gpus()
-    if not gpus:
-        raise RuntimeError("CUDA requested but no GPUs are visible.")
-    best = max(gpus, key=lambda d: int(d["free_bytes"]))
-    return int(best["id"]), int(best["free_bytes"]), int(best["total_bytes"])
 
 
 def _parse_cpu_list(text: str) -> set[int]:
@@ -742,6 +732,12 @@ def _bounded_vtile_sizes(nvecs: int, vmax: int, granularity: int = 64) -> list[i
     return [min(width, nvecs - start) for start in range(0, nvecs, width)]
 
 
+def _vector_run(nvecs: int) -> int:
+    """How many consecutive random vectors one generator draws when all of them are processed together: the largest
+    multiple of 64. Releases up to 1.1.0 processed these runs one after the other; a seed gives the same LD scores."""
+    return _bounded_vtile_sizes(nvecs, nvecs)[0]
+
+
 def _set_openmp_threads_runtime(n: int) -> None:
     n = max(1, int(n))
     os.environ["OMP_NUM_THREADS"] = str(n)
@@ -856,49 +852,6 @@ def _clear_gwld_native_scratch() -> None:
         gwldcore.clear_gwld_genotype_scratch()
     except AttributeError:
         pass
-
-
-def _round_up_to(x, gran):
-    return int(((x + gran - 1) // gran) * gran)
-
-
-def _build_balanced_vtiles(V, vmax, gran=64, max_tiles=4):
-    vmax = max(gran, (vmax // gran) * gran)
-    if vmax >= V:
-        return [(0, V)]
-    tiles = int(math.ceil(V / vmax))
-    tiles = min(max_tiles, max(2, tiles))
-    q, r = divmod(V, tiles)
-    sizes = []
-    for t in range(tiles):
-        sz = q + (1 if t < r else 0)
-        sz = min(vmax, _round_up_to(sz, gran))
-        sizes.append(sz)
-
-    total = sum(sizes)
-    over = total - V
-    t = len(sizes) - 1
-    while over > 0 and t >= 0:
-        bleed = min(over, sizes[t] - max(gran, q))
-        bleed = (bleed // gran) * gran
-        if bleed > 0:
-            sizes[t] -= bleed
-            over -= bleed
-        t -= 1
-
-    vtiles, v0 = [], 0
-    for sz in sizes:
-        if sz <= 0:
-            continue
-        if v0 + sz > V:
-            sz = V - v0
-        if sz <= 0:
-            break
-        vtiles.append((v0, sz))
-        v0 += sz
-    if v0 < V:
-        vtiles.append((v0, V - v0))
-    return vtiles
 
 
 def _zero_colmajor_bin_runs(X: np.ndarray, zero_bins: np.ndarray, vcount: int) -> None:
@@ -1275,7 +1228,6 @@ class GenomewideLDScore:
                 target_xz_mem="auto",
                 target_mem=None,
                 device='cpu',
-                use_tp32=False,
                 correct_skew: bool = False,
                 write_kmoments: bool = False,
                 skip_kmoments=None,
@@ -1367,8 +1319,6 @@ class GenomewideLDScore:
             unsupported = []
             if str(impute_method).strip().lower() != "mean":
                 unsupported.append("HWE imputation")
-            if _parse_device_str(device)[0] != "cpu":
-                unsupported.append("CUDA")
             if self.correct_skew:
                 unsupported.append("finite-sample skew correction")
             if self.write_kmoments:
@@ -1434,43 +1384,8 @@ class GenomewideLDScore:
         except Exception as e:
             self.log._log(f"[gwldcore] set_num_threads failed (non-fatal): {e}")
 
-        self.device_raw = device
-        self.device_kind, self.device_index = _parse_device_str(device)
         self.dtype = np.float32 if dtype in (np.float32, 'float32', 'f4') else np.float64
-        self.use_tp32 = bool(use_tp32)
-        if self.use_tp32 and self.dtype is np.float64:
-            self.log._log("[warn] --use-tp32 only affects float32; ignored for float64.")
-            self.use_tp32 = False
-
-        if self.device_kind == "cuda":
-            try:
-                import gwldcore_cuda as _gcu
-                gpus = _gcu.list_gpus()
-                if not gpus:
-                    raise RuntimeError("CUDA requested but no GPUs are visible.")
-                if self.device_index is None:
-                    self.device_index = int(max(gpus, key=lambda d: int(d["free_bytes"]))["id"])
-                else:
-                    ids = {int(d["id"]) for d in gpus}
-                    if self.device_index not in ids:
-                        raise RuntimeError(f"Requested cuda:{self.device_index} not visible; available: {sorted(ids)}")
-                self.use_cuda = True
-                self.log._log(f"GPU backend enabled on cuda:{self.device_index} (TP32={'on' if self.use_tp32 else 'off'})")
-            except Exception as e:
-                self.use_cuda = False
-                self.device_kind = "cpu"
-                self.device_index = None
-                self.log._log(f"[GPU] disabled: {e} (falling back to CPU)")
-        else:
-            self.use_cuda = False
-
-        if self.use_cuda and (self.impute_method == "hwe" or self.use_mailman):
-            self.log._log("[GPU] HWE-imputation / Mailman path is CPU-only; falling back to CPU.")
-            self.use_cuda = False
-            self.device_kind = "cpu"
-            self.device_index = None
-
-        self.device = "cpu" if self.device_kind == "cpu" else f"cuda:{self.device_index}"
+        self.devices = self._choose_devices(device)
 
         self.start_time = utils._get_time()
         self.log._log("Genome-wide LD score calculation started at: " + utils._get_timestr(self.start_time))
@@ -1584,7 +1499,7 @@ class GenomewideLDScore:
 
         self.outpath = out_path
         self.inv_sqrt_resvar_all = None
-        if self.genotype_format == "pgen":
+        if self.genotype_format == "pgen" and (not self.devices or self._rel_pairs is not None):
             self._pgen_reader = PgenBlockReader(
                 pgen_path=self.pgen_path,
                 raw_sample_ct=self.raw_nsamp,
@@ -1608,6 +1523,24 @@ class GenomewideLDScore:
                 f"({buffer_mib:.2f} MiB), dtype={np.dtype(self.dtype).name}."
             )
 
+    def _choose_devices(self, device) -> tuple[str, ...]:
+        """The GPUs of a --device value; none for the CPU. "auto" uses the CPU for what the GPUs do not support."""
+        devices = resolve_devices(device)
+        if not devices:
+            return ()
+        problems = [name for name, on in (
+            ("HWE imputation (--impute-method hwe)", self.impute_method == "hwe"),
+            ("--correct-skew", self.correct_skew), ("--write-kmoments", self.write_kmoments),
+            ("PGEN dosages (plink2 --make-pgen erase-dosage writes the hard calls)",
+             self.genotype_format == "pgen" and pgen_has_dosages(self.pgen_path))) if on]
+        if not problems:
+            self.log._log(f"[device] genotype products on {', '.join(devices)}")
+            return devices
+        if parse_device(device) != "auto":
+            raise ValueError(f"--device {device} does not support {', '.join(problems)}. Use --device cpu.")
+        self.log._log(f"[device] {', '.join(problems)} runs on the CPU; the GPUs are not used.")
+        return ()
+
     def close(self):
         reader = getattr(self, "_pgen_reader", None)
         if reader is not None:
@@ -1626,7 +1559,9 @@ class GenomewideLDScore:
         )
 
         snp_var = np.zeros(int(self.nsnps), dtype=np.float64) if self.snp_var_weights else None
-        inv_all, mu22 = gwldcore.precompute_residual_variances_bed(
+        kernel = (gwldcore.precompute_residual_variances_bed if self.dtype is np.float32
+                  else gwldcore.precompute_residual_variances_bed_fp64)
+        inv_all, mu22 = kernel(
             bed_prefix=self.bed_prefix,
             fam_path=self.fam_path,
             nsnps=int(self.nsnps),
@@ -1798,18 +1733,9 @@ class GenomewideLDScore:
             self.log._log(f"!!! The number of SNPs in the .bed file ({self.nsnps}) does not match the .bim file ({len(self.snplist)}) !!!")
             sys.exit(1)
 
-    def _compute_ldscore(self):
-        self.log._log(f"num_vecs: {self.nvecs}, step_size: {self.step_size}, seed: {self.root_seed}")
-        self.log._log(f"Using {self.rand_dist} random vectors.")
-        self.log._log(
-            f"[backend] genotype={self.genotype_format.upper()} ; "
-            f"Mailman={'on' if self.use_mailman else 'off'} ; impute={self.impute_method}"
-        )
-        if self.C is not None:
-            self.log._log(f"Covariate-adjusted partial correlations (N_eff={self.N_eff}, p={self.p_eff}).")
-        else:
-            self.log._log("No covariates: standard LD scores (squared correlations).")
-
+    def _accumulate_on_cpu(self):
+        """Both passes on the CPU. Returns the sums over random vectors of the squared products (variants x
+        annotations), the fourth powers added over variants (or None), and by variant (or None)."""
         H = self.num_threads
         # Phase 1 calls BLAS on small per-tile products from inside an OpenMP team. A multithreaded BLAS called from
         # several OpenMP threads at once (pthreads OpenBLAS) serialises those calls, so the team runs one BLAS thread
@@ -1818,7 +1744,6 @@ class GenomewideLDScore:
         t_blas1 = max(1, int(os.environ.get("SUMMIT_P1_BLAS", "1")))
         t_omp1 = max(1, int(os.environ.get("SUMMIT_P1_OMP", str(max(1, H // t_blas1)))))
 
-        self._mu22_precomputed = None
         gwldcore.clear_phase1_csr_cache()
 
         fuse_resvar = (
@@ -1868,8 +1793,9 @@ class GenomewideLDScore:
                 "The configured sketch-memory limit cannot hold one probe: "
                 f"required={denom} bytes, limit={int(target_gib * (1024**3))} bytes."
             )
-        vtiles = _bounded_vtile_sizes(self.nvecs, vtile_guess)
-        assert sum(vtiles) == self.nvecs
+        # One round of two passes when every sketch fits. The vectors are then drawn in the runs of `_vector_run`.
+        vtiles = [self.nvecs] if vtile_guess >= self.nvecs else _bounded_vtile_sizes(self.nvecs, vtile_guess)
+        v_run = _vector_run(self.nvecs)
 
         if len(vtiles) == 1:
             self.log._log(f"[auto_vchunk] dtype={self.dtype} target≈{target_gib:.1f} GiB, v_tiles=[{vtiles[0]}] → Xz≈{(self.nsamp * self.nbins * vtiles[0] * itemsize) / (1024**3):.2f} GiB")
@@ -1898,38 +1824,7 @@ class GenomewideLDScore:
         ann_blocks = [self.annot[s:e] for (s, e) in blocks]
         inv_blocks = [self.inv_sqrt_resvar_all[s:e] for (s, e) in blocks]
 
-        dev_kind, dev_idx_req = _parse_device_str(getattr(self, "device", "cpu"))
-        use_tf32 = bool(getattr(self, "use_tp32", False))
-        use_cuda_backend = False
-        gcu = None
-        dev_idx = None
-        if dev_kind == "cuda":
-            try:
-                import gwldcore_cuda as gcu
-                if dev_idx_req is None:
-                    dev_idx, _, _ = _pick_cuda_index_auto(gcu)
-                else:
-                    gl = gcu.list_gpus()
-                    ids = {int(g["id"]) for g in gl}
-                    if dev_idx_req not in ids:
-                        raise RuntimeError(f"Requested cuda:{dev_idx_req} not visible among {sorted(ids)}")
-                    dev_idx = dev_idx_req
-                if self.verbose:
-                    self.log._log(f"[GPU] Using cuda:{dev_idx} (TF32={'on' if use_tf32 else 'off'})")
-                use_cuda_backend = True
-            except Exception as e:
-                self.log._log(f"[GPU] Falling back to CPU: {e}")
-                use_cuda_backend = False
-
-        if use_cuda_backend and self.estimate_mc_noise:
-            self.log._log(
-                "[mc] CUDA phase 2 does not yet expose probe fourth-moment accumulators; "
-                "using a CPU phase-2 backend so the requested MC diagnostic is not omitted."
-            )
-            use_cuda_backend = False
-
-        meansq_chunk = np.zeros_like(meansq_accum, dtype=self.dtype, order='C') if use_cuda_backend else None
-        use_mailman_backend = bool((not use_cuda_backend) and self.use_mailman and self.impute_method == "hwe")
+        use_mailman_backend = bool(self.use_mailman and self.impute_method == "hwe")
         phase1_init = None
         if not use_mailman_backend:
             Xz_chunk = np.empty((self.nsamp, int(self.nbins) * int(Vmax)), dtype=self.dtype, order='F')
@@ -1993,6 +1888,7 @@ class GenomewideLDScore:
                                         kmax_hint=kmax_hint,
                                         rand_dist=self.rand_dist,
                                         seed=self.root_seed,
+                                        v_run=v_run,
                                         Xz2d_chunk=Xz_view,
                                         project_right=False,
                                         C=resvar_C,
@@ -2017,6 +1913,7 @@ class GenomewideLDScore:
                                         kmax_hint=kmax_hint,
                                         rand_dist=self.rand_dist,
                                         seed=self.root_seed,
+                                        v_run=v_run,
                                         Xz2d_chunk=Xz_view,
                                         bin_init_mask=phase1_init,
                                         project_right=False,
@@ -2040,6 +1937,7 @@ class GenomewideLDScore:
                                         kmax_hint=kmax_hint,
                                         rand_dist=self.rand_dist,
                                         seed=self.root_seed,
+                                        v_run=v_run,
                                         Xz2d_chunk=Xz_view,
                                         bin_init_mask=phase1_init,
                                         C=resvar_C,
@@ -2071,44 +1969,50 @@ class GenomewideLDScore:
                             gwldcore.project_colmajor_inplace(Xz_view, self.C, self.cov_R)
 
                 t2_total = 0.0
-                if use_cuda_backend:
-                    meansq_chunk.fill(0)
-                    with set_parallelism(omp_threads=1, blas_threads=1):
-                        for blk_idx, (s, e) in enumerate(blocks):
-                            inv_left = inv_blocks[blk_idx]
-                            t0 = time.perf_counter()
-                            gcu.phase2_compute_XtXz_bed(
-                                bed_prefix=bed_prefix,
-                                fam_path=fam_path,
-                                blk_start=int(s), blk_end=int(e),
-                                row_sel=row_sel,
-                                ddof=ddof,
-                                inv_left=inv_left,
-                                nvecs=int(Vt),
-                                vchunk=int(Vt),
-                                Xz2d=Xz_view,
-                                meansq=meansq_chunk,
-                                C=None,
-                                R=None,
-                                N_denom=int(N_denom),
-                                use_tf32=use_tf32,
-                                device_index=int(dev_idx),
-                            )
-                            t2_total += (time.perf_counter() - t0)
-                            bar.update(1.0 - w1)
-                    meansq_accum += (meansq_chunk * Vt)
+                if use_mailman_backend:
+                    pref_ex = ThreadPoolExecutor(max_workers=1)
+                    try:
+                        with set_parallelism(omp_threads=self.num_threads, blas_threads=1):
+                            for blk_idx, (s, e) in enumerate(blocks):
+                                inv_left = inv_blocks[blk_idx]
+                                if blk_idx + 1 < len(blocks):
+                                    s2, e2 = blocks[blk_idx + 1]
+                                    pref_ex.submit(gwldcore.prefetch_bed_block, bed_prefix, fam_path, int(s2), int(e2), 1)
+                                t0 = time.perf_counter()
+                                gwldcore.phase2_accum_XtXz_bed_mailman_rowmajor(
+                                    bed_prefix=bed_prefix,
+                                    fam_path=fam_path,
+                                    blk_start=int(s),
+                                    blk_end=int(e),
+                                    row_sel=row_sel,
+                                    ddof=ddof,
+                                    inv_left=inv_left,
+                                    tile_nvecs=int(Vt),
+                                    Xz2d=Xz_view,
+                                    meansq_accum=meansq_accum,
+                                    mc_aggregate_sumsq=mc_aggregate_sumsq,
+                                    mc_per_snp_sumsq=mc_per_snp_sumsq,
+                                    sum_Xz=sum_Xz_view,
+                                    N_denom=int(N_denom),
+                                    impute_seed=int(self.impute_seed),
+                                )
+                                t2_total += (time.perf_counter() - t0)
+                                bar.update(1.0 - w1)
+                    finally:
+                        pref_ex.shutdown(wait=True)
                 else:
-                    if use_mailman_backend:
-                        pref_ex = ThreadPoolExecutor(max_workers=1)
-                        try:
-                            with set_parallelism(omp_threads=self.num_threads, blas_threads=1):
-                                for blk_idx, (s, e) in enumerate(blocks):
-                                    inv_left = inv_blocks[blk_idx]
-                                    if blk_idx + 1 < len(blocks):
-                                        s2, e2 = blocks[blk_idx + 1]
-                                        pref_ex.submit(gwldcore.prefetch_bed_block, bed_prefix, fam_path, int(s2), int(e2), 1)
-                                    t0 = time.perf_counter()
-                                    gwldcore.phase2_accum_XtXz_bed_mailman_rowmajor(
+                    pref_ex = ThreadPoolExecutor(max_workers=1)
+                    try:
+                        with set_parallelism(omp_threads=1, blas_threads=self.num_threads):
+                            for blk_idx, (s, e) in enumerate(blocks):
+                                inv_left = inv_blocks[blk_idx]
+                                if self.genotype_format == "bed" and blk_idx + 1 < len(blocks):
+                                    s2, e2 = blocks[blk_idx + 1]
+                                    pref_ex.submit(gwldcore.prefetch_bed_block, bed_prefix, fam_path, int(s2), int(e2), 1)
+
+                                t0 = time.perf_counter()
+                                if self.genotype_format == "bed":
+                                    gwldcore.phase2_accum_XtXz_bed(
                                         bed_prefix=bed_prefix,
                                         fam_path=fam_path,
                                         blk_start=int(s),
@@ -2121,64 +2025,31 @@ class GenomewideLDScore:
                                         meansq_accum=meansq_accum,
                                         mc_aggregate_sumsq=mc_aggregate_sumsq,
                                         mc_per_snp_sumsq=mc_per_snp_sumsq,
-                                        sum_Xz=sum_Xz_view,
+                                        C=None,
+                                        R=None,
                                         N_denom=int(N_denom),
+                                        impute_mode=self.impute_method,
                                         impute_seed=int(self.impute_seed),
                                     )
-                                    t2_total += (time.perf_counter() - t0)
-                                    bar.update(1.0 - w1)
-                        finally:
-                            pref_ex.shutdown(wait=True)
-                    else:
-                        pref_ex = ThreadPoolExecutor(max_workers=1)
-                        try:
-                            with set_parallelism(omp_threads=1, blas_threads=self.num_threads):
-                                for blk_idx, (s, e) in enumerate(blocks):
-                                    inv_left = inv_blocks[blk_idx]
-                                    if self.genotype_format == "bed" and blk_idx + 1 < len(blocks):
-                                        s2, e2 = blocks[blk_idx + 1]
-                                        pref_ex.submit(gwldcore.prefetch_bed_block, bed_prefix, fam_path, int(s2), int(e2), 1)
-
-                                    t0 = time.perf_counter()
-                                    if self.genotype_format == "bed":
-                                        gwldcore.phase2_accum_XtXz_bed(
-                                            bed_prefix=bed_prefix,
-                                            fam_path=fam_path,
-                                            blk_start=int(s),
-                                            blk_end=int(e),
-                                            row_sel=row_sel,
-                                            ddof=ddof,
-                                            inv_left=inv_left,
-                                            tile_nvecs=int(Vt),
-                                            Xz2d=Xz_view,
-                                            meansq_accum=meansq_accum,
-                                            mc_aggregate_sumsq=mc_aggregate_sumsq,
-                                            mc_per_snp_sumsq=mc_per_snp_sumsq,
-                                            C=None,
-                                            R=None,
-                                            N_denom=int(N_denom),
-                                            impute_mode=self.impute_method,
-                                            impute_seed=int(self.impute_seed),
-                                        )
-                                    else:
-                                        Geno = self._pgen_reader.read_standardized_block(s, e)
-                                        gwldcore.phase2_accum_XtXz_geno(
-                                            Geno=Geno,
-                                            blk_start=int(s),
-                                            inv_left=inv_left,
-                                            tile_nvecs=int(Vt),
-                                            Xz2d=Xz_view,
-                                            meansq_accum=meansq_accum,
-                                            mc_aggregate_sumsq=mc_aggregate_sumsq,
-                                            mc_per_snp_sumsq=mc_per_snp_sumsq,
-                                            C=None,
-                                            R=None,
-                                            N_denom=int(N_denom),
-                                        )
-                                    t2_total += (time.perf_counter() - t0)
-                                    bar.update(1.0 - w1)
-                        finally:
-                            pref_ex.shutdown(wait=True)
+                                else:
+                                    Geno = self._pgen_reader.read_standardized_block(s, e)
+                                    gwldcore.phase2_accum_XtXz_geno(
+                                        Geno=Geno,
+                                        blk_start=int(s),
+                                        inv_left=inv_left,
+                                        tile_nvecs=int(Vt),
+                                        Xz2d=Xz_view,
+                                        meansq_accum=meansq_accum,
+                                        mc_aggregate_sumsq=mc_aggregate_sumsq,
+                                        mc_per_snp_sumsq=mc_per_snp_sumsq,
+                                        C=None,
+                                        R=None,
+                                        N_denom=int(N_denom),
+                                    )
+                                t2_total += (time.perf_counter() - t0)
+                                bar.update(1.0 - w1)
+                    finally:
+                        pref_ex.shutdown(wait=True)
 
                 _clear_phase2_native_scratch()
 
@@ -2216,6 +2087,62 @@ class GenomewideLDScore:
                 f"missing-values-across-scans={self._pgen_reader.missing_values}, "
                 f"time={decode_seconds:.3f}s, rate={rate:.1f} variants/s."
             )
+        return meansq_accum, mc_aggregate_sumsq, mc_per_snp_sumsq
+
+    def _accumulate_on_devices(self):
+        """Both passes on the GPUs, with the random vectors of a CPU run whose sketches fit in memory at once. Returns
+        what `_accumulate_on_cpu` does."""
+        step = int(self.step_size)
+
+        def draw(start, stop):
+            out = np.empty((stop - start, self.nvecs), dtype=self.dtype, order="F")
+
+            def one(s):
+                z = np.empty((min(step, stop - s), self.nvecs), dtype=self.dtype, order="F")
+                gwldcore.random_vectors(z, blk_start=int(s), v_start=0, rand_dist=self.rand_dist, seed=self.root_seed,
+                                        v_run=_vector_run(self.nvecs))
+                out[s - start: s - start + len(z)] = z
+            list(drawers.map(one, range(start, stop, step)))
+            return out
+
+        inputs = LDScoreInputs(
+            rows=self.row_sel, n=int(self.nsamp), ddof=int(self.ddof),
+            covariates=None if self.C is None else np.asarray(self.C, dtype=np.float64),
+            annotations=self.annot, variance_weights=self.snp_var_weights, smallest_variance=self.eps_var,
+            vectors=self.nvecs, digits=STANDARD if self.dtype is np.float32 else FINE)
+        kind = BedFile if self.genotype_format == "bed" else PgenFile
+        genotypes = kind(self.genotype_input.genotype_path, self.raw_nsamp, int(self.nsnps))
+        threads = max(1, min(16, int(self.num_threads)))
+        try:
+            with ThreadPoolExecutor(threads) as drawers, \
+                    tqdm(total=100, desc="GW-LD progress", unit="%", bar_format="{l_bar}{bar}| {elapsed}<{remaining}") as bar:
+                sums = ld_score_sums(
+                    self.devices, genotypes, inputs, draw, step=step, free_bytes=free_device_memory(self.devices),
+                    by_variant=self.write_ld_mc_var, reader_threads=threads,
+                    progress=lambda share: bar.update(min(100 * share, 100 - bar.n)),
+                    log=lambda text: self.log._log(f"[device] {text}"))
+        finally:
+            genotypes.close()
+        if self.snp_var_weights:
+            self.snp_var = sums.variance_share
+            self._apply_snp_var_weights()
+        return sums.squares, sums.fourth_total if self.estimate_mc_noise else None, sums.fourth
+
+    def _compute_ldscore(self):
+        self.log._log(f"num_vecs: {self.nvecs}, step_size: {self.step_size}, seed: {self.root_seed}")
+        self.log._log(f"Using {self.rand_dist} random vectors.")
+        self.log._log(
+            f"[backend] genotype={self.genotype_format.upper()} ; "
+            f"Mailman={'on' if self.use_mailman else 'off'} ; impute={self.impute_method}"
+        )
+        if self.C is not None:
+            self.log._log(f"Covariate-adjusted partial correlations (N_eff={self.N_eff}, p={self.p_eff}).")
+        else:
+            self.log._log("No covariates: standard LD scores (squared correlations).")
+
+        self._mu22_precomputed = None
+        meansq_accum, mc_aggregate_sumsq, mc_per_snp_sumsq = (
+            self._accumulate_on_devices() if self.devices else self._accumulate_on_cpu())
 
         if self.estimate_mc_noise:
             integrated_var, aggregate_info = _integrated_mc_variance_from_probe_sums(

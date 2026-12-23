@@ -587,6 +587,33 @@ def test_composable_reference_keeps_the_panel(tmp_path: Path) -> None:
     )
 
 
+@needs_native
+@pytest.mark.parametrize("mode", ("inference", "composable"))
+@pytest.mark.parametrize("devices", (("cpu",), ("cpu", "cpu")))
+def test_reference_through_the_device_engine(tmp_path: Path, monkeypatch, mode, devices) -> None:
+    """``device`` changes where the products run and nothing the fit reads."""
+    wf = _workflow()
+    data = _workflow_case(tmp_path)
+    options = dict(blocks=4) if mode == "inference" else dict(blocks=4, mode=mode)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        native, _ = _reference(wf, data, **options)
+        asked = []
+        monkeypatch.setattr(wf, "resolve_devices", lambda name: asked.append(name) or devices)
+        monkeypatch.setattr(wf, "free_device_memory", lambda names: 1 << 30)
+        device, _ = _reference(wf, data, device="cuda", **options)
+    assert asked == ["cuda"]
+    expected, found = native.artifact, device.artifact
+    for name in (
+        "block_directed_numerator", "block_annotation_mass", "directed_numerator",
+        "genetic_gram", "same_person", "probe_directed_numerator", "directional_ldscores",
+    ):
+        a, b = getattr(expected, name), getattr(found, name)
+        assert (a is None) == (b is None), name
+        if a is not None:
+            np.testing.assert_allclose(b, a, rtol=1e-8, atol=1e-8 * np.max(np.abs(a)), err_msg=name)
+
+
 # ---------------------------------------------------------- chromosome route
 
 

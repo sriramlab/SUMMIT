@@ -108,7 +108,8 @@ def _fit_from_genotypes(ctx: Context) -> list[Call]:
                                     "one by one instead")
     out = a.out
     ld = ["--geno", a.geno, "--out", out + ".ld"] + tokens_for(
-        ctx, ["covar", "annot", "seed", "threads", "memory_gib", "quiet"], dict(FLAG, covar="--covar", annot="--annot"))
+        ctx, ["covar", "annot", "seed", "device", "threads", "memory_gib", "quiet"],
+        dict(FLAG, covar="--covar", annot="--annot"))
     gw = ["sumstats", "--geno", a.geno, "--pheno", a.pheno, "--out", out + ".gwas", "--quiet"]
     gw += tokens_for(ctx, ["covar", "keep", "threads", "memory_gib"],
                       dict(covar="--covar", keep="--keep", threads="--threads", memory_gib="--memory-gib"))
@@ -146,7 +147,7 @@ command("report", "a readable description and check of a SUMMIT output", rank=8,
 FIT_PLAIN = Step((), "heritability (one input) or genetic correlation (two inputs, or an rg manifest); with --geno "
                      "and --pheno, the LD scores and summary statistics first (kept as OUT.ld.* and OUT.gwas.sumstats)",
                  {n: None for n in ("sumstats", "ldscores", "annot", "njack", "seed", "geno", "pheno", "trait",
-                                    "covar", "keep", "matrix", "threads", "memory_gib", "quiet", "overwrite")},
+                                    "covar", "keep", "matrix", "device", "threads", "memory_gib", "quiet", "overwrite")},
                  build=_fit_sumstats, older="--h2, --rg", results=("{out}.results.tsv",))
 
 route("ldscore", "", {

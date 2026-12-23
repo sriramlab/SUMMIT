@@ -8,22 +8,23 @@ import pytest
 
 
 @pytest.mark.parametrize("value,expected", [
-    ("cpu", "cpu"), ("cuda", "cuda"), ("cuda:0", "cuda:0"), (" CUDA:12 ", "cuda:12"), ("cuda:01", "cuda:1"),
+    ("cpu", "cpu"), ("auto", "auto"), ("cuda", "cuda"), ("cuda:0", "cuda:0"), (" CUDA:12 ", "cuda:12"),
+    ("cuda:01", "cuda:1"), ("cuda:1,0", "cuda:1,0"),
 ])
 def test_device_names(value, expected):
     from summit.cli import build_parser
     assert build_parser().parse_args(["--device", value]).device == expected
 
 
-@pytest.mark.parametrize("value", ["gpu", "", "cuda:", "cuda:x", "cuda:-1", "cuda:1:2", "cpu:0", "cuda0"])
+@pytest.mark.parametrize("value", ["gpu", "", "cuda:", "cuda:x", "cuda:-1", "cuda:1:2", "cpu:0", "cuda0", "cuda:1,1"])
 def test_unknown_devices_stop(value):
     from summit.cli import build_parser
-    from summit.ldscore.gw_ldscore import _parse_device_str
+    from summit.core.devices import parse_device
     with pytest.raises(SystemExit) as error:
         build_parser().parse_args(["--device", value])
     assert error.value.code == 2
-    with pytest.raises(ValueError, match="device must be cpu, cuda or cuda:N"):
-        _parse_device_str(value)
+    with pytest.raises(ValueError, match="device must be cpu, auto, cuda, or cuda:N"):
+        parse_device(value)
 
 
 def test_decoding_stays_within_the_compute_threads_and_the_launch_cpus():
@@ -49,15 +50,15 @@ print(json.dumps({{"decode": decode, "cpus": sorted(os.sched_getaffinity(0))}}))
     assert result["cpus"] == allowed[:4]                           # the launch mask is kept
 
 
-def test_gpu_device_without_the_gpu_module_stops(tmp_path):
-    """--device cuda used to fall back to the CPU without a word; the GPU module is not part of this release."""
+def test_a_gpu_that_is_not_there_stops(tmp_path):
+    """--device cuda never falls back to the CPU without a word."""
     pytest.importorskip("bed_reader")
-    try:
-        import gwldcore_cuda  # noqa: F401
-        pytest.skip("a GPU module is installed here")
-    except ImportError:
-        pass
+    from summit.core.products_cuda import gpu_count
+    if gpu_count():
+        pytest.skip("this machine has a GPU")
     run = subprocess.run([sys.executable, "-m", "summit", "--geno", str(tmp_path / "g"), "--device", "cuda",
                           "--out", str(tmp_path / "o")], capture_output=True, text=True)
-    assert run.returncode == 2
-    assert "needs the GPU module gwldcore_cuda" in run.stderr and "--device cpu" in run.stderr
+    assert run.returncode == 2 and ("CuPy" in run.stderr or "no usable NVIDIA GPU" in run.stderr)
+    run = subprocess.run([sys.executable, "-m", "summit", "--h2", str(tmp_path / "s"), "--device", "cuda",
+                          "--out", str(tmp_path / "o")], capture_output=True, text=True)
+    assert run.returncode == 2 and "genome-wide LD scores" in run.stderr

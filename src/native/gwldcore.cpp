@@ -1579,6 +1579,40 @@ int64_t standardize_dosage_inplace_impl(nb_mat2f_rw<T> Geno,
     return missing_total;
 }
 
+// Random vectors v_start, v_start + 1, ... for the variants of one block (L x v_count, column by column). A generator
+// seeded with the root seed, the block's first variant and the first vector draws each run of v_run vectors (0: all of
+// them), so every implementation of the first pass draws the same ones.
+template <typename T>
+static void draw_random_vectors(T* Z, int L, int v_count, uint64_t root_seed, int blk_start, int v_start, int v_run,
+                                const std::string& rand_dist)
+{
+    if (v_run > 0 && v_run < v_count) {
+        for (int c = 0; c < v_count; c += v_run)
+            draw_random_vectors<T>(Z + (size_t) c * (size_t) L, L, std::min(v_run, v_count - c), root_seed, blk_start,
+                                   v_start + c, 0, rand_dist);
+        return;
+    }
+    std::mt19937_64 rng(make_seed(root_seed, blk_start, v_start));
+    std::normal_distribution<T> gN(0, (T) 1);
+    const bool is_rademacher = (rand_dist == "rademacher");
+    const bool is_spherical = (rand_dist == "spherical");
+    for (int c = 0; c < v_count; ++c) {
+        long double ss = 0.0L;
+        T* zc = Z + (size_t) c * (size_t) L;
+        for (int r = 0; r < L; ++r) {
+            const T z = is_rademacher ? ((rng() & 1) ? T(+1) : T(-1)) : gN(rng);
+            zc[(size_t) r] = z;
+            if (is_spherical)
+                ss += (long double) z * (long double) z;
+        }
+        if (is_spherical) {
+            const T zscale = ss > 0.0L ? (T) std::sqrt((long double) L / ss) : T(1);
+            for (int r = 0; r < L; ++r)
+                zc[(size_t) r] *= zscale;
+        }
+    }
+}
+
 template <typename T>
 static void phase1_compute_Xz_chunk_impl(const std::string &bed_prefix,
                                          const std::string &fam_path,
@@ -1592,6 +1626,7 @@ static void phase1_compute_Xz_chunk_impl(const std::string &bed_prefix,
                                          int kmax_hint,
                                          const std::string &rand_dist,
                                          nb::object seed_obj,
+                                         int v_run,
                                          nb_mat2f_rw<T> Xz2d_chunk,
                                          nb::object bin_init_mask_obj,
                                          bool project_right,
@@ -1690,30 +1725,11 @@ static void phase1_compute_Xz_chunk_impl(const std::string &bed_prefix,
 
     const bool have_root = !seed_obj.is_none();
     const uint64_t root_seed = have_root ? nb::cast<uint64_t>(seed_obj) : std::random_device{}();
-    std::mt19937_64 rng(make_seed(root_seed, blk_start, v_start));
-    std::normal_distribution<T> gN(0, (T) 1);
-    const bool is_rademacher = (rand_dist == "rademacher");
-    const bool is_spherical = (rand_dist == "spherical");
-
     AlignedBuffer<T>& Z_tls = scratch.Z;
     const size_t needZ = (size_t) L * (size_t) v_count;
     if (Z_tls.n < needZ) Z_tls.allocate(needZ, 64);
     T* Zptr = Z_tls.ptr;
-    for (int c = 0; c < v_count; ++c) {
-        long double ss = 0.0L;
-        T* zc = Zptr + (size_t) c * (size_t) L;
-        for (int r = 0; r < L; ++r) {
-            T z = is_rademacher ? ((rng() & 1) ? T(+1) : T(-1)) : gN(rng);
-            zc[(size_t) r] = z;
-            if (is_spherical)
-                ss += (long double) z * (long double) z;
-        }
-        if (is_spherical) {
-            const T zscale = ss > 0.0L ? (T) std::sqrt((long double) L / ss) : T(1);
-            for (int r = 0; r < L; ++r)
-                zc[(size_t) r] *= zscale;
-        }
-    }
+    draw_random_vectors<T>(Zptr, L, v_count, root_seed, blk_start, v_start, v_run, rand_dist);
 
     auto csr = get_or_build_phase1_csr<T>(ann, inv, L, B);
     const std::vector<int>& colptr = csr->colptr;
@@ -1873,6 +1889,7 @@ void phase1_compute_Xz_bed_chunk_impl(const std::string &bed_prefix,
                                       int kmax_hint,
                                       const std::string &rand_dist,
                                       nb::object seed_obj,
+                                      int v_run,
                                       nb_mat2f_rw<T> Xz2d_chunk,
                                       nb::object bin_init_mask_obj,
                                       bool project_right,
@@ -1887,7 +1904,7 @@ void phase1_compute_Xz_bed_chunk_impl(const std::string &bed_prefix,
     phase1_compute_Xz_chunk_impl<T>(
         bed_prefix, fam_path, blk_start, blk_end, row_sel_obj, ddof,
         annot_blk, inv_right_obj, v_start, v_count, kmax_hint, rand_dist,
-        seed_obj, Xz2d_chunk, bin_init_mask_obj, project_right, C_opt, R_opt,
+        seed_obj, v_run, Xz2d_chunk, bin_init_mask_obj, project_right, C_opt, R_opt,
         impute_mode_str, impute_seed_obj, resvar_gram_obj, inv_out_obj,
         resvar_eps, nullptr, 0, 0
     );
@@ -1903,6 +1920,7 @@ void phase1_compute_Xz_geno_chunk_impl(nb_mat2f_rw<T> Geno,
                                        int kmax_hint,
                                        const std::string &rand_dist,
                                        nb::object seed_obj,
+                                       int v_run,
                                        nb_mat2f_rw<T> Xz2d_chunk,
                                        nb::object bin_init_mask_obj,
                                        nb::object C_opt,
@@ -1916,7 +1934,7 @@ void phase1_compute_Xz_geno_chunk_impl(nb_mat2f_rw<T> Geno,
     phase1_compute_Xz_chunk_impl<T>(
         "", "", blk_start, blk_start + L, nb::none(), 1,
         annot_blk, inv_right_obj, v_start, v_count, kmax_hint, rand_dist,
-        seed_obj, Xz2d_chunk, bin_init_mask_obj, false, C_opt, R_opt,
+        seed_obj, v_run, Xz2d_chunk, bin_init_mask_obj, false, C_opt, R_opt,
         "mean", nb::none(), resvar_gram_obj, inv_out_obj,
         resvar_eps, Geno.data(), N, L
     );
@@ -1935,6 +1953,7 @@ void phase1_compute_Xz_bed_chunk_rowmajor_impl(const std::string &bed_prefix,
                                                int,
                                                const std::string &rand_dist,
                                                nb::object seed_obj,
+                                               int v_run,
                                                nb_mat2c_rw<T> Xz2d_chunk,
                                                bool project_right,
                                                nb::object C_opt,
@@ -2017,26 +2036,8 @@ void phase1_compute_Xz_bed_chunk_rowmajor_impl(const std::string &bed_prefix,
 
     const bool have_root = !seed_obj.is_none();
     const uint64_t root_seed = have_root ? nb::cast<uint64_t>(seed_obj) : std::random_device{}();
-    std::mt19937_64 rng(make_seed(root_seed, blk_start, v_start));
-    std::normal_distribution<T> gN(0, (T) 1);
-    const bool is_rademacher = (rand_dist == "rademacher");
-    const bool is_spherical = (rand_dist == "spherical");
-
     std::vector<T> Z((size_t) L * (size_t) v_count, T(0));
-    for (int c = 0; c < v_count; ++c) {
-        long double ss = 0.0L;
-        for (int r = 0; r < L; ++r) {
-            T z = is_rademacher ? ((rng() & 1) ? T(+1) : T(-1)) : gN(rng);
-            Z[(size_t) r + (size_t) c * (size_t) L] = z;
-            if (is_spherical)
-                ss += (long double) z * (long double) z;
-        }
-        if (is_spherical) {
-            T zscale = ss > 0.0L ? (T) std::sqrt((long double) L / ss) : T(1);
-            for (int r = 0; r < L; ++r)
-                Z[(size_t) r + (size_t) c * (size_t) L] *= zscale;
-        }
-    }
+    draw_random_vectors<T>(Z.data(), L, v_count, root_seed, blk_start, v_start, v_run, rand_dist);
 
     auto csr = get_or_build_phase1_csr<T>(ann, inv, L, B);
     const std::vector<int>& colptr = csr->colptr;
@@ -2127,203 +2128,6 @@ void phase1_compute_Xz_bed_chunk_rowmajor_impl(const std::string &bed_prefix,
     }
 
     t1.dump(blk_start, blk_end, B, v_count);
-}
-
-template <typename T>
-void phase2_compute_XtXz_bed_impl(const std::string &bed_prefix,
-                                  const std::string &fam_path,
-                                  int blk_start, int blk_end,
-                                  nb::object row_sel_obj,
-                                  int ddof,
-                                  nb_vec1_ro<T> inv_left,
-                                  int nvecs,
-                                  int,
-                                  nb_mat2f_ro<T> Xz2d,
-                                  nb_mat2c_rw<T> meansq,
-                                  nb::object C_opt, nb::object R_opt,
-                                  int N_denom,
-                                  const std::string& impute_mode_str,
-                                  nb::object impute_seed_obj)
-{
-    const ImputeMode impute_mode = parse_impute_mode(impute_mode_str);
-    const uint64_t impute_seed = impute_seed_obj.is_none() ? 0ULL : nb::cast<uint64_t>(impute_seed_obj);
-
-    auto round_down = [](int x, int m) { return (m > 0) ? (x / m) * m : x; };
-    const std::string bed_path = bed_prefix + ".bed";
-    const std::string bim_path = bed_prefix + ".bim";
-    const int64_t N_total = count_lines_cached(fam_path);
-    const int64_t M_total = count_lines_cached(bim_path);
-    if (blk_end > M_total)
-        throw std::runtime_error("blk_end exceeds #SNPs in BIM");
-    const std::vector<int>& rows = parse_row_sel(row_sel_obj, N_total);
-
-    int N = 0, L = 0;
-    auto& scratch = phase2_bed_scratch<T>();
-    AlignedBuffer<T>& Geno_tls = gwld_genotype_scratch<T>();
-    T* Geno = read_block_standardized_aligned<T>(bed_path, fam_path, blk_start, blk_end,
-                                                 rows, ddof,
-                                                 impute_mode, impute_seed,
-                                                 Geno_tls, N, L);
-    if (L == 0)
-        return;
-
-    if (!C_opt.is_none() && !R_opt.is_none()) {
-        auto C = nb::cast<nb_mat2f_ro<T>>(C_opt);
-        auto R = nb::cast<nb_mat2f_ro<T>>(R_opt);
-        const int p = (int) C.shape(1);
-        if ((int) C.shape(0) != N || (int) R.shape(0) != p || (int) R.shape(1) != N)
-            throw std::runtime_error("C/R shape mismatch");
-        const T* Cptr = C.data();
-        const T* Rptr = R.data();
-        AlignedBuffer<T>& tmpG_tls = scratch.tmpG;
-        const size_t need_tmp = (size_t) p * (size_t) L;
-        if (tmpG_tls.n < need_tmp) tmpG_tls.allocate(need_tmp, 64);
-        gemm_col_major_nn<T>(p, L, N, Rptr, p, Geno, N, tmpG_tls.ptr, p, T(1), T(0));
-        gemm_col_major_nn<T>(N, L, p, Cptr, N, tmpG_tls.ptr, p, Geno, N, T(-1), T(1));
-    }
-
-    if ((int) inv_left.shape(0) != L)
-        throw std::runtime_error("inv_left shape mismatch");
-    const T* inv = inv_left.data();
-
-    if ((int) Xz2d.shape(0) != N)
-        throw std::runtime_error("Xz2d shape mismatch");
-    const T* Xptr = Xz2d.data();
-    const int BV = (int) Xz2d.shape(1);
-    if (nvecs <= 0 || (BV % nvecs) != 0)
-        throw std::runtime_error("Xz2d col count must be multiple of nvecs");
-    const int B = BV / nvecs;
-
-    if ((int) meansq.shape(1) != B)
-        throw std::runtime_error("meansq shape mismatch");
-    T* Mptr = meansq.data();
-    const int M = (int) meansq.shape(0);
-    if (blk_end > M)
-        throw std::runtime_error("meansq rows smaller than SNP count");
-
-    double denom = (double) N_denom - 1.0;
-    if (denom <= 0.0)
-        denom = 1.0;
-    const double inv_denom2 = 1.0 / (denom * denom);
-    const double invV = 1.0 / (double) nvecs;
-
-    int Q = BV;
-    int QPANEL = 32768;
-    if (const char* s = std::getenv("SUMMIT_P2_QPANEL")) QPANEL = std::atoi(s);
-    if (QPANEL <= 0) QPANEL = Q;
-    QPANEL = std::min(QPANEL, Q);
-    QPANEL = round_down(QPANEL, 64);
-    if (QPANEL < 64) QPANEL = std::min(Q, 64);
-
-    AlignedBuffer<T>& Work_panel_tls = scratch.Work_panel;
-    const size_t needW = (size_t) L * (size_t) QPANEL;
-    if (Work_panel_tls.n < needW) Work_panel_tls.allocate(needW, 64);
-    T* Work = Work_panel_tls.ptr;
-
-    int IBLK = 2048;
-    if (const char* s = std::getenv("SUMMIT_P2_IBLK")) IBLK = std::atoi(s);
-    IBLK = clampi(IBLK, 512, 16384);
-    IBLK = round_up(IBLK, 512);
-
-    int REDUCE_THREADS = 1;
-    if (const char* s = std::getenv("SUMMIT_P2_REDUCE_THREADS")) REDUCE_THREADS = std::atoi(s);
-#ifdef _OPENMP
-    if (REDUCE_THREADS <= 0) REDUCE_THREADS = omp_get_max_threads();
-#else
-    if (REDUCE_THREADS <= 0) REDUCE_THREADS = 1;
-#endif
-    const int nslabs = ceil_div_i(L, IBLK);
-    REDUCE_THREADS = clampi(REDUCE_THREADS, 1, std::max(1, nslabs));
-
-    BlockTimers t;
-    const double extreme_ld_warn = phase2_extreme_ld_warn();
-    const bool drop_extreme_updates = phase2_drop_extreme_updates();
-    std::atomic<unsigned long long> nonfinite_updates{0};
-    std::atomic<unsigned long long> extreme_updates{0};
-    double max_extreme_ld = -std::numeric_limits<double>::infinity();
-    std::mutex max_extreme_mutex;
-    nb::gil_scoped_release nogil;
-
-    // A panel is split into one segment per annotation column it touches, so it has at most B segments.
-    std::vector<int> seg_k((size_t) B), seg_tcol0((size_t) B), seg_len((size_t) B);
-    for (int q0 = 0; q0 < Q; q0 += QPANEL) {
-        check_for_interrupt();
-        const int q = std::min(QPANEL, Q - q0);
-        const T* rhs = Xptr + (size_t) q0 * (size_t) N;
-        auto t2 = std::chrono::high_resolution_clock::now();
-        gemm_col_major_tn<T>(L, q, N, Geno, N, rhs, N, Work, L, T(1), T(0));
-        auto t3 = std::chrono::high_resolution_clock::now();
-        t.add_gemm(std::chrono::duration<double, std::milli>(t3 - t2).count());
-
-        int segments = 0;
-        int g = q0, g_end = q0 + q;
-        while (g < g_end) {
-            const int k = g / nvecs;
-            const int v_in = g - k * nvecs;
-            const int len = std::min(g_end - g, nvecs - v_in);
-            seg_k[segments] = k;
-            seg_tcol0[segments] = g - q0;
-            seg_len[segments] = len;
-            ++segments;
-            g += len;
-        }
-
-        auto t4 = std::chrono::high_resolution_clock::now();
-#ifdef _OPENMP
-        #pragma omp parallel for schedule(static) num_threads(REDUCE_THREADS)
-#endif
-        for (int i0 = 0; i0 < L; i0 += IBLK) {
-            const int ib = std::min(IBLK, L - i0);
-            AlignedBuffer<double>& acc_tls = phase2_acc_scratch();
-            if (acc_tls.n < (size_t) IBLK) acc_tls.allocate((size_t) IBLK, 64);
-            double* acc = acc_tls.ptr;
-            unsigned long long local_nonfinite = 0;
-            unsigned long long local_extreme = 0;
-            double local_max_extreme_ld = -std::numeric_limits<double>::infinity();
-            for (int sidx = 0; sidx < segments; ++sidx) {
-                const int k = seg_k[sidx], tcol = seg_tcol0[sidx], len = seg_len[sidx];
-                const double segment_scale = (double) len * invV;
-                std::fill(acc, acc + ib, 0.0);
-                for (int c = 0; c < len; ++c) {
-                    const T* wcol = Work + (size_t) (tcol + c) * (size_t) L + (size_t) i0;
-#ifdef _OPENMP
-                    #pragma omp simd
-#endif
-                    for (int ii = 0; ii < ib; ++ii) {
-                        const double w = (double) wcol[ii];
-                        acc[ii] += w * w;
-                    }
-                }
-                T* out = Mptr + ((size_t) (blk_start + i0) * (size_t) B + (size_t) k);
-                for (int ii = 0; ii < ib; ++ii) {
-                    const double inv_i = (double) inv[i0 + ii];
-                    const double inv2 = inv_i * inv_i * inv_denom2;
-                    double upd = acc[ii] * invV * inv2;
-                    const Phase2GuardReason guard = phase2_guard_update(upd, segment_scale, extreme_ld_warn);
-                    if (guard != Phase2GuardReason::Keep) {
-                        phase2_count_guard(guard, local_nonfinite, local_extreme,
-                                           upd, segment_scale, local_max_extreme_ld);
-                        if (phase2_should_drop_update(guard, drop_extreme_updates)) continue;
-                    }
-                    if (upd < 0.0) upd = 0.0;
-                    out[(size_t) ii * (size_t) B] += (T) upd;
-                }
-            }
-            if (local_nonfinite)
-                nonfinite_updates.fetch_add(local_nonfinite, std::memory_order_relaxed);
-            if (local_extreme)
-                extreme_updates.fetch_add(local_extreme, std::memory_order_relaxed);
-            phase2_commit_max_extreme(local_max_extreme_ld, max_extreme_ld, max_extreme_mutex);
-        }
-        auto t5 = std::chrono::high_resolution_clock::now();
-        t.add_reduce(std::chrono::duration<double, std::milli>(t5 - t4).count());
-    }
-    phase2_log_guard_counts("direct", blk_start, blk_end, extreme_ld_warn,
-                            drop_extreme_updates,
-                            nonfinite_updates.load(std::memory_order_relaxed),
-                            extreme_updates.load(std::memory_order_relaxed),
-                            max_extreme_ld);
-    t.dump(blk_start, blk_end, B, nvecs);
 }
 
 template <typename T>
@@ -3653,6 +3457,53 @@ int get_max_threads() {
 #endif
 }
 
+template <typename T>
+static void random_vectors_impl(nb_mat2f_rw<T> Z, int blk_start, int v_start, const std::string& rand_dist,
+                                uint64_t seed, int v_run)
+{
+    const int L = (int) Z.shape(0), v_count = (int) Z.shape(1);
+    T* out = Z.data();
+    nb::gil_scoped_release nogil;
+    draw_random_vectors<T>(out, L, v_count, seed, blk_start, v_start, v_run, rand_dist);
+}
+
+// Allele counts as bytes (variants x people; 0, 1, 2, and -9 = missing) -> PLINK 1 two-bit codes.
+static void pack_calls(nb::ndarray<const int8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> calls,
+                       nb::ndarray<uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> out)
+{
+    const size_t variants = calls.shape(0), people = calls.shape(1), stride = out.shape(1);
+    if (out.shape(0) != variants || stride != (people + 3) / 4)
+        throw std::runtime_error("pack_calls needs variants x ceil(people / 4) bytes");
+    const uint8_t* in = (const uint8_t*) calls.data();
+    uint8_t* packed = out.data();
+    nb::gil_scoped_release nogil;
+    // Per byte x in {0, 1, 2, 3 = missing}: the code is x ^ 3 ^ (x >> 1), that is 3, 2, 0, 1.
+    const auto code = [](uint64_t x) {
+        x &= 0x0303030303030303ULL;
+        return x ^ 0x0303030303030303ULL ^ ((x >> 1) & 0x0101010101010101ULL);
+    };
+    for (size_t j = 0; j < variants; ++j) {
+        const uint8_t* x = in + j * people;
+        uint8_t* y = packed + j * stride;
+        size_t i = 0;
+        for (; i + 8 <= people; i += 8) {
+            uint64_t w;
+            std::memcpy(&w, x + i, 8);
+            w = code(w);
+            w = (w | (w >> 6)) & 0x000f000f000f000fULL;
+            w = (w | (w >> 12)) & 0x000000ff000000ffULL;
+            y[i / 4] = (uint8_t) w;
+            y[i / 4 + 1] = (uint8_t) (w >> 32);
+        }
+        for (; i < people; i += 4) {
+            unsigned byte = 0;
+            for (size_t k = 0; k < 4 && i + k < people; ++k)
+                byte |= (unsigned) code(x[i + k]) << (2 * k) & (3u << (2 * k));
+            y[i / 4] = (uint8_t) byte;
+        }
+    }
+}
+
 NB_MODULE(gwldcore, m) {
     summit_require_lp64_blas_runtime();
     m.doc() = "C++ core for SUMMIT GW LD score (bed parser + BLAS-safe GEMMs + Mailman)";
@@ -3668,6 +3519,11 @@ NB_MODULE(gwldcore, m) {
     m.def("standardize_dosage_inplace", &standardize_dosage_inplace_impl<double>,
           nb::arg("Geno"), nb::arg("ddof") = 1, nb::arg("missing_value") = -9.0,
           nb::arg("num_threads") = 0);
+    m.def("pack_calls", &pack_calls, nb::arg("calls"), nb::arg("out"));
+    m.def("random_vectors", &random_vectors_impl<float>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),
+          nb::arg("rand_dist"), nb::arg("seed"), nb::arg("v_run") = 0);
+    m.def("random_vectors", &random_vectors_impl<double>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),
+          nb::arg("rand_dist"), nb::arg("seed"), nb::arg("v_run") = 0);
     m.def("_bed_mapping_cache_info", &bed_mapping_cache_info_py);
     m.def("_clear_bed_mapping_cache", &clear_bed_mapping_cache);
 
@@ -3675,7 +3531,7 @@ NB_MODULE(gwldcore, m) {
           nb::arg("bed_prefix"), nb::arg("fam_path"), nb::arg("blk_start"), nb::arg("blk_end"),
           nb::arg("row_sel") = nb::none(), nb::arg("ddof") = 1, nb::arg("annot_blk"), nb::arg("inv_right"),
           nb::arg("v_start"), nb::arg("v_count"), nb::arg("kmax_hint"), nb::arg("rand_dist") = "rademacher",
-          nb::arg("seed") = nb::none(), nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(), nb::arg("project_right") = false,
+          nb::arg("seed") = nb::none(), nb::arg("v_run") = 0, nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(), nb::arg("project_right") = false,
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none(),
           nb::arg("resvar_gram") = nb::none(),
           nb::arg("inv_out") = nb::none(), nb::arg("resvar_eps") = 1e-10);
@@ -3683,7 +3539,7 @@ NB_MODULE(gwldcore, m) {
           nb::arg("bed_prefix"), nb::arg("fam_path"), nb::arg("blk_start"), nb::arg("blk_end"),
           nb::arg("row_sel") = nb::none(), nb::arg("ddof") = 1, nb::arg("annot_blk"), nb::arg("inv_right"),
           nb::arg("v_start"), nb::arg("v_count"), nb::arg("kmax_hint"), nb::arg("rand_dist") = "rademacher",
-          nb::arg("seed") = nb::none(), nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(), nb::arg("project_right") = false,
+          nb::arg("seed") = nb::none(), nb::arg("v_run") = 0, nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(), nb::arg("project_right") = false,
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none(),
           nb::arg("resvar_gram") = nb::none(),
           nb::arg("inv_out") = nb::none(), nb::arg("resvar_eps") = 1e-10);
@@ -3691,13 +3547,13 @@ NB_MODULE(gwldcore, m) {
     m.def("phase1_compute_Xz_geno_chunk", &phase1_compute_Xz_geno_chunk_impl<float>,
           nb::arg("Geno"), nb::arg("blk_start"), nb::arg("annot_blk"), nb::arg("inv_right"),
           nb::arg("v_start"), nb::arg("v_count"), nb::arg("kmax_hint"), nb::arg("rand_dist") = "rademacher",
-          nb::arg("seed") = nb::none(), nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(),
+          nb::arg("seed") = nb::none(), nb::arg("v_run") = 0, nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(),
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("resvar_gram") = nb::none(),
           nb::arg("inv_out") = nb::none(), nb::arg("resvar_eps") = 1e-10);
     m.def("phase1_compute_Xz_geno_chunk", &phase1_compute_Xz_geno_chunk_impl<double>,
           nb::arg("Geno"), nb::arg("blk_start"), nb::arg("annot_blk"), nb::arg("inv_right"),
           nb::arg("v_start"), nb::arg("v_count"), nb::arg("kmax_hint"), nb::arg("rand_dist") = "rademacher",
-          nb::arg("seed") = nb::none(), nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(),
+          nb::arg("seed") = nb::none(), nb::arg("v_run") = 0, nb::arg("Xz2d_chunk"), nb::arg("bin_init_mask") = nb::none(),
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("resvar_gram") = nb::none(),
           nb::arg("inv_out") = nb::none(), nb::arg("resvar_eps") = 1e-10);
 
@@ -3705,7 +3561,7 @@ NB_MODULE(gwldcore, m) {
           nb::arg("bed_prefix"), nb::arg("fam_path"), nb::arg("blk_start"), nb::arg("blk_end"),
           nb::arg("row_sel") = nb::none(), nb::arg("ddof") = 1, nb::arg("annot_blk"), nb::arg("inv_right"),
           nb::arg("v_start"), nb::arg("v_count"), nb::arg("kmax_hint"), nb::arg("rand_dist") = "rademacher",
-          nb::arg("seed") = nb::none(), nb::arg("Xz2d_chunk"), nb::arg("project_right") = false,
+          nb::arg("seed") = nb::none(), nb::arg("v_run") = 0, nb::arg("Xz2d_chunk"), nb::arg("project_right") = false,
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none(),
           nb::arg("resvar_gram") = nb::none(),
           nb::arg("inv_out") = nb::none(), nb::arg("resvar_eps") = 1e-10);
@@ -3713,7 +3569,7 @@ NB_MODULE(gwldcore, m) {
           nb::arg("bed_prefix"), nb::arg("fam_path"), nb::arg("blk_start"), nb::arg("blk_end"),
           nb::arg("row_sel") = nb::none(), nb::arg("ddof") = 1, nb::arg("annot_blk"), nb::arg("inv_right"),
           nb::arg("v_start"), nb::arg("v_count"), nb::arg("kmax_hint"), nb::arg("rand_dist") = "rademacher",
-          nb::arg("seed") = nb::none(), nb::arg("Xz2d_chunk"), nb::arg("project_right") = false,
+          nb::arg("seed") = nb::none(), nb::arg("v_run") = 0, nb::arg("Xz2d_chunk"), nb::arg("project_right") = false,
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none(),
           nb::arg("resvar_gram") = nb::none(),
           nb::arg("inv_out") = nb::none(), nb::arg("resvar_eps") = 1e-10);
@@ -3729,17 +3585,6 @@ NB_MODULE(gwldcore, m) {
     m.def("project_colmajor_inplace", &project_colmajor_inplace_impl<double>,
           nb::arg("Xz2d"), nb::arg("C") = nb::none(), nb::arg("R") = nb::none());
 
-    m.def("phase2_compute_XtXz_bed", &phase2_compute_XtXz_bed_impl<float>,
-          nb::arg("bed_prefix"), nb::arg("fam_path"), nb::arg("blk_start"), nb::arg("blk_end"), nb::arg("row_sel") = nb::none(),
-          nb::arg("ddof") = 1, nb::arg("inv_left"), nb::arg("nvecs"), nb::arg("vchunk"), nb::arg("Xz2d"), nb::arg("meansq"),
-          nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("N_denom") = 0,
-          nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none());
-    m.def("phase2_compute_XtXz_bed", &phase2_compute_XtXz_bed_impl<double>,
-          nb::arg("bed_prefix"), nb::arg("fam_path"), nb::arg("blk_start"), nb::arg("blk_end"), nb::arg("row_sel") = nb::none(),
-          nb::arg("ddof") = 1, nb::arg("inv_left"), nb::arg("nvecs"), nb::arg("vchunk"), nb::arg("Xz2d"), nb::arg("meansq"),
-          nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("N_denom") = 0,
-          nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none());
-
     m.def("clear_phase1_native_scratch", &clear_phase1_native_scratch_py);
     m.def("clear_phase2_native_scratch", &clear_phase2_native_scratch_py);
     m.def("clear_gwld_genotype_scratch", &clear_gwld_genotype_scratch_py);
@@ -3751,7 +3596,8 @@ NB_MODULE(gwldcore, m) {
           nb::arg("ddof") = 1, nb::arg("eps") = 1e-10, nb::arg("compute_mu22") = false, nb::arg("annot_all") = nb::none(),
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none(),
           nb::arg("snp_var_out") = nb::none());
-    m.def("precompute_residual_variances_bed", &precompute_residual_variances_bed_impl<double>,
+    // Its arrays are all optional, so the precision is part of the name: the first overload would convert float64 input.
+    m.def("precompute_residual_variances_bed_fp64", &precompute_residual_variances_bed_impl<double>,
           nb::arg("bed_prefix"), nb::arg("fam_path"), nb::arg("nsnps"), nb::arg("step_size"), nb::arg("row_sel") = nb::none(),
           nb::arg("ddof") = 1, nb::arg("eps") = 1e-10, nb::arg("compute_mu22") = false, nb::arg("annot_all") = nb::none(),
           nb::arg("C") = nb::none(), nb::arg("R") = nb::none(), nb::arg("impute_mode") = "hwe", nb::arg("impute_seed") = nb::none(),

@@ -14,9 +14,10 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from summit.core.blocks import SLOTS
 from summit.core.products import FINE, STANDARD
 from summit.ldscore.generalized_gxe_control_variate import CONTROL_VARIATE_ROW_TILE_ELEMENTS, MIN_FITTED_PROBES
-from summit.ldscore.generalized_gxe_device import SLOTS, device_plan
+from summit.ldscore.generalized_gxe_device import device_plan
 
 GENERALIZED_GXE_VARIANT_REFERENCE_KIND = (
     "summit.generalized_gxe.variant_ldscore_reference"
@@ -963,14 +964,18 @@ def _memory_candidate(
     if inputs.device_count:
         for name in _HOST_PRODUCT_ARRAYS:
             memory.pop(name, None)
-        # Per block in flight its PLINK bytes, probe signs and finished rows;
-        # one device's sketches, and its sums behind the kernel diagonals.
+        # Per block in flight its PLINK bytes and probe signs; one device's
+        # sketches; and every device's sums, once each and once in total.
+        parts = inputs.device_count + 1
         memory["device_blocks"] = _checked_product(
-            "device block bytes", SLOTS * inputs.device_count, v, -(-n // 4) + b + 8 * p * c)
+            "device block bytes", SLOTS * inputs.device_count, v, -(-n // 4) + b)
         memory["device_context_products"] = memory["context_products"]
         memory["device_sources"] = _checked_product("device sketch bytes", 8, n, k, b)
-        memory["device_diagonal_sums"] = _checked_product(
-            "device diagonal bytes", 8 * (inputs.device_count + 1), n, k, q + 1)
+        memory["device_diagonal_sums"] = _checked_product("device diagonal bytes", 8 * parts, n, k, q + 1)
+        memory["device_set_sums"] = _checked_product(
+            "device sum bytes", 8 * parts,
+            b + inputs.num_inference_blocks + inputs.num_variant_partitions * inputs.variant_layer_strata, c, c)
+        memory["device_variant_cancellation"] = _checked_product("device cancellation bytes", 16, m)
     subtotal = sum(memory.values())
     if subtotal > _MAX_INT64:
         raise OverflowError("resident memory subtotal exceeds signed 64-bit range")
@@ -1239,6 +1244,8 @@ def plan_generalized_gxe_variant_work(
     if inputs.device_count:
         device = device_plan(
             inputs.device_memory_bytes, n=n, q=q, r=inputs.fixed_effect_rank, k=k, families=families, probes=b,
+            sets=inputs.num_inference_blocks + inputs.num_variant_partitions * inputs.variant_layer_strata,
+            panel=inputs.write_directional_panel,
             digits=STANDARD if inputs.effective_target_precision == "fp32" else FINE,
         )
         if not device["block"]:

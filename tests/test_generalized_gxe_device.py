@@ -21,7 +21,7 @@ from summit.ldscore.generalized_gxe_variant import (
 from test_generalized_gxe_control_variate import _native_fixture
 
 gxeldcore = pytest.importorskip("summit.gxeldcore")
-DEVICES = [("cpu",), ("cpu", "cpu")] + [(d,) for d in os.environ.get("SUMMIT_TEST_DEVICE", "").split(",") if d]
+DEVICES = [("cpu",), ("cpu", "cpu")] + [tuple(d.split("+")) for d in os.environ.get("SUMMIT_TEST_DEVICE", "").split(",") if d]
 ARRAYS = ("directional_ldscores", "directed_numerator", "symmetric_numerator", "genetic_gram", "same_person",
           "affine_mean", "affine_inverse_scale", "component_kernel_diagonal", "base_sources",
           "probe_directed_numerator", "group_directed_numerator", "variant_intercept", "variant_stratum",
@@ -101,8 +101,8 @@ def test_short_word_and_block_width(tmp_path, devices):
     short = _run(case, devices, precision="fp32")
     assert short.telemetry["target_precision"] == "fp32" and short.telemetry["device"]["target_digits"] == 3
     _compare(expected, short, 2e-5)
-    # The targets are the same bits for any block width up to float64 reductions, and with one block in all.
-    _compare(short, _run(case, devices, precision="fp32", width=None), 1e-11)
+    # With the short word, sums of products are float32 products added in float64, so the block width shows at 1e-7.
+    _compare(short, _run(case, devices, precision="fp32", width=None), 1e-6)
 
 
 @pytest.mark.parametrize("devices", DEVICES)
@@ -126,7 +126,7 @@ def test_plan_takes_its_width_from_the_device():
     large, small = plan(), plan(device_memory_bytes=11 << 30)
     assert large.tiling["variant_block_width"] == 16384 and 2048 <= small.tiling["variant_block_width"] < 8192
     assert "decoded_genotype_block" not in large.memory and large.tiling["target_precision"] == "fp32"
-    assert large.memory["device_blocks"] == 2 * 16384 * (122_500 + 128 + 8 * 55 * 220)
+    assert large.memory["device_blocks"] == 2 * 16384 * (122_500 + 128)
     assert plan(preferred_variant_block_width=512).tiling["variant_block_width"] == 512
     assert plan(device_count=0, device_memory_bytes=0).tiling["variant_block_width"] == 4096
     with pytest.raises(MemoryError, match="GPU memory"):
@@ -144,14 +144,13 @@ def test_a_failing_block_stops_the_run_after_the_others_end(tmp_path, monkeypatc
 
     running, whole = [], _Worker.target
 
-    def target(self, start, packed, rows, record):
+    def target(self, start, packed, record):
         if start == 16:
             raise ProductError("a genotype product failed its integrity check twice")
         running.append(threading.current_thread().name)
         time.sleep(0.2)                                                   # still at work when the other block fails
-        result = whole(self, start, packed, rows, record)
+        whole(self, start, packed, record)
         running.pop()
-        return result
     monkeypatch.setattr(_Worker, "target", target)
     with pytest.raises(ProductError, match="twice"):
         _run(_case(tmp_path, 53), ("cpu", "cpu"))

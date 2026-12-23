@@ -15,6 +15,7 @@ import shlex
 from dataclasses import dataclass, field
 from typing import Callable, Sequence
 
+from ..core.devices import DEVICE_HELP, device_name
 from ..core import cli as core_cli
 
 POSITIONAL = "<positional>"
@@ -93,6 +94,7 @@ OPTION_HELP = {
                                                      "chr for one block per chromosome"),
     "seed": dict(type=int, help="random seed"),
     "block_size": dict(type=int, metavar="N", help="variants per genotype block"),
+    "device": dict(type=device_name, metavar="DEVICE", help=DEVICE_HELP),
     "nxe_se": dict(choices=("auto", "on", "off"),
                    help="standard errors of N×E, the context-dependent noise (default auto). summit sumstats gxe: "
                         "auto or on scores two weighted copies of each trait in the same genotype pass for them, off "
@@ -110,7 +112,7 @@ OPTION_HELP = {
 }
 
 FLAG = dict(out="--out", threads="--num-threads", memory_gib="--memory-gib", seed="--seed", block_size="--block-size",
-            quiet="--suppress")
+            quiet="--suppress", device="--device")
 ADMIXED = dict(out="--out", threads="--threads", block_size="--step")
 
 

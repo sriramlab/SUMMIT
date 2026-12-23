@@ -24,6 +24,7 @@ from summit.ldscore.generalized_gxe_fit_v1 import (
     assemble_generalized_gxe_normal_equation_batch_v1,
     fit_generalized_gxe_variant_model_v1,
 )
+from summit.core.devices import free_device_memory, resolve_devices
 from summit.ldscore.generalized_gxe_native import (
     GeneralizedGxENativeBEDExecutor,
     GeneralizedGxENativeResult,
@@ -456,7 +457,8 @@ def run_reference(
     output: Path | None = None,
     include_directional_panel: bool = False,
     mode: str = "summary",
-    variant_block_width: int = 4096,
+    device: str = "cpu",
+    variant_block_width: int | None = None,
     probe_tile_width: int | None = None,
     source_probe_tile_width: int | None = None,
     component_diagonal_sample_tile_width: int = 8192,
@@ -482,6 +484,13 @@ def run_reference(
     within the inference blocks, which is all the fit needs, and the run
     never holds the M x P x C per-SNP panel. ``include_directional_panel=True``
     also keeps and writes the panel; ``mode="composable"`` always does.
+
+    ``device`` says where the genotype products run: "cpu", "cuda" (every GPU
+    this process can see), "cuda:0" or "cuda:0,1", or "auto" (GPUs when there
+    are any). The reference is the same up to the rounding that
+    ``target_precision`` sets ("fp32", the default, rounds the random vectors
+    to 22 bits on a GPU; "fp64" to 38). ``variant_block_width`` defaults to
+    4,096 variants on the processor and to what fits on a GPU.
 
     ``variant_layer`` (default) also stores the variant layer, with which a
     fit can drop target SNPs that a study lacks
@@ -545,6 +554,7 @@ def run_reference(
     probe_spec = GlobalVariantProbeSpec(
         root_seed=seed, probe_offset=0, probe_count=probes
     )
+    devices = resolve_devices(device)
     plan = plan_generalized_gxe_variant_work(
         GeneralizedGxEPlanInputs(
             num_samples=n,
@@ -581,11 +591,14 @@ def run_reference(
                 and not np.any(np.diff(partitions) < 0)
             ),
             same_person_control_variate=same_person_control_variate,
+            device_count=len(devices),
+            device_memory_bytes=free_device_memory(devices),
         )
     )
     descriptors = _open_descriptors(axes.prefix)
     try:
         native = GeneralizedGxENativeBEDExecutor(
+            devices=devices,
             stable_descriptors=descriptors,
             row_selection=retained_samples,
             ddof=1,

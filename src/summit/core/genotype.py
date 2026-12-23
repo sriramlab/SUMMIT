@@ -10,8 +10,10 @@ blocks reads either. Dosages become hard calls, as in plink2 --make-bed.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 import os
 from pathlib import Path
+import struct
 
 import numpy as np
 import pandas as pd
@@ -239,70 +241,130 @@ def open_genotypes(files: BedFiles | PgenFiles, n_samples: int, n_variants: int)
 
 
 class BedFile:
-    """A read-only memory map of a .bed with its dimensions checked against the .bim and .fam."""
+    """A .bed open for reading, its size checked against its people and variants."""
 
-    def __init__(self, path: str | os.PathLike, n_samples: int, n_variants: int) -> None:
+    def __init__(self, path: str | os.PathLike, n_samples: int, n_variants: int | None = None, *,
+                 descriptor: int | None = None) -> None:
+        """`descriptor` is the file already open, which stays the caller's; without `n_variants` the size gives it."""
         self.path = os.fspath(path)
         self.n_samples = int(n_samples)
-        self.n_variants = int(n_variants)
         self.bytes_per_variant = (self.n_samples + 3) // 4
-        expected = 3 + self.n_variants * self.bytes_per_variant
-        actual = os.path.getsize(self.path)
-        if actual != expected:
-            raise GenotypeError(
-                f"{self.path} has {actual} bytes, but its .fam ({self.n_samples} samples) and .bim "
-                f"({self.n_variants} variants) give {expected}; the three files do not belong together")
-        with open(self.path, "rb") as handle:
-            if handle.read(3) != BED_MAGIC:
+        self._opened = os.open(self.path, os.O_RDONLY) if descriptor is None else None
+        self.descriptor = self._opened if descriptor is None else descriptor
+        try:
+            actual = os.fstat(self.descriptor).st_size
+            self.n_variants = (actual - 3) // self.bytes_per_variant if n_variants is None else int(n_variants)
+            expected = 3 + self.n_variants * self.bytes_per_variant
+            if actual != expected:
+                raise GenotypeError(
+                    f"{self.path} has {actual} bytes, but its .fam ({self.n_samples} samples) and .bim "
+                    f"({self.n_variants} variants) give {expected}; the three files do not belong together")
+            if os.pread(self.descriptor, 3, 0) != BED_MAGIC:
                 raise GenotypeError(f"{self.path} is not a variant-major PLINK 1 .bed (wrong first bytes)")
-        self.data = np.memmap(self.path, dtype=np.uint8, mode="r")
+        except BaseException:
+            self.close()
+            raise
+
+    @cached_property
+    def data(self) -> np.ndarray:
+        with open(os.dup(self.descriptor), "rb") as handle:
+            return np.memmap(handle, dtype=np.uint8, mode="r")
 
     def variant_bytes(self, start: int, stop: int) -> np.ndarray:
         """The packed bytes of variants start..stop-1 as a (stop - start) x bytes_per_variant view."""
         offset = 3 + start * self.bytes_per_variant
         return self.data[offset: 3 + stop * self.bytes_per_variant].reshape(stop - start, self.bytes_per_variant)
 
+    def read_into(self, out: np.ndarray, start: int, part: int = 0) -> None:
+        """Copy the bytes of variants start, start + 1, ... into the rows of `out`. Threads may read at the same time,
+        each with its own `part`."""
+        view, done = memoryview(out).cast("B"), 0
+        while done < len(view):
+            count = os.preadv(self.descriptor, [view[done:]], 3 + start * self.bytes_per_variant + done)
+            if count == 0:
+                raise GenotypeError(f"{self.path} ends before its last variant")
+            done += count
 
-# PLINK 1 code of each ALT count as pgenlib returns it (int8 viewed as uint8): 2 -> 00, 1 -> 10, 0 -> 11, -9 -> 01
-_PLINK1_CODE = np.full(256, 1, dtype=np.uint8)
-_PLINK1_CODE[[0, 1, 2]] = [3, 2, 0]
+    def close(self) -> None:
+        if self._opened is not None:
+            os.close(self._opened)
+            self._opened = None
 
 
 class PgenFile:
     """The hard calls of a .pgen, served as PLINK 1 .bed bytes with ALT as A1, its dimensions checked against the
     .pvar and .psam."""
 
-    def __init__(self, path: str | os.PathLike, n_samples: int, n_variants: int, chunk: int = 256) -> None:
-        try:
-            import pgenlib
-        except ImportError:  # pragma: no cover - pgenlib is a dependency
-            raise GenotypeError("reading .pgen files needs pgenlib (python -m pip install pgenlib)") from None
+    def __init__(self, path: str | os.PathLike, n_samples: int, n_variants: int | None = None, chunk: int = 256) -> None:
         self.path = os.fspath(path)
         self.n_samples = int(n_samples)
-        self.n_variants = int(n_variants)
         self.bytes_per_variant = (self.n_samples + 3) // 4
-        try:
-            self.reader = pgenlib.PgenReader(os.fsencode(self.path), raw_sample_ct=self.n_samples)
-        except Exception as error:
-            raise GenotypeError(f"{self.path} cannot be read as a .pgen of {self.n_samples} samples ({error})") from None
-        if int(self.reader.get_variant_ct()) != self.n_variants:
+        self.chunk = max(1, int(chunk))
+        self._parts: dict = {}
+        found = int(self._part(0)[0].get_variant_ct())
+        self.n_variants = found if n_variants is None else int(n_variants)
+        if found != self.n_variants:
             raise GenotypeError(
-                f"{self.path} holds {int(self.reader.get_variant_ct())} variants, but its .pvar lists "
+                f"{self.path} holds {found} variants, but its .pvar lists "
                 f"{self.n_variants}; the three files do not belong together")
-        self._calls = np.empty((max(1, int(chunk)), self.n_samples), dtype=np.int8)
-        self._codes = np.zeros((max(1, int(chunk)), 4 * self.bytes_per_variant), dtype=np.uint8)
+
+    def _part(self, part: int):
+        """A reader and its buffer. A pgenlib reader serves one thread at a time."""
+        if part not in self._parts:
+            try:
+                import pgenlib
+            except ImportError:  # pragma: no cover - pgenlib is a dependency
+                raise GenotypeError("reading .pgen files needs pgenlib (python -m pip install pgenlib)") from None
+            try:
+                reader = pgenlib.PgenReader(os.fsencode(self.path), raw_sample_ct=self.n_samples)
+            except Exception as error:
+                raise GenotypeError(f"{self.path} cannot be read as a .pgen of {self.n_samples} samples "
+                                    f"({error})") from None
+            self._parts[part] = reader, np.empty((self.chunk, self.n_samples), dtype=np.int8)
+        return self._parts[part]
 
     def variant_bytes(self, start: int, stop: int) -> np.ndarray:
         """The PLINK 1 bytes of variants start..stop-1 as a (stop - start) x bytes_per_variant array."""
         out = np.empty((stop - start, self.bytes_per_variant), dtype=np.uint8)
-        step = self._calls.shape[0]
-        n = self.n_samples
-        for a in range(start, stop, step):
-            e = min(stop, a + step)
-            calls = self._calls[: e - a]
-            self.reader.read_range(a, e, calls)          # ALT allele counts, -9 for a missing call
-            codes = self._codes[: e - a]
-            np.take(_PLINK1_CODE, calls.view(np.uint8), out=codes[:, :n])
-            out[a - start: e - start] = (codes[:, 0::4] | (codes[:, 1::4] << 2) | (codes[:, 2::4] << 4)
-                                         | (codes[:, 3::4] << 6))
+        self.read_into(out, start)
         return out
+
+    def read_into(self, out: np.ndarray, start: int, part: int = 0) -> None:
+        """As `BedFile.read_into`."""
+        from .. import gwldcore
+        reader, buffer = self._part(part)
+        for a in range(0, len(out), self.chunk):
+            calls = buffer[: min(self.chunk, len(out) - a)]
+            reader.read_range(start + a, start + a + len(calls), calls)       # ALT allele counts, -9 for a missing call
+            gwldcore.pack_calls(calls, out[a: a + len(calls)])
+
+    def close(self) -> None:
+        for reader, _ in self._parts.values():
+            reader.close()
+        self._parts = {}
+
+
+def pgen_has_dosages(path: str | os.PathLike) -> bool:
+    """Whether any variant of a .pgen has dosages, from its header (PGEN specification, section 2.2)."""
+    with open(path, "rb") as handle:
+        magic, mode = handle.read(2), handle.read(1)
+        if magic != BED_MAGIC[:2] or not mode:
+            raise GenotypeError(f"{path} is not a .pgen file")
+        if mode[0] in (1, 2):                                             # .bed, and fixed-width hard calls
+            return False
+        if mode[0] in (3, 4):                                             # fixed-width dosages
+            return True
+        if mode[0] not in (0x10, 0x11):
+            raise GenotypeError(f"{path}: this kind of .pgen file (0x{mode[0]:02x}) is not supported")
+        variants, _, control = struct.unpack("<IIB", handle.read(9))
+        if control & 15 not in (4, 5, 6, 7):                              # record types without phase or dosage bits
+            return False
+        blocks = (variants + 65535) // 65536
+        handle.seek(8 * blocks, 1)
+        length_bytes, allele_bytes, flags = (control & 3) + 1, control >> 4 & 3, control >> 6 == 3
+        for block in range(blocks):
+            count = min(65536, variants - 65536 * block)
+            if (np.frombuffer(handle.read(count), dtype=np.uint8) & 0x60).any():
+                return True
+            handle.seek(count * (length_bytes + allele_bytes) + (count + 7) // 8 * flags, 1)
+    return False
