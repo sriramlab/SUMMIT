@@ -39,6 +39,9 @@ def _require_trio(prefix: str, suffixes: tuple[str, str, str], label: str) -> No
 def resolve_genotype_input(path: str) -> GenotypeInput:
     """Resolve an explicit BED/PGEN path or an unambiguous trio prefix."""
     raw = os.fspath(path)
+    if "@" in raw:
+        raise ValueError(f"{raw}: this step reads one set of genotype files for all chromosomes; join them with "
+                         "plink2 --pmerge-list")
     lower = raw.lower()
 
     explicit_format = None

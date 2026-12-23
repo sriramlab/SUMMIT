@@ -27,7 +27,7 @@ from summit.ldscore.generalized_gxe_fit_v1 import (
 )
 from summit.core.devices import free_device_memory, resolve_devices
 from summit.core.genotype import (
-    BedFiles, PgenFiles, open_genotypes, read_samples, read_variants, resolve_genotypes,
+    BedFiles, JoinedFiles, PgenFiles, data_files, open_genotypes, read_samples, read_variants, resolve_genotypes,
 )
 from summit.ldscore.generalized_gxe_native import (
     GeneralizedGxENativeBEDExecutor,
@@ -97,7 +97,7 @@ class PlinkAxes:
     # variant layer stores (empty for axes built by hand).
     chromosomes: tuple[str, ...] = ()
     positions: tuple[int, ...] = ()
-    files: BedFiles | PgenFiles | None = None                          # None: those of the prefix
+    files: BedFiles | PgenFiles | JoinedFiles | None = None            # None: those of the prefix
 
     @property
     def n(self) -> int:
@@ -135,8 +135,8 @@ def canonical_json(value: Any) -> str:
 
 
 def read_plink_axes(prefix: str | Path) -> PlinkAxes:
-    """The people and variants of PLINK 1 files (.bed, .bim, .fam) or PLINK 2 files (.pgen, .pvar, .psam). The counted
-    allele is column 5 of the .bim, or ALT of the .pvar."""
+    """The people and variants of PLINK 1 files (.bed, .bim, .fam) or PLINK 2 files (.pgen, .pvar, .psam), one set or
+    one per chromosome with "@" for the chromosome. The counted allele is column 5 of the .bim, or ALT of the .pvar."""
     files = resolve_genotypes(prefix)
     variants = read_variants(files)
     sample_ids = tuple(str(value) for value in read_samples(files)[1])
@@ -544,7 +544,7 @@ def run_reference(
             num_annotations=k,
             num_probes=probes,
             memory_limit_bytes=memory_bytes,
-            genotype_format="pgen" if isinstance(axes.files, PgenFiles) else "bed",
+            genotype_format="pgen" if axes.files and data_files(axes.files)[0].endswith(".pgen") else "bed",
             fixed_effect_rank=fixed.shape[1],
             threads=threads,
             preferred_variant_block_width=variant_block_width,

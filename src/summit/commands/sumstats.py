@@ -124,7 +124,7 @@ def _plan(keywords, args, state, note) -> list[str]:
 
     files = core_genotype.resolve_genotypes(args.geno, "summit sumstats")
     n, m = core_genotype.dimensions(files)
-    data_file = files.pgen if isinstance(files, core_genotype.PgenFiles) else files.bed
+    data = core_genotype.data_files(files)
     pheno_cols = core_cli.table_columns(args.pheno)
     ids = 2 if pheno_cols[:2] and pheno_cols[0].lstrip("#") == "FID" else 1
     traits = core_cli.split_list(args.trait) or pheno_cols[ids:]
@@ -152,7 +152,8 @@ def _plan(keywords, args, state, note) -> list[str]:
     lines = [
         f"summit sumstats {words}: {state} ({note})",
         "inputs",
-        f"  genotypes   {data_file}: {n} samples, {m} variants ({core_cli.human_bytes(os.path.getsize(data_file))})",
+        f"  genotypes   {data[0] if len(data) == 1 else args.geno}: {n} samples, {m} variants "
+        f"({core_cli.human_bytes(sum(map(os.path.getsize, data)))}{'' if len(data) == 1 else f' in {len(data)} files'})",
         f"  phenotypes  {args.pheno}: {P} trait(s): {', '.join(traits[:8])}{' ...' if P > 8 else ''}",
         f"  covariates  {args.covar}: {k} column(s)" if args.covar else "  covariates  none (intercept only)",
     ]

@@ -29,7 +29,7 @@ has been checked in simulations only. `gxe` and `relatives` read PLINK 1 files o
 
 | Option | Meaning |
 |---|---|
-| `--geno PREFIX` | genotypes: PLINK 1 (`PREFIX.bed`, `.bim`, `.fam`) or PLINK 2 (`PREFIX.pgen`, `.pvar`, `.psam`); give the file name with its extension when both share the prefix |
+| `--geno PREFIX` | genotypes: PLINK 1 (`PREFIX.bed`, `.bim`, `.fam`) or PLINK 2 (`PREFIX.pgen`, `.pvar`, `.psam`); give the file name with its extension when both share the prefix. `@` stands for the chromosome number when each chromosome has its own files |
 | `--pheno FILE` | phenotype table, `FID IID` (or `IID`) then one column per trait |
 | `--trait NAME` | traits to analyze; repeat the option or separate names with commas (default every column) |
 | `--covar FILE` | covariate table, `FID IID` (or `IID`) then one column per covariate |

@@ -6,6 +6,10 @@ homozygous for the .bim column-5 allele (A1), 01 missing, 10 heterozygous, 11 ho
 PLINK 2 files (.pgen, .pvar, .psam) can be read as a source of the same bytes: `PgenFile` repacks the hard calls that
 pgenlib decodes, with ALT as A1 and REF as A2 (what plink2 --make-bed writes from the same files), so a reader of .bed
 blocks reads either. Dosages become hard calls, as in plink2 --make-bed.
+
+A prefix with "@" for the chromosome (1 to 22, as in SUMMIT's other files) names one set of files per chromosome, of the
+same people in the same order.
+`JoinedFile` serves their variants as those of one file, chromosome after chromosome.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ from functools import cached_property
 import os
 from pathlib import Path
 import struct
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -58,6 +63,13 @@ class PgenFiles:
         return self.psam
 
 
+@dataclass(frozen=True)
+class JoinedFiles:
+    """The files of a prefix with "@" for the chromosome, in the order of the chromosomes."""
+    prefix: str
+    parts: tuple[BedFiles | PgenFiles, ...]
+
+
 PGEN_SUFFIXES = (".pgen", ".pvar", ".psam")
 
 
@@ -97,8 +109,28 @@ def resolve_bed(path: str | os.PathLike, what: str = "This step") -> BedFiles:
     return files
 
 
-def resolve_genotypes(path: str | os.PathLike, what: str = "This step") -> BedFiles | PgenFiles:
-    """The PLINK 1 trio of a prefix, or the PLINK 2 trio when `path` names PLINK 2 files (see pgen_prefix)."""
+def _resolve_joined(path: str, what: str) -> JoinedFiles:
+    """The files of every chromosome that "@" finds, with a warning when some have none."""
+    found, absent = {}, []
+    for chromosome in range(1, 23):
+        one = path.replace("@", str(chromosome))
+        if any(Path(one + end).is_file() for end in ("", ".bed", ".pgen")):
+            found[chromosome] = resolve_genotypes(one, what)
+        else:
+            absent.append(str(chromosome))
+    if not found:
+        raise GenotypeError(f"no genotype files at {path} with a chromosome (1 to 22) in place of @")
+    if absent:
+        warnings.warn(f"{path}: no files for chromosome {', '.join(absent)}; the run uses the other {len(found)}",
+                      stacklevel=4)
+    return JoinedFiles(os.path.abspath(path), tuple(found.values()))
+
+
+def resolve_genotypes(path: str | os.PathLike, what: str = "This step") -> BedFiles | PgenFiles | JoinedFiles:
+    """The PLINK 1 trio of a prefix, the PLINK 2 trio when `path` names PLINK 2 files (see pgen_prefix), or the files of
+    every chromosome when it holds "@"."""
+    if "@" in os.fspath(path):
+        return _resolve_joined(os.fspath(path), what)
     prefix = pgen_prefix(path)
     if prefix is None:
         return resolve_bed(path, what)
@@ -214,16 +246,29 @@ def read_psam(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray]:
     return fid, iid
 
 
-def read_variants(files: BedFiles | PgenFiles) -> pd.DataFrame:
+def read_variants(files: BedFiles | PgenFiles | JoinedFiles) -> pd.DataFrame:
+    if isinstance(files, JoinedFiles):
+        return pd.concat([read_variants(part) for part in files.parts], ignore_index=True)
     return read_pvar(files.pvar) if isinstance(files, PgenFiles) else read_bim(files.bim)
 
 
-def read_samples(files: BedFiles | PgenFiles) -> tuple[np.ndarray, np.ndarray]:
+def read_samples(files: BedFiles | PgenFiles | JoinedFiles) -> tuple[np.ndarray, np.ndarray]:
+    if isinstance(files, JoinedFiles):
+        first, *others = files.parts
+        fid, iid = read_samples(first)
+        for part in others:
+            other = read_samples(part)
+            if not (np.array_equal(other[0], fid) and np.array_equal(other[1], iid)):
+                raise GenotypeError(f"{part.samples} does not list the people of {first.samples} in the same order")
+        return fid, iid
     return read_psam(files.psam) if isinstance(files, PgenFiles) else read_fam(files.fam)
 
 
-def dimensions(files: BedFiles | PgenFiles) -> tuple[int, int]:
+def dimensions(files: BedFiles | PgenFiles | JoinedFiles) -> tuple[int, int]:
     """Samples and variants, counted from the text files without parsing them (for plans and memory estimates)."""
+    if isinstance(files, JoinedFiles):
+        counts = [dimensions(part) for part in files.parts]
+        return counts[0][0], sum(variants for _, variants in counts)
     def lines(path, skip_hash):
         n = 0
         with open(path, "rb") as handle:
@@ -234,8 +279,17 @@ def dimensions(files: BedFiles | PgenFiles) -> tuple[int, int]:
     return lines(files.samples, pgen), lines(files.variants, pgen)
 
 
-def open_genotypes(files: BedFiles | PgenFiles, n_samples: int, n_variants: int):
-    """A reader of PLINK 1 bytes (``variant_bytes(start, stop)``) for either kind of files."""
+def data_files(files: BedFiles | PgenFiles | JoinedFiles) -> tuple[str, ...]:
+    """The .bed or .pgen file or files."""
+    if isinstance(files, JoinedFiles):
+        return tuple(path for part in files.parts for path in data_files(part))
+    return (files.pgen if isinstance(files, PgenFiles) else files.bed,)
+
+
+def open_genotypes(files: BedFiles | PgenFiles | JoinedFiles, n_samples: int, n_variants: int):
+    """A reader of PLINK 1 bytes (``variant_bytes(start, stop)``) for any kind of files."""
+    if isinstance(files, JoinedFiles):
+        return JoinedFile(files, n_samples, n_variants)
     if isinstance(files, PgenFiles):
         return PgenFile(files.pgen, n_samples, n_variants)
     return BedFile(files.bed, n_samples, n_variants)
@@ -290,6 +344,9 @@ class BedFile:
             if count == 0:
                 raise GenotypeError(f"{self.path} ends before its last variant")
             done += count
+
+    def release(self, part: int) -> None:
+        """Nothing is held for a thread."""
 
     def require_unchanged(self) -> None:
         """Raise when the file was modified since it was opened."""
@@ -350,6 +407,12 @@ class PgenFile:
             reader.read_range(start + a, start + a + len(calls), calls)       # ALT allele counts, -9 for a missing call
             gwldcore.pack_calls(calls, out[a: a + len(calls)])
 
+    def release(self, part: int) -> None:
+        """Free the reader and the buffer of one thread."""
+        reader, _ = self._parts.pop(part, (None, None))
+        if reader is not None:
+            reader.close()
+
     def require_unchanged(self) -> None:
         """As `BedFile.require_unchanged`."""
         if _file_state(os.stat(self.path)) != self._state:
@@ -361,8 +424,63 @@ class PgenFile:
         self._parts = {}
 
 
+class JoinedFile:
+    """The variants of several files of the same people, served as those of one file."""
+
+    def __init__(self, files: JoinedFiles, n_samples: int, n_variants: int | None = None) -> None:
+        self.path, self.n_samples = files.prefix, int(n_samples)
+        self.bytes_per_variant = (self.n_samples + 3) // 4
+        self._files, self._current = [], {}
+        try:
+            for part in files.parts:
+                self._files.append(open_genotypes(part, self.n_samples, dimensions(part)[1]))
+        except BaseException:
+            self.close()
+            raise
+        self._first = np.cumsum([0, *(file.n_variants for file in self._files)])
+        self.n_variants = int(self._first[-1])
+        if n_variants is not None and self.n_variants != int(n_variants):
+            raise GenotypeError(f"{self.path}: the files hold {self.n_variants} variants, and {n_variants} are expected")
+
+    def _pieces(self, start: int, stop: int):
+        """The files that hold variants start..stop-1, each with its first and last such variant and their place."""
+        k = int(np.searchsorted(self._first, start, side="right")) - 1
+        while start < stop:
+            first, end = int(self._first[k]), min(stop, int(self._first[k + 1]))
+            if end > start:
+                yield k, start - first, end - first, start
+            start, k = end, k + 1
+
+    def variant_bytes(self, start: int, stop: int) -> np.ndarray:
+        """As `BedFile.variant_bytes`; a copy unless the variants lie in one .bed."""
+        pieces = list(self._pieces(start, stop))
+        if len(pieces) == 1 and isinstance(self._files[pieces[0][0]], BedFile):
+            k, lo, hi, _ = pieces[0]
+            return self._files[k].variant_bytes(lo, hi)
+        out = np.empty((stop - start, self.bytes_per_variant), dtype=np.uint8)
+        self.read_into(out, start)
+        return out
+
+    def read_into(self, out: np.ndarray, start: int, part: int = 0) -> None:
+        """As `BedFile.read_into`. A thread holds the reader and buffer of one file at a time."""
+        for k, lo, hi, place in self._pieces(start, start + len(out)):
+            held = self._current.get(part)
+            if held is not None and held != k:
+                self._files[held].release(part)
+            self._current[part] = k
+            self._files[k].read_into(out[place - start: place - start + hi - lo], lo, part)
+
+    def require_unchanged(self) -> None:
+        for file in self._files:
+            file.require_unchanged()
+
+    def close(self) -> None:
+        for file in self._files:
+            file.close()
+
+
 class ParallelReader:
-    """A BedFile or PgenFile whose `read_into` splits a block of variants over threads."""
+    """A BedFile, PgenFile or JoinedFile whose `read_into` splits a block of variants over threads."""
 
     def __init__(self, genotypes, threads: int = 4) -> None:
         self.genotypes, self.threads = genotypes, max(1, int(threads))

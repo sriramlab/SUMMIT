@@ -18,8 +18,17 @@ fractional dosages are retained, and missing values are mean-imputed, except in
 `summit sumstats`, which reads hard calls (each dosage rounded to the nearest
 genotype, as `plink2 --make-bed` would write it) with the ALT allele as A1. Convert BGEN
 or compressed PVAR input before running SUMMIT. If both genotype formats share a
-prefix, give the file name of the one to use. The table lists the formats that
-each command reads.
+prefix, give the file name of the one to use.
+
+Genotypes in one set of files per chromosome are read as one with `@` in place
+of the chromosome number, for example `--geno geno/chr@` for `geno/chr1.pgen` to
+`geno/chr22.pgen`. `summit sumstats`, `summit ldmatrix` and the steps of
+[Multiple environments](Multiple-environments.md) accept it. The files must
+list the same people in the same order. A chromosome without files is left out
+with a warning. The other commands need one set of files for all chromosomes,
+which `plink2 --pmerge-list` makes.
+
+The table lists the formats that each command reads.
 
 | Command | PLINK 1 | PGEN |
 |---|---|---|

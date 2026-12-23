@@ -78,7 +78,8 @@ or `"auto"`. The results are the same up to rounding. On GPUs the memory of the
 process stays small, because the genotypes are decoded there.
 
 The steps read a PLINK 1 file (`.bed`, `.bim`, `.fam`) or a PLINK 2 file
-(`.pgen`, `.pvar`, `.psam`) with hard calls, and need the native module
+(`.pgen`, `.pvar`, `.psam`) with hard calls, either of them also split by
+chromosome (`geno/chr@`), and need the native module
 described in [Installation](Installation.md). Leave out SNPs that do not vary
 among the people of the model. The reference counts them in its annotation
 masses, which would overstate the genetic variance, and warns with their

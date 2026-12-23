@@ -69,7 +69,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             variants = setup.bim[list(core_variants.COLUMNS)].iloc[first:stop]
             variants.to_csv(stage / "variants.tsv", sep="\t", index=False)
             fingerprint = core_variants.fingerprint(variants)
-            pgen = isinstance(setup.files, core_genotype.PgenFiles)
+            pgen = core_genotype.data_files(setup.files)[0].endswith(".pgen")
             overlap_c, overlap_n = overlap_covariance(setup)
             np.save(stage / "overlap_c.npy", overlap_c)
             np.save(stage / "overlap_n.npy", overlap_n)
@@ -122,6 +122,11 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
 def genotype_entry(setup, n_variants: int) -> dict:
     """Digests and sizes of the genotype files (PLINK 2 files are named as such)."""
     files = setup.files
+    if isinstance(files, core_genotype.JoinedFiles):
+        # The variants are identified by the output's variants_sha256; the people are those of every file.
+        return {"format": "one set of files per chromosome", "files": len(files.parts),
+                "samples_sha256": core_io.sha256_file(files.parts[0].samples), "variants": n_variants,
+                "samples_in_files": setup.n_fam}
     if isinstance(files, core_genotype.PgenFiles):
         return {"format": "PLINK 2 hard calls", "pvar_sha256": core_io.sha256_file(files.pvar),
                 "psam_sha256": core_io.sha256_file(files.psam), "variants": n_variants,
