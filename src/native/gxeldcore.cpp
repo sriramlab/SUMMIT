@@ -7672,7 +7672,7 @@ public:
             const double* ap = annotation_snapshot.data();
             for (int j = 0; j < l; ++j) {
                 if (!std::isfinite(sxp[j]) || !std::isfinite(swp[j]) ||
-                    sxp[j] <= 0.0 || swp[j] <= 0.0 ||
+                    sxp[j] < 0.0 || swp[j] < 0.0 ||
                     !std::isfinite(ap[j]) || ap[j] < 0.0) {
                     throw std::runtime_error("GxE native source scale/annotation is invalid");
                 }
@@ -8355,12 +8355,18 @@ private:
             const double ssw = s2[j] - u11;
             const double varx = ssx / static_cast<double>(rank);
             const double varw = ssw / static_cast<double>(rank);
-            if (!std::isfinite(varx) || !std::isfinite(varw) ||
-                varx <= eps_var || varw <= eps_var) {
+            if (!std::isfinite(varx) || !std::isfinite(varw)) {
                 throw std::runtime_error(
-                    "GxE native projected feature has zero or invalid variance at block offset " +
+                    "GxE native projected feature has an invalid variance at block offset " +
                     std::to_string(j)
                 );
+            }
+            // Nothing is left of the variant once the fixed effects are out:
+            // scale 0 takes it out of every product.
+            if (varx <= eps_var || varw <= eps_var) {
+                scale_x[j] = scale_w[j] = norm_x[j] = norm_w[j] = 0.0;
+                diag_x[j] = diag_w[j] = corr_xw[j] = 0.0;
+                continue;
             }
             scale_x[j] = 1.0 / std::sqrt(varx);
             scale_w[j] = 1.0 / std::sqrt(varw);
@@ -8452,7 +8458,7 @@ private:
         }
         for (size_t index = 0; index < scale_x.size(); ++index) {
             if (!std::isfinite(scale_x[index]) || !std::isfinite(scale_w[index]) ||
-                scale_x[index] <= 0.0 || scale_w[index] <= 0.0) {
+                scale_x[index] < 0.0 || scale_w[index] < 0.0) {
                 throw std::runtime_error("GxE native target feature scale is invalid");
             }
         }
@@ -11338,7 +11344,7 @@ public:
                 const double sx = scale_x.data()[index];
                 const double sw = scale_w.data()[index];
                 invalid_input |= !std::isfinite(sx) || !std::isfinite(sw) ||
-                    sx <= 0.0 || sw <= 0.0;
+                    sx < 0.0 || sw < 0.0;
             }
             if (invalid_input != 0) {
                 throw std::runtime_error(
@@ -11545,8 +11551,8 @@ public:
                             * static_cast<size_t>(variants)
                         + static_cast<size_t>(variant)
                     ];
-                    invalid_input |= !std::isfinite(sx) || sx <= 0.0
-                        || !std::isfinite(sw) || sw <= 0.0;
+                    invalid_input |= !std::isfinite(sx) || sx < 0.0
+                        || !std::isfinite(sw) || sw < 0.0;
                     for (int bin = 0; bin < annotation_bins_; ++bin) {
                         const double annotation_value = annotation.data()[
                             static_cast<size_t>(bin)
@@ -12020,7 +12026,7 @@ public:
                 const double sx = scale_x.data()[index];
                 const double sw = scale_w.data()[index];
                 invalid_scale |= !std::isfinite(sx) || !std::isfinite(sw) ||
-                    sx <= 0.0 || sw <= 0.0;
+                    sx < 0.0 || sw < 0.0;
             }
             if (invalid_scale != 0) {
                 throw std::runtime_error(
@@ -12239,7 +12245,7 @@ public:
                 const double sx = scale_x.data()[index];
                 const double sw = scale_w.data()[index];
                 invalid_scale |= !std::isfinite(sx) || !std::isfinite(sw)
-                    || sx <= 0.0 || sw <= 0.0;
+                    || sx < 0.0 || sw < 0.0;
             }
             if (invalid_scale != 0) {
                 throw std::runtime_error(
@@ -12606,8 +12612,8 @@ public:
                             * static_cast<size_t>(variants)
                         + static_cast<size_t>(variant)
                     ];
-                    invalid |= !std::isfinite(sx) || sx <= 0.0
-                        || !std::isfinite(sw) || sw <= 0.0;
+                    invalid |= !std::isfinite(sx) || sx < 0.0
+                        || !std::isfinite(sw) || sw < 0.0;
                     const double score_scale = 1.0 / (
                         static_cast<double>(
                             rows_ - ranks_[static_cast<size_t>(environment)]
@@ -12819,16 +12825,24 @@ private:
                 const double ssw = s2 - static_cast<double>(u11);
                 const double varx = ssx / static_cast<double>(df);
                 const double varw = ssw / static_cast<double>(df);
-                if (!std::isfinite(varx) || !std::isfinite(varw)
-                    || varx <= eps_var || varw <= eps_var) {
+                if (!std::isfinite(varx) || !std::isfinite(varw)) {
                     invalid_feature = 1;
+                    continue;
+                }
+                const size_t output_index =
+                    static_cast<size_t>(environment) * static_cast<size_t>(variants)
+                    + static_cast<size_t>(variant);
+                // Nothing is left of the variant once the fixed effects are
+                // out: scale 0 takes it out of every product.
+                if (varx <= eps_var || varw <= eps_var) {
+                    for (double* output : {scale_x, scale_w, norm_x, norm_w,
+                                           diag_x, diag_w, corr_xw}) {
+                        output[output_index] = 0.0;
+                    }
                     continue;
                 }
                 const double sx = standardized ? 1.0 / std::sqrt(varx) : 1.0;
                 const double sw = standardized ? 1.0 / std::sqrt(varw) : 1.0;
-                const size_t output_index =
-                    static_cast<size_t>(environment) * static_cast<size_t>(variants)
-                    + static_cast<size_t>(variant);
                 scale_x[output_index] = sx;
                 scale_w[output_index] = sw;
                 norm_x[output_index] = sx * sx * ssx / static_cast<double>(df);
@@ -12873,7 +12887,7 @@ private:
         }
         if (invalid_feature != 0) {
             throw std::runtime_error(
-                "Multi-environment native projected feature has zero, invalid, or non-finite moments"
+                "Multi-environment native projected feature has invalid or non-finite moments"
             );
         }
     }
