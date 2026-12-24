@@ -54,6 +54,7 @@ class ScoreModels:
     weight_sum: np.ndarray        # T  sum_i w_i
     null_coef: np.ndarray         # T x K  null coefficients on Z (0 on columns not kept)
     iterations: list
+    offset: np.ndarray            # n x T  fixed term of the linear predictor (a whole-genome predictor), or n x 0
     extra: dict = field(default_factory=dict)     # what the family's calibration and refit need besides
 
     @property
@@ -220,8 +221,10 @@ def weighted_covariates(setup, models: "ScoreModels", j: int) -> np.ndarray:
     return out
 
 
-def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str], log=None) -> ScoreModels:
-    """Null fits of the family's traits."""
+def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str], log=None,
+                   predictor: np.ndarray | None = None) -> ScoreModels:
+    """Null fits of the family's traits. `predictor` (people x traits of the family) enters the null model of each trait with
+    its own coefficient, which the tests then hold fixed; one that comes out negative is set to 0."""
     n, K = setup.Z.shape
     T = index.size
     mean = np.zeros((n, T))
@@ -231,14 +234,25 @@ def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str
     L_list, kept_list, iterations = [], [], []
     meanZ = np.zeros((T, K))
     null_coef = np.zeros((T, K))
+    offset = np.zeros((n, 0 if predictor is None else T))
     for j, t in enumerate(index):
         s = setup.obs[:, t]
         kept = np.flatnonzero(setup.colmask[t])
         Zt = setup.Z[np.ix_(s, kept)]
         y = setup.Y[s, t]
-        null = family.fit_null(Zt, y, [names[c] for c in kept], trait=setup.traits[t])
+        columns, null = [names[c] for c in kept], None
+        if predictor is not None and np.ptp(predictor[s, j]) > 0:
+            size = predictor[s, j].std()
+            null = family.fit_null(np.column_stack([Zt, predictor[s, j] / size]), y, columns + ["the predictor"],
+                                   trait=setup.traits[t])
+            if null.coefficients[-1] > 0:
+                offset[s, j] = predictor[s, j] * (null.coefficients[-1] / size)
+            else:
+                null = None
+        if null is None:
+            null = family.fit_null(Zt, y, columns, trait=setup.traits[t])
         m = null.mean
-        null_coef[j, kept] = null.coefficients
+        null_coef[j, kept] = null.coefficients[: kept.size]
         w = null.weight
         mean[s, j] = m
         resid[s, j] = y - m
@@ -250,10 +264,10 @@ def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str
         kept_list.append(kept)
         iterations.append(null.iterations)
         meanZ[j] = m @ setup.Z[s]
-        if log:
+        if log and predictor is None:
             log.info(family.null_message(setup.traits[t], setup.designs[t], null))
     models = ScoreModels(family, np.asarray(index), mean, resid, weight, yv, L_list, kept_list, meanZ,
-                         weight.sum(0), null_coef, iterations)
+                         weight.sum(0), null_coef, iterations, np.ascontiguousarray(offset))
     family.prepare(models, setup)
     return models
 
@@ -360,7 +374,7 @@ class Logistic(Family):
             lrt = np.empty(vv.size)
             var = np.empty(vv.size)
             conv = np.empty(vv.size, np.uint8)
-            gwascore.firth_exact_batch(*args, m.extra["y"], m.extra["kept_mask"], m.null_coef,
+            gwascore.firth_exact_batch(*args, m.extra["y"], m.extra["kept_mask"], m.null_coef, m.offset,
                                        np.ascontiguousarray(start), fb, lrt, var, conv, 100, 5.0, opts.threads)
         else:
             bx = beta_x(m, block.cx, vv, jj, setup.Z.shape[1])

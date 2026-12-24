@@ -29,6 +29,11 @@ saddlepoint P values when the normal P value is below 0.05 and Firth-penalized o
 The linear estimates of a 0/1 trait are kept as well, since heritability and genetic correlation are estimated from
 them.
 
+With --loco, each variant is also tested on the trait less what the variants of the other chromosomes predict
+(summit pgs loco), which leaves less noise and so gives more power. These results go to PREFIX.loco.sumstats/, to report
+associations from. PREFIX.sumstats/ keeps the least-squares statistics, from which heritability and genetic correlation
+are estimated.
+
 The output PREFIX.sumstats/ holds aggregate statistics only. `summit report PREFIX.sumstats` describes it, and
 --text writes one table per trait.
 
@@ -41,6 +46,7 @@ examples:
   summit sumstats binary --geno data/chr1-22 --pheno diseases.tsv --covar covar.tsv --out out/diseases --text
   summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out out/gwas --part 3/10
   summit sumstats --merge --out out/gwas
+  summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --loco out/pred --out out/gwas
 """
 
 
@@ -52,6 +58,10 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
         epilog="--help-all lists every option. The keywords gxe, quantile, relatives and ancestry make other kinds of "
                "summary statistics; see summit sumstats KEYWORD --help.")
     core_cli.add_cohort_options(parser, hidden)
+    parser.add_argument("--loco", metavar="PREFIX",
+                        help="the predictors written by summit pgs loco: also test each chromosome on the traits less what the "
+                             "other chromosomes predict, for more power, and write PREFIX.loco.sumstats/ with those results "
+                             "and the score tests of binary traits")
     model = parser.add_argument_group("binary traits (keyword binary)")
     model.add_argument("--firth", choices=("exact", "approx", "off"), default="exact",
                        help="Firth estimates refit all covariates (exact, default) or hold them at the null fit "
@@ -88,7 +98,7 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
 
 _DATA_OPTIONS = (("--geno", "geno"), ("--pheno", "pheno"), ("--trait", "trait"), ("--covar", "covar"),
                  ("--covariates", "covariates"), ("--categorical", "categorical"), ("--keep", "keep"),
-                 ("--missing-values", "missing_values"), ("--part", "part"))
+                 ("--missing-values", "missing_values"), ("--part", "part"), ("--loco", "loco"))
 
 
 def _merge(keywords, args, argv) -> int:
@@ -110,14 +120,15 @@ def _merge(keywords, args, argv) -> int:
             lines.append(f"  split into {n}: {len(by_k)} part(s) present"
                          + (f", missing K = {', '.join(map(str, absent[:20]))}{' ...' if len(absent) > 20 else ''}"
                             if absent else ""))
-        lines.append(f"  write {parts.bundle_mod.bundle_path(args.out)}/")
+        lines += [f"  write {parts.bundle_mod.bundle_path(prefix)}/" for prefix in parts.outputs(args.out)]
         core_cli.print_plan(lines)
         return 0
     if args.dump_spec:
         core_cli.write_spec(args.dump_spec, "sumstats", keywords, core_cli.spec_options(args))
     core_cli.output_parent_ok(args.out)
-    parts.merge_parts(args.out, overwrite=args.overwrite, keywords=keywords or None, text=args.text,
-                      argv=["sumstats", *argv], quiet=args.quiet)
+    for prefix in parts.outputs(args.out):
+        parts.merge_parts(prefix, overwrite=args.overwrite, keywords=keywords or None, text=args.text,
+                          argv=["sumstats", *argv], quiet=args.quiet)
     return 0
 
 
@@ -162,6 +173,15 @@ def _plan(keywords, args, state, note) -> list[str]:
     ]
     if args.keep:
         lines.append(f"  keep        {args.keep}: {core_cli.count_lines(args.keep)} line(s)")
+    if args.loco:
+        from ..core.loco import LocoStore
+
+        store = LocoStore(args.loco)
+        lost = [t for t in traits if t not in store.traits]
+        if lost:
+            raise core_cli.CommandError(f"--loco {store.path}: no predictor of {', '.join(map(repr, lost[:5]))}")
+        lines.append(f"  predictors  {store.path}: {len(store.chromosomes)} chromosome(s), {len(store.traits)} trait(s)")
+        out_bytes *= 2
     output = f"{args.out}.sumstats"
     if args.part:
         from ..gwas import parts
@@ -179,7 +199,7 @@ def _plan(keywords, args, state, note) -> list[str]:
         + f" on {', '.join(devices) if devices else f'{threads} thread(s)'}: least squares for every trait"
         + ("; score tests, saddlepoint P values and Firth fits for the binary traits" if T else "")
         + (f" (the last two on {threads} thread(s))" if T and devices else ""),
-        f"  3. write {output}/ (about {core_cli.human_bytes(out_bytes)})" + (" and text tables" if args.text else ""),
+        f"  3. write {output}/ " + ("and the same with .loco before .sumstats " if args.loco else "") + f"(about {core_cli.human_bytes(out_bytes)})" + (" and text tables" if args.text else ""),
         "resources",
         f"  memory about {core_cli.human_bytes(setup_bytes + block_bytes)} of {core_cli.human_bytes(memory)} available; "
         f"{threads} thread(s)",
@@ -258,5 +278,5 @@ def _run(keywords, args, state, note, argv, record_keywords=None, made_by=None) 
                  binary="binary" in keywords, options=options, text=args.text, overwrite=args.overwrite,
                  missing=missing, anchor_min=args.anchor_min,
                  keywords=list(record_keywords) if record_keywords else keywords, status=state, warnings=warnings,
-                 argv=["sumstats", *argv], quiet=args.quiet, part=part, made_by=made_by)
+                 argv=["sumstats", *argv], quiet=args.quiet, part=part, made_by=made_by, predictors=args.loco)
     return 0

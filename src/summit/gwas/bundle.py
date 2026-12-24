@@ -11,6 +11,8 @@ Contents:
   z = U / sqrt(I), the two-sided P value (saddlepoint-calibrated below 0.05), the score U and its variance I. Another
   score-test family (summit.gwas.families) writes FAMILY_z, FAMILY_p, FAMILY_u and FAMILY_info for its traits, whose
   manifest entries name the family as their model;
+- with --loco the run writes PREFIX.loco.sumstats/ too: the same layout for the traits less the whole-genome predictors of the
+  other chromosomes (summit.gwas.loco), whose manifest has the entry `predictor`. The score tests are then in that one;
 - firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
 - optionally text/<trait>.tsv.zst (or .gz): one table per trait.
 
@@ -37,6 +39,12 @@ TEXT_LINEAR = ["CHR", "POS", "SNP", "A1", "A2", "AF1", "N", "BETA", "SE", "Z", "
 def bundle_path(prefix: str | os.PathLike) -> Path:
     prefix = os.fspath(prefix)
     return Path(prefix if prefix.endswith(".sumstats") else prefix + ".sumstats")
+
+
+def loco_prefix(prefix: str | os.PathLike) -> str:
+    """Where a run with --loco writes the statistics on the residuals of the predictors."""
+    prefix = os.fspath(prefix)
+    return (prefix[: -len(".sumstats")] if prefix.endswith(".sumstats") else prefix) + ".loco"
 
 
 def is_bundle(path: str | os.PathLike) -> bool:
@@ -80,6 +88,11 @@ class Bundle:
     def part(self) -> dict | None:
         """The manifest entry of a part written with --part K/N (None for a whole output)."""
         return self.manifest.get("part")
+
+    @property
+    def predictor(self) -> dict | None:
+        """The manifest entry of the whole-genome predictors taken out of the traits (None for least squares alone)."""
+        return self.manifest.get("predictor")
 
     @property
     def n_variants(self) -> int:
@@ -227,6 +240,10 @@ def frame_for_fit(path: Path, trait: str | None) -> pd.DataFrame:
     """The linear-regression table of one trait, for SUMMIT's heritability and genetic-correlation fits. For a binary
     trait these are the linear-probability estimates."""
     b = Bundle(path)
+    if b.predictor:
+        raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the traits, which "
+                         "no longer show the heritability; use the least-squares statistics of the same run, "
+                         f"{str(path).replace('.loco.', '.')}")
     if trait is None:
         if len(b.traits) != 1:
             raise ValueError(f"{path} holds {len(b.traits)} traits; name one as {path}:TRAIT "

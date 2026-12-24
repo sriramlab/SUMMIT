@@ -78,6 +78,12 @@ def find_parts(out: str | os.PathLike) -> dict[int, dict[int, Path]]:
     return found
 
 
+def outputs(out: str | os.PathLike) -> list[str]:
+    """The prefixes that --merge joins the parts of: OUT, and OUT.loco when the parts were run with --loco."""
+    extra = bundle_mod.loco_prefix(_strip(out))
+    return [_strip(out)] + ([extra] if find_parts(extra) else [])
+
+
 def inputs_digest(setup) -> str:
     """SHA-256 of what an analysis reads besides the genotypes: the people analysed (their .fam rows, in analysis order),
     the trait values as analysed, the covariate columns and which of them each trait keeps. A digest only; it holds no

@@ -71,6 +71,7 @@ def describe_sumstats(path: Path) -> dict:
         "covariates": manifest.get("covariates"),
         "traits": traits,
         "made_by": manifest.get("made_by"),
+        "predictor": bundle.predictor,
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
         "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
@@ -106,6 +107,11 @@ def _print_sumstats(d: dict, out) -> None:
         print(f"merged from {d['merged_from']} parts", file=out)
     covs = d["covariates"] or []
     print(f"covariates: {', '.join(covs) if covs else 'none (intercept only)'}", file=out)
+    if d.get("predictor"):
+        shares = [np.mean(entry["variance_explained"]) for entry in d["predictor"]["traits"].values()]
+        print(f"whole-genome predictor {d['predictor']['directory']}: each chromosome is tested on the traits less what the "
+              f"others predict, {100 * min(shares):.1f}% to {100 * max(shares):.1f}% of a trait's variance after covariates. "
+              "Heritability and genetic correlation need the least-squares statistics of the same run", file=out)
     print("traits:", file=out)
     header = f"  {'name':<20} {'model':<9} {'N':>9} {'cases':>8} {'controls':>9} {'variants':>9}  covariates left out"
     print(header, file=out)

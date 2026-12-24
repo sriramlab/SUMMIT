@@ -1,6 +1,7 @@
 """`summit sumstats` from genotypes: read the inputs, run the genotype pass, write PREFIX.sumstats/."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Sequence
@@ -14,6 +15,7 @@ from ..core import variants as core_variants
 from ..core.devices import choose_devices
 from ..core.log import RunLog
 from . import bundle as bundle_mod
+from . import loco as loco_mod
 from . import parts as parts_mod
 from .engine import Options, Outputs, run as run_pass
 from .setup import prepare
@@ -25,12 +27,16 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                  overwrite: bool = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
                  anchor_min: int = 512, keywords: Sequence[str] = (), status: str = "validated",
                  warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False,
-                 part: tuple[int, int] | None = None, families: dict | None = None, made_by: dict | None = None) -> Path:
+                 part: tuple[int, int] | None = None, families: dict | None = None, made_by: dict | None = None,
+                 predictors: str | None = None) -> Path:
     """Summary statistics of every trait from genotypes, written to OUT.sumstats/. Returns that path.
 
     ``binary`` selects the traits with the logistic score test (see setup.prepare); ``families`` = {family name: trait
     names} gives traits to other registered score-test families (summit.gwas.families). ``made_by``: the aggregate
     record of the step that made the traits, kept in the manifest for the fits that read it.
+
+    ``predictors``: the output of summit pgs loco. The statistics on the residuals of the other chromosomes' predictors then
+    go to OUT.loco.sumstats/, with the score tests (see summit.gwas.loco), and OUT.sumstats/ has the least-squares ones.
 
     ``part`` = (K, N): only the K-th of N contiguous ranges of the variants, written to OUT.part-K-of-N.sumstats/ with its
     log and run record beside it (see summit.gwas.parts)."""
@@ -39,10 +45,14 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         part = (int(part[0]), int(part[1]))
         if not 1 <= part[0] <= part[1]:
             raise parts_mod.PartError(f"part {part[0]}/{part[1]}: K must be between 1 and N")
+        out_loco = parts_mod.part_prefix(bundle_mod.loco_prefix(out), *part)
         out = parts_mod.part_prefix(out, *part)
-    final = bundle_mod.bundle_path(out)
-    if final.exists() and not overwrite:
-        raise FileExistsError(f"{final} already exists; pass --overwrite to replace it")
+    else:
+        out_loco = bundle_mod.loco_prefix(out)
+    final, final_loco = bundle_mod.bundle_path(out), bundle_mod.bundle_path(out_loco)
+    for path in [final] if predictors is None else [final, final_loco]:
+        if path.exists() and not overwrite:
+            raise FileExistsError(f"{path} already exists; pass --overwrite to replace it")
     log = RunLog(out, command="sumstats", argv=argv, quiet=quiet)
     for warning in warnings:
         log.warn(warning)
@@ -62,54 +72,69 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 log.info(f"{models.T} trait(s) with the {models.family.name} model")
         if part is not None:
             log.info(f"part {part[0]} of {part[1]}: variants {first + 1} to {stop} of {M_all} in .bim order")
+        loco = None
+        if predictors is not None:
+            loco = loco_mod.prepare(setup, predictors, *core_genotype.read_samples(setup.files))
+            log.info(f"predictors of {loco.store.path}: {len(loco.store.chromosomes)} chromosome(s), {P} trait(s)")
         if devices:
             from . import device as device_pass
-            inputs = device_pass.Inputs(setup, opts, devices)
-            opts = inputs.opts
+            if loco is None:
+                inputs = device_pass.Inputs(setup, opts, devices)
+                opts = inputs.opts
         elif not opts.block:
             opts = replace(opts, block=choose_block(setup.n))
-        with core_io.staged_directory(final, overwrite=overwrite) as stage:
-            def alloc(name, shape, dtype):
-                return np.lib.format.open_memmap(stage / f"{name}.npy", mode="w+", dtype=dtype, shape=shape)
-
-            outputs = Outputs(P, M, alloc, [(m.family.name, m.T) for m in setup.score])
-            if devices:
-                summary = device_pass.run(inputs, outputs, devices, log=log, variants=(first, stop))
+        plain = setup
+        if loco is not None:
+            # The score tests go with the predictor. Without it every trait has the linear model only.
+            plain = replace(setup, score=[], designs=[replace(design, model="linear") for design in setup.designs])
+        with core_io.staged_directory(final, overwrite=overwrite) as stage, \
+                (core_io.staged_directory(final_loco, overwrite=overwrite) if loco is not None else nullcontext()) as stage_loco:
+            outputs = _outputs(stage, plain, M)
+            if loco is None:
+                summary = (device_pass.run(inputs, outputs, devices, log=log, variants=(first, stop)) if devices else
+                           run_pass(setup, opts, outputs, log=log, variants=(first, stop)))
             else:
-                summary = run_pass(setup, opts, outputs, log=log, variants=(first, stop))
-            outputs.flush()
-            for models in setup.score:
-                models.family.write_refits(stage, outputs.refits[models.family.name], setup, models, first)
+                outputs_loco = _outputs(stage_loco, setup, M)
+                summary, opts = _run_loco(loco, opts, devices, outputs, outputs_loco, first, stop, log)
             variants = setup.bim[list(core_variants.COLUMNS)].iloc[first:stop]
-            variants.to_csv(stage / "variants.tsv", sep="\t", index=False)
             fingerprint = core_variants.fingerprint(variants)
-            pgen = core_genotype.data_files(setup.files)[0].endswith(".pgen")
+
+            def write(directory, of, filled, **fields):
+                filled.flush()
+                for models in of.score:
+                    models.family.write_refits(directory, filled.refits[models.family.name], of, models, first)
+                variants.to_csv(directory / "variants.tsv", sep="\t", index=False)
+                core_io.write_json(directory / "manifest.json", core_io.make_header(
+                    bundle_mod.KIND, bundle_mod.SCHEMA, command="sumstats", content=core_io.SHAREABLE,
+                    keywords=list(keywords), status=status,
+                    genotypes=genotype_entry(of, M_all),
+                    variants_sha256=fingerprint,
+                    **({"part": parts_mod.part_entry(of, part[0], part[1], first, stop)} if part is not None else {}),
+                    people_analysed=of.n,
+                    effect_allele=("A1 (.pvar ALT)" if core_genotype.data_files(of.files)[0].endswith(".pgen")
+                                   else "A1 (.bim column 5)"),
+                    linear={"missing_calls": "dropped per variant (as plink2 --glm)", "vif_max": opts.vif,
+                            "precision": opts.precision},
+                    **score_entries(of, opts),
+                    **({"made_by": made_by} if made_by else {}),
+                    covariates=list(of.cov_names),
+                    **fields,
+                    traits=[{**asdict(d)} for d in of.designs],
+                    options={k: v for k, v in asdict(opts).items()},
+                    summary={k: v for k, v in summary.items() if k != "timing"},
+                ))
+
             overlap_c, overlap_n = overlap_covariance(setup)
             np.save(stage / "overlap_c.npy", overlap_c)
             np.save(stage / "overlap_n.npy", overlap_n)
-            manifest = core_io.make_header(
-                bundle_mod.KIND, bundle_mod.SCHEMA, command="sumstats", content=core_io.SHAREABLE,
-                keywords=list(keywords), status=status,
-                genotypes=genotype_entry(setup, M_all),
-                variants_sha256=fingerprint,
-                **({"part": parts_mod.part_entry(setup, part[0], part[1], first, stop)} if part is not None else {}),
-                people_analysed=setup.n,
-                effect_allele="A1 (.pvar ALT)" if pgen else "A1 (.bim column 5)",
-                linear={"missing_calls": "dropped per variant (as plink2 --glm)", "vif_max": opts.vif,
-                        "precision": opts.precision},
-                **score_entries(setup, opts),
-                **({"made_by": made_by} if made_by else {}),
-                covariates=list(setup.cov_names),
-                overlap={"arrays": ["overlap_c", "overlap_n"],
-                         "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "
-                                       "phenotype residual after the trait's covariates within its own people (zero "
-                                       "elsewhere); the overlapping covariance in HE scale that genetic correlation "
-                                       "needs. overlap_n counts the people with both traits."},
-                traits=[{**asdict(d)} for d in setup.designs],
-                options={k: v for k, v in asdict(opts).items()},
-                summary={k: v for k, v in summary.items() if k != "timing"},
-            )
-            core_io.write_json(stage / "manifest.json", manifest)
+            write(stage, plain, outputs,
+                  overlap={"arrays": ["overlap_c", "overlap_n"],
+                           "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "
+                                         "phenotype residual after the trait's covariates within its own people (zero "
+                                         "elsewhere); the overlapping covariance in HE scale that genetic correlation "
+                                         "needs. overlap_n counts the people with both traits."})
+            if loco is not None:
+                write(stage_loco, setup, outputs_loco, predictor=loco.entry())
         for name, seconds in summary["timing"].items():
             log.time(name, seconds)
         how = (f"{summary['variants']} variants in blocks of {opts.block}" if devices else
@@ -119,13 +144,13 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             message = models.family.summary_message(summary)
             if message:
                 log.info(message)
-        if text:
-            b = bundle_mod.Bundle(final)
+        for path in [final, final_loco][: 1 if loco is None else 2] if text else ():
+            b = bundle_mod.Bundle(path)
             for name in b.traits:
-                bundle_mod.write_text(b, name, final / "text")
-            log.info(f"text tables written to {final / 'text'}")
+                bundle_mod.write_text(b, name, path / "text")
+            log.info(f"text tables written to {path / 'text'}")
         log.record.update({"output": str(final), "traits": P, "variants": M, "people": setup.n,
-                           "variants_sha256": fingerprint})
+                           "variants_sha256": fingerprint, **({"output_loco": str(final_loco)} if loco is not None else {})})
         if part is not None:
             log.record["part"] = {"k": part[0], "n": part[1], "first_variant": first, "last_variant": stop - 1}
         log.close("done")
@@ -133,6 +158,38 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         log.close("failed", error=f"{type(error).__name__}: {error}")
         raise
     return final
+
+
+def _outputs(directory: Path, setup, variants: int) -> Outputs:
+    """The arrays of an output directory, to be filled in place."""
+    return Outputs(setup.P, variants,
+                   lambda name, shape, dtype: np.lib.format.open_memmap(directory / f"{name}.npy", mode="w+", dtype=dtype,
+                                                                        shape=shape),
+                   [(models.family.name, models.T) for models in setup.score])
+
+
+def _run_loco(loco, opts: Options, devices, outputs: Outputs, outputs_loco: Outputs, first: int, stop: int, log) -> tuple:
+    """The pass with predictors, one run of variants of a chromosome after the other. Returns the summary and options."""
+    from . import device as device_pass
+
+    total = None
+    for chromosome, a, b in loco.runs(first, stop):
+        setup = loco.setup(chromosome, log)
+        split = loco_mod.SplitOutputs(outputs, outputs_loco, a - first, b - a)
+        if devices:
+            inputs = device_pass.Inputs(setup, opts, devices)
+            opts = inputs.opts                                            # the width of the first run's blocks serves them all
+            summary = device_pass.run(inputs, split, devices, log=log, variants=(a, b))
+        else:
+            summary = run_pass(setup, opts, split, log=log, variants=(a, b))
+        if total is None:
+            total = summary
+            continue
+        for key, value in summary.pop("timing").items():
+            total["timing"][key] = total["timing"].get(key, 0.0) + value
+        for key, value in summary.items():
+            total[key] = total.get(key, 0) + value
+    return total, opts
 
 
 def _check_made_by(setup, made_by: dict) -> None:

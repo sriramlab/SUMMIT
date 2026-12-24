@@ -950,6 +950,7 @@ struct FirthFit {
     int r = 0;
     int64_t m = 0;
     std::vector<double> X, y, p, w, sw, L, step, beta_prev, u, tile;
+    std::vector<double> offset;  // fixed part of the linear predictor, or empty
 
     void resize(int r_, int64_t m_) {
         r = r_;
@@ -974,7 +975,8 @@ struct FirthFit {
         for (int64_t i0 = 0; i0 < m; i0 += kTile) {
             const int64_t nt = std::min(kTile, m - i0);
             double* a = tile.data();  // linear predictor of the tile, then sqrt(w) x by column
-            std::fill(a, a + nt, 0.0);
+            if (offset.empty()) std::fill(a, a + nt, 0.0);
+            else std::copy(offset.data() + i0, offset.data() + i0 + nt, a);
             for (int j = 0; j < r; ++j) axpy(a, X.data() + j * m + i0, beta[j], nt);
             ll += logistic_tile(a, y.data() + i0, nt, p.data() + i0, w.data() + i0, sw.data() + i0);
             for (int j = 0; j < r; ++j) multiply(tile.data() + j * kTile, sw.data() + i0, X.data() + j * m + i0, nt);
@@ -1097,16 +1099,17 @@ struct FirthFit {
 };
 
 // For each pair: the Firth fit with all of the trait's covariates. kept[t, k] marks the covariate columns of trait t,
-// null_coef[t, :] holds the null logistic coefficients on Z (any value on columns not kept), start[p] the starting
-// genotype effect. Outputs the genotype effect (minor-allele coding), the penalized likelihood-ratio statistic, the
+// null_coef[t, :] holds the null logistic coefficients on Z (any value on columns not kept), offset[:, t] a fixed term of the
+// linear predictor (no columns: none) and start[p] the starting genotype effect. Outputs the genotype effect (minor-allele coding), the penalized likelihood-ratio statistic, the
 // variance of the effect from the penalized information, and whether both fits converged.
 void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pair_trait, nb_mat2c_ro<float> dense,
                        nb_vec1_ro<int32_t> slot, nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx,
                        nb_vec1_ro<uint8_t> car_val, nb_vec1_ro<int64_t> mis_ptr, nb_vec1_ro<int32_t> mis_idx,
                        nb_vec1_ro<double> mean, nb_mat2c_ro<double> Z, nb_mat2c_ro<double> mu, nb_mat2c_ro<double> y,
-                       nb_mat2c_ro<uint8_t> kept, nb_mat2c_ro<double> null_coef, nb_vec1_ro<double> start,
-                       nb_vec1_rw<double> beta, nb_vec1_rw<double> lrt, nb_vec1_rw<double> variance,
-                       nb_vec1_rw<uint8_t> converged, int max_iter, double max_step, int threads) {
+                       nb_mat2c_ro<uint8_t> kept, nb_mat2c_ro<double> null_coef, nb_mat2c_ro<double> offset,
+                       nb_vec1_ro<double> start, nb_vec1_rw<double> beta, nb_vec1_rw<double> lrt,
+                       nb_vec1_rw<double> variance, nb_vec1_rw<uint8_t> converged, int max_iter, double max_step,
+                       int threads) {
     const int64_t np = static_cast<int64_t>(pair_variant.shape(0));
     const int64_t n = static_cast<int64_t>(Z.shape(0));
     const int64_t K = static_cast<int64_t>(Z.shape(1));
@@ -1114,6 +1117,7 @@ void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pai
     if (y.shape(0) != static_cast<size_t>(n) || y.shape(1) != static_cast<size_t>(T)
         || kept.shape(0) != static_cast<size_t>(T) || kept.shape(1) != static_cast<size_t>(K)
         || null_coef.shape(0) != static_cast<size_t>(T) || null_coef.shape(1) != static_cast<size_t>(K)
+        || (offset.shape(1) && (offset.shape(0) != static_cast<size_t>(n) || offset.shape(1) != static_cast<size_t>(T)))
         || start.shape(0) != static_cast<size_t>(np) || beta.shape(0) != static_cast<size_t>(np)
         || lrt.shape(0) != static_cast<size_t>(np) || variance.shape(0) != static_cast<size_t>(np)
         || converged.shape(0) != static_cast<size_t>(np))
@@ -1127,6 +1131,7 @@ void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pai
     const double* Yd = y.data();
     const uint8_t* KP = kept.data();
     const double* NC = null_coef.data();
+    const double* OF = offset.shape(1) ? offset.data() : nullptr;
     const double* ST = start.data();
     double* Bo = beta.data();
     double* Lo = lrt.data();
@@ -1148,12 +1153,14 @@ void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pai
             int64_t m = 0;
             for (int64_t i = 0; i < n; ++i) m += MU[i * T + t] > 0.0;
             f.resize(r, m);
+            f.offset.resize(OF ? m : 0);
             int64_t row = 0;
             for (int64_t i = 0; i < n; ++i) {
                 if (!(MU[i * T + t] > 0.0)) continue;
                 for (int j = 0; j + 1 < r; ++j) f.X[j * m + row] = Zd[i * K + cols[j]];
                 f.X[(r - 1) * m + row] = x[i];
                 f.y[row] = Yd[i * T + t];
+                if (OF) f.offset[row] = OF[i * T + t];
                 ++row;
             }
             std::vector<double> b0(r), b1(r);
@@ -1222,6 +1229,6 @@ NB_MODULE(gwascore, m) {
     m.def("firth_exact_batch", &firth_exact_batch, nb::arg("pair_variant"), nb::arg("pair_trait"), nb::arg("dense"),
           nb::arg("slot"), nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"), nb::arg("mis_ptr"),
           nb::arg("mis_idx"), nb::arg("mean"), nb::arg("Z"), nb::arg("mu"), nb::arg("y"), nb::arg("kept"),
-          nb::arg("null_coef"), nb::arg("start"), nb::arg("beta"), nb::arg("lrt"), nb::arg("variance"),
+          nb::arg("null_coef"), nb::arg("offset"), nb::arg("start"), nb::arg("beta"), nb::arg("lrt"), nb::arg("variance"),
           nb::arg("converged"), nb::arg("max_iter") = 100, nb::arg("max_step") = 5.0, nb::arg("threads") = 1);
 }
