@@ -5,8 +5,17 @@ For the burden b of a gene with effect m per allele the variance explained is m^
 variance, and the pairs of carriers of different variants give m^2 as products / coefficient (summit.genes.pairs). The sum over
 genes is unbiased for any distribution of effects over genes, also when genes with fewer carriers have larger ones. Sets of
 which one variant has over 99% of the alleles are left out; WITH_PAIRS is the share of the burdens' variation that the others
-hold. Two traits give the covariance of their effects in the same way. Standard errors come from a jackknife over blocks of
-neighbouring genes, which summit sumstats genes sums."""
+hold. Two traits give the covariance of their effects in the same way.
+
+Standard errors describe other people with the same genes. The sum over pairs of two traits t and u varies from sample to sample
+through the noise of both people of a pair and through the noise of one next to the effect on the other. With r the correlation
+of the traits in one person, h the matrix of variances and covariances explained, N = sum_g V_g^2 / C_g / (n - K)^2 and C_g the
+coefficient,
+
+    cov(h_tu, h_vw) = N (r_tv r_uw + r_tw r_uv) + (h_tv r_uw + h_tw r_uv + h_uv r_tw + h_uw r_tv) / (n - K).
+
+A jackknife over blocks of neighbouring genes, which summit sumstats genes sums, is reported next to it. It treats the genes as
+a sample too, so it is much larger when a few genes have most of the variance."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -69,6 +78,15 @@ class Explained:
     estimate: np.ndarray             # kinds x traits x traits; NaN off the diagonal where the covariances were not formed
     replicates: np.ndarray           # kinds x blocks x traits x traits
     sizes: np.ndarray                # genes of the blocks
+    noise: np.ndarray                # kinds x traits x traits: N of the module's note
+    df: np.ndarray                   # n - K of the traits
+    genes: np.ndarray                # kinds x traits: genes that enter
+    share: np.ndarray                # kinds x traits: the share of the burdens' variation that they hold
+
+    def variance_error(self) -> np.ndarray:
+        """Standard errors of the variances explained: kinds x traits."""
+        h = np.einsum("ktt->kt", self.estimate)
+        return np.sqrt(2.0 * np.einsum("ktt->kt", self.noise) + 4.0 * np.maximum(h, 0.0) / self.df)
 
 
 def explained(stores: Sequence[GeneStore], *, masks=None, max_af=None, traits=None) -> Explained:
@@ -92,42 +110,60 @@ def explained(stores: Sequence[GeneStore], *, masks=None, max_af=None, traits=No
         raise CommandError("the jackknife needs two blocks of genes: more than 25 genes with variants")
     total, m = blocks.sum(axis=1), sizes.sum()
     without = (total[:, None] - blocks) * (m / (m - sizes))[None, :, None, None]
-    return Explained(traits, kept, total, without, sizes)
+    design, df = np.array([first.design(t) for t in traits]).T
+    noise, genes, share = np.empty(total.shape), np.empty((len(kept), len(at)), int), np.empty((len(kept), len(at)))
+    held = [[np.asarray(s.array(name), float) for name in ("pair_coefficient", "variation")] for s in stores]
+    for k, (mask, limit) in enumerate(kept):
+        use = [((s.sets["MASK"] == mask) & (s.sets["MAX_AF"] == limit)).to_numpy() for s in stores]
+        c, v = (np.concatenate([h[i][:, u] for h, u in zip(held, use)], axis=1) for i in range(2))
+        used = apart(c, v)
+        each = np.where(used, v / np.sqrt(np.where(used, c, 1.0)), 0.0)
+        noise[k] = (each @ each.T)[np.ix_(design, design)] / np.outer(df, df)
+        genes[k], share[k] = used.sum(axis=1)[design], ((v * used).sum(axis=1) / v.sum(axis=1))[design]
+    return Explained(traits, kept, total, without, sizes, noise, df.astype(float), genes, share)
 
 
 def burden_heritability(stores: Sequence[GeneStore], result: Explained) -> pd.DataFrame:
     """One row per mask, limit of the frequency and trait."""
     first, rows = stores[0], []
-    h2 = np.einsum("ktt->kt", result.estimate)
-    se = jackknife.delete_one_se(h2, np.einsum("kbtt->bkt", result.replicates), result.sizes)
-    held = [[np.asarray(s.array(name), float) for name in ("pair_coefficient", "variation")] for s in stores]
+    h2, se = np.einsum("ktt->kt", result.estimate), result.variance_error()
+    over_genes = jackknife.delete_one_se(h2, np.einsum("kbtt->bkt", result.replicates), result.sizes)
     for k, (mask, limit) in enumerate(result.kinds):
-        use = [np.flatnonzero((s.sets["MASK"] == mask).to_numpy() & (s.sets["MAX_AF"] == limit).to_numpy()) for s in stores]
-        alleles = sum(s.sets["ALLELES"].to_numpy()[u].sum() for s, u in zip(stores, use)) / first.manifest["people_analysed"]
-        c, v = (np.concatenate([h[i][:, u] for h, u in zip(held, use)], axis=1) for i in range(2))
-        used = apart(c, v)
+        alleles = sum(s.sets["ALLELES"][(s.sets["MASK"] == mask) & (s.sets["MAX_AF"] == limit)].sum() for s in stores)
         for t, trait in enumerate(result.traits):
-            d, z = first.design(trait)[0], h2[k, t] / se[k, t]
-            rows.append(dict(TRAIT=trait, MASK=mask, MAX_AF=limit, N=first.trait_info(trait)["n"], GENES=int(used[d].sum()),
-                             ALLELES=float(alleles), WITH_PAIRS=float(v[d][used[d]].sum() / v[d].sum()), H2=h2[k, t], SE=se[k, t],
-                             Z=z, P=2.0 * stats.norm.sf(abs(z))))
+            z = h2[k, t] / se[k, t]
+            rows.append(dict(TRAIT=trait, MASK=mask, MAX_AF=limit, N=first.trait_info(trait)["n"], GENES=int(result.genes[k, t]),
+                             ALLELES=float(alleles / first.manifest["people_analysed"]), WITH_PAIRS=result.share[k, t], H2=h2[k, t],
+                             SE=se[k, t], Z=z, P=2.0 * stats.norm.sf(abs(z)), SE_JACKKNIFE=over_genes[k, t]))
     return pd.DataFrame(rows)
 
 
-def correlations(result: Explained) -> pd.DataFrame:
+def correlations(stores: Sequence[GeneStore], result: Explained) -> pd.DataFrame:
     """One row per mask, limit of the frequency and pair of traits: the covariance explained and the correlation of the effects
     of the genes on the two traits."""
     i, j = np.triu_indices(len(result.traits), 1)
-    rows = []
-    for (mask, limit), g, r in zip(result.kinds, result.estimate, result.replicates):
+    at = [stores[0].traits.index(t) for t in result.traits]
+    r = np.asarray(stores[0].array("overlap_c"), float)[np.ix_(at, at)][i, j]
+    names, rows = np.array(result.traits), []
+    for (mask, limit), g, without, noise in zip(result.kinds, result.estimate, result.replicates, result.noise):
+        hi, hj, c = (np.maximum(g[i, i], 0.0), np.maximum(g[j, j], 0.0), g[i, j])
+        n, d = noise[i, j], np.sqrt(result.df[i] * result.df[j])
+        held = np.clip(c, -np.sqrt(hi * hj), np.sqrt(hi * hj))                  # a covariance that the two variances allow
+        var_c = n * (1.0 + r * r) + (hi + hj + 2.0 * r * held) / d
         with np.errstate(invalid="ignore", divide="ignore"):
-            rg = g[i, j] / np.sqrt(g[i, i] * g[j, j])
-            without = r[:, i, j] / np.sqrt(r[:, i, i] * r[:, j, j])
-        se, rg_se = (jackknife.delete_one_se(a, b, result.sizes) for a, b in ((g[i, j], r[:, i, j]), (rg, without)))
-        z = g[i, j] / se
-        names = np.array(result.traits)
-        rows.append(pd.DataFrame(dict(TRAIT1=names[i], TRAIT2=names[j], MASK=mask, MAX_AF=limit, GCOV=g[i, j], SE=se, Z=z,
-                                      P=2.0 * stats.norm.sf(np.abs(z)), RG=rg, RG_SE=rg_se)))
+            root = np.sqrt(g[i, i] * g[j, j])
+            rg = c / root
+            var_i, var_j = (2.0 * noise[k, k] + 4.0 * h / result.df[k] for k, h in ((i, hi), (j, hj)))
+            ci, cj = (2.0 * n * r + 2.0 * (h * r + held) / d for h in (hi, hj))
+            di, dj = -0.5 * rg / g[i, i], -0.5 * rg / g[j, j]
+            rg_var = (var_c / root ** 2 + di ** 2 * var_i + dj ** 2 * var_j + 2.0 * (di * ci + dj * cj) / root
+                      + 2.0 * di * dj * (2.0 * n * r * r + 4.0 * held * r / d))
+            replicates = without[:, i, j] / np.sqrt(without[:, i, i] * without[:, j, j])
+        z = c / np.sqrt(var_c)
+        rows.append(pd.DataFrame(dict(
+            TRAIT1=names[i], TRAIT2=names[j], MASK=mask, MAX_AF=limit, GCOV=c, SE=np.sqrt(var_c), Z=z,
+            P=2.0 * stats.norm.sf(np.abs(z)), RG=rg, RG_SE=np.sqrt(np.maximum(rg_var, 0.0)),
+            RG_SE_JACKKNIFE=jackknife.delete_one_se(rg, replicates, result.sizes))))
     return pd.concat(rows, ignore_index=True)
 
 
@@ -170,7 +206,7 @@ def run_fit(sumstats: Sequence[str], out: str, *, masks=None, max_af=None, trait
                      f"{row.P:.2g}), {row.GENES} genes")
         _write(table, out + RESULTS, log)
         if matrix:
-            _write(correlations(result), out + MATRIX, log)
+            _write(correlations(stores, result), out + MATRIX, log)
         if write_model:
             from ..core.model import write_model as write
 

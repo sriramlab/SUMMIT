@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, replace
 from pathlib import Path
+from time import perf_counter
 from typing import Sequence
 
 import numpy as np
@@ -14,13 +15,13 @@ from ..core.genotype import open_genotypes
 from ..core.log import RunLog
 from ..gwas.bundle import write_text
 from ..gwas.engine import Options, Outputs, run as run_pass
-from ..gwas.run import genotype_entry, score_entries
+from ..gwas.run import genotype_entry, overlap_covariance, score_entries
 from ..gwas.setup import prepare
 from .burden import BurdenBlocks, burdens, make_sets
 from .pairs import designs_of, pair_sums
 from .sets import read_annotations, read_masks
 from .store import KIND, SCHEMA, GeneStore, genes_path, set_names
-from .variance import variance_tests
+from .variance import set_tests
 
 BLOCK = 256                              # sets per block of the genotype pass
 
@@ -67,15 +68,19 @@ def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str |
             for models in setup.score:
                 models.family.write_refits(stage, outputs.refits[models.family.name], tested, models, 0)
             designs = designs_of(setup)
+            clock = [perf_counter()]
             pairs = pair_sums(setup, sets, burden, carriers, designs, opts.threads)
-            varied = variance_tests(setup, sets, carriers, designs, opts.threads)
-            linear = np.array([d.model == "linear" for d in setup.designs])
-            for name, p in (("skat_p", varied.skat), ("variants_p", varied.variants)):
-                np.save(stage / f"{name}.npy", np.where(linear, p, np.nan).T)
+            clock.append(perf_counter())
+            tests = set_tests(setup, sets, carriers, designs, opts.threads)
+            clock.append(perf_counter())
+            for name, p in (("burden_p", tests.burden), ("skat_p", tests.skat), ("variants_p", tests.variants)):
+                np.save(stage / f"{name}.npy", p.T)
             np.save(stage / "pair_products.npy", pairs.products.T.astype(np.float32))
             np.save(stage / "pair_coefficient.npy", pairs.coefficient.T.astype(np.float32))
             np.save(stage / "variation.npy", pairs.variation.T.astype(np.float32))
             np.save(stage / "explained.npy", pairs.explained)
+            for name, values in zip(("overlap_c", "overlap_n"), overlap_covariance(setup)):
+                np.save(stage / f"{name}.npy", values)
             sets.table.to_csv(stage / "sets.tsv", sep="\t", index=False)
             core_io.write_json(stage / "manifest.json", core_io.make_header(
                 KIND, SCHEMA, command="sumstats", content=core_io.SHAREABLE, keywords=list(keywords), status=status,
@@ -86,7 +91,7 @@ def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str |
                 missing_calls="no copy of the minor allele", **score_entries(setup, opts),
                 traits=[{**asdict(d), "design": int(k)} for d, k in zip(setup.designs, designs.design)],
                 options=asdict(opts), summary={k: v for k, v in summary.items() if k != "timing"}))
-        for name, seconds in summary["timing"].items():
+        for name, seconds in {**summary["timing"], "pairs": clock[1] - clock[0], "tests": clock[2] - clock[1]}.items():
             log.time(name, seconds)
         if text:
             store = GeneStore(final)

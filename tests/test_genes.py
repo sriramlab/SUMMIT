@@ -1,10 +1,11 @@
 """summit sumstats genes and summit fit genes against dense computations (synthetic data only)."""
+from dataclasses import replace
 import json
 
 import numpy as np
 import pandas as pd
 import pytest
-from scipy import stats
+from scipy import optimize, stats
 
 from summit.core.chisquares import tail
 from summit.core.cli import CommandError
@@ -71,6 +72,27 @@ def minor(X):
     return np.nan_to_num(np.where(swap, 2 - X, X)), np.where(swap, 2 * called - a1, a1) / (2 * called)
 
 
+def normal_score(z, copies, r):
+    """The normal score with the P value of |z| or more in either direction, for a sum of residuals drawn from r."""
+    if abs(z) <= 1.5:
+        return abs(z)
+    times, count = np.unique(copies[copies > 0], return_counts=True)
+    r, p = r - r.mean(), 0.0
+    target = abs(z) * np.sqrt((count * times ** 2).sum() * r.var())
+    for y in (r, -r):
+        def cumulants(s):
+            e = np.exp(np.outer(times * s, y) - (times * s * y.max())[:, None])
+            total, first = e.sum(1), e @ y
+            return ((np.log(total / y.size) + times * s * y.max()) @ count, (first / total * times) @ count,
+                    ((e @ y ** 2 / total - (first / total) ** 2) * times ** 2) @ count)
+        end = 40 / y.max()
+        s = optimize.brentq(lambda s: cumulants(s)[1] - target, 0, end, xtol=1e-13) if cumulants(end)[1] > target else end
+        k0, k1, k2 = cumulants(s)
+        a, b = np.sqrt(2 * (s * k1 - k0)), s * np.sqrt(k2)
+        p += stats.norm.sf(a + np.log(b / a) / a)
+    return stats.norm.isf(min(p, 1) / 2)
+
+
 def variants_of(data, row, frequency, among=None):
     classes = among or MASKS[row.MASK]
     return [j for j, g, k in data["entries"] if g == row.GENE and k in classes and frequency[j] <= row.MAX_AF]
@@ -93,7 +115,7 @@ def test_sets_are_the_variants_of_the_masks(data, result):
     assert len(sets) == expected
 
 
-@pytest.mark.parametrize("trait", ["a", "b", "women"])
+@pytest.mark.parametrize("trait", ["a", "b", "women", "case"])
 def test_tests_and_pairs_match_dense_matrices(data, result, trait):
     G, frequency = minor(data["X"])
     y = data["y"][:, ["a", "b", "women", "case"].index(trait)]
@@ -116,8 +138,11 @@ def test_tests_and_pairs_match_dense_matrices(data, result, trait):
             continue
         beta = b @ r / bPb
         se = np.sqrt((r @ r - beta ** 2 * bPb) / (df - 1) / bPb)
-        assert np.allclose([row.BETA, row.SE], [beta, se], rtol=1e-4)
-        assert np.isclose(row.P, 2 * stats.t.sf(abs(beta / se), df - 1), rtol=1e-3)
+        if trait != "case":
+            assert np.allclose([row.BETA, row.SE], [beta, se], rtol=1e-4)
+            assert np.isclose(row.P, 2 * stats.t.sf(abs(beta / se), df - 1), rtol=1e-3)
+        ours = normal_score(b @ r / np.sqrt(s2 * bPb), b, r)
+        assert np.isclose(row.P_BURDEN, 2 * stats.norm.sf(ours), rtol=2e-3)
         # pairs of people without a variant of the gene in common
         gene = [j for j, g, c in data["entries"] if g == row.GENE and frequency[j] <= max(LIMITS)]
         apart = (G[use][:, gene] @ G[use][:, gene].T == 0).astype(float)
@@ -131,14 +156,16 @@ def test_tests_and_pairs_match_dense_matrices(data, result, trait):
         few = G[:, v].sum(0) <= 10
         w = np.column_stack([x[:, ~few], x[:, few].sum(1)]) if few.any() else x
         phi, score = w.T @ P @ w, w.T @ r / np.sqrt(s2)
+        size = np.sqrt(np.maximum(np.diag(phi), 1e-6))
+        score = np.where(np.diag(phi) > 1e-6, [normal_score(u / v, x, r) * v for u, v, x in zip(score, size, w.T)], 0.0)
         q, p = score @ score, row.P_SKAT
         exact = tail(np.maximum(np.linalg.eigvalsh(phi), 0), q)[0]
-        assert np.isclose(p, exact, rtol=1e-4 if exact < 0.09 else 0, atol=0 if exact < 0.09 else 0.08)
+        assert np.isclose(p, exact, rtol=2e-3 if exact < 0.09 else 0, atol=0 if exact < 0.09 else 0.08)
         v2 = np.diag(phi)
         keep = v2 > 1e-6
         single = np.minimum(stats.chi2.sf(score[keep] ** 2 / v2[keep], 1), 0.99)
         T = np.average(np.tan(np.pi * (0.5 - single)), weights=v2[keep])
-        assert np.isclose(row.P_ACATV, stats.cauchy.sf(T), rtol=1e-4)
+        assert np.isclose(row.P_ACATV, stats.cauchy.sf(T), rtol=2e-3)
         checked += 1
     assert checked > 50
 
@@ -160,14 +187,14 @@ def test_a_set_of_one_variant_is_that_variant(data, result):
             assert np.allclose(row[["BETA", "SE", "P"]].astype(float), theirs.loc[j, ["BETA", "SE", "P"]].astype(float),
                                rtol=1e-5, equal_nan=True)
             seen += 1
-    assert seen > 10 and result.frame("case").P_SKAT.isna().all()
+    assert seen > 10
     assert (data["tmp"] / "out.genes" / "text").is_dir() and len(list((data["tmp"] / "out.genes" / "text").iterdir())) == 4
 
 
 def test_gene_p_combines_every_test(result):
     frame = result.frame("b")
     for _, rows in frame.groupby("GENE"):
-        p = np.minimum(rows[["P", "P_SKAT", "P_ACATV"]].to_numpy().ravel(), 0.99)
+        p = np.minimum(rows[["P_BURDEN", "P_SKAT", "P_ACATV"]].to_numpy().ravel(), 0.99)
         assert np.allclose(rows.P_GENE, stats.cauchy.sf(np.nanmean(np.tan(np.pi * (0.5 - p)))), rtol=1e-9, equal_nan=True)
 
 
@@ -188,7 +215,7 @@ def test_heritability_and_correlations_are_weighted_sums_over_genes(data, result
         each = np.bincount(gene // pairs.GENES, parts[name][1] * q / df)
         w, pseudo = size / count, each * count / size                       # size-weighted jackknife of a sum
         row = fit.burden_heritability([result], table).set_index("TRAIT").loc[name]
-        assert np.isclose(row.SE, np.sqrt((w ** 2 / (1 - w) * (pseudo - w @ pseudo) ** 2).sum()), rtol=1e-5)
+        assert np.isclose(row.SE_JACKKNIFE, np.sqrt((w ** 2 / (1 - w) * (pseudo - w @ pseudo) ** 2).sum()), rtol=1e-5)
         assert np.isclose(row.H2, tau[t, t]) and row.GENES == kept.sum()
     # a pair of traits seen in different people, over every pair of people
     G, frequency = minor(data["X"])
@@ -206,9 +233,36 @@ def test_heritability_and_correlations_are_weighted_sums_over_genes(data, result
             parts["b"][1][k] * parts["women"][1][k])
     total /= np.sqrt(parts["b"][2] * parts["women"][2])
     assert abs(tau[names.index("b"), names.index("women")] - total) < 0.01
-    r = fit.correlations(fit.explained([result], max_af=[0.05], masks=["coding"], traits=["women", "b", "a"]))
+    r = fit.correlations([result], fit.explained([result], max_af=[0.05], masks=["coding"], traits=["women", "b", "a"]))
     row = r[(r.TRAIT1 == "women") & (r.TRAIT2 == "b")].iloc[0]
     assert np.isclose(row.GCOV, tau[names.index("b"), names.index("women")]) and len(r) == 3
+    # the standard errors, at effects that a covariance matrix can have: the covariance of the sums for two variances and the
+    # covariance, traits a and b
+    i, j = names.index("a"), names.index("b")
+    tau = np.array([[4, 2, 1, 2], [2, 3, -1, 1], [1, -1, 5, 0], [2, 1, 0, 2]]) * 0.05
+    table = replace(table, estimate=tau[None])
+    r = fit.correlations([result], table)
+    corr = np.array([[1, result.overlap("a", "b")[0]]] * 2)
+    corr[1] = corr[0][::-1]
+    h, d = tau[np.ix_([i, j], [i, j])], np.sqrt(np.outer(*[[parts[t][2] for t in "ab"]] * 2))
+    c, v = (np.asarray(result.array(n)[[result.design(t)[0] for t in "ab"]][:, use], float) for n in ("pair_coefficient", "variation"))
+    each = np.where(c > 0.02 * v ** 2, v / np.sqrt(np.maximum(c, 1e-9)), 0)
+    noise = each @ each.T / d ** 2
+    def cov(t, u, v, w):
+        k = noise[0, 1] if {t, u, v, w} == {0, 1} else noise[t, t]
+        s = np.sqrt(d[t, u] * d[v, w]) if t != u or v != w else d[t, v]
+        return k * (corr[t, v] * corr[u, w] + corr[t, w] * corr[u, v]) + (
+            h[t, v] * corr[u, w] + h[t, w] * corr[u, v] + h[u, v] * corr[t, w] + h[u, w] * corr[t, v]) / s
+    rows = fit.burden_heritability([result], table).set_index("TRAIT")
+    assert np.allclose(rows.SE[["a", "b"]], np.sqrt([cov(0, 0, 0, 0), cov(1, 1, 1, 1)]), rtol=1e-4)
+    row = r[(r.TRAIT1 == "a") & (r.TRAIT2 == "b")].iloc[0]
+    assert np.isclose(row.SE, np.sqrt(cov(0, 1, 0, 1)), rtol=1e-4)
+    index = [(0, 0), (1, 1), (0, 1)]
+    whole = np.array([[cov(*x, *y) for y in index] for x in index])
+    f = lambda x: x[2] / np.sqrt(x[0] * x[1])
+    x = np.array([h[k] for k in index])
+    slope = np.array([(f(x + e) - f(x - e)) / 2e-7 for e in np.eye(3) * 1e-7])
+    assert np.isclose(row.RG, f(x)) and np.isclose(row.RG_SE, np.sqrt(slope @ whole @ slope), rtol=0.02)
 
 
 def test_traits_are_read_in_parts_without_their_covariances(data, result, monkeypatch):
@@ -220,8 +274,7 @@ def test_traits_are_read_in_parts_without_their_covariances(data, result, monkey
     many = GeneStore(tmp / "many")
     for name in ("pair_products", "pair_coefficient", "variation", "skat_p"):
         here, there = many.array(name), result.array(name)
-        rows = slice(0, 3) if name == "skat_p" else slice(None)              # the others are tested with the linear model here
-        assert np.allclose(here[rows], there[rows], rtol=1e-4, atol=1e-3, equal_nan=True)
+        assert np.allclose(here, there, rtol=1e-4, atol=1e-3, equal_nan=True)
     a, b = (fit.explained([s], max_af=[0.05]) for s in (many, result))
     assert np.allclose(np.einsum("ktt->kt", a.estimate), np.einsum("ktt->kt", b.estimate), rtol=1e-5)
     assert np.isnan(a.estimate[:, 0, 1]).all()
@@ -259,7 +312,7 @@ def test_commands(data, result, capsys):
     rg = pd.read_csv(tmp / "clifit.rg.tsv", sep="\t")
     model = read_model(tmp / "clifit.model.npz")
     assert np.allclose(model.group_values("G_lof")[[0, 1, 0], [0, 1, 1]], [*table.H2, rg.GCOV[0]], rtol=1e-4)
-    assert np.isclose(model.standard_errors()[model.index("G_lof_a_case")], rg.SE[0], rtol=1e-4)
+    assert np.isclose(model.standard_errors()[model.index("G_lof_a_a")], table.SE_JACKKNIFE[0], rtol=1e-4)
     capsys.readouterr()
     assert main(["report", str(tmp / "clifit.model.npz")]) in (0, None) and "lof" in capsys.readouterr().out
     assert main(["fit", "genes", "--sumstats", str(tmp / "cli.genes"), "--mask", "none", "--out", str(tmp / "x"), "--quiet"]) == 2

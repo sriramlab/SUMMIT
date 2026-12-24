@@ -1,5 +1,5 @@
-// Tests of a set of rare variants whose effects may differ (SKAT and ACAT-V) for `summit sumstats genes`, and the tail of a
-// weighted sum of chi-squares; included by gwascore.cpp.
+// Tests of a set of rare variants (burden, SKAT and ACAT-V) for `summit sumstats genes`, calibrated to the distribution of the
+// trait, and the tail of a weighted sum of chi-squares; included by gwascore.cpp.
 
 // The logarithm of P(sum_k w_k chi2_1 > value) for k weights above zero, by a contour integral (summit.core.chisquares).
 double chi_square_log_tail(const double* w, int64_t k, double value) {
@@ -145,16 +145,97 @@ void symmetric_eigenvalues(std::vector<double>& a, int64_t n, std::vector<double
         }
 }
 
+// The cumulant generating functions K(s) = log mean exp(s r) of the residuals of the traits, tabulated with K' and K'' at the
+// points s = -S_0 .. 0 .. S_1, S_side sinh(BEND i / P) / sinh(BEND) for i = 0..P on each side (summit.genes.variance.cumulants).
+struct Cumulants {
+    static constexpr double BEND = 5.0;
+    const double *scale, *table;                           // traits x 2, traits x (2 P + 1) x 3
+    int64_t P;
+    double sinh_bend = std::sinh(BEND);
+
+    double variance(int64_t t) const { return table[(t * (2 * P + 1) + P) * 3 + 2]; }
+    // at s >= 0 on the side `sign`, as functions of |s|: K' has the sign of the side taken off
+    void at(int64_t t, int side, double s, double& k0, double& k1, double& k2) const {
+        const double S = scale[t * 2 + side], sign = side ? 1.0 : -1.0, reach = std::min(s / S, 1.0);
+        const int64_t i = std::min(static_cast<int64_t>(std::asinh(reach * sinh_bend) / BEND * static_cast<double>(P)), P - 1);
+        const double* a = table + (t * (2 * P + 1) + P + (side ? i : -i)) * 3;
+        const double* b = table + (t * (2 * P + 1) + P + (side ? i + 1 : -i - 1)) * 3;
+        const double s0 = S * std::sinh(BEND * static_cast<double>(i) / static_cast<double>(P)) / sinh_bend;
+        const double s1 = S * std::sinh(BEND * static_cast<double>(i + 1) / static_cast<double>(P)) / sinh_bend;
+        const double h = s1 - s0, x = (reach * S - s0) / h, y = 1.0 - x;
+        const double p0 = y * y * (1.0 + 2.0 * x), q0 = x * y * y * h, p1 = x * x * (3.0 - 2.0 * x), q1 = -x * x * y * h;
+        k0 = p0 * a[0] + q0 * sign * a[1] + p1 * b[0] + q1 * sign * b[1];
+        k1 = p0 * sign * a[1] + q0 * a[2] + p1 * sign * b[1] + q1 * b[2];
+        k2 = y * a[2] + x * b[2];
+        if (s > S) k0 += (s - S) * k1;                     // all weight is on the extreme residual there
+    }
+};
+
+// The normal score of a score z (its size) with the same P value: that of |z| or more, in either direction, for the sum over
+// count[c - 1] people with c alleles each of c times a residual drawn from those of trait t. Both tails come from the
+// saddlepoint formula of Barndorff-Nielsen. Below CALIBRATED the score is taken as normal.
+constexpr double CALIBRATED = 1.5;
+double normal_score(const Cumulants& K, int64_t t, double z, const double* count, int64_t most) {
+    z = std::abs(z);
+    if (!(z > CALIBRATED)) return z;
+    double spread = 0.0;
+    for (int64_t c = 1; c <= most; ++c) spread += count[c - 1] * static_cast<double>(c * c);
+    spread *= K.variance(t);
+    const double target = z * std::sqrt(spread);
+    double root[2];
+    for (int side = 0; side < 2; ++side) {
+        double low = 0.0, high = K.scale[t * 2 + side], s = std::min(target / spread, 0.5 * high), k0, k1, k2;
+        auto sums = [&](double at) {
+            k0 = k1 = k2 = 0.0;
+            for (int64_t c = 1; c <= most; ++c) {
+                if (count[c - 1] == 0.0) continue;
+                const double m = static_cast<double>(c);
+                double a0, a1, a2;
+                K.at(t, side, m * at, a0, a1, a2);
+                k0 += count[c - 1] * a0; k1 += count[c - 1] * m * a1; k2 += count[c - 1] * m * m * a2;
+            }
+        };
+        sums(high);
+        if (k1 <= target) s = high;                        // out of reach of these residuals: the most that they can give
+        else
+            for (int step = 0; step < 60; ++step) {
+                sums(s);
+                const double over = k1 - target;
+                (over > 0.0 ? high : low) = s;
+                if (std::abs(over) <= 1e-9 * target) break;
+                double next = s - over / k2;
+                if (!(next > low && next < high)) next = 0.5 * (low + high);
+                if (std::abs(next - s) <= 1e-13 * s) break;
+                s = next;
+            }
+        const double r = std::sqrt(2.0 * std::max(s * k1 - k0, 0.0)), v = s * std::sqrt(std::max(k2, 0.0));
+        root[side] = r > 1e-6 ? r + std::log(std::max(v, 1e-300) / r) / r : 0.0;
+    }
+    const double near = std::min(root[0], root[1]), far = std::max(root[0], root[1]), half = std::sqrt(0.5);
+    if (near > 36.0) return near;                          // of P values below 1e-280 the order is all that is left
+    const double p = std::min(0.5 * (std::erfc(near * half) + std::erfc(far * half)), 1.0), goal = std::log(p);
+    double w = std::max(near, 0.0);
+    for (int step = 0; step < 50; ++step) {
+        const double e = std::erfc(w * half), move = (std::log(e) - goal) * e / (std::sqrt(2.0 / 3.14159265358979323846) * std::exp(-0.5 * w * w));
+        w = std::max(w + move, 0.0);
+        if (std::abs(move) <= 1e-12 * (1.0 + w)) break;
+    }
+    return w;
+}
+
 // Row r has the variants set_var[set_ptr[r]: set_ptr[r + 1]]; those marked `few` enter as one, the sum of their minor alleles.
-// For the scores U = X'r of a trait and the matrix V = X'PX of its design, Q = sum_j U_j^2. Where Q is more than a standard
-// deviation above its mean under no effect, value is the P value from the eigenvalues of V and df is 0; elsewhere the P value
-// is that of a chi-square with df degrees of freedom above value (the first two moments), and NaN where V is zero. acat holds
-// the combined P value of the variants, each weighted by its variance.
+// A trait gives the scores U = X'r and its design the matrix V = X'PX. Each U_j is replaced by the normal score of the same P
+// value times sqrt(V_jj), and Q = sum_j U_j^2. Where Q is more than a standard deviation above its mean under no effect, value
+// is the P value from the eigenvalues of V and df is 0; elsewhere the P value is that of a chi-square with df degrees of
+// freedom above value (the first two moments), and NaN where V is zero. acat holds the combined P value of the variants, each
+// weighted by its variance, and burden that of the sum of all alleles.
 void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_vec1_ro<uint8_t> car_val,
                    nb_vec1_ro<uint8_t> few, nb_vec1_ro<int64_t> set_ptr, nb_vec1_ro<int32_t> set_var, nb_mat2c_ro<double> R,
                    nb_mat2c_ro<uint8_t> obs, nb_vec1_ro<int32_t> design, nb_mat2c_ro<double> Z,
-                   nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> Hinv, nb_mat2c_rw<double> value,
-                   nb_mat2c_rw<double> df, nb_mat2c_rw<double> acat, nb_vec1_rw<int64_t> entered, int threads) {
+                   nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> Hinv, nb_mat2c_ro<double> scale,
+                   nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> table, nb_mat2c_rw<double> value,
+                   nb_mat2c_rw<double> df, nb_mat2c_rw<double> acat, nb_mat2c_rw<double> burden, nb_vec1_rw<int64_t> entered,
+                   int threads) {
     const int64_t n = R.shape(0), T = R.shape(1), D = obs.shape(1), K = Z.shape(1);
     const int64_t rows = static_cast<int64_t>(set_ptr.shape(0)) - 1, variants = static_cast<int64_t>(car_ptr.shape(0)) - 1;
     auto is = [&](const nb_mat2c_rw<double>& m) {
@@ -162,7 +243,9 @@ void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_
     };
     if (obs.shape(0) != R.shape(0) || Z.shape(0) != R.shape(0) || Hinv.shape(0) != obs.shape(1) || Hinv.shape(1) != Z.shape(1)
         || Hinv.shape(2) != Z.shape(1) || design.shape(0) != R.shape(1) || few.shape(0) != static_cast<size_t>(variants)
-        || !is(value) || !is(df) || !is(acat) || entered.shape(0) != static_cast<size_t>(rows))
+        || !is(value) || !is(df) || !is(acat) || !is(burden) || entered.shape(0) != static_cast<size_t>(rows)
+        || scale.shape(0) != R.shape(1) || scale.shape(1) != 2 || table.shape(0) != R.shape(1) || table.shape(1) < 5
+        || table.shape(1) % 2 == 0 || table.shape(2) != 3)
         throw std::invalid_argument("gene_variance: shapes");
     for (int64_t e = 0; e < set_ptr(rows); ++e)
         if (set_var(e) < 0 || set_var(e) >= variants) throw std::invalid_argument("gene_variance: variant out of range");
@@ -173,6 +256,7 @@ void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_
     const double nan = std::numeric_limits<double>::quiet_NaN(), pi = 3.14159265358979323846;
     const double *Rp = R.data(), *Zp = Z.data(), *Hp = Hinv.data();
     const uint8_t* O = obs.data();
+    const Cumulants K0{scale.data(), table.data(), static_cast<int64_t>(table.shape(1) / 2)};
     // the largest sets first, so that no thread is left with one at the end
     std::vector<int64_t> order(rows);
     for (int64_t r = 0; r < rows; ++r) order[r] = r;
@@ -183,7 +267,7 @@ void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_
 #pragma omp parallel num_threads(thread_count(threads))
     {
         std::vector<int32_t> slot(n, -1), people;              // of a person among those of the pooled column or of the set
-        std::vector<double> pooled, U, S, A, SH, V, W, l;
+        std::vector<double> pooled, U, S, A, SH, V, W, l, count, all, total;
         struct Entry { int32_t person, column; double copies; };
         std::vector<Entry> entries;
         struct Pair { int32_t person, a, b; double weight; };
@@ -213,16 +297,24 @@ void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_
             for (int32_t i : people) slot[i] = -1;
             entered(row) = J;
             // people who have several columns
-            both.clear(); people.clear(); last.clear(); previous.assign(entries.size(), -1);
+            both.clear(); people.clear(); last.clear(); total.clear(); previous.assign(entries.size(), -1);
+            double copies = 1.0;
             for (size_t e = 0; e < entries.size(); ++e) {
                 const int32_t i = entries[e].person;
-                if (slot[i] < 0) { slot[i] = static_cast<int32_t>(people.size()); people.push_back(i); last.push_back(-1); }
+                if (slot[i] < 0) { slot[i] = static_cast<int32_t>(people.size()); people.push_back(i); last.push_back(-1); total.push_back(0.0); }
+                copies = std::max(copies, entries[e].copies); total[slot[i]] += entries[e].copies;
                 previous[e] = last[slot[i]];
                 for (int64_t f = previous[e]; f >= 0; f = previous[f])
                     both.push_back({i, entries[f].column, entries[e].column, entries[f].copies * entries[e].copies});
                 last[slot[i]] = static_cast<int32_t>(e);
             }
             for (int32_t i : people) slot[i] = -1;
+            // the people with 1, 2, ... alleles, of each column and of the set
+            const int64_t C = static_cast<int64_t>(copies), CA = static_cast<int64_t>(*std::max_element(total.begin(), total.end()));
+            count.assign(D * J * C, 0.0); all.assign(D * CA, 0.0);
+            for (size_t k = 0; k < people.size(); ++k)
+                for (int64_t d = 0; d < D; ++d)
+                    if (O[people[k] * D + d]) all[d * CA + static_cast<int64_t>(total[k]) - 1] += 1.0;
             U.assign(J * T, 0.0); S.assign(D * J * K, 0.0); A.assign(D * J, 0.0);
             for (const Entry& e : entries) {
                 const double x = e.copies, *r = Rp + e.person * T, *z = Zp + e.person * K;
@@ -234,6 +326,7 @@ void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_
                     double* s = S.data() + (d * J + e.column) * K;
                     for (int64_t c = 0; c < K; ++c) s[c] += x * z[c];
                     A[d * J + e.column] += x * x;
+                    count[(d * J + e.column) * C + static_cast<int64_t>(x) - 1] += 1.0;
                 }
             }
             SH.resize(J * K); V.resize(J * J);
@@ -246,27 +339,33 @@ void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_
                 for (int64_t j = 0; j < J; ++j) V[j * J + j] = A[d * J + j];
                 for (const Pair& p : both)
                     if (O[p.person * D + d]) V[std::min(p.a, p.b) * J + std::max(p.a, p.b)] += p.weight;
-                double c1 = 0.0, c2 = 0.0;
+                double c1 = 0.0, c2 = 0.0, whole = 0.0;
                 for (int64_t j = 0; j < J; ++j)
                     for (int64_t k = j; k < J; ++k) {
                         double q = 0.0;
                         for (int64_t c = 0; c < K; ++c) q += SH[j * K + c] * Sd[k * K + c];
                         double& v = V[j * J + k];
                         v -= q;
+                        whole += k == j ? v : 2.0 * v;
                         if (k == j) { v = v > 1e-6 ? v : 0.0; c1 += v; c2 += v * v; } else c2 += 2.0 * v * v;
                     }
                 l.clear();
                 for (int64_t t = 0; t < T; ++t) {
                     if (design(t) != d) continue;
+                    burden(row, t) = nan;
                     if (!(c1 > 0.0)) { value(row, t) = nan; df(row, t) = 0.0; acat(row, t) = nan; continue; }
-                    double q = 0.0, sum = 0.0;
+                    double q = 0.0, sum = 0.0, u = 0.0;
                     for (int64_t j = 0; j < J; ++j) {
-                        const double u = U[j * T + t], v = V[j * J + j];
-                        q += u * u;
+                        const double v = V[j * J + j];
+                        u += U[j * T + t];
                         if (!(v > 0.0)) continue;
-                        const double p = std::min(std::max(std::erfc(std::sqrt(0.5 * u * u / v)), 1e-300), 0.99);
+                        const double w = normal_score(K0, t, U[j * T + t] / std::sqrt(v), count.data() + (d * J + j) * C, C);
+                        q += w * w * v;
+                        const double p = std::min(std::max(std::erfc(w * std::sqrt(0.5)), 1e-300), 0.99);
                         sum += v / c1 * (p < 1e-10 ? 1.0 / (pi * p) : std::tan(pi * (0.5 - p)));
                     }
+                    if (whole > 1e-6)
+                        burden(row, t) = std::erfc(normal_score(K0, t, u / std::sqrt(whole), all.data() + d * CA, CA) * std::sqrt(0.5));
                     acat(row, t) = sum > 1e10 ? 1.0 / (pi * sum) : 0.5 - std::atan(sum) / pi;
                     if (q - c1 <= std::sqrt(2.0 * c2)) { value(row, t) = q * c1 / c2; df(row, t) = c1 * c1 / c2; continue; }
                     if (l.empty()) {

@@ -235,14 +235,14 @@ def _describe_genes(path: Path) -> dict:
     store = GeneStore(path)
     m, sets = store.manifest, store.sets
     problems = []
-    for name in ("beta", "se", "pair_products", "skat_p", "variants_p"):
+    for name in ("beta", "se", "pair_products", "burden_p", "skat_p", "variants_p"):
         found = tuple(store.array(name).shape) if (path / f"{name}.npy").exists() else None
         if found != (len(store.traits), len(sets)):
             problems.append(f"{name}.npy has shape {found}, expected {(len(store.traits), len(sets))}")
     top = {}
     for trait in store.traits if not problems else ():
         frame = store.frame(trait)
-        best = frame.loc[frame.groupby(["GENE", "CHR"], sort=False)["P"].idxmin().dropna()]
+        best = frame.loc[frame.groupby(["GENE", "CHR"], sort=False)["P_BURDEN"].idxmin().dropna()]
         best = best.sort_values("P_GENE", kind="stable").head(_GENES_SHOWN)
         top[trait] = json.loads(best.to_json(orient="records", double_precision=15))
     summary = [dict(mask=mask, max_af=limit, sets=int(len(g)), variants=int(g["VARIANTS"].sum()), alleles=int(g["ALLELES"].sum()))
@@ -270,7 +270,7 @@ def _show_genes(d: dict, out) -> int:
               f"{'P SKAT':>9} {'BETA2_PAIRS':>12} {'SE':>8}", file=out)
         for r in rows:
             print(f"  {r['GENE']:<18} {number(r['P_GENE'], '.2g'):>9} {r['MASK']:<16} {r['MAX_AF']:>7g} {r['ALLELES']:>8} "
-                  f"{number(r['BETA'], '.4g'):>9} {number(r['SE'], '.3g'):>8} {number(r['P'], '.2g'):>9} "
+                  f"{number(r['BETA'], '.4g'):>9} {number(r['SE'], '.3g'):>8} {number(r['P_BURDEN'], '.2g'):>9} "
                   f"{number(r['P_SKAT'], '.2g'):>9} {number(r['BETA2_PAIRS'], '.4g'):>12} {number(r['SE_PAIRS'], '.3g'):>8}",
                   file=out)
     for line in d["problems"]:

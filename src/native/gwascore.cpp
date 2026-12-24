@@ -1186,7 +1186,7 @@ NB_MODULE(gwascore, m) {
     m.def("chi_square_log_tails", &chi_square_log_tails, nb::arg("weights"), nb::arg("values"), nb::arg("out"));
     m.def("gene_variance", &gene_variance, nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"), nb::arg("few"),
           nb::arg("set_ptr"), nb::arg("set_var"), nb::arg("residuals"), nb::arg("observed"), nb::arg("design"),
-          nb::arg("covariates"), nb::arg("inverse"), nb::arg("value"), nb::arg("df"), nb::arg("acat"), nb::arg("entered"),
+          nb::arg("covariates"), nb::arg("inverse"), nb::arg("scale"), nb::arg("table"), nb::arg("value"), nb::arg("df"), nb::arg("acat"), nb::arg("burden"), nb::arg("entered"),
           nb::arg("threads"));
     m.def("gene_pairs", &gene_pairs, nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"), nb::arg("gene_ptr"),
           nb::arg("gene_var"), nb::arg("gene_row"), nb::arg("row_ptr"), nb::arg("row_var"), nb::arg("residuals"),

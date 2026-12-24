@@ -5,13 +5,14 @@
 - sets.tsv: one row per set of variants (a gene, a mask and a limit of the frequency) that has carriers;
 - beta.npy, se.npy, af.npy, n.npy and for 0/1 traits logistic_*.npy and firth.tsv: the burden tests, traits x sets. BETA is
   the effect of one minor allele of the set;
-- skat_p.npy, variants_p.npy: P values of SKAT and ACAT-V (summit.genes.variance), traits x sets, for the traits tested with
-  the linear model;
+- burden_p.npy, skat_p.npy, variants_p.npy: P values of the burden, SKAT and ACAT-V calibrated to the distribution of the trait
+  (summit.genes.variance), traits x sets;
 - pair_products.npy (traits x sets), pair_coefficient.npy and variation.npy (designs x sets): the sums over pairs of carriers
   of different variants (summit.genes.pairs);
 - explained.npy (masks and limits x blocks of genes x pairs of traits, or traits): the share of the variance or covariance of
   the traits that the burdens of a block explain, from these sums. The manifest names the masks and limits (`kinds`) and gives
-  the genes of each block (`block_genes`)."""
+  the genes of each block (`block_genes`);
+- overlap_c.npy, overlap_n.npy: the correlation of the residuals of two traits in one person, and the people with both."""
 from __future__ import annotations
 
 import os
@@ -26,6 +27,7 @@ from .variance import combine
 
 KIND = "genes"
 SCHEMA = 1
+TESTS = ("burden_p", "skat_p", "variants_p")
 
 
 def genes_path(prefix: str | os.PathLike) -> Path:
@@ -75,14 +77,14 @@ class GeneStore(Bundle):
         table = super().frame(trait).drop(columns=["SNP", "A1", "A2", "AF1", "CHR", "POS", "COV_RANK"], errors="ignore")
         square, error = self.pairs(trait)
         t = self.traits.index(trait)
-        skat, variants = (np.asarray(self.array(name)[t]) for name in ("skat_p", "variants_p"))
-        table = table.assign(P_SKAT=skat, P_ACATV=variants, P_GENE=self.gene_p(trait, table["P"].to_numpy()),
-                             BETA2_PAIRS=square, SE_PAIRS=error)
+        burden, skat, variants = (np.asarray(self.array(name)[t]) for name in TESTS)
+        table = table.assign(P_BURDEN=burden, P_SKAT=skat, P_ACATV=variants, P_GENE=self.gene_p(trait), BETA2_PAIRS=square,
+                             SE_PAIRS=error)
         return pd.concat([self.sets, table], axis=1)
 
-    def gene_p(self, trait: str, burden: np.ndarray) -> np.ndarray:
+    def gene_p(self, trait: str) -> np.ndarray:
         """One P value per gene from every test of every set, repeated for its sets."""
         t = self.traits.index(trait)
         gene = self.sets.groupby(["GENE", "CHR"], sort=False).ngroup().to_numpy()
-        tests = np.stack([burden, self.array("skat_p")[t], self.array("variants_p")[t]])
+        tests = np.stack([self.array(name)[t] for name in TESTS])
         return combine(tests.ravel(), np.tile(gene, len(tests)), int(gene.max()) + 1)[gene]
