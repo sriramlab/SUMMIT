@@ -52,12 +52,15 @@ def is_bundle(path: str | os.PathLike) -> bool:
 
 
 class Bundle:
+    kind, schema = KIND, SCHEMA                  # summit.genes.store reads its output, in the same layout, with this class
+    what = "a SUMMIT summary-statistics directory"
+
     def __init__(self, path: str | os.PathLike) -> None:
         self.path = Path(path)
-        self.manifest = core_io.read_json(self.path / "manifest.json")
-        if self.manifest.get("summit_file") != KIND:
-            raise ValueError(f"{self.path} is not a SUMMIT summary-statistics directory")
-        if int(self.manifest.get("schema", -1)) != SCHEMA:
+        self.manifest = core_io.read_json(self.path / "manifest.json") if (self.path / "manifest.json").is_file() else {}
+        if self.manifest.get("summit_file") != self.kind:
+            raise ValueError(f"{self.path} is not {self.what}")
+        if int(self.manifest.get("schema", -1)) != self.schema:
             raise ValueError(f"{self.path}: unsupported schema {self.manifest.get('schema')}")
         self.traits = [t["name"] for t in self.manifest["traits"]]
         self.families: dict[str, list[str]] = {}       # score-test family -> its traits, in trait order
@@ -179,6 +182,12 @@ class Bundle:
                              "P": np.asarray(self.score_array(trait, "p"), dtype=np.float64),
                              "FIRTH": np.where(firth, "Y", "N"), "P_FIRTH": p_firth})
 
+    def frame(self, trait: str) -> pd.DataFrame:
+        """The table of a trait with the model it was tested with."""
+        if trait in self.logistic:
+            return self.logistic_frame(trait)
+        return self.score_frame(trait) if self.family_of(trait) else self.linear_frame(trait)
+
     def firth(self) -> pd.DataFrame:
         path = self.path / "firth.tsv"
         if not path.exists():
@@ -248,12 +257,7 @@ def read_like_csv(spec, **kwargs) -> pd.DataFrame | None:
 
 def write_text(bundle: Bundle, trait: str, directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    if trait in bundle.logistic:
-        frame = bundle.logistic_frame(trait)
-    elif bundle.family_of(trait):
-        frame = bundle.score_frame(trait)
-    else:
-        frame = bundle.linear_frame(trait)
+    frame = bundle.frame(trait)
     try:
         import zstandard  # noqa: F401
         path, compression = directory / f"{trait}.tsv.zst", {"method": "zstd", "level": 3}

@@ -1,0 +1,282 @@
+// Tests of a set of rare variants whose effects may differ (SKAT and ACAT-V) for `summit sumstats genes`, and the tail of a
+// weighted sum of chi-squares; included by gwascore.cpp.
+
+// The logarithm of P(sum_k w_k chi2_1 > value) for k weights above zero, by a contour integral (summit.core.chisquares).
+double chi_square_log_tail(const double* w, int64_t k, double value) {
+    double top = 0.0, total = 0.0;
+    for (int64_t i = 0; i < k; ++i) top = std::max(top, w[i]);
+    if (std::isnan(value)) return value;
+    if (top <= 0.0) return value >= 0.0 ? -std::numeric_limits<double>::infinity() : 0.0;
+    if (value <= 0.0) return 0.0;
+    std::vector<double> l;
+    l.reserve(k);
+    for (int64_t i = 0; i < k; ++i) if (w[i] > top * 1e-14) { l.push_back(2.0 * w[i] / top); total += w[i] / top; }
+    const double x = value / top;
+    const bool above = x > total;
+    // the saddle point: K'(s) = x + 1/s, between 0 and 1/2 or below 0, by Newton steps inside a shrinking bracket
+    auto sums = [&](double s, double& a, double& b, double& c) {
+        a = b = c = 0.0;
+        for (double v : l) { const double r = v / (1.0 - v * s); a += r; b += r * r; c += r * r * r; }
+        a *= 0.5; b *= 0.5;                                    // K', K'', K''' of -1/2 sum log(1 - l s)
+    };
+    double low = above ? 0.0 : -(static_cast<double>(l.size()) + 2.0) / (2.0 * x), high = above ? 0.5 : 0.0;
+    double s = 0.5 * (low + high), k1, k2, k3;
+    for (int step = 0; step < 200; ++step) {
+        sums(s, k1, k2, k3);
+        const double slope = k1 - x - 1.0 / s;
+        (slope < 0.0 ? low : high) = s;
+        double next = s - slope / (k2 + 1.0 / (s * s));
+        if (!(next > low && next < high)) next = 0.5 * (low + high);
+        const bool done = std::abs(next - s) <= 1e-12 * std::abs(s);
+        s = next;
+        if (done) break;
+    }
+    sums(s, k1, k2, k3);
+    const double second = k2 + 1.0 / (s * s), third = k3 - 2.0 / (s * s * s);
+    const double rise = 1.0 / std::sqrt(second);
+    const double bend = std::min(std::max(third / (3.0 * second * second), 0.02 * rise), rise);
+    auto exponent = [&](double u, double& zr, double& zi, double& er, double& ei) {
+        zr = s + bend * (std::cosh(u) - 1.0); zi = rise * std::sinh(u);
+        double size = 1.0, turn = 0.0, logs = 0.0;
+        for (double v : l) {
+            const double a = 1.0 - v * zr, b = -v * zi;
+            size *= a * a + b * b;
+            if (size > 1e200 || size < 1e-200) { logs += std::log(size); size = 1.0; }
+            turn += std::atan2(b, a);
+        }
+        er = -0.25 * (logs + std::log(size)) - zr * x; ei = -0.5 * turn - zi * x;
+    };
+    double zr, zi, er, ei, at;
+    exponent(0.0, zr, zi, at, ei);
+    auto point = [&](double u) {
+        exponent(u, zr, zi, er, ei);
+        const std::complex<double> f = std::exp(std::complex<double>(er - at, ei)) / std::complex<double>(zr, zi)
+                                       * std::complex<double>(bend * std::sinh(u), rise * std::cosh(u));
+        return f.imag();
+    };
+    double end = 1.0;
+    for (int step = 0; step < 60; ++step) {
+        exponent(end, zr, zi, er, ei);
+        if (er - at <= -45.0) break;                           // the integrand is exp(-45) of its size at the saddle point
+        end *= 1.25;
+    }
+    int64_t count = 16;
+    double sum = 0.5 * point(0.0);
+    for (int64_t i = 1; i <= count; ++i) sum += point(end * static_cast<double>(i) / static_cast<double>(count));
+    double result = sum * end / static_cast<double>(count);
+    while (count < 4096) {                                     // the trapezoid rule with twice the points until it settles
+        for (int64_t i = 0; i < count; ++i) sum += point(end * (static_cast<double>(i) + 0.5) / static_cast<double>(count));
+        count *= 2;
+        const double next = sum * end / static_cast<double>(count);
+        const bool done = std::abs(next - result) <= 1e-10 * std::abs(next);
+        result = next;
+        if (done) break;
+    }
+    const double pi = 3.14159265358979323846;
+    const double out = above ? at + std::log(std::max(result, 0.0) / pi) : std::log1p(std::max(std::exp(at) * result / pi, -1.0));
+    return std::min(out, 0.0);
+}
+
+void chi_square_log_tails(nb_vec1_ro<double> weights, nb_vec1_ro<double> values, nb_vec1_rw<double> out) {
+    if (out.shape(0) != values.shape(0)) throw std::invalid_argument("chi_square_log_tails: shapes");
+    nb::gil_scoped_release release;
+    for (size_t i = 0; i < values.shape(0); ++i)
+        out(i) = chi_square_log_tail(weights.data(), static_cast<int64_t>(weights.shape(0)), values(i));
+}
+
+// Eigenvalues of the symmetric n x n matrix a, of which the upper triangle is read and overwritten: Householder reduction to a
+// tridiagonal matrix, then the implicit QL iteration.
+void symmetric_eigenvalues(std::vector<double>& a, int64_t n, std::vector<double>& d) {
+    std::vector<double> e(n, 0.0), v(n), p(n);
+    d.assign(n, 0.0);
+    for (int64_t k = 0; k + 2 < n; ++k) {
+        const double* row = a.data() + k * n;
+        d[k] = row[k];
+        double norm = 0.0, vv = 0.0;
+        for (int64_t j = k + 1; j < n; ++j) { v[j] = row[j]; norm += v[j] * v[j]; }
+        norm = std::sqrt(norm);
+        const double alpha = v[k + 1] > 0.0 ? -norm : norm;
+        e[k] = alpha;
+        v[k + 1] -= alpha;
+        for (int64_t j = k + 1; j < n; ++j) { vv += v[j] * v[j]; p[j] = 0.0; }
+        if (vv <= 0.0) continue;
+        for (int64_t i = k + 1; i < n; ++i) {
+            const double* r = a.data() + i * n;
+            const double vi = v[i];
+            double sum = r[i] * vi;
+            for (int64_t j = i + 1; j < n; ++j) { sum += r[j] * v[j]; p[j] += r[j] * vi; }
+            p[i] += sum;
+        }
+        double pv = 0.0;
+        for (int64_t j = k + 1; j < n; ++j) { p[j] *= 2.0 / vv; pv += p[j] * v[j]; }
+        for (int64_t j = k + 1; j < n; ++j) p[j] -= pv / vv * v[j];
+        for (int64_t i = k + 1; i < n; ++i) {
+            double* r = a.data() + i * n;
+            const double vi = v[i], pi = p[i];
+            for (int64_t j = i; j < n; ++j) r[j] -= vi * p[j] + pi * v[j];
+        }
+    }
+    if (n > 1) { d[n - 2] = a[(n - 2) * n + n - 2]; e[n - 2] = a[(n - 2) * n + n - 1]; }
+    if (n > 0) d[n - 1] = a[n * n - 1];
+    for (int64_t l = 0; l < n; ++l)
+        for (int step = 0; step < 60; ++step) {
+            int64_t m = l;
+            for (; m + 1 < n; ++m)
+                if (std::abs(e[m]) <= std::numeric_limits<double>::epsilon() * (std::abs(d[m]) + std::abs(d[m + 1]))) break;
+            if (m == l) break;
+            double g = (d[l + 1] - d[l]) / (2.0 * e[l]), r = std::hypot(g, 1.0);
+            g = d[m] - d[l] + e[l] / (g + (g >= 0.0 ? r : -r));
+            double s = 1.0, c = 1.0, q = 0.0;
+            int64_t i = m - 1;
+            for (; i >= l; --i) {
+                const double f = s * e[i], b = c * e[i];
+                r = std::hypot(f, g);
+                e[i + 1] = r;
+                if (r == 0.0) { d[i + 1] -= q; e[m] = 0.0; break; }
+                s = f / r; c = g / r;
+                g = d[i + 1] - q;
+                r = (d[i] - g) * s + 2.0 * c * b;
+                q = s * r;
+                d[i + 1] = g + q;
+                g = c * r - b;
+            }
+            if (r == 0.0 && i >= l) continue;
+            d[l] -= q; e[l] = g; e[m] = 0.0;
+        }
+}
+
+// Row r has the variants set_var[set_ptr[r]: set_ptr[r + 1]]; those marked `few` enter as one, the sum of their minor alleles.
+// For the scores U = X'r of a trait and the matrix V = X'PX of its design, Q = sum_j U_j^2. Where Q is more than a standard
+// deviation above its mean under no effect, value is the P value from the eigenvalues of V and df is 0; elsewhere the P value
+// is that of a chi-square with df degrees of freedom above value (the first two moments), and NaN where V is zero. acat holds
+// the combined P value of the variants, each weighted by its variance.
+void gene_variance(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_vec1_ro<uint8_t> car_val,
+                   nb_vec1_ro<uint8_t> few, nb_vec1_ro<int64_t> set_ptr, nb_vec1_ro<int32_t> set_var, nb_mat2c_ro<double> R,
+                   nb_mat2c_ro<uint8_t> obs, nb_vec1_ro<int32_t> design, nb_mat2c_ro<double> Z,
+                   nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> Hinv, nb_mat2c_rw<double> value,
+                   nb_mat2c_rw<double> df, nb_mat2c_rw<double> acat, nb_vec1_rw<int64_t> entered, int threads) {
+    const int64_t n = R.shape(0), T = R.shape(1), D = obs.shape(1), K = Z.shape(1);
+    const int64_t rows = static_cast<int64_t>(set_ptr.shape(0)) - 1, variants = static_cast<int64_t>(car_ptr.shape(0)) - 1;
+    auto is = [&](const nb_mat2c_rw<double>& m) {
+        return m.shape(0) == static_cast<size_t>(rows) && m.shape(1) == static_cast<size_t>(T);
+    };
+    if (obs.shape(0) != R.shape(0) || Z.shape(0) != R.shape(0) || Hinv.shape(0) != obs.shape(1) || Hinv.shape(1) != Z.shape(1)
+        || Hinv.shape(2) != Z.shape(1) || design.shape(0) != R.shape(1) || few.shape(0) != static_cast<size_t>(variants)
+        || !is(value) || !is(df) || !is(acat) || entered.shape(0) != static_cast<size_t>(rows))
+        throw std::invalid_argument("gene_variance: shapes");
+    for (int64_t e = 0; e < set_ptr(rows); ++e)
+        if (set_var(e) < 0 || set_var(e) >= variants) throw std::invalid_argument("gene_variance: variant out of range");
+    for (int64_t e = 0; e < car_ptr(variants); ++e)
+        if (car_idx(e) < 0 || car_idx(e) >= n) throw std::invalid_argument("gene_variance: person out of range");
+    for (int64_t t = 0; t < T; ++t)
+        if (design(t) < 0 || design(t) >= D) throw std::invalid_argument("gene_variance: design out of range");
+    const double nan = std::numeric_limits<double>::quiet_NaN(), pi = 3.14159265358979323846;
+    const double *Rp = R.data(), *Zp = Z.data(), *Hp = Hinv.data();
+    const uint8_t* O = obs.data();
+    // the largest sets first, so that no thread is left with one at the end
+    std::vector<int64_t> order(rows);
+    for (int64_t r = 0; r < rows; ++r) order[r] = r;
+    std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) {
+        return set_ptr(a + 1) - set_ptr(a) > set_ptr(b + 1) - set_ptr(b);
+    });
+    nb::gil_scoped_release release;
+#pragma omp parallel num_threads(thread_count(threads))
+    {
+        std::vector<int32_t> slot(n, -1), people;              // of a person among those of the pooled column or of the set
+        std::vector<double> pooled, U, S, A, SH, V, W, l;
+        struct Entry { int32_t person, column; double copies; };
+        std::vector<Entry> entries;
+        struct Pair { int32_t person, a, b; double weight; };
+        std::vector<Pair> both;
+        std::vector<int32_t> last;
+        std::vector<int64_t> previous;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t place = 0; place < rows; ++place) {
+            const int64_t row = order[place];
+            // columns: the variants with many alleles, then the sum of the others
+            entries.clear(); people.clear(); pooled.clear();
+            int64_t J = 0;
+            for (int64_t e = set_ptr(row); e < set_ptr(row + 1); ++e) {
+                const int32_t v = set_var(e);
+                for (int64_t c = car_ptr(v); c < car_ptr(v + 1); ++c) {
+                    const int32_t i = car_idx(c);
+                    if (!few(v)) { entries.push_back({i, static_cast<int32_t>(J), static_cast<double>(car_val(c))}); continue; }
+                    if (slot[i] < 0) { slot[i] = static_cast<int32_t>(people.size()); people.push_back(i); pooled.push_back(0.0); }
+                    pooled[slot[i]] += car_val(c);
+                }
+                if (!few(v)) ++J;
+            }
+            if (!people.empty()) {
+                for (size_t k = 0; k < people.size(); ++k) entries.push_back({people[k], static_cast<int32_t>(J), pooled[k]});
+                ++J;
+            }
+            for (int32_t i : people) slot[i] = -1;
+            entered(row) = J;
+            // people who have several columns
+            both.clear(); people.clear(); last.clear(); previous.assign(entries.size(), -1);
+            for (size_t e = 0; e < entries.size(); ++e) {
+                const int32_t i = entries[e].person;
+                if (slot[i] < 0) { slot[i] = static_cast<int32_t>(people.size()); people.push_back(i); last.push_back(-1); }
+                previous[e] = last[slot[i]];
+                for (int64_t f = previous[e]; f >= 0; f = previous[f])
+                    both.push_back({i, entries[f].column, entries[e].column, entries[f].copies * entries[e].copies});
+                last[slot[i]] = static_cast<int32_t>(e);
+            }
+            for (int32_t i : people) slot[i] = -1;
+            U.assign(J * T, 0.0); S.assign(D * J * K, 0.0); A.assign(D * J, 0.0);
+            for (const Entry& e : entries) {
+                const double x = e.copies, *r = Rp + e.person * T, *z = Zp + e.person * K;
+                const uint8_t* o = O + e.person * D;
+                double* u = U.data() + e.column * T;
+                for (int64_t t = 0; t < T; ++t) u[t] += x * r[t];
+                for (int64_t d = 0; d < D; ++d) {
+                    if (!o[d]) continue;
+                    double* s = S.data() + (d * J + e.column) * K;
+                    for (int64_t c = 0; c < K; ++c) s[c] += x * z[c];
+                    A[d * J + e.column] += x * x;
+                }
+            }
+            SH.resize(J * K); V.resize(J * J);
+            for (int64_t d = 0; d < D; ++d) {
+                const double *H = Hp + d * K * K, *Sd = S.data() + d * J * K;
+                std::fill(SH.begin(), SH.end(), 0.0); std::fill(V.begin(), V.end(), 0.0);
+                for (int64_t j = 0; j < J; ++j)
+                    for (int64_t c = 0; c < K; ++c)
+                        for (int64_t k = 0; k < K; ++k) SH[j * K + k] += Sd[j * K + c] * H[c * K + k];
+                for (int64_t j = 0; j < J; ++j) V[j * J + j] = A[d * J + j];
+                for (const Pair& p : both)
+                    if (O[p.person * D + d]) V[std::min(p.a, p.b) * J + std::max(p.a, p.b)] += p.weight;
+                double c1 = 0.0, c2 = 0.0;
+                for (int64_t j = 0; j < J; ++j)
+                    for (int64_t k = j; k < J; ++k) {
+                        double q = 0.0;
+                        for (int64_t c = 0; c < K; ++c) q += SH[j * K + c] * Sd[k * K + c];
+                        double& v = V[j * J + k];
+                        v -= q;
+                        if (k == j) { v = v > 1e-6 ? v : 0.0; c1 += v; c2 += v * v; } else c2 += 2.0 * v * v;
+                    }
+                l.clear();
+                for (int64_t t = 0; t < T; ++t) {
+                    if (design(t) != d) continue;
+                    if (!(c1 > 0.0)) { value(row, t) = nan; df(row, t) = 0.0; acat(row, t) = nan; continue; }
+                    double q = 0.0, sum = 0.0;
+                    for (int64_t j = 0; j < J; ++j) {
+                        const double u = U[j * T + t], v = V[j * J + j];
+                        q += u * u;
+                        if (!(v > 0.0)) continue;
+                        const double p = std::min(std::max(std::erfc(std::sqrt(0.5 * u * u / v)), 1e-300), 0.99);
+                        sum += v / c1 * (p < 1e-10 ? 1.0 / (pi * p) : std::tan(pi * (0.5 - p)));
+                    }
+                    acat(row, t) = sum > 1e10 ? 1.0 / (pi * sum) : 0.5 - std::atan(sum) / pi;
+                    if (q - c1 <= std::sqrt(2.0 * c2)) { value(row, t) = q * c1 / c2; df(row, t) = c1 * c1 / c2; continue; }
+                    if (l.empty()) {
+                        W = V;
+                        symmetric_eigenvalues(W, J, l);
+                        for (double& v : l) v = std::max(v, 0.0);
+                    }
+                    value(row, t) = std::exp(chi_square_log_tail(l.data(), J, q)); df(row, t) = 0.0;
+                }
+            }
+        }
+    }
+}

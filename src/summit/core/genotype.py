@@ -5,7 +5,7 @@ homozygous for the .bim column-5 allele (A1), 01 missing, 10 heterozygous, 11 ho
 
 PLINK 2 files (.pgen, .pvar, .psam) can be read as a source of the same bytes: `PgenFile` repacks the hard calls that
 pgenlib decodes, with ALT as A1 and REF as A2 (what plink2 --make-bed writes from the same files), so a reader of .bed
-blocks reads either. Dosages become hard calls, as in plink2 --make-bed.
+blocks reads either. Dosages become hard calls, as in plink2 --make-bed. The list of variants may be compressed (.pvar.zst).
 
 A prefix with "@" for the chromosome (1 to 22, as in SUMMIT's other files) names one set of files per chromosome, of the
 same people in the same order.
@@ -16,6 +16,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property
+import io
 import os
 from pathlib import Path
 import struct
@@ -25,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 BED_MAGIC = bytes((0x6C, 0x1B, 0x01))
+ZSTD_MAGIC = bytes((0x28, 0xB5, 0x2F, 0xFD))
 
 
 class GenotypeError(ValueError):
@@ -73,11 +75,35 @@ class JoinedFiles:
 PGEN_SUFFIXES = (".pgen", ".pvar", ".psam")
 
 
+def open_bytes(path: str | os.PathLike):
+    """A text file, opened for reading as bytes. A file compressed with zstd is known by its first bytes, whatever its name."""
+    handle = open(path, "rb")
+    if handle.peek(4)[:4] != ZSTD_MAGIC:
+        return handle
+    try:
+        import zstandard
+    except ImportError:
+        handle.close()
+        raise GenotypeError(f"{os.fspath(path)}: reading a .zst file needs the Python package zstandard (pip install "
+                            "zstandard); plink2 --zst-decompress writes the plain file") from None
+    return io.BufferedReader(zstandard.ZstdDecompressor().stream_reader(handle, read_across_frames=True))
+
+
+def open_text(path: str | os.PathLike):
+    return io.TextIOWrapper(open_bytes(path), encoding="utf-8")
+
+
+def pvar_file(prefix: str) -> str:
+    """The list of variants of a PLINK 2 prefix: PREFIX.pvar, or PREFIX.pvar.zst where only that exists."""
+    plain = prefix + ".pvar"
+    return plain + ".zst" if not Path(plain).is_file() and Path(plain + ".zst").is_file() else plain
+
+
 def pgen_prefix(path: str | os.PathLike) -> str | None:
     """The prefix when `path` names PLINK 2 files: a .pgen, .pvar or .psam path, or a prefix that has a .pgen and no
     .bed. None otherwise."""
     raw = os.fspath(path)
-    for suffix in PGEN_SUFFIXES:
+    for suffix in (*PGEN_SUFFIXES, ".pvar.zst"):
         if raw.endswith(suffix):
             return raw[: -len(suffix)]
     if Path(raw + ".pgen").is_file() and not Path(raw + ".bed").is_file():
@@ -134,7 +160,7 @@ def resolve_genotypes(path: str | os.PathLike, what: str = "This step") -> BedFi
     prefix = pgen_prefix(path)
     if prefix is None:
         return resolve_bed(path, what)
-    files = PgenFiles(os.path.abspath(prefix), *(os.path.abspath(prefix + s) for s in PGEN_SUFFIXES))
+    files = PgenFiles(*(os.path.abspath(p) for p in (prefix, prefix + ".pgen", pvar_file(prefix), prefix + ".psam")))
     missing = [p for p in (files.pgen, files.pvar, files.psam) if not Path(p).is_file()]
     if missing:
         raise GenotypeError(f"genotype prefix {prefix}: missing {', '.join(missing)}")
@@ -188,7 +214,7 @@ def read_fam(path: str | os.PathLike) -> tuple[np.ndarray, np.ndarray]:
 
 def _header_line(path: str | os.PathLike, starts: tuple[str, ...]) -> int | None:
     """Line number of the header of a PLINK 2 text file (after any ## lines), or None when it has no header."""
-    with open(path, "rt", encoding="utf-8") as handle:
+    with open_text(path) as handle:
         for number, line in enumerate(handle):
             if line.startswith("##"):
                 continue
@@ -202,8 +228,9 @@ def read_pvar(path: str | os.PathLike) -> pd.DataFrame:
     header = _header_line(path, ("#CHROM",))
     if header is None:
         raise GenotypeError(f"{path}: a .pvar starts with a #CHROM header line (after any ## lines)")
-    table = pd.read_csv(path, sep=r"\s+", skiprows=header, header=0, dtype=str, keep_default_na=False,
-                        na_filter=False)
+    with open_text(path) as handle:
+        table = pd.read_csv(handle, sep=r"\s+", skiprows=header, header=0, dtype=str, keep_default_na=False,
+                            na_filter=False)
     missing = [c for c in ("#CHROM", "POS", "ID", "REF", "ALT") if c not in table.columns]
     if missing:
         raise GenotypeError(f"{path}: the header has no column {', '.join(missing)}")
@@ -264,19 +291,18 @@ def read_samples(files: BedFiles | PgenFiles | JoinedFiles) -> tuple[np.ndarray,
     return read_psam(files.psam) if isinstance(files, PgenFiles) else read_fam(files.fam)
 
 
+def count_records(path: str | os.PathLike) -> int:
+    """Lines of a .fam, .bim, .psam or .pvar, less the lines that start with # and empty ones."""
+    with open_bytes(path) as handle:
+        return sum(bool(line.strip()) and not line.startswith(b"#") for line in handle)
+
+
 def dimensions(files: BedFiles | PgenFiles | JoinedFiles) -> tuple[int, int]:
     """Samples and variants, counted from the text files without parsing them (for plans and memory estimates)."""
     if isinstance(files, JoinedFiles):
         counts = [dimensions(part) for part in files.parts]
         return counts[0][0], sum(variants for _, variants in counts)
-    def lines(path, skip_hash):
-        n = 0
-        with open(path, "rb") as handle:
-            for line in handle:
-                n += bool(line.strip()) and not (skip_hash and line.startswith(b"#"))
-        return n
-    pgen = isinstance(files, PgenFiles)
-    return lines(files.samples, pgen), lines(files.variants, pgen)
+    return count_records(files.samples), count_records(files.variants)
 
 
 def data_files(files: BedFiles | PgenFiles | JoinedFiles) -> tuple[str, ...]:
@@ -345,6 +371,10 @@ class BedFile:
                 raise GenotypeError(f"{self.path} ends before its last variant")
             done += count
 
+    def carriers(self, variant: int, part: int = 0):
+        """None: a .bed holds every genotype."""
+        return None
+
     def release(self, part: int) -> None:
         """Nothing is held for a thread."""
 
@@ -393,6 +423,16 @@ class PgenFile:
                                     f"({error})") from None
             self._parts[part] = reader, np.empty((self.chunk, self.n_samples), dtype=np.int8)
         return self._parts[part]
+
+    def carriers(self, variant: int, part: int = 0):
+        """(people, counts, allele) of a variant that the file stores as the few people who differ from the rest, None for
+        another: the samples that have a copy of `allele` (0 for A1, 1 for A2) or no call, in increasing order, and their
+        copies, negative for no call."""
+        reader = self._part(part)[0]
+        for allele in (1, 0):                                                          # of the .pvar: ALT, REF
+            if reader.has_sparse(variant, allele):
+                return (*reader.read_sparse8(variant, allele), 1 - allele)
+        return None
 
     def variant_bytes(self, start: int, stop: int) -> np.ndarray:
         """The PLINK 1 bytes of variants start..stop-1 as a (stop - start) x bytes_per_variant array."""
@@ -466,11 +506,18 @@ class JoinedFile:
     def read_into(self, out: np.ndarray, start: int, part: int = 0) -> None:
         """As `BedFile.read_into`. A thread holds the reader and buffer of one file at a time."""
         for k, lo, hi, place in self._pieces(start, start + len(out)):
-            held = self._current.get(part)
-            if held is not None and held != k:
-                self._files[held].release(part)
-            self._current[part] = k
-            self._files[k].read_into(out[place - start: place - start + hi - lo], lo, part)
+            self._hold(k, part).read_into(out[place - start: place - start + hi - lo], lo, part)
+
+    def _hold(self, k: int, part: int):
+        held = self._current.get(part)
+        if held is not None and held != k:
+            self._files[held].release(part)
+        self._current[part] = k
+        return self._files[k]
+
+    def carriers(self, variant: int, part: int = 0):
+        (k, first, _, _), = self._pieces(variant, variant + 1)
+        return self._hold(k, part).carriers(first, part)
 
     def require_unchanged(self) -> None:
         for file in self._files:

@@ -14,6 +14,7 @@ except Exception:
     import gwldcore
 
 from .. import utils
+from ..core.genotype import open_text, pvar_file
 from ._pinned_genotype import read_metadata_table
 
 
@@ -26,12 +27,16 @@ class GenotypeInput:
     sample_path: str
 
 
+def _part(prefix: str, suffix: str) -> str:
+    return pvar_file(prefix) if suffix == ".pvar" else prefix + suffix
+
+
 def _complete_trio(prefix: str, suffixes: tuple[str, str, str]) -> bool:
-    return all(Path(prefix + suffix).is_file() for suffix in suffixes)
+    return all(Path(_part(prefix, suffix)).is_file() for suffix in suffixes)
 
 
 def _require_trio(prefix: str, suffixes: tuple[str, str, str], label: str) -> None:
-    missing = [prefix + suffix for suffix in suffixes if not Path(prefix + suffix).is_file()]
+    missing = [prefix + suffix for suffix in suffixes if not Path(_part(prefix, suffix)).is_file()]
     if missing:
         raise FileNotFoundError(f"Incomplete {label} input; missing: {', '.join(missing)}")
 
@@ -52,7 +57,7 @@ def resolve_genotype_input(path: str) -> GenotypeInput:
             prefix = raw[: -len(suffix)]
             break
     if explicit_format is None:
-        for suffix in (".pgen", ".pvar", ".psam"):
+        for suffix in (".pgen", ".pvar", ".pvar.zst", ".psam"):
             if lower.endswith(suffix):
                 explicit_format = "pgen"
                 prefix = raw[: -len(suffix)]
@@ -70,7 +75,7 @@ def resolve_genotype_input(path: str) -> GenotypeInput:
         _require_trio(prefix, pgen_suffixes, "PLINK 2 PGEN/PVAR/PSAM")
         return GenotypeInput(
             "pgen", os.path.abspath(prefix), os.path.abspath(prefix + ".pgen"),
-            os.path.abspath(prefix + ".pvar"), os.path.abspath(prefix + ".psam")
+            os.path.abspath(pvar_file(prefix)), os.path.abspath(prefix + ".psam")
         )
 
     bed_complete = _complete_trio(prefix, bed_suffixes)
@@ -151,7 +156,7 @@ def read_psam_sample_ids(path: str) -> pd.DataFrame:
 
 
 def _find_pvar_header(path: str) -> int:
-    with open(path, "rt", encoding="utf-8") as handle:
+    with open_text(path) as handle:
         for line_number, line in enumerate(handle):
             if line.startswith("#CHROM"):
                 return line_number
@@ -163,12 +168,13 @@ def _find_pvar_header(path: str) -> int:
 def read_pvar_variants(path: str) -> pd.DataFrame:
     header_line = _find_pvar_header(path)
     required = ["#CHROM", "POS", "ID", "REF", "ALT"]
-    pvar = pd.read_csv(
-        path, sep=r"\s+", skiprows=header_line, header=0,
-        usecols=lambda column: column in set(required),
-        dtype={"#CHROM": str, "POS": np.int64, "ID": str, "REF": str, "ALT": str},
-        keep_default_na=False,
-    )
+    with open_text(path) as handle:
+        pvar = pd.read_csv(
+            handle, sep=r"\s+", skiprows=header_line, header=0,
+            usecols=lambda column: column in set(required),
+            dtype={"#CHROM": str, "POS": np.int64, "ID": str, "REF": str, "ALT": str},
+            keep_default_na=False,
+        )
     missing = [column for column in required if column not in pvar.columns]
     if missing:
         raise ValueError(f"PVAR is missing required column(s) {missing}: {path}")

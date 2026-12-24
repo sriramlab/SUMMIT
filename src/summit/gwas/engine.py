@@ -86,7 +86,7 @@ def _empty_vals():
 @dataclass
 class Decoded:
     """The genotypes of a block of variants on the host, as minor-allele counts."""
-    counts: np.ndarray                 # variants x atoms x (called, heterozygous, two A1 alleles, missing)
+    counts: np.ndarray | None          # variants x atoms x (called, heterozygous, two A1 alleles, missing)
     flip: np.ndarray                   # True where the minor allele is A2
     mean_x: np.ndarray                 # mean count over the people analysed
     sparse: np.ndarray                 # on the carrier path
@@ -128,8 +128,33 @@ def decode(setup: Setup, opts: Options, packed: np.ndarray, timing: dict) -> Dec
     return Decoded(counts, flip.astype(bool), mean_x, sparse, dense, slot, car_ptr, car_idx, car_val, mis_ptr, mis_idx)
 
 
+class FileBlocks:
+    """The variants of the genotype files of `setup`, decoded a block at a time."""
+
+    def __init__(self, setup: Setup, opts: Options) -> None:
+        from ..core.genotype import open_genotypes
+        self.setup, self.opts = setup, opts
+        self.files = open_genotypes(setup.files, setup.n_fam, len(setup.bim))
+        self.has = setup.O.astype(np.float64)
+
+    def sums(self, block: Decoded):
+        """Over the people of each trait: those with a call, their minor alleles and the squares, their A1 alleles, and the
+        people without a call (variants x traits)."""
+        called, het, a1, missing = np.moveaxis(block.counts.astype(np.float64), -1, 0)
+        minor = np.where(block.flip[:, None], called - het - a1, a1)
+        return (called @ self.has, (het + 2.0 * minor) @ self.has, (het + 4.0 * minor) @ self.has, (het + 2.0 * a1) @ self.has,
+                missing @ self.has)
+
+    def __call__(self, start: int, stop: int, timing: dict) -> Decoded:
+        return decode(self.setup, self.opts, np.ascontiguousarray(self.files.variant_bytes(start, stop)), timing)
+
+    def close(self) -> None:
+        self.files.require_unchanged()
+        self.files.close()
+
+
 def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every: float = 30.0,
-        variants: tuple[int, int] | None = None) -> dict:
+        variants: tuple[int, int] | None = None, source=None) -> dict:
     """Fill ``outputs`` for the .bim variants in the range ``variants`` = (first, stop), stop excluded (default: every
     variant).
 
@@ -138,10 +163,11 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     (BLAS and LAPACK results depend on which rows share a product or a solve; families calibrate and refit every pair of
     such a block for the same reason). Counts and Firth rows cover the range only; output column 0 and Firth variant
     index 0 are the first variant of the range.
-    """
-    from ..core.genotype import open_genotypes
 
-    bed = open_genotypes(setup.files, setup.n_fam, len(setup.bim))
+    ``source(start, stop, timing)`` gives the Decoded rows start to stop - 1 of `setup.bim`, and its `sums` their counts: by
+    default the variants of the genotype files (FileBlocks). Sums of rare variants (summit.genes) come from elsewhere.
+    """
+    source = source or FileBlocks(setup, opts)
     n, P = setup.n, setup.P
     K = setup.Z.shape[1]
     k = K - 1
@@ -151,7 +177,6 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     chunk = opts.dense_chunk if dtype == np.float32 else n
     corr_mats = [(ix, (sg[:, None] * setup.Cc[ix]).astype(dtype)) for ix, sg in setup.corr_rows]
     G = setup.group_start.size - 1
-    O = setup.O.astype(np.float64)
     OG = setup.OG.astype(np.float64)
     # per score-test family: the product columns [r | C | w] of its traits
     columns = []
@@ -182,7 +207,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         c0, c1 = j0 + lo - first, j0 + hi - first             # their output columns
         inside = np.zeros(b, dtype=bool)
         inside[lo:hi] = True
-        d = decode(setup, opts, np.ascontiguousarray(bed.variant_bytes(j0, j1)), timing)
+        d = source(j0, j1, timing)
         f, dense, slot, mean_x = d.flip, d.dense, d.slot, d.mean_x
         car_ptr, car_idx, car_val, mis_ptr, mis_idx = d.car_ptr, d.car_idx, d.car_val, d.mis_ptr, d.mis_idx
         sparse, dense_idx = d.sparse, np.flatnonzero(~d.sparse)
@@ -217,13 +242,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         t3 = time.perf_counter()
 
         # ---------------------------------------------------------------- linear model assembly
-        nobs_a, het_a, homa1_a, mis_a = np.moveaxis(d.counts.astype(np.float64), -1, 0)
-        homminor_a = np.where(f[:, None], nobs_a - het_a - homa1_a, homa1_a)
-        s_t = (het_a + 2.0 * homminor_a) @ O
-        ss_t = (het_a + 4.0 * homminor_a) @ O
-        nobs_t = nobs_a @ O
-        mis_t = mis_a @ O
-        a1_t = (het_a + 2.0 * homa1_a) @ O
+        nobs_t, s_t, ss_t, a1_t, mis_t = source.sums(d)
         w = np.empty((b, P, K))
         w[..., 0] = s_t
         if k:
@@ -312,8 +331,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         if log and now - last > progress_every:
             log.info(f"{c1} of {stop - first} variants")
             last = now
-    bed.require_unchanged()
-    bed.close()
+    source.close()
     stats_out["timing"] = timing
     return stats_out
 

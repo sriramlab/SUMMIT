@@ -78,6 +78,11 @@ OPTION_HELP = {
                                         "mean and noise)"),
     "trait": dict(action="append", metavar="NAME", help="trait column(s); repeat or separate with commas"),
     "covar": dict(help="covariate table: FID IID (or IID) then one column per covariate"),
+    "annotations": dict(help="variant, gene and class of each rare variant, without header (regenie --anno-file)"),
+    "masks": dict(help="masks, one per line: NAME CLASS,CLASS (regenie --mask-def; default: each class by itself)"),
+    "max_af": dict(action="append", metavar="LIST", help="largest minor-allele frequencies of the sets of rare variants, "
+                                                         "comma-separated (default 0.01,0.001; summit fit genes: 0.001)"),
+    "mask": dict(action="append", metavar="NAME", help="mask(s) to use; repeat or separate with commas (default: every mask)"),
     "contexts": dict(help="context table: FID IID then one column per context, such as age, sex or a treatment"),
     "context": dict(action="append", metavar="NAME",
                     help="context column(s) of --contexts, each its own model (summit ldscore gxe: default every "

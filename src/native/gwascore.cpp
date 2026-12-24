@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <vector>
 
 #ifdef GWLDCORE_USE_OPENMP
@@ -1169,6 +1171,9 @@ void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pai
     }
 }
 
+#include "gene_pairs.inc"
+#include "gene_variance.inc"
+
 }  // namespace
 
 NB_MODULE(gwascore, m) {
@@ -1178,6 +1183,16 @@ NB_MODULE(gwascore, m) {
     m.def("fill_block", &fill_block, nb::arg("packed"), nb::arg("row_byte"), nb::arg("row_shift"), nb::arg("flip"),
           nb::arg("dense_slot"), nb::arg("dense"), nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"),
           nb::arg("mis_ptr"), nb::arg("mis_idx"), nb::arg("threads") = 1);
+    m.def("chi_square_log_tails", &chi_square_log_tails, nb::arg("weights"), nb::arg("values"), nb::arg("out"));
+    m.def("gene_variance", &gene_variance, nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"), nb::arg("few"),
+          nb::arg("set_ptr"), nb::arg("set_var"), nb::arg("residuals"), nb::arg("observed"), nb::arg("design"),
+          nb::arg("covariates"), nb::arg("inverse"), nb::arg("value"), nb::arg("df"), nb::arg("acat"), nb::arg("entered"),
+          nb::arg("threads"));
+    m.def("gene_pairs", &gene_pairs, nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"), nb::arg("gene_ptr"),
+          nb::arg("gene_var"), nb::arg("gene_row"), nb::arg("row_ptr"), nb::arg("row_var"), nb::arg("residuals"),
+          nb::arg("observed"), nb::arg("design"), nb::arg("inverse"), nb::arg("basis"), nb::arg("products"),
+          nb::arg("coefficient"), nb::arg("hat"), nb::arg("hat_shared"), nb::arg("variation"), nb::arg("cross") = false,
+          nb::arg("threads") = 1);
     m.def("csr_product", &csr_product<float>, nb::arg("ptr"), nb::arg("idx"), nb::arg("val"), nb::arg("squared"),
           nb::arg("W"), nb::arg("group_start"), nb::arg("out"), nb::arg("tile") = 1024, nb::arg("threads") = 1);
     m.def("csr_product", &csr_product<double>, nb::arg("ptr"), nb::arg("idx"), nb::arg("val"), nb::arg("squared"),

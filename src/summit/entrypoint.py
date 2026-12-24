@@ -56,6 +56,9 @@ def main(argv=None):
     if tokens[:1] == ["longitudinal"]:
         from .longitudinal.cli import main as longitudinal_main
         return longitudinal_main(tokens[1:])
+    if tokens[:1] == ["genes"]:
+        from .genes.cli import main as genes_main
+        return genes_main(tokens[1:])
     if tokens[:1] == ["propagate"]:
         from .propagate.cli import main as propagate_main
         return propagate_main(tokens[1:])

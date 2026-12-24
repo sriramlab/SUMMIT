@@ -77,6 +77,28 @@ def test_pgen_bytes_equal_the_bed(data):
         assert np.array_equal(got[:, -1] & 0b11, want[:, -1] & 0b11)     # the last byte holds one person
 
 
+def test_compressed_list_of_variants(data, tmp_path, capsys):
+    """A .pvar.zst (plink2 --make-pgen vzs) reads as the .pvar, also one written in several frames."""
+    zstandard = pytest.importorskip("zstandard")
+    from summit.commands.translate import _describe_genotypes
+    from summit.ldscore import genotype_source
+
+    for end in (".pgen", ".psam"):
+        shutil.copy(str(data["tmp"] / "written") + end, str(tmp_path / "z") + end)
+    plain = str(data["tmp"] / "written") + ".pvar"
+    text, press = Path(plain).read_bytes(), zstandard.ZstdCompressor()
+    (tmp_path / "z.pvar.zst").write_bytes(press.compress(text[:700]) + press.compress(text[700:]))
+    for given in (tmp_path / "z", tmp_path / "z.pgen", tmp_path / "z.pvar.zst"):
+        files = genotype.resolve_genotypes(str(given))
+        assert files.pvar.endswith(".pvar.zst") and genotype.dimensions(files) == (601, 150)
+        assert genotype.read_variants(files).equals(genotype.read_pvar(plain))
+        other = genotype_source.resolve_genotype_input(str(given))
+        assert genotype_source.read_pvar_variants(other.variant_path).equals(genotype_source.read_pvar_variants(plain))
+        assert _describe_genotypes(str(given)) == "PLINK 2, 601 samples, 150 variants"
+    shutil.copy(plain, tmp_path / "z.pvar")                                       # the plain file is preferred
+    assert genotype.resolve_genotypes(str(tmp_path / "z")).pvar.endswith(".pvar")
+
+
 def test_dosages_are_announced(tmp_path):
     import pgenlib
     import warnings

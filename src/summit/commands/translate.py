@@ -122,29 +122,21 @@ def _existing_outputs(out: str | None) -> list[str]:
     return sorted(found)
 
 
-def _data_lines(path: str) -> int:
-    """Lines of a .fam/.bim/.psam/.pvar file less its header lines (those starting with #)."""
-    header = 0
-    with open(path, "rb") as handle:
-        for line in handle:
-            if not line.startswith(b"#"):
-                break
-            header += 1
-    return core_cli.count_lines(path) - header
-
-
 def _describe_genotypes(value: str) -> str:
     """Samples and variants of a PLINK 1 or PLINK 2 genotype input, for --dry-run."""
-    trios = {"PLINK 1": (".bed", ".fam", ".bim"), "PLINK 2": (".pgen", ".psam", ".pvar")}
+    from ..core.genotype import count_records, pvar_file
+
+    trios = {"PLINK 1": (".bed", ".fam", ".bim"), "PLINK 2": (".pgen", ".psam", ".pvar.zst", ".pvar")}
     base = value
     for suffixes in trios.values():
         for suffix in suffixes:
             if value.endswith(suffix):
                 base = value[: -len(suffix)]
     found = []
-    for label, (data, samples, variants) in trios.items():
-        if all(os.path.exists(base + s) for s in (data, samples, variants)):
-            found.append(f"{label}, {_data_lines(base + samples)} samples, {_data_lines(base + variants)} variants")
+    for label, (data, samples, *_) in trios.items():
+        variants = base + ".bim" if label == "PLINK 1" else pvar_file(base)
+        if all(os.path.exists(path) for path in (base + data, base + samples, variants)):
+            found.append(f"{label}, {count_records(base + samples)} samples, {count_records(variants)} variants")
     return "; ".join(found) if found else "no PLINK 1 (.bed, .bim, .fam) or PLINK 2 (.pgen, .pvar, .psam) files"
 
 
