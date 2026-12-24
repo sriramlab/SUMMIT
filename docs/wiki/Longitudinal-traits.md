@@ -100,10 +100,11 @@ covariances between the levels and changes of different traits.
 ## What the analysis assumes
 
 - The time and number of a person's readings may depend on readings already
-  recorded. A person who leaves the study after a high reading, or who is seen again
-  sooner because of it, does not bias the results. In simulations in which people left
-  after a high reading, a GWAS of each person's least-squares slope found a genetic
-  covariance between level and change that did not exist, and this analysis did not.
+  recorded, as when a person leaves the study after a high reading or is seen again
+  sooner because of it. In simulations in which people left after a high reading and
+  the change had no genetic part (genetic variance of the level 0.4), a GWAS of each
+  person's least-squares slope gave a genetic covariance between level and change of
+  0.025, and this analysis gave -0.002.
 - Readings after the start of a treatment that changes the trait should be left out of
   the table. They measure the treatment as well as the person.
 - The change is linear in time for each person around the average curve. On a scale

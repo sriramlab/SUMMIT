@@ -1187,9 +1187,9 @@ phenotypes therefore estimates β, and HE regression of every pair, each phenoty
 itself included, estimates the genetic covariance matrix of the three functions.
 Pairs of different people carry this information, so an error in V costs precision
 and does not bias the matrix when the times of the readings do not depend on the trait.
-When they depend on readings already recorded, the correct V keeps the scores centred, and
-this is why time is counted from the first reading and why serial correlation is part
-of the model.
+When they depend on readings already recorded, the scores stay centred for small genetic
+effects if V is correct, and this is why time is counted from the first reading and why
+serial correlation is part of the model.
 
 `summit fit longitudinal` multiplies each genetic covariance by the residual standard
 deviations of the two phenotypes, which brings the matrix G to the units of the trait. The
