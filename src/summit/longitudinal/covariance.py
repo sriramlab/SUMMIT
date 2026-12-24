@@ -4,8 +4,9 @@ Person i has readings y_i at times t_i. Around their mean they vary with covaria
 
     V_i = F_i D F_i' + C_i + N_i
 
-- F_i = [1, s_i], with s the time since the person's first reading, and D (2 x 2) the covariance of the people's own levels
-  and rates of change, genetic and not;
+- F_i = [1, s_i, b_i] holds three functions of time, with s the time since the person's first reading and b the time of the
+  first reading (centred, constant within a person), and D is the covariance of the people's own level, change and start,
+  genetic and not. The variance of the level of people who start at b is D_LL + 2 b D_LS + b^2 D_SS;
 - C_i a stationary process with covariance kappa exp(-|lag| / tau): readings close in time resemble each other;
 - N_i independent noise, with one variance per source of readings.
 
@@ -13,8 +14,9 @@ For sorted times the inverse of C_i is tridiagonal, so with R = C + N
 
     R^-1 x = N^-1 x - N^-1 (C^-1 + N^-1)^-1 N^-1 x
 
-takes one tridiagonal solve over the readings of everybody at once (the off-diagonal is 0 between people), and
-V^-1 = R^-1 - R^-1 F D (I + G D)^-1 F'R^-1 with G = F'R^-1 F adds a 2 x 2 system per person. The likelihood and its exact gradient
+takes one tridiagonal solve over the readings of everybody at once (the off-diagonal is 0 between people). F_i D F_i' equals
+H_i E_i H_i' with H = [1, s] and E_i the 2 x 2 covariance of level and change at the person's b, so that
+V^-1 = R^-1 - R^-1 H E (I + G E)^-1 H'R^-1 with G = H'R^-1 H adds a 2 x 2 system per person. The likelihood and its exact gradient
 use the diagonal and the first off-diagonal of (C^-1 + N^-1)^-1, a bidiagonal recursion.
 """
 from __future__ import annotations
@@ -40,6 +42,7 @@ class Schedule:
     since: np.ndarray            # time since the person's first reading
     source: np.ndarray           # code of the source of each reading, 0..sources-1
     sources: int
+    entry: np.ndarray | None = None      # b, the time of each person's first reading less its mean; None without `start`
 
     @property
     def people(self) -> int:
@@ -48,6 +51,11 @@ class Schedule:
     @property
     def readings(self) -> int:
         return self.since.size
+
+    @property
+    def functions(self) -> int:
+        """Functions of time: level, change and, with ``entry``, start."""
+        return 2 if self.entry is None else 3
 
     @property
     def person(self) -> np.ndarray:
@@ -62,7 +70,8 @@ class Schedule:
         size = np.diff(self.start)[people]
         start = np.r_[0, np.cumsum(size)]
         rows = np.repeat(self.start[people] - start[:-1], size) + np.arange(start[-1])
-        return Schedule(start, self.since[rows], self.source[rows], self.sources), rows
+        return Schedule(start, self.since[rows], self.source[rows], self.sources,
+                        None if self.entry is None else self.entry[people]), rows
 
     def blocks(self) -> list["Block"]:
         """Consecutive people in blocks of about BLOCK readings. Everything computed from readings is a sum over people, so
@@ -70,7 +79,8 @@ class Schedule:
         cuts = np.searchsorted(self.start, np.arange(0, self.readings, BLOCK))
         cuts = np.unique(np.r_[cuts, self.people])
         return [Block(Schedule(self.start[a:b + 1] - self.start[a], self.since[self.start[a]:self.start[b]],
-                               self.source[self.start[a]:self.start[b]], self.sources),
+                               self.source[self.start[a]:self.start[b]], self.sources,
+                               None if self.entry is None else self.entry[a:b]),
                       slice(a, b), slice(self.start[a], self.start[b])) for a, b in zip(cuts[:-1], cuts[1:])]
 
 
@@ -83,7 +93,7 @@ class Block:
 
 @dataclass(frozen=True)
 class Parameters:
-    D: np.ndarray                # 2 x 2: covariance of level and change
+    D: np.ndarray                # functions x functions: covariance of level, change and start
     noise: np.ndarray            # variance of the noise of each source
     serial: float                # kappa, 0 for no serial correlation
     tau: float                   # time over which the serial correlation falls to 1/e
@@ -111,16 +121,22 @@ class Covariance:
                 raise np.linalg.LinAlgError("the covariance of the readings is not positive definite")
             self.factor = (d, l)
             self.logdet_R += float(np.log(d).sum()) + s.readings * np.log(p.serial) - float(np.log(w).sum())
-        self.F = np.asfortranarray(np.column_stack([np.ones(s.readings), s.since]))
-        self.U = self.solve_R(self.F)                            # R^-1 F
-        self.G = self._pairs(self.F, self.U)                     # F'R^-1 F, people x 2 x 2
-        inner = np.eye(2) + self.G @ p.D                         # I + G D
+        self.H = np.asfortranarray(np.column_stack([np.ones(s.readings), s.since]))
+        self.U = self.solve_R(self.H)                            # R^-1 H
+        self.G = self._pairs(self.H, self.U)                     # H'R^-1 H, people x 2 x 2
+        self.E = np.broadcast_to(p.D[:2, :2], (s.people, 2, 2))
+        if s.entry is not None:
+            b, self.E = s.entry, self.E.copy()
+            self.E[:, 0, 0] += 2.0 * b * p.D[0, 2] + b * b * p.D[2, 2]
+            self.E[:, 0, 1] += b * p.D[1, 2]
+            self.E[:, 1, 0] = self.E[:, 0, 1]
+        inner = np.eye(2) + self.G @ self.E                      # I + G E
         det = inner[:, 0, 0] * inner[:, 1, 1] - inner[:, 0, 1] * inner[:, 1, 0]
-        self.inverse = np.empty_like(inner)                      # (I + G D)^-1
+        self.inverse = np.empty_like(inner)                      # (I + G E)^-1
         self.inverse[:, 0, 0], self.inverse[:, 1, 1] = inner[:, 1, 1] / det, inner[:, 0, 0] / det
         self.inverse[:, 0, 1], self.inverse[:, 1, 0] = -inner[:, 0, 1] / det, -inner[:, 1, 0] / det
-        self.M = self.inverse @ self.G                           # F'V^-1 F
-        self.M = 0.5 * (self.M + self.M.transpose(0, 2, 1))
+        self.J = self.inverse @ self.G                           # H'V^-1 H
+        self.J = 0.5 * (self.J + self.J.transpose(0, 2, 1))
         self.logdet = self.logdet_R + float(np.log(det).sum())
 
     @staticmethod
@@ -149,35 +165,46 @@ class Covariance:
             raise np.linalg.LinAlgError("tridiagonal solve failed")
         return np.asfortranarray(scaled - inner / self.v[:, None])
 
+    def _functions(self, t: np.ndarray) -> np.ndarray:
+        """F'x from H'x (people x 2 x columns): the row of `start` is b times that of the level."""
+        b = self.schedule.entry
+        return t if b is None else np.concatenate([t, b[:, None, None] * t[:, :1]], axis=1)
+
+    def information(self) -> np.ndarray:
+        """F'V^-1 F: people x functions x functions."""
+        return self._functions(self._functions(self.J).transpose(0, 2, 1))
+
     def scores(self, x: np.ndarray) -> np.ndarray:
-        """F'V^-1 x: people x 2 x columns."""
+        """F'V^-1 x: people x functions x columns."""
         x = x if x.ndim == 2 else x[:, None]
-        return self.inverse @ self._pairs(self.U, x)
+        return self._functions(self.inverse @ self._pairs(self.U, x))
 
     def products(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """x'V^-1 x summed over people, for a matrix of readings x, and the scores F'V^-1 x."""
         x = np.asfortranarray(x if x.ndim == 2 else x[:, None])
         a = self._pairs(self.U, x)
         t = self.inverse @ a
-        out = x.T @ self.solve_R(x) - np.einsum("iqa,qr,irb->ab", a, self.parameters.D, t, optimize=True)
-        return 0.5 * (out + out.T), t
+        columns = x.shape[1]
+        out = x.T @ self.solve_R(x) - a.reshape(-1, columns).T @ (self.E @ t).reshape(-1, columns)
+        return 0.5 * (out + out.T), self._functions(t)
 
     # ------------------------------------------------------------------------------------------------ likelihood
     def deviance(self, r: np.ndarray, gradient: bool = True):
-        """-2 log likelihood of the residuals r, and its derivatives with respect to D (2 x 2, both off-diagonal entries),
-        the noise variances, kappa and tau."""
+        """-2 log likelihood of the residuals r, and its derivatives with respect to D (a symmetric matrix: that of an
+        off-diagonal entry is the sum of two), the noise variances, kappa and tau."""
         s, p = self.schedule, self.parameters
         Rr = self.solve_R(r)[:, 0]
-        a = self._pairs(self.F, Rr[:, None])
-        t = (self.inverse @ a)[..., 0]                           # F'V^-1 r
-        value = s.readings * LOG_2PI + self.logdet + float(r @ Rr) - float(np.einsum("iq,qr,ir->", a[..., 0], p.D, t))
+        a = self._pairs(self.H, Rr[:, None])[..., 0]
+        t = (self.inverse @ a[..., None])[..., 0]                # H'V^-1 r
+        shrunk = (self.E @ t[..., None])[..., 0]                 # E H'V^-1 r: the people's own level and change
+        value = s.readings * LOG_2PI + self.logdet + float(r @ Rr) - float(np.einsum("iq,iq->", a, shrunk))
         if not gradient:
             return value
         person = s.person
-        shrunk = t @ p.D                                         # D F'V^-1 r: the people's own level and change
         e = Rr - np.einsum("nq,nq->n", self.U, shrunk[person])   # V^-1 r
-        dD = self.M.sum(axis=0) - t.T @ t
-        K = p.D @ self.inverse                                   # D (I + G D)^-1
+        dE = self._functions(self._functions(self.J - t[:, :, None] * t[:, None, :]).transpose(0, 2, 1))
+        dD = dE.sum(axis=0)
+        K = self.E @ self.inverse                                # E (I + G E)^-1
         K = 0.5 * (K + K.transpose(0, 2, 1))
         UK = np.einsum("nq,nqr->nr", self.U, K[person])
         own = 1.0 / self.v
@@ -188,8 +215,8 @@ class Covariance:
         dnoise = np.bincount(s.source, own - e * e, minlength=s.sources)
         if self.factor is None:
             return value, dD, dnoise, 0.0, 0.0
-        Ce = r - self.v * e - np.einsum("nq,nq->n", self.F, shrunk[person])        # C V^-1 r
-        trace = s.readings - float(self.v @ own) - float(np.einsum("qr,irq->", p.D, self.M))
+        Ce = r - self.v * e - np.einsum("nq,nq->n", self.H, shrunk[person])        # C V^-1 r
+        trace = s.readings - float(self.v @ own) - float(np.einsum("iqr,irq->", self.E, self.J))
         dkappa = (trace - float(e @ Ce)) / p.serial
         # tau: C_tau = -C T_tau C with T = C^-1, whose entries depend on tau through rho
         first = s.start[:-1]
@@ -199,7 +226,7 @@ class Covariance:
         square[first] = cross[first] = 0.0
         Td, To = self._precision(square, cross, square)
         Td, To = Td / p.serial, To / p.serial
-        CU = self.F - self.v[:, None] * self.U
+        CU = self.H - self.v[:, None] * self.U
         CUK = np.einsum("nq,nqr->nr", CU, K[person])
         spread = h + np.einsum("nq,nq->n", CUK, CU)              # Var(c | r), its diagonal and first off-diagonal
         spread_off = off + np.einsum("nq,nq->n", CUK[:-1], CU[1:])
@@ -219,23 +246,34 @@ class Covariance:
 
 
 # ---------------------------------------------------------------------------------------------------- estimation
-# The likelihood is searched over theta: the variance of the level d, the coefficient e of the change on the level in units
-# of its SD, the variance q of the change that the level does not explain (D = [[d, e sqrt(d)], [e sqrt(d), e^2 + q]]), the
-# noise of each source, kappa and tau. Variances enter as log(variance + SOFT), linear near 0: the slope there says
-# whether a variance at its bound should leave it, which the slope of a logarithm would not. tau enters as its logarithm.
-def _unpack(theta: np.ndarray, sources: int, serial: bool) -> Parameters:
-    variance = lambda x: np.maximum(np.exp(x) - SOFT, SMALLEST_VARIANCE)
-    d, e, q = variance(theta[0]), theta[1], variance(theta[2])
-    off = e * np.sqrt(d)
-    kappa, tau = (variance(theta[3 + sources]), np.exp(theta[4 + sources])) if serial else (0.0, 1.0)
-    return Parameters(np.array([[d, off], [off, e * e + q]]), variance(theta[3:3 + sources]), float(kappa), float(tau))
+# The likelihood is searched over theta: the lower triangle of L by rows (D = L L'), the noise of each source, kappa and
+# tau. The squares of the diagonal of L are variances: of the level, of the change that the level does not explain, and of
+# the start that neither explains. Variances enter as log(variance + SOFT), linear near 0: the slope there says whether a
+# variance at its bound should leave it, which the slope of a logarithm would not. tau enters as its logarithm.
+def _variance(x):
+    return np.maximum(np.exp(x) - SOFT, SMALLEST_VARIANCE)
+
+
+def _unpack(theta: np.ndarray, functions: int, sources: int, serial: bool) -> tuple[Parameters, np.ndarray]:
+    L = np.zeros((functions, functions))
+    L[np.tril_indices(functions)] = theta[:functions * (functions + 1) // 2]
+    diagonal = np.diag_indices(functions)
+    L[diagonal] = np.sqrt(_variance(L[diagonal]))
+    rest = theta[functions * (functions + 1) // 2:]
+    kappa, tau = (_variance(rest[sources]), np.exp(rest[sources + 1])) if serial else (0.0, 1.0)
+    return Parameters(L @ L.T, _variance(rest[:sources]), float(kappa), float(tau)), L
 
 
 def _pack(p: Parameters, serial: bool) -> np.ndarray:
-    variance = lambda x: np.log(np.maximum(x, SMALLEST_VARIANCE) + SOFT)
-    d = p.D[0, 0]
-    head = [variance(d), p.D[0, 1] / np.sqrt(d), variance(p.D[1, 1] - p.D[0, 1] ** 2 / d), *variance(p.noise)]
-    return np.array(head + ([variance(p.serial), np.log(p.tau)] if serial else []))
+    L = np.zeros_like(p.D)
+    for k in range(len(L)):
+        for j in range(k):
+            L[k, j] = (p.D[k, j] - L[k, :j] @ L[j, :j]) / L[j, j]
+        L[k, k] = np.sqrt(max(p.D[k, k] - L[k, :k] @ L[k, :k], SMALLEST_VARIANCE))
+    diagonal = np.diag_indices(len(L))
+    log = lambda x: np.log(np.maximum(x, SMALLEST_VARIANCE) + SOFT)
+    L[diagonal] = log(L[diagonal] ** 2)
+    return np.array([*L[np.tril_indices(len(L))], *log(p.noise), *((log(p.serial), np.log(p.tau)) if serial else ())])
 
 
 @dataclass
@@ -253,32 +291,33 @@ class Likelihood:
 
     def __init__(self, blocks: list[Block], residuals: np.ndarray, serial: bool = True):
         self.parts = [(block.schedule, residuals[block.readings]) for block in blocks]
-        self.readings, self.sources, self.serial, self.evaluations = residuals.size, blocks[0].schedule.sources, serial, 0
+        self.readings, self.evaluations = residuals.size, 0
+        self.shape = (blocks[0].schedule.functions, blocks[0].schedule.sources, serial)
         variance = (np.log(SMALLEST_VARIANCE + SOFT), np.log(1e4))
-        bounds = [variance, (-1e2, 1e2), variance] + [variance] * self.sources
-        self.bounds = np.array(bounds + [variance, (np.log(1e-3), np.log(1e2))] * serial)
+        bounds = [variance if j == k else (-1e2, 1e2) for k in range(self.shape[0]) for j in range(k + 1)]
+        self.bounds = np.array(bounds + [variance] * self.shape[1] + [variance, (np.log(1e-3), np.log(1e2))] * serial)
 
     def __call__(self, theta: np.ndarray) -> tuple[float, np.ndarray]:
         """The value and its gradient."""
         self.evaluations += 1
-        p = _unpack(theta, self.sources, self.serial)
+        p, L = _unpack(theta, *self.shape)
         try:
             terms = [Covariance(schedule, p).deviance(residuals) for schedule, residuals in self.parts]
         except np.linalg.LinAlgError:
             return 1e10, np.zeros_like(theta)
         value, dD, dnoise, dkappa, dtau = (sum(term) for term in zip(*terms))
-        root, e = np.sqrt(p.D[0, 0]), theta[1]
-        gradient = [(dD[0, 0] + dD[0, 1] * e / root) * (p.D[0, 0] + SOFT), 2.0 * (dD[0, 1] * root + dD[1, 1] * e),
-                    dD[1, 1] * (p.D[1, 1] - e * e + SOFT), *(dnoise * (p.noise + SOFT))]
-        if self.serial:
+        dL, diagonal = 2.0 * dD @ L, np.diag_indices(len(L))
+        dL[diagonal] *= (L[diagonal] ** 2 + SOFT) / (2.0 * L[diagonal])
+        gradient = [*dL[np.tril_indices(len(L))], *(dnoise * (p.noise + SOFT))]
+        if self.shape[2]:
             gradient += [dkappa * (p.serial + SOFT), dtau * p.tau]
         return value / self.readings, np.array(gradient) / self.readings
 
     def _start(self, parameters: Parameters) -> np.ndarray:
-        return np.clip(_pack(parameters, self.serial), *self.bounds.T)
+        return np.clip(_pack(parameters, self.shape[2]), *self.bounds.T)
 
     def _fit(self, theta, value, converged, steps=0) -> Fit:
-        return Fit(_unpack(theta, self.sources, self.serial), value * self.readings, self.evaluations, converged, steps)
+        return Fit(_unpack(theta, *self.shape)[0], value * self.readings, self.evaluations, converged, steps)
 
     def maximize(self, start: Parameters) -> Fit:
         """The maximum likelihood estimate, from any start."""
@@ -289,7 +328,7 @@ class Likelihood:
 
     def curvature(self, parameters: Parameters) -> np.ndarray:
         """The second derivatives, from differences of the gradient."""
-        theta = _pack(parameters, self.serial)
+        theta = self._start(parameters)
         _, g = self(theta)
         H = np.array([(self(theta + CURVATURE_STEP * e)[1] - g) / CURVATURE_STEP for e in np.eye(theta.size)])
         return 0.5 * (H + H.T)

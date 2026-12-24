@@ -1,46 +1,50 @@
 """summit.longitudinal: the covariance of a person's readings, the mean, and the phenotypes, against dense algebra."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from longitudinal_helpers import dense_covariance, noise, schedule
+from longitudinal_helpers import dense_covariance, functions, noise, schedule
 from summit.core.tables import TableError
 from summit.longitudinal import covariance as cov
 from summit.longitudinal import phenotypes as ph
 
 TRUTH = cov.Parameters(np.array([[0.5, 0.04], [0.04, 0.05]]), np.array([0.1, 0.2]), 0.12, 0.3)
-SETTINGS = [TRUTH, cov.Parameters(TRUTH.D, TRUTH.noise, 0.0, 1.0),
+WITH_START = cov.Parameters(np.array([[0.5, 0.04, -0.1], [0.04, 0.05, 0.02], [-0.1, 0.02, 0.06]]), np.array([0.1, 0.2]), 0.12, 0.3)
+SETTINGS = [TRUTH, WITH_START, cov.Parameters(TRUTH.D, TRUTH.noise, 0.0, 1.0),
             cov.Parameters(np.array([[2.0, -0.6], [-0.6, 0.3]]), np.array([1e-3, 3.0]), 5.0, 20.0)]
 
 
 @pytest.mark.parametrize("p", SETTINGS)
 def test_covariance_products_and_likelihood_match_dense_matrices(p):
     rng = np.random.default_rng(1)
-    s = schedule(rng, 60)
+    s = schedule(rng, 60, entry=len(p.D) == 3)
     V = cov.Covariance(s, p)
     x = rng.normal(size=(s.readings, 4))
     dense = dense_covariance(s, p)
-    F = np.column_stack([np.ones(s.readings), s.since])
+    F, M = functions(s), V.information()
     value, products = s.readings * np.log(2 * np.pi), 0.0
     for i, (a, b) in enumerate(zip(s.start[:-1], s.start[1:])):
         W = np.linalg.inv(dense[i])
         np.testing.assert_allclose(V.scores(x)[i], F[a:b].T @ W @ x[a:b], rtol=1e-8, atol=1e-10)
-        np.testing.assert_allclose(V.M[i], F[a:b].T @ W @ F[a:b], rtol=1e-8, atol=1e-10)
+        np.testing.assert_allclose(M[i], F[a:b].T @ W @ F[a:b], rtol=1e-8, atol=1e-10)
         products = products + x[a:b].T @ W @ x[a:b]
         value += np.linalg.slogdet(dense[i])[1] + x[a:b, 0] @ W @ x[a:b, 0]
     np.testing.assert_allclose(V.products(x)[0], products, rtol=1e-9)
+    np.testing.assert_allclose(V.products(x)[1], V.scores(x), rtol=1e-12)
     assert V.deviance(x[:, 0], gradient=False) == pytest.approx(value, rel=1e-10)
 
 
 @pytest.mark.parametrize("p", SETTINGS)
 def test_the_gradient_matches_numerical_derivatives(p):
     rng = np.random.default_rng(2)
-    s = schedule(rng, 80)
+    s = schedule(rng, 80, entry=len(p.D) == 3)
     r = noise(rng, s, TRUTH)
     serial = p.serial > 0
     theta = cov._pack(p, serial)
-
+    np.testing.assert_allclose(cov._unpack(theta, s.functions, s.sources, serial)[0].D, p.D, rtol=1e-12)
     likelihood = cov.Likelihood(s.blocks(), r, serial)
     exact = likelihood(theta)[1]
     for k in range(theta.size):
@@ -66,11 +70,11 @@ def test_the_mean_is_generalized_least_squares_with_collinear_columns():
     C = np.column_stack([np.ones(s.people), rng.normal(size=(s.people, 2)), b])       # the last repeats the start
     Z = np.column_stack([rng.normal(size=s.readings), s.since * b[s.person]])          # collinear with C x change
     y = rng.normal(size=s.readings)
-    mean = ph.Mean(s, C, Z, b, 3)
-    r = mean.fit(TRUTH, y)
+    s = replace(s, entry=b)
+    r = ph.Mean(s, C, Z).fit(WITH_START, y)
     phi = np.column_stack([np.ones(s.readings), s.since, b[s.person]])
     W = np.column_stack([C[s.person] * phi[:, [q]] for q in range(3)] + [Z])
-    dense = dense_covariance(s, TRUTH)
+    dense = dense_covariance(s, WITH_START)
     root = np.zeros((s.readings, s.readings))
     for V, i, j in zip(dense, s.start[:-1], s.start[1:]):
         root[i:j, i:j] = np.linalg.inv(np.linalg.cholesky(V))
@@ -82,9 +86,11 @@ def simulate(rng, people, p=TRUTH, unit=1.0, year=1.0, base=50.0):
     """Readings with covariate effects on level, change and start, in arbitrary units."""
     s = schedule(rng, people)
     C = np.column_stack([rng.normal(size=people), rng.integers(0, 2, people)])
-    u = rng.normal(size=(people, 2)) @ np.linalg.cholesky(p.D).T
+    u = rng.normal(size=(people, len(p.D))) @ np.linalg.cholesky(p.D).T
     first = base + 8 * rng.random(people)
     b = first - first.mean()
+    if len(p.D) == 3:                                       # p.D is per SD of the starting time
+        u[:, 0] += b / b.std() * u[:, 2]
     i = s.person
     y = (3 + C[i] @ [0.4, -0.2] + s.since * (0.1 + C[i] @ [0.02, 0.05]) + 0.05 * b[i] * (1 + 0.3 * C[i, 0])
          + 0.01 * s.since ** 2 + 0.3 * s.source + u[i, 0] + s.since * u[i, 1] + noise(rng, s, p))
@@ -93,15 +99,16 @@ def simulate(rng, people, p=TRUTH, unit=1.0, year=1.0, base=50.0):
 
 
 def test_phenotypes_match_dense_algebra_at_the_estimated_covariance():
-    data, s = simulate(np.random.default_rng(4), 400)
+    data, s = simulate(np.random.default_rng(4), 1200, WITH_START)
     out = ph.phenotypes("x", **data)
     q = out.summary
-    p = cov.Parameters(np.array([[q["person_covariance"]["level"], q["person_covariance"]["level_change"]],
-                                 [q["person_covariance"]["level_change"], q["person_covariance"]["change"]]]),
-                       np.array(list(q["noise_variance"].values())), q["serial_variance"], q["serial_time"])
+    D = [[q["person_covariance"][k] for k in row] for row in (("level", "level_change", "level_start"), ("level_change", "change",
+                                                              "change_start"), ("level_start", "change_start", "start"))]
+    p = cov.Parameters(np.array(D), np.array(list(q["noise_variance"].values())), q["serial_variance"], q["serial_time"])
     first = data["time"][s.start[:-1]]
     b = first - first.mean()
-    phi = np.column_stack([np.ones(s.readings), s.since, b[s.person]])
+    s = replace(s, entry=b)
+    phi = functions(s)
     C = np.column_stack([np.ones(s.people), data["covariates"]])
     Z = np.column_stack([ph.curve(data["time"]), s.since ** 2, s.source == 1, b[s.person] ** 2, b[s.person] * s.since])
     W = np.column_stack([C[s.person] * phi[:, [k]] for k in range(3)] + [Z / Z.std(0)])
@@ -113,8 +120,8 @@ def test_phenotypes_match_dense_algebra_at_the_estimated_covariance():
     M = np.mean([phi[i:j].T @ V @ phi[i:j] for V, i, j in ranges], axis=0)
     t = np.array([phi[i:j].T @ V @ r[i:j] for V, i, j in ranges])
     np.testing.assert_allclose(out.values, np.linalg.solve(M, t.T).T, rtol=2e-5, atol=2e-5 * np.abs(out.values).max())
-    # at the maximum of the likelihood the variance of the scores is their information
-    assert q["phenotype_variance"]["change"] == pytest.approx(np.linalg.inv(M[:2, :2])[1, 1], rel=0.02)
+    # at the maximum of the likelihood the covariance of the scores is their information, so that of p is its inverse
+    np.testing.assert_allclose(np.cov(out.values.T, bias=True), np.linalg.inv(M), atol=2e-3 * np.abs(np.linalg.inv(M)).max())
 
 
 def test_order_units_and_sources_do_not_change_the_phenotypes():

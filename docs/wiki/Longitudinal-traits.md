@@ -90,6 +90,8 @@ summit report fits/body.model.npz --function \
   "rg5=(G['weight_level','weight_change'] + 5*G['weight_change','weight_change']) / sqrt((G['weight_level','weight_level'] + 10*G['weight_level','weight_change'] + 25*G['weight_change','weight_change']) * G['weight_change','weight_change'])"
 ```
 
+`genetic_variance_change_beyond_level` depends the least on the schedule of the readings and on the
+scale of the trait, so it is the main evidence that a trait has a genetics of change.
 `rg_level_change` is blank when a genetic variance estimate is negative. The genetic
 variance of the change can be small, and a test of it needs many people with
 several readings.
@@ -105,6 +107,14 @@ covariances between the levels and changes of different traits.
   the change had no genetic part (genetic variance of the level 0.4), a GWAS of each
   person's least-squares slope gave a genetic covariance between level and change of
   0.025, and this analysis gave -0.002.
+- A person's first reading should not be recorded because the trait was already high,
+  as when a clinic starts to weigh patients who gain weight. Such selection makes the
+  genetic variances too small. In simulations in which every follow-up started at a
+  high reading, the genetic variance of the change was a third too small, and no genetic
+  variance of the change appeared when there was none.
+- The people are unrelated and of one ancestry group. Relatives often have similar
+  schedules of readings, which inflates the variance of the change and, more strongly, of the start.
+  The amount of data per person should not depend on ancestry.
 - Readings after the start of a treatment that changes the trait should be left out of
   the table. They measure the treatment as well as the person.
 - The change is linear in time for each person around the average curve. On a scale
@@ -130,6 +140,9 @@ summit sumstats longitudinal --geno data/chr1-22 \
   --part $SLURM_ARRAY_TASK_ID/50
 summit sumstats longitudinal --merge --out gwas/body
 ```
+
+The GWAS must use the `--covar`, `--covariates` and `--keep` of the phenotypes, and stops
+when its people or covariates differ.
 
 A trait with a million readings takes ten to twenty seconds on one CPU before the GWAS,
 and the time grows in proportion to the readings.

@@ -125,6 +125,19 @@ def test_parts_share_the_phenotypes_and_merge_to_the_same_statistics(cohort, cap
         np.testing.assert_allclose(two.array(name)[:], one.array(name)[:], rtol=1e-5, atol=1e-7)
 
 
+def test_the_gwas_must_use_the_people_and_covariates_of_the_phenotypes(cohort, capsys):
+    t = cohort
+    base = ["sumstats", "longitudinal", "--geno", t / "g", "--pheno", t / "gw.phenotypes.pheno.tsv", "--covar", t / "covar.tsv",
+            "--out", t / "other", "--quiet"]
+    (t / "keep.txt").write_text("".join(f"fp{k} p{k}\n" for k in range(1000)))
+    assert not ok([*base, "--keep", t / "keep.txt"])
+    error = capsys.readouterr().err
+    assert "other people" in error and "1500 people, here 1000" in error
+    assert not ok([*base, "--covariates", "a", "--overwrite"])
+    assert "2 covariate(s) and this GWAS has 1" in capsys.readouterr().err
+    assert not (t / "other.sumstats").exists()
+
+
 def test_shared_options_reach_both_steps_and_stray_ones_are_refused(cohort, capsys):
     t = cohort
     base = ["sumstats", "longitudinal", "--geno", t / "g", "--readings", t / "readings.tsv", "--time", "age", "--source",

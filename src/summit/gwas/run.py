@@ -48,6 +48,8 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
     try:
         setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, binary, missing,
                         anchor_min=anchor_min, log=log, families=families)
+        if made_by:
+            _check_made_by(setup, made_by)
         P, T, M_all = setup.P, setup.log_index.size, len(setup.bim)
         first, stop = (0, M_all) if part is None else parts_mod.part_range(M_all, *part)
         M = stop - first
@@ -119,6 +121,20 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         log.close("failed", error=f"{type(error).__name__}: {error}")
         raise
     return final
+
+
+def _check_made_by(setup, made_by: dict) -> None:
+    """The step that made the traits adjusted them for covariates among its people (record entries ``covariates`` and
+    ``people_of``, people by trait). The GWAS must use the same, or the scale of the traits is no longer that of the step."""
+    people = made_by.get("people_of", {})
+    other = [d.name for d in setup.designs if people.get(d.name, d.n) != d.n]
+    if other:
+        name, d = other[0], next(d for d in setup.designs if d.name == other[0])
+        raise core_tables.TableError(f"{len(other)} trait(s) were made for other people than those of this GWAS (such as "
+                                     f"{name!r}: {people[name]} people, here {d.n}); give both steps the same --keep and --covar")
+    if "covariates" in made_by and set(made_by["covariates"]) != set(setup.cov_names):
+        raise core_tables.TableError(f"the traits were made with {len(made_by['covariates'])} covariate(s) and this GWAS has "
+                                     f"{len(setup.cov_names)}, not the same; give both steps the same --covar and --covariates")
 
 
 def genotype_entry(setup, n_variants: int) -> dict:

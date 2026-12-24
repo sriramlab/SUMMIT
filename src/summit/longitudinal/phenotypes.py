@@ -3,12 +3,12 @@
 Reading t of person i, taken at time a (usually age), has s, the time since the person's first reading, and b, the time of
 the first reading less its mean over people. The trait is
 
-    y = mean + (g_level + r_level) + s (g_change + r_change) + b g_start + serial correlation + noise,
+    y = mean + (g_level + r_level) + s (g_change + r_change) + b (g_start + r_start) + serial correlation + noise,
 
-with g the genetic values of three functions of time (1, s, b), r a person's own level and change that genotypes do not
-explain, and the mean a linear model of the covariates (each with an effect on level, change and start), a smooth curve of
-time and the source of the reading. ``covariance`` gives V, the covariance of a person's readings, estimated once by
-maximum likelihood without genotypes. With F the three functions at a person's readings,
+with g the genetic values of three functions of time (1, s, b), r the parts of a person's level, change and start that
+genotypes do not explain, and the mean a linear model of the covariates (each with an effect on level, change and start),
+a smooth curve of time and the source of the reading. ``covariance`` gives V, the covariance of a person's readings,
+estimated once by maximum likelihood without genotypes. With F the three functions at a person's readings,
 
     t = F'V^-1 (y - mean),   M = F'V^-1 F,   p = (mean of M over people)^-1 t.
 
@@ -74,43 +74,32 @@ class Mean:
     """The mean of the readings: person-level covariates C (people x r, the intercept first), each times every function of
     time, and columns Z that vary between readings. The person-level part is never expanded to readings."""
 
-    def __init__(self, schedule: cov.Schedule, C: np.ndarray, Z: np.ndarray, b: np.ndarray, functions: int):
-        self.schedule, self.C, self.Z, self.b, self.functions = schedule, C, Z, b, functions
-        self.blocks = schedule.blocks()
+    def __init__(self, schedule: cov.Schedule, C: np.ndarray, Z: np.ndarray):
+        self.schedule, self.C, self.Z, self.blocks = schedule, C, Z, schedule.blocks()
 
     def take(self, people: np.ndarray) -> tuple["Mean", np.ndarray]:
         """The mean of some people (ascending positions), and the rows of their readings."""
         schedule, rows = self.schedule.take(people)
-        return Mean(schedule, self.C[people], np.asfortranarray(self.Z[rows]), self.b[people], self.functions), rows
-
-    def _three(self, t: np.ndarray, b: np.ndarray) -> np.ndarray:
-        """F'x from [1, s]'x (first axis after people), adding the row of `start`, b times that of the level."""
-        if self.functions == 2:
-            return t
-        return np.concatenate([t, (b[:, None] * t[:, 0].reshape(b.size, -1)).reshape(-1, 1, *t.shape[2:])], axis=1)
-
-    def _information(self, V: cov.Covariance, b: np.ndarray) -> np.ndarray:
-        """M = F'V^-1 F, people x functions x functions."""
-        return self._three(self._three(V.M, b).transpose(0, 2, 1), b)
+        return Mean(schedule, self.C[people], np.asfortranarray(self.Z[rows])), rows
 
     def scores(self, parameters: cov.Parameters, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """F'V^-1 x of a vector of readings (people x functions), and M summed over people."""
+        """F'V^-1 x of a vector of readings (people x functions), and F'V^-1 F summed over people."""
         def one(block):
-            V, b = cov.Covariance(block.schedule, parameters), self.b[block.people]
-            return self._three(V.scores(x[block.readings]), b)[..., 0], self._information(V, b).sum(axis=0)
+            V = cov.Covariance(block.schedule, parameters)
+            return V.scores(x[block.readings])[..., 0], V.information().sum(axis=0)
 
         t, M = zip(*map(one, self.blocks))
         return np.concatenate(t), sum(M)
 
     def fit(self, parameters: cov.Parameters, y: np.ndarray) -> np.ndarray:
         """Residuals of the generalized least squares fit of y."""
-        Q, r, z = self.functions, self.C.shape[1], self.Z.shape[1]
+        Q, r, z = self.schedule.functions, self.C.shape[1], self.Z.shape[1]
 
         def equations(block):
             V = cov.Covariance(block.schedule, parameters)
-            C, b, here = self.C[block.people], self.b[block.people], block.readings
+            C, here = self.C[block.people], block.readings
             inner, t = V.products(np.column_stack([self.Z[here], y[here]]))
-            t, M = self._three(t, b), self._information(V, b)
+            M = V.information()
             A = np.zeros((Q * r + z, Q * r + z + 1))
             for q in range(Q):
                 own = slice(q * r, (q + 1) * r)
@@ -131,7 +120,7 @@ class Mean:
 
         def residuals(block):
             s, person = block.schedule, self.C[block.people] @ effects       # each person's level, change and start
-            level = person[:, 0] + (self.b[block.people] * person[:, 2] if Q == 3 else 0.0)
+            level = person[:, 0] + (s.entry * person[:, 2] if Q == 3 else 0.0)
             here = block.readings
             return y[here] - self.Z[here] @ solution[Q * r:] - level[s.person] - s.since * person[s.person, 1]
 
@@ -146,7 +135,8 @@ def _covariance(mean: Mean, y: np.ndarray, serial: bool) -> tuple[cov.Parameters
     if mean.schedule.people > 1.5 * FIRST_PEOPLE:
         some, rows = mean.take(np.linspace(0, mean.schedule.people - 1, FIRST_PEOPLE).astype(np.int64))
         y_some = y[rows]
-    guess = cov.Parameters(np.diag([0.6, 0.05]), np.full(mean.schedule.sources, 0.3), 0.1 if serial else 0.0, 0.5)
+    start = np.diag([0.6, 0.05, 0.01][:mean.schedule.functions])
+    guess = cov.Parameters(start, np.full(mean.schedule.sources, 0.3), 0.1 if serial else 0.0, 0.5)
     r = some.fit(guess, y_some)
     variance = float(r @ r) / r.size
     guess = cov.Parameters(guess.D * variance, guess.noise * variance, guess.serial * variance, guess.tau)
@@ -179,8 +169,7 @@ def phenotypes(trait: str, y: np.ndarray, time: np.ndarray, person: np.ndarray, 
     if rows.size < MIN_PEOPLE or several.sum() < MIN_PEOPLE:
         raise TableError(f"trait {trait!r}: {rows.size} people have readings, {int(several.sum())} of them at two or more "
                          f"times; its change over time needs at least {MIN_PEOPLE} such people")
-    b = first - first.mean()
-    unit_y, unit_s, unit_b = float(y.std()), float(np.sqrt(np.mean(since[since > 0] ** 2))), float(b.std())
+    unit_y, unit_s, unit_b = float(y.std()), float(np.sqrt(np.mean(since[since > 0] ** 2))), float(first.std())
     if unit_y == 0:
         raise TableError(f"trait {trait!r} has the same value at every reading")
     functions = 3 if unit_b > 1e-6 * unit_s else 2
@@ -188,11 +177,11 @@ def phenotypes(trait: str, y: np.ndarray, time: np.ndarray, person: np.ndarray, 
     if source is not None:
         present, code = np.unique(source[order], return_inverse=True)
         sources = tuple(sources[k] for k in present)
-    schedule = cov.Schedule(start, since / unit_s, code, max(len(sources), 1))
-    b = b / unit_b if functions == 3 else b
-    began = b[schedule.person]
+    entry = (first - first.mean()) / unit_b if functions == 3 else None
+    schedule = cov.Schedule(start, since / unit_s, code, max(len(sources), 1), entry)
     columns = [curve(time), schedule.since ** 2, (code[:, None] == np.arange(1, schedule.sources)).astype(float)]
     if functions == 3:
+        began = entry[schedule.person]
         columns += [began ** 2, began * schedule.since]
     if extra is not None:
         columns.append(extra[order])
@@ -200,17 +189,17 @@ def phenotypes(trait: str, y: np.ndarray, time: np.ndarray, person: np.ndarray, 
     design = covariate_design(covariates[rows])
     if log and design.dropped:
         log.info(f"{trait}: {len(design.dropped)} covariate(s) constant or collinear among its people; left out")
-    mean = Mean(schedule, design.design, Z, b, functions)
+    mean = Mean(schedule, design.design, Z)
     y = (y - y.mean()) / unit_y
 
     guess, evaluations, converged = _covariance(mean, y, serial)
     t, information = mean.scores(guess, mean.fit(guess, y))
-    unit = unit_y / np.array([1.0, unit_s, unit_b][:functions])
+    unit = unit_y / np.array([1.0, unit_s, unit_b or 1.0][:functions])
     values = rows.size * np.linalg.solve(information, t.T).T * unit
     used = FUNCTIONS[:functions]
 
     # what the readings say, in the units of the table (aggregates only)
-    D = guess.D * np.outer(unit[:2], unit[:2])
+    D = guess.D * np.outer(unit, unit)
     kappa, tau = guess.serial * unit_y ** 2, guess.tau * unit_s
     follow_up = float((time[start[1:] - 1] - first)[several].mean())
     drift = -2.0 * kappa * np.expm1(-follow_up / tau) / follow_up ** 2       # of the serial process, per unit of time
@@ -220,7 +209,8 @@ def phenotypes(trait: str, y: np.ndarray, time: np.ndarray, person: np.ndarray, 
         "functions": list(used),
         "start_mean": float(first.mean()), "start_sd": unit_b,
         "follow_up_mean": follow_up,
-        "person_covariance": {"level": float(D[0, 0]), "level_change": float(D[0, 1]), "change": float(D[1, 1])},
+        "person_covariance": {"_".join(dict.fromkeys((used[j], used[k]))): float(D[j, k])
+                              for j in range(functions) for k in range(j, functions)},
         "noise_variance": {name: float(v * unit_y ** 2) for name, v in zip(sources or ("readings",), guess.noise)},
         "serial_variance": float(kappa),
         "serial_time": float(tau) if serial else None,
@@ -321,6 +311,7 @@ def run(*, geno: str, readings: str, time: str, out: str, source: str | None = N
         header = core_io.make_header(
             KIND, SCHEMA, command="longitudinal", content=core_io.SHAREABLE, time=time, covariates=list(people.covariates),
             serial=serial, traits=record,
+            people_of={f"{name}_{function}": s["people"] for name, s in record.items() for function in s["functions"]},
             counts={f"{name}: {label}": s[key] for name, s in record.items()
                     for key, label in (("people", "people with readings"),
                                        ("people_with_change", "people with readings at two or more times"))})

@@ -1157,30 +1157,34 @@ reading, and `b_i` is the time of the first reading less its mean over people. T
 model of a reading is
 
 ```math
-y_{it}=\mu_{it}+(g_{i}^{L}+r_{i}^{L})+s_{it}\,(g_{i}^{C}+r_{i}^{C})+b_i\,g_{i}^{S}+c_{it}+e_{it}.
+y_{it}=\mu_{it}+(g_{i}^{L}+r_{i}^{L})+s_{it}\,(g_{i}^{C}+r_{i}^{C})+b_i\,(g_{i}^{S}+r_{i}^{S})+c_{it}+e_{it}.
 ```
 
 The three g are the genetic values of the level, the change and the start, and the
-two r are a person's own level and change that genotypes do not explain. `c_it` is a
+r are the parts of a person's level, change and start that genotypes do not explain. `c_it` is a
 stationary process with covariance `κ exp(-|lag|/τ)`, so that readings close in time
 resemble each other. `e_it` is independent noise with one variance per source. The mean
 μ holds each person-level covariate times 1, s and b, a natural cubic spline of time
 with four degrees of freedom, `s²`, `b²`, `bs`, the sources and the covariates of the
 readings.
 
-Let `V_i` be the covariance of the readings of person i around their mean, with the
-covariance D of level and change between people, genetic or not. SUMMIT estimates D,
+Let `F_i` be the n_i × 3 matrix of the functions (1, s, b) at the person's readings. The
+covariance of the readings of person i around their mean is `V_i = F_i D F_iᵀ + R_i`,
+with D the 3 × 3 covariance of level, change and start between people, genetic or not,
+and `R_i` that of c and e. The terms of the start let the variance of the level
+differ between people who were first read at different times. SUMMIT estimates D,
 κ, τ and the noise variances by maximum likelihood, and the mean by generalized least
 squares given them, in turn. The process c has a tridiagonal inverse covariance, so
 the likelihood and its gradient take time proportional to the number of readings.
-Every variance is at least 0.0001 of the variance of the readings. With `F_i` the
-n_i × 3 matrix of the functions (1, s, b) at the person's readings,
+Every variance is at least 0.0001 of the variance of the readings. The phenotypes follow
+from
 
 ```math
 t_i=F_i^TV_i^{-1}(y_i-\mu_i),\qquad M_i=F_i^TV_i^{-1}F_i,\qquad p_i=\bar M^{-1}t_i,
 ```
 
-with M̄ the mean of `M_i` over people. The three numbers of `p_i` are the phenotypes.
+with M̄ the mean of `M_i` over people. The three numbers of `p_i` are the phenotypes. At
+the maximum of the likelihood their covariance is M̄⁻¹.
 A SNP with effects β on level, change and start and genotype x changes the expected
 `p_i` by `M̄⁻¹ M_i β x`, which averages to βx over people. A GWAS of the three
 phenotypes therefore estimates β, and HE regression of every pair, each phenotype with
