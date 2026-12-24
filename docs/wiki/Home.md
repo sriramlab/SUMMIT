@@ -40,6 +40,7 @@ in every command. A few options of single steps differ, and
 | `gxe` | gene-by-environment interaction with one context, an exposure such as age, sex or a treatment, with residual variance that depends on the context | [G×E models](GxE-models.md) |
 | `nxe` | accepted after `gxe` and changes nothing, because `gxe` always lets the residual variance depend on the context | [G×E models](GxE-models.md) |
 | `quantile` | genetic covariance across the quantiles of a trait, measured through 11 phenotypes derived from its ranks | [Quantile genetics](Quantile-genetics.md) |
+| `longitudinal` | the level of a trait and its change within people, from repeated readings | [Longitudinal traits](Longitudinal-traits.md) |
 | `binary` | 0/1 traits, with logistic GWAS and liability-scale models of one trait or a pair | [Binary traits](Binary-traits-and-PCGC.md) |
 | `relatives` | GWAS samples that include related people | [Related individuals](Related-individuals.md) |
 | `direct` | direct genetic effects estimated from siblings | [Related individuals](Related-individuals.md) |

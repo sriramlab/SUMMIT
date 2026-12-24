@@ -19,6 +19,7 @@
 
 - [G×E](GxE-models.md)
 - [Quantile genetics](Quantile-genetics.md)
+- [Longitudinal traits](Longitudinal-traits.md)
 - [Binary traits](Binary-traits-and-PCGC.md)
 - [Related individuals](Related-individuals.md)
 - [Local ancestry](Local-ancestry.md)

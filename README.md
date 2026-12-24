@@ -9,7 +9,7 @@ SUMMIT estimates heritability and genetic correlation from GWAS summary
 statistics, computes the LD scores those estimates need, and runs the GWAS
 itself when given genotypes. The same framework fits gene-by-environment (G×E)
 interaction, liability-scale models of 0/1 traits, genetic covariance across the
-quantiles of a trait, and polygenic scores.
+quantiles of a trait, the change of a trait within people, and polygenic scores.
 
 ## Commands
 
@@ -34,6 +34,7 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 |---|---|
 | `gxe` | genetic effects and residual variance that change with a context such as age, sex or a treatment |
 | `quantile` | genetic covariance across the quantiles of a trait |
+| `longitudinal` | genetic variances of the level of a trait and of its change within people, from repeated readings |
 | `binary` | logistic GWAS and liability-scale heritability of 0/1 traits |
 | `relatives` | GWAS samples that include related people |
 | `direct` | direct genetic effects estimated from siblings |

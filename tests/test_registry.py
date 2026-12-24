@@ -16,7 +16,8 @@ def test_every_route_names_declared_commands_and_keywords_and_has_steps_that_say
     commands = registry.commands()
     vocabulary = registry.keywords()
     assert list(commands)[:4] == ["sumstats", "ldscore", "ldmatrix", "fit"] and list(commands)[-1] == "report"
-    assert vocabulary == ("gxe", "nxe", "quantile", "binary", "relatives", "direct", "ancestry", "admixed")
+    assert vocabulary == ("gxe", "nxe", "quantile", "binary", "relatives", "direct", "ancestry", "admixed",
+                          "longitudinal")
     for (command, words), found in registry.routes().items():
         assert command in commands and all(w in vocabulary for w in words)
         assert found.status in (core_cli.VALIDATED, core_cli.EXPERIMENTAL) and found.note

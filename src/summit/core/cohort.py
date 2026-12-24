@@ -23,42 +23,62 @@ class Cohort:
     rows: np.ndarray               # people kept: every covariate, and at least one trait when there are traits
 
 
+@dataclass
+class People:
+    """The people of a genotype file with their covariates (one row per person of the file)."""
+    fid: np.ndarray
+    iid: np.ndarray
+    covariates: tuple
+    C: np.ndarray                  # people of the file x k, NaN where missing
+    use: np.ndarray                # every covariate present, and in --keep
+
+
+def read_people(files, covar: str | None = None, covariates: Sequence[str] | None = None,
+                categorical: Sequence[str] = (), keep: str | None = None,
+                missing: Sequence[str] = tables.DEFAULT_MISSING, log=None) -> People:
+    """Read the sample list of the genotype files `files`, and align the covariate table and --keep to it."""
+    fid, iid = genotype.read_samples(files)
+    names, C = (), np.empty((fid.size, 0))
+    if covar is not None:
+        table = tables.read_table(covar, columns=covariates, categorical=categorical, missing=missing, label="--covar")
+        C, counts = table.align(fid, iid)
+        names = table.columns
+        if log:
+            log.info(f"covariates: {len(names)} column(s); {counts['matched']} of {table.n_rows} people are in the "
+                     f"genotype files")
+    use = np.all(np.isfinite(C), axis=1)
+    if keep is not None:
+        use &= tables.keep_mask(tables.read_keep(keep), fid, iid)
+    return People(fid, iid, names, C, use)
+
+
+def nobody(geno: str) -> tables.TableError:
+    return tables.TableError(f"no one in {geno} has all of the data asked for; the tables are matched to the genotypes by "
+                             "family and individual ID")
+
+
 def read_cohort(geno: str, pheno: str | None, traits: Sequence[str] | None = None, covar: str | None = None,
                 covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
                 missing: Sequence[str] = tables.DEFAULT_MISSING, log=None, what: str = "This step") -> Cohort:
     """Read the variant and sample lists of `geno`, and align the trait and covariate tables to its people."""
     files = genotype.resolve_genotypes(geno, what)
     bim = genotype.read_variants(files)
-    fid, iid = genotype.read_samples(files)
-    n_fam = fid.size
-    ph, trait_names, Y_all = None, [], np.empty((n_fam, 0))
+    people = read_people(files, covar, covariates, categorical, keep, missing, log)
+    n_fam = people.fid.size
+    ph, trait_names, Y_all, use = None, [], np.empty((n_fam, 0)), people.use
     if pheno is not None:
         ph = tables.read_table(pheno, columns=traits, missing=missing, label="--pheno")
         trait_names = list(ph.columns)
         if not trait_names:
             raise tables.TableError(f"{ph.source} has no trait columns")
-        Y_all, counts = ph.align(fid, iid)
+        Y_all, counts = ph.align(people.fid, people.iid)
         if log:
             log.info(f"phenotypes: {len(trait_names)} trait(s); {counts['matched']} of {ph.n_rows} people are in the "
                      f"genotype files")
-    cov_names, C_all = (), np.empty((n_fam, 0))
-    if covar is not None:
-        cv = tables.read_table(covar, columns=covariates, categorical=categorical, missing=missing,
-                                    label="--covar")
-        C_all, ccounts = cv.align(fid, iid)
-        cov_names = cv.columns
-        if log:
-            log.info(f"covariates: {len(cov_names)} column(s); {ccounts['matched']} of {cv.n_rows} people are in the "
-                     f"genotype files")
-    use = np.all(np.isfinite(C_all), axis=1)
-    if pheno is not None:
-        use &= np.any(np.isfinite(Y_all), axis=1)
-    if keep is not None:
-        use &= tables.keep_mask(tables.read_keep(keep), fid, iid)
+        use = use & np.any(np.isfinite(Y_all), axis=1)
     if not use.any():
-        raise tables.TableError(f"no one in {geno} has all of the data asked for; the tables are matched to the genotypes by "
-                                "family and individual ID")
-    return Cohort(files, bim, n_fam, ph, trait_names, cov_names, Y_all, C_all, np.flatnonzero(use))
+        raise nobody(geno)
+    return Cohort(files, bim, n_fam, ph, trait_names, people.covariates, Y_all, people.C, np.flatnonzero(use))
 
 
 def use_people_with_every_trait(cohort: Cohort, log=None) -> None:

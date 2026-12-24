@@ -155,7 +155,7 @@ def plan(ctx: Context, calls: list[Call], state: str, note: str) -> list[str]:
              f"output: {ctx.step.content}" + (" (keep it with the data)" if ctx.step.content != "aggregate" else ""),
              "inputs"]
     a = ctx.args
-    for name in ("geno", "pheno", "covar", "contexts", "keep", "pairs"):
+    for name in ("geno", "pheno", "readings", "covar", "contexts", "keep", "pairs"):
         value = getattr(a, name, None)
         if not value:
             continue

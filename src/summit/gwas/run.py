@@ -24,11 +24,12 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                  overwrite: bool = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
                  anchor_min: int = 512, keywords: Sequence[str] = (), status: str = "validated",
                  warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False,
-                 part: tuple[int, int] | None = None, families: dict | None = None) -> Path:
+                 part: tuple[int, int] | None = None, families: dict | None = None, made_by: dict | None = None) -> Path:
     """Summary statistics of every trait from genotypes, written to OUT.sumstats/. Returns that path.
 
     ``binary`` selects the traits with the logistic score test (see setup.prepare); ``families`` = {family name: trait
-    names} gives traits to other registered score-test families (summit.gwas.families).
+    names} gives traits to other registered score-test families (summit.gwas.families). ``made_by``: the aggregate
+    record of the step that made the traits, kept in the manifest for the fits that read it.
 
     ``part`` = (K, N): only the K-th of N contiguous ranges of the variants, written to OUT.part-K-of-N.sumstats/ with its
     log and run record beside it (see summit.gwas.parts)."""
@@ -84,6 +85,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 linear={"missing_calls": "dropped per variant (as plink2 --glm)", "vif_max": opts.vif,
                         "precision": opts.precision},
                 **score_entries(setup, opts),
+                **({"made_by": made_by} if made_by else {}),
                 covariates=list(setup.cov_names),
                 overlap={"arrays": ["overlap_c", "overlap_n"],
                          "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "

@@ -70,6 +70,7 @@ def describe_sumstats(path: Path) -> dict:
         "people_analysed": manifest.get("people_analysed"),
         "covariates": manifest.get("covariates"),
         "traits": traits,
+        "made_by": manifest.get("made_by"),
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
         "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
@@ -114,6 +115,8 @@ def _print_sumstats(d: dict, out) -> None:
         left = ", ".join(t.get("dropped") or []) or "-"
         print(f"  {t['name']:<20} {t['model']:<9} {t['n']:>9} {cases:>8} {controls:>9} "
               f"{t.get('variants_with_statistics', ''):>9}  {left}", file=out)
+    if (d.get("made_by") or {}).get("summit_file") == "longitudinal":
+        _print_longitudinal(d["made_by"], out)
     if d["logistic"]:
         lg = d["logistic"]
         print(f"binary traits: score test; {lg['spa']}; Firth below P {lg['firth_threshold']:g} ({lg['firth']}); "
@@ -137,6 +140,27 @@ def _print_sumstats(d: dict, out) -> None:
         print(f"problem: {line}", file=out)
 
 
+def _print_longitudinal(record: dict, out) -> None:
+    """What summit longitudinal phenotypes estimated from the readings of each trait."""
+    print(f"readings over {record['time']} (SD between people at one time, and in the change per unit of {record['time']} over "
+          "the mean follow-up, without the noise of a reading):", file=out)
+    print(f"  {'trait':<20} {'people':>9} {'2+ times':>9} {'readings':>10} {'follow-up':>10} {'SD level':>10} "
+          f"{'SD change':>10}", file=out)
+    for name, t in record["traits"].items():
+        print(f"  {name:<20} {t['people']:>9} {t['people_with_change']:>9} {t['readings']:>10} {t['follow_up_mean']:>10.4g} "
+              f"{t['true_variance']['level'] ** 0.5:>10.4g} {t['true_variance']['change'] ** 0.5:>10.4g}", file=out)
+
+
+def _show_longitudinal(d: dict, out) -> int:
+    print(f"{d['path']}: phenotypes of level and change from repeated readings, made by summit {d['summit_version']}, "
+          f"{d['created']}", file=out)
+    _print_longitudinal(d, out)
+    unsettled = [name for name, t in d["traits"].items() if not t["converged"]]
+    if unsettled:
+        print(f"problem: the covariance of the readings had not converged for {', '.join(unsettled)}", file=out)
+    return 1 if unsettled else 0
+
+
 def _show_sumstats(d: dict, out) -> int:
     _print_sumstats(d, out)
     return 1 if d["problems"] else 0
@@ -153,7 +177,12 @@ def _sumstats_counts(d: dict) -> list[Count]:
     for r in d.get("overlaps") or []:
         if r.get("n") is not None:
             rows.append(Count(f"{r['a']} and {r['b']}: people in both", int(r["n"])))
-    return rows
+    return rows + _record_counts(d.get("made_by") or {})
+
+
+def _record_counts(record: dict) -> list[Count]:
+    """The counts of people that a step's record names (its header's ``counts``)."""
+    return [Count(label, int(n)) for label, n in (record.get("counts") or {}).items()]
 
 
 def _sumstats_rare(path: Path, minimum: int) -> list[Count]:
@@ -581,12 +610,12 @@ def _show_direction(d: dict, out) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ people
-# Files with one row per person: named only so that a release check refuses them; never opened. The last three are
-# summit epistasis outputs: the training people of a direction (plain IDs) and per-person arrays of cohort references
-# and of the conditional training covariance.
-PARTICIPANT_SUFFIXES = (".fam", ".psam", ".sample", ".bed", ".pgen", ".bgen", ".sscore", ".profile", ".eigenvec",
-                        ".king.cutoff.in.id", ".king.cutoff.out.id", "training_samples.tsv", "cohort-reference.npz",
-                        "training-covariance.npz")
+# Files with one row per person: named only so that a release check refuses them; never opened. The first is written by
+# summit sumstats quantile and summit sumstats longitudinal. The last three are summit epistasis outputs: the training
+# people of a direction (plain IDs) and per-person arrays of cohort references and of the conditional training covariance.
+PARTICIPANT_SUFFIXES = (".pheno.tsv", ".fam", ".psam", ".sample", ".bed", ".pgen", ".bgen", ".sscore", ".profile",
+                        ".eigenvec", ".king.cutoff.in.id", ".king.cutoff.out.id", "training_samples.tsv",
+                        "cohort-reference.npz", "training-covariance.npz")
 
 
 def _is_participant_file(path: Path) -> bool:
@@ -617,7 +646,7 @@ def _participant(d: dict) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ regions
-def _is_region_file(suffix: str, kind: str):
+def _is_json_file(suffix: str, kind: str):
     def detect(path: Path) -> bool:
         if not (path.name.endswith(suffix) and path.is_file()):
             return False
@@ -630,6 +659,10 @@ def _is_region_file(suffix: str, kind: str):
 
 def _describe_region_file(path: Path) -> dict:
     return {"path": str(path), "kind": "region", **json.loads(path.read_text())}
+
+
+def _describe_longitudinal(path: Path) -> dict:
+    return {"path": str(path), "kind": "longitudinal phenotypes", **json.loads(path.read_text())}
 
 
 def _show_ldmatrix(d: dict, out) -> int:
@@ -701,10 +734,13 @@ def _register() -> None:
                          read_as="an rg replicate dump"))
     register(_model_kind("gxe-fit", "G×E fit (OUT.gxe.fit.json)", _is_gxe_fit_json, _load_gxe_fit,
                          read_as="a G×E fit"))
-    register(Kind("ldmatrix", "LD matrix of a region (OUT.matrix.json)", _is_region_file(".matrix.json", "ldmatrix"),
+    register(Kind("ldmatrix", "LD matrix of a region (OUT.matrix.json)", _is_json_file(".matrix.json", "ldmatrix"),
                   _describe_region_file, _show_ldmatrix, counts=_ldmatrix_counts, rare=_region_rare(".snps.tsv")))
-    register(Kind("finemap", "fine-mapping of a region (OUT.finemap.json)", _is_region_file(".finemap.json", "finemap"),
+    register(Kind("finemap", "fine-mapping of a region (OUT.finemap.json)", _is_json_file(".finemap.json", "finemap"),
                   _describe_region_file, _show_finemap, rare=_region_rare(".pip.tsv")))
+    register(Kind("longitudinal", "record of longitudinal phenotypes (OUT.longitudinal.json)",
+                  _is_json_file(".longitudinal.json", "longitudinal"), _describe_longitudinal, _show_longitudinal,
+                  counts=_record_counts))
     register(Kind("epistasis-direction", "frozen interaction direction (summit epistasis train-direction, "
                   "direction.json)", _is_direction, _describe_direction, _show_direction, content=_direction_content,
                   counts=_direction_counts))

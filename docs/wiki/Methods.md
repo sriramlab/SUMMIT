@@ -1148,6 +1148,57 @@ therefore has no exact own-row term. With unnormalized columns
 `(1, e_i e_i')`. These are the generalized formulas restricted to the pairs
 (0, 0) and (1, 1).
 
+## Repeated readings
+
+`summit sumstats longitudinal` turns the readings of a trait into three phenotypes per
+person ([Longitudinal traits](Longitudinal-traits.md)). In this section, reading t
+of person i is taken at time `a_it`, `s_it` is the time since the person's first
+reading, and `b_i` is the time of the first reading less its mean over people. The
+model of a reading is
+
+```math
+y_{it}=\mu_{it}+(g_{i}^{L}+r_{i}^{L})+s_{it}\,(g_{i}^{C}+r_{i}^{C})+b_i\,g_{i}^{S}+c_{it}+e_{it}.
+```
+
+The three g are the genetic values of the level, the change and the start, and the
+two r are a person's own level and change that genotypes do not explain. `c_it` is a
+stationary process with covariance `κ exp(-|lag|/τ)`, so that readings close in time
+resemble each other. `e_it` is independent noise with one variance per source. The mean
+μ holds each person-level covariate times 1, s and b, a natural cubic spline of time
+with four degrees of freedom, `s²`, `b²`, `bs`, the sources and the covariates of the
+readings.
+
+Let `V_i` be the covariance of the readings of person i around their mean, with the
+covariance D of level and change between people, genetic or not. SUMMIT estimates D,
+κ, τ and the noise variances by maximum likelihood, and the mean by generalized least
+squares given them, in turn. The process c has a tridiagonal inverse covariance, so
+the likelihood and its gradient take time proportional to the number of readings.
+Every variance is at least 0.0001 of the variance of the readings. With `F_i` the
+n_i × 3 matrix of the functions (1, s, b) at the person's readings,
+
+```math
+t_i=F_i^TV_i^{-1}(y_i-\mu_i),\qquad M_i=F_i^TV_i^{-1}F_i,\qquad p_i=\bar M^{-1}t_i,
+```
+
+with M̄ the mean of `M_i` over people. The three numbers of `p_i` are the phenotypes.
+A SNP with effects β on level, change and start and genotype x changes the expected
+`p_i` by `M̄⁻¹ M_i β x`, which averages to βx over people. A GWAS of the three
+phenotypes therefore estimates β, and HE regression of every pair, each phenotype with
+itself included, estimates the genetic covariance matrix of the three functions.
+Pairs of different people carry this information, so an error in V costs precision
+and does not bias the matrix when the times of the readings do not depend on the trait.
+When they depend on readings already recorded, the correct V keeps the scores centred, and
+this is why time is counted from the first reading and why serial correlation is part
+of the model.
+
+`summit fit longitudinal` multiplies each genetic covariance by the residual standard
+deviations of the two phenotypes, which brings the matrix G to the units of the trait. The
+denominators of `h2_level` and `h2_change` come from the readings. They are
+`D_LL + κ` and `D_CC + 2κ(1 - exp(-f/τ))/f²`, with f the mean follow-up of the people
+read at two or more times. The jackknife replicates of G are those of the pair fits,
+so the standard errors of the functions of G cover the GWAS and the LD scores, and
+treat the denominators as known.
+
 ## PGS posterior mean
 
 For each SNP j, let `b_j ~ N(0, Λ/M)`, where `b_j` holds the SNP's Q effects

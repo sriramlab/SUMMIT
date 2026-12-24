@@ -2,7 +2,8 @@
 
 Contents:
 - manifest.json: the file header (what made it, the options) and one entry per trait (model, N, cases and controls for
-  binary traits, covariate rank and covariates left out);
+  binary traits, covariate rank and covariates left out, variance after covariates, which is the unit of its
+  heritability and genetic covariances), and what the step that made the traits recorded about them (`made_by`);
 - variants.tsv: CHR POS SNP A1 A2, one row per variant in .bim order; A1 (the .bim column-5 allele) is the effect allele;
 - beta.npy, se.npy, af.npy, n.npy: traits x variants. For a binary trait these are the linear-probability (linear
   regression of the 0/1 trait) estimates, which are the ones SUMMIT's heritability and genetic-correlation fits use;

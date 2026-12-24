@@ -182,9 +182,11 @@ def _plan(keywords, args, state, note) -> list[str]:
     return lines
 
 
-def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | None = None,
+         made_by: dict | None = None) -> int:
     """``record_keywords``: the keywords written to the output header when another command runs this one as a step
-    (summit sumstats quantile runs it on the rank functions)."""
+    (summit sumstats quantile runs it on the rank functions); ``made_by``: the aggregate record of the step that made the
+    traits, kept in the manifest."""
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
         words, _ = registry.split_keywords(argv)
@@ -216,13 +218,13 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
         if args.dry_run:
             core_cli.print_plan(_plan(keywords, args, state, note))
             return 0
-        return _run(keywords, args, state, note, argv, record_keywords)
+        return _run(keywords, args, state, note, argv, record_keywords, made_by)
     except USER_ERRORS as error:
         print(f"summit sumstats: error: {error}", file=sys.stderr)
         return 2
 
 
-def _run(keywords, args, state, note, argv, record_keywords=None) -> int:
+def _run(keywords, args, state, note, argv, record_keywords=None, made_by=None) -> int:
     from ..core import runtime
     from ..core.genotype import dimensions, resolve_genotypes
     from ..core.tables import DEFAULT_MISSING
@@ -249,5 +251,5 @@ def _run(keywords, args, state, note, argv, record_keywords=None) -> int:
                  binary="binary" in keywords, options=options, text=args.text, overwrite=args.overwrite,
                  missing=missing, anchor_min=args.anchor_min,
                  keywords=list(record_keywords) if record_keywords else keywords, status=state, warnings=warnings,
-                 argv=["sumstats", *argv], quiet=args.quiet, part=part)
+                 argv=["sumstats", *argv], quiet=args.quiet, part=part, made_by=made_by)
     return 0

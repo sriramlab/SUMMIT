@@ -30,6 +30,7 @@ class TraitDesign:
     dropped: tuple[str, ...]
     n_cases: int | None = None
     n_controls: int | None = None
+    residual_variance: float | None = None      # of the trait after its covariates: the unit of its h2 and covariances
 
 
 @dataclass
@@ -189,7 +190,8 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
         Ytilde[s, t] = res
         yPy[t] = float(res @ res)
         dropped = tuple(names[j] for j in range(1, K) if not colmask[t, j])
-        d = TraitDesign(name, model_of.get(name, "linear"), int(n_trait[t]), int(kept.size), dropped)
+        d = TraitDesign(name, model_of.get(name, "linear"), int(n_trait[t]), int(kept.size), dropped,
+                        residual_variance=float(yPy[t] / (n_trait[t] - kept.size)))
         if name in model_of:
             families_mod.get(model_of[name]).annotate(d, y)
         designs.append(d)

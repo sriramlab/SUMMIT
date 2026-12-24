@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -113,7 +114,8 @@ def _run_status(path: Path) -> str | None:
     if not record.is_file():
         return None
     try:
-        return core_io.read_json(record).get("status")
+        record = core_io.read_json(record)
+        return record.get("engine_record", record).get("status")       # a part run as a step of another command
     except (OSError, ValueError):
         return "unreadable"
 
@@ -150,6 +152,8 @@ def _first_difference(a, b, where: str = "") -> str | None:
             found = _first_difference(x, y, f"{where}{i}.")
             if found:
                 return found
+        return None
+    if isinstance(a, float) and isinstance(b, float) and math.isclose(a, b, rel_tol=NULL_RTOL):
         return None
     return None if a == b else (where.rstrip(".") or "value")
 
