@@ -153,6 +153,22 @@ def test_the_covariance_is_recovered_and_serial_correlation_is_not_read_as_chang
     assert without["person_covariance"]["change"] > 0.06
 
 
+@pytest.mark.parametrize("seed", [31, 32, 36])
+def test_the_covariance_settles_when_a_few_people_hold_extreme_readings(seed, monkeypatch):
+    """The curvature among the first people is then far from that of everybody, and a variance can be at its bound."""
+    data, s = simulate(np.random.default_rng(seed), 6000)
+    size = np.random.default_rng(seed + 1).standard_t(2.2, s.people)
+    data["y"] = data["y"] * np.abs(size)[data["person"]]
+    found = []
+    for first in (300, 6000):
+        monkeypatch.setattr(ph, "FIRST_PEOPLE", first)
+        found.append(ph.phenotypes("x", **data).summary)
+        assert found[-1]["converged"] and found[-1]["evaluations"] < 200
+    some, whole = (q["person_covariance"] for q in found)
+    assert some["level"] == pytest.approx(whole["level"], rel=5e-3)
+    assert some["change"] == pytest.approx(whole["change"], abs=2e-3)
+
+
 def test_one_starting_time_leaves_out_start():
     data, s = simulate(np.random.default_rng(8), 300)
     data["time"] = s.since

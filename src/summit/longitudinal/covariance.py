@@ -32,6 +32,7 @@ SMALLEST_VARIANCE = 1e-4     # of the variance of the readings
 SOFT = 0.01                  # variances are searched on the scale log(variance + SOFT)
 CURVATURE_STEP = 1e-4        # of theta, to difference the gradient
 MAX_STEPS = 5                # with one curvature
+AT_BOUND = 1e-9              # of theta: a parameter this close to its bound is at it, whatever the rounding
 LOG_2PI = float(np.log(2.0 * np.pi))
 
 
@@ -283,6 +284,7 @@ class Fit:
     evaluations: int
     converged: bool
     steps: int = 0
+    curvature: np.ndarray | None = None      # as corrected by the steps
 
 
 class Likelihood:
@@ -316,8 +318,8 @@ class Likelihood:
     def _start(self, parameters: Parameters) -> np.ndarray:
         return np.clip(_pack(parameters, self.shape[2]), *self.bounds.T)
 
-    def _fit(self, theta, value, converged, steps=0) -> Fit:
-        return Fit(_unpack(theta, *self.shape)[0], value * self.readings, self.evaluations, converged, steps)
+    def _fit(self, theta, value, converged, steps=0, curvature=None) -> Fit:
+        return Fit(_unpack(theta, *self.shape)[0], value * self.readings, self.evaluations, converged, steps, curvature)
 
     def maximize(self, start: Parameters) -> Fit:
         """The maximum likelihood estimate, from any start."""
@@ -341,14 +343,14 @@ class Likelihood:
         theta = self._start(start)
         value, g = self(theta)
         for steps in range(MAX_STEPS):
-            free = ~(((theta <= low) & (g > 0)) | ((theta >= high) & (g < 0)))
+            free = ~(((theta <= low + AT_BOUND) & (g > 0)) | ((theta >= high - AT_BOUND) & (g < 0)))
             values, vectors = np.linalg.eigh(H[np.ix_(free, free)])
             values = np.abs(values)                              # downhill wherever the likelihood is not convex
             along = vectors.T @ g[free] / np.maximum(values, 1e-6 * values.max(initial=1e-6))
             step = np.zeros_like(theta)
             step[free] = -vectors @ along
             if -0.5 * float(g @ step) * n < tolerance:
-                return self._fit(theta, value, True, steps)
+                return self._fit(theta, value, True, steps, H)
             step /= max(1.0, np.abs(step).max())
             for _ in range(8):
                 new = np.clip(theta + step, low, high)
@@ -357,10 +359,10 @@ class Likelihood:
                     break
                 step = step / 4.0
             else:
-                return self._fit(theta, value, False, steps)
+                return self._fit(theta, value, False, steps, H)
             s, y = new - theta, new_g - g
             if s @ y > 1e-10 * np.sqrt((s @ s) * (y @ y)):            # the BFGS correction of H
                 Hs = H @ s
                 H = H - np.outer(Hs, Hs) / (s @ Hs) + np.outer(y, y) / (s @ y) if s @ Hs > 0 else H
             theta, value, g = new, new_value, new_g
-        return self._fit(theta, value, False, MAX_STEPS)
+        return self._fit(theta, value, False, MAX_STEPS, H)

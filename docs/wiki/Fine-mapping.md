@@ -96,6 +96,13 @@ command reports a single effect.
 after the covariates are taken out. `BETA` is per copy of the counted allele, in the
 units of the summary statistics.
 
+The model allows for more effects than a region needs. An effect that no variant supports
+spreads its probability over the whole region, about one part in the number of variants
+for each. In a polygenic trait this adds up to a small PIP at every variant, and the sum
+of the PIPs is close to the number of effects allowed. Read the number of signals from
+the credible sets and from `effects` in `OUT.finemap.json`, which counts the effects that
+the data support.
+
 ## Options
 
 | Option | Meaning |

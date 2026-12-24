@@ -34,7 +34,7 @@ from . import covariance as cov
 FUNCTIONS = ("level", "change", "start")
 SPLINE_COLUMNS = 3              # of the curve of time, beside its linear part
 FIRST_PEOPLE = 20_000           # the first estimate of the covariance uses this many people, evenly spread
-ROUNDS = 10                     # of the mean given the covariance and the covariance given the mean
+ROUNDS = 20                     # of the mean given the covariance and the covariance given the mean
 SMALL_CHANGE = 0.001            # of -2 log likelihood between rounds: an estimate then lies within 3% of a standard error
 MIN_PEOPLE = 100
 
@@ -130,7 +130,9 @@ class Mean:
 def _covariance(mean: Mean, y: np.ndarray, serial: bool) -> tuple[cov.Parameters, int, bool]:
     """Maximum likelihood estimates of the covariance of the readings: the mean given the covariance and the covariance
     given the mean, in turn. A search among some of the people gives a start; everybody then takes Newton steps from
-    there, with the curvature of the likelihood of those same people."""
+    there. The curvature is that of the likelihood of those same people, corrected by every step and kept from round to
+    round. When a round does not settle with it, as can happen when a few people hold extreme readings, it is computed
+    again from everybody."""
     some, y_some = mean, y
     if mean.schedule.people > 1.5 * FIRST_PEOPLE:
         some, rows = mean.take(np.linspace(0, mean.schedule.people - 1, FIRST_PEOPLE).astype(np.int64))
@@ -142,14 +144,16 @@ def _covariance(mean: Mean, y: np.ndarray, serial: bool) -> tuple[cov.Parameters
     guess = cov.Parameters(guess.D * variance, guess.noise * variance, guess.serial * variance, guess.tau)
     first = cov.Likelihood(some.blocks, r, serial)
     guess = first.maximize(guess).parameters
-    evaluations = 0
+    evaluations, curvature = 0, first.curvature(guess)
     for _ in range(ROUNDS):
         likelihood = cov.Likelihood(mean.blocks, mean.fit(guess, y), serial)
-        found = likelihood.refine(guess, first.curvature(guess), SMALL_CHANGE)
-        guess, evaluations = found.parameters, evaluations + found.evaluations
-        if found.steps == 0:
+        found = likelihood.refine(guess, curvature, SMALL_CHANGE)
+        guess, settled = found.parameters, found.converged and found.steps == 0
+        curvature = found.curvature if found.converged else likelihood.curvature(guess)
+        evaluations += likelihood.evaluations
+        if settled:
             break
-    return guess, evaluations, found.converged and found.steps == 0
+    return guess, evaluations, settled
 
 
 def phenotypes(trait: str, y: np.ndarray, time: np.ndarray, person: np.ndarray, covariates: np.ndarray,
