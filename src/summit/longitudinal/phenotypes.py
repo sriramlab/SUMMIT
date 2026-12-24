@@ -35,7 +35,7 @@ FUNCTIONS = ("level", "change", "start")
 SPLINE_COLUMNS = 3              # of the curve of time, beside its linear part
 FIRST_PEOPLE = 20_000           # the first estimate of the covariance uses this many people, evenly spread
 ROUNDS = 10                     # of the mean given the covariance and the covariance given the mean
-SMALL_CHANGE = 0.01             # of -2 log likelihood between rounds: far below what one more parameter would explain
+SMALL_CHANGE = 0.001            # of -2 log likelihood between rounds: an estimate then lies within 3% of a standard error
 MIN_PEOPLE = 100
 
 

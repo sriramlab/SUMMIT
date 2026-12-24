@@ -72,7 +72,7 @@ error, a P value and a 95% interval.
 | `genetic_covariance_level_change`, `rg_level_change` | their covariance and correlation |
 | `genetic_sd_change` | square root of the genetic variance of the change |
 | `h2_level` | genetic variance of the level divided by the variance of the trait between people at one time, without the noise of a reading |
-| `h2_change` | genetic variance of the change divided by the variance between people of the change over the mean follow-up, without the noise of a reading |
+| `h2_change` | genetic variance of the change divided by the variance between people of the change over the mean follow-up, without the noise of a reading. It is larger for a longer follow-up |
 | `proportional_change` | change that comes with one unit of genetic level |
 | `genetic_variance_change_beyond_level` | genetic variance of the change that the genetic level does not predict |
 | `genetic_variance_start`, `rg_change_start` | the same for differences between people first read at different times |
@@ -90,6 +90,11 @@ summit report fits/body.model.npz --function \
   "rg5=(G['weight_level','weight_change'] + 5*G['weight_change','weight_change']) / sqrt((G['weight_level','weight_level'] + 10*G['weight_level','weight_change'] + 25*G['weight_change','weight_change']) * G['weight_change','weight_change'])"
 ```
 
+The standard errors of `h2_level` and `h2_change` treat the variance between people as
+known. `summit report PREFIX.phenotypes.longitudinal.json` prints that variance and the
+mean follow-up. Fluctuations that fade over time make up less of the change over a longer
+follow-up, so `h2_change` should be compared only between analyses with a similar follow-up.
+
 `genetic_variance_change_beyond_level` depends the least on the schedule of the readings and on the
 scale of the trait, so it is the main evidence that a trait has a genetics of change.
 `rg_level_change` is blank when a genetic variance estimate is negative. The genetic
@@ -106,12 +111,14 @@ covariances between the levels and changes of different traits.
   sooner because of it. In simulations in which people left after a high reading and
   the change had no genetic part (genetic variance of the level 0.4), a GWAS of each
   person's least-squares slope gave a genetic covariance between level and change of
-  0.025, and this analysis gave -0.002.
+  0.022, and this analysis gave 0.0001 (standard error 0.0002).
 - A person's first reading should not be recorded because the trait was already high,
-  as when a clinic starts to weigh patients who gain weight. Such selection makes the
-  genetic variances too small. In simulations in which every follow-up started at a
-  high reading, the genetic variance of the change was a third too small, and no genetic
-  variance of the change appeared when there was none.
+  as when a clinic starts to weigh patients who gain weight. In simulations of such
+  selection, the genetic variance of the level was less than half of its true value, and
+  the level and the change had a genetic covariance when the change had no genetic part.
+  `genetic_variance_change_beyond_level` was zero in that case. When the change did have
+  a genetic part, it was right or up to 40% too small, depending on how people were
+  selected.
 - The people are unrelated and of one ancestry group. Relatives often have similar
   schedules of readings, which inflates the variance of the change and, more strongly, of the start.
   The amount of data per person should not depend on ancestry.
