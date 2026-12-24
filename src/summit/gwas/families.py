@@ -16,6 +16,7 @@ of the family x variants). A new family is one class registered with `register`.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import time
 from typing import Sequence
 
 import numpy as np
@@ -88,7 +89,29 @@ class ScoreBlock:
     inside: np.ndarray            # block: rows inside the range being computed
     z: np.ndarray
     p: np.ndarray                 # P values; the calibration replaces some
-    offset: int                   # output index of the block's first row
+    output: np.ndarray            # block: output index of each row
+
+
+def score_statistics(xp, U, I, spread, s, n, centered, opts):
+    """Minor-allele frequency, which pairs are tested, their information (1 for the others) and z = U / sqrt(I). `s` and
+    `n` are the minor alleles and the people called of each trait. `spread` is the weighted variance of the allele count
+    before the covariate adjustment; an information below `spread` / vif means that the variant is nearly a covariate."""
+    mac = xp.minimum(s, 2.0 * n - s)
+    maf = xp.where(n > 0, s / xp.maximum(2.0 * n, 1.0), 0.0)
+    valid = (mac >= opts.min_mac) & (centered > 1e-8) & (I > 0) & (spread <= opts.vif * I)
+    safe = xp.where(valid, I, 1.0)
+    return maf, valid, safe, xp.where(valid, U / xp.sqrt(safe), np.nan)
+
+
+def calibrate_and_refit(block: ScoreBlock, refits: list, summary: dict, timing: dict) -> None:
+    """The family's own steps for a block: P values in block.p, rows of `refits`, counts and seconds."""
+    family = block.models.family
+    for step, name, *more in ((family.calibrate, family.calibration_timing), (family.refit, family.refit_timing, refits)):
+        began = time.perf_counter()
+        for key, value in step(block, *more).items():
+            summary[key] = summary.get(key, 0) + value
+        if name:
+            timing[name] = timing.get(name, 0.0) + time.perf_counter() - began
 
 
 class Family:
@@ -301,7 +324,7 @@ class Logistic(Family):
         sgn = np.where(block.flip[vv], -1.0, 1.0)
         inside = block.inside[vv]
         for q in np.flatnonzero(inside):
-            rows.append((block.offset + int(vv[q]), int(jj[q]), float(sgn[q] * fb[q]), float(lrt[q]), bool(conv[q])))
+            rows.append((int(block.output[vv[q]]), int(jj[q]), float(sgn[q] * fb[q]), float(lrt[q]), bool(conv[q])))
         return {"firth": int(inside.sum()), "firth_failed": int((conv[inside] == 0).sum())}
 
     def describe(self, opts):

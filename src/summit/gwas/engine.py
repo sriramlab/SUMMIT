@@ -71,6 +71,51 @@ def _empty_vals():
     return np.empty(0, np.uint8)
 
 
+@dataclass
+class Decoded:
+    """The genotypes of a block of variants on the host, as minor-allele counts."""
+    counts: np.ndarray                 # variants x atoms x (called, heterozygous, two A1 alleles, missing)
+    flip: np.ndarray                   # True where the minor allele is A2
+    mean_x: np.ndarray                 # mean count over the people analysed
+    sparse: np.ndarray                 # on the carrier path
+    dense: np.ndarray                  # the other variants, decoded (float32, 0 at a missing call)
+    slot: np.ndarray                   # each variant's row of `dense`, or -1
+    car_ptr: np.ndarray                # carriers of the variants on the carrier path, and their counts
+    car_idx: np.ndarray
+    car_val: np.ndarray
+    mis_ptr: np.ndarray                # people without a call, of every variant
+    mis_idx: np.ndarray
+
+
+def decode(setup: Setup, opts: Options, packed: np.ndarray, timing: dict) -> Decoded:
+    t0 = time.perf_counter()
+    b, n = len(packed), setup.n
+    counts = np.empty((b, setup.atom_start.size - 1, 4), np.int32)
+    flip = np.empty(b, np.uint8)
+    gwascore.count_block(packed, setup.row_byte, setup.row_shift, setup.atom_start, counts, flip, opts.threads)
+    t1 = time.perf_counter()
+    called, het, two, missing = (part.astype(np.float64).sum(1) for part in np.moveaxis(counts, -1, 0))
+    two = np.where(flip, called - het - two, two)
+    total = het + 2.0 * two
+    maf = np.where(called > 0, total / np.maximum(2.0 * called, 1.0), 0.0)
+    mean_x = np.where(called > 0, total / np.maximum(called, 1.0), 0.0)
+    sparse = maf < opts.sparse_maf
+    dense_idx = np.flatnonzero(~sparse)
+    slot = np.full(b, -1, np.int32)
+    slot[dense_idx] = np.arange(dense_idx.size, dtype=np.int32)
+    car_ptr = np.r_[0, np.cumsum(np.where(sparse, het + two, 0).astype(np.int64))].astype(np.int64)
+    mis_ptr = np.r_[0, np.cumsum(missing.astype(np.int64))].astype(np.int64)
+    car_idx = np.empty(car_ptr[-1], np.int32)
+    car_val = np.empty(car_ptr[-1], np.uint8)
+    mis_idx = np.empty(mis_ptr[-1], np.int32)
+    dense = np.empty((dense_idx.size, n), np.float32)
+    gwascore.fill_block(packed, setup.row_byte, setup.row_shift, flip, slot, dense, car_ptr, car_idx, car_val,
+                        mis_ptr, mis_idx, opts.threads)
+    timing["count"] += t1 - t0
+    timing["fill"] += time.perf_counter() - t1
+    return Decoded(counts, flip.astype(bool), mean_x, sparse, dense, slot, car_ptr, car_idx, car_val, mis_ptr, mis_idx)
+
+
 def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every: float = 30.0,
         variants: tuple[int, int] | None = None) -> dict:
     """Fill ``outputs`` for the .bim variants in the range ``variants`` = (first, stop), stop excluded (default: every
@@ -93,7 +138,6 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     Cc_w = np.ascontiguousarray(setup.Cc.astype(dtype))
     chunk = opts.dense_chunk if dtype == np.float32 else n
     corr_mats = [(ix, (sg[:, None] * setup.Cc[ix]).astype(dtype)) for ix, sg in setup.corr_rows]
-    A = setup.atom_start.size - 1
     G = setup.group_start.size - 1
     O = setup.O.astype(np.float64)
     OG = setup.OG.astype(np.float64)
@@ -129,38 +173,11 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         c0, c1 = j0 + lo - first, j0 + hi - first             # their output columns
         inside = np.zeros(b, dtype=bool)
         inside[lo:hi] = True
-        t0 = time.perf_counter()
-        packed = np.ascontiguousarray(bed.variant_bytes(j0, j1))
-        counts = np.empty((b, A, 4), np.int32)
-        flip = np.empty(b, np.uint8)
-        gwascore.count_block(packed, setup.row_byte, setup.row_shift, setup.atom_start, counts, flip, opts.threads)
-        t1 = time.perf_counter()
-        c = counts.astype(np.float64)
-        nobs_a, het_a, homa1_a, mis_a = c[..., 0], c[..., 1], c[..., 2], c[..., 3]
-        f = flip.astype(bool)
-        homminor_a = np.where(f[:, None], nobs_a - het_a - homa1_a, homa1_a)
-        s_a = het_a + 2.0 * homminor_a
-        ss_a = het_a + 4.0 * homminor_a
-        car_a = het_a + homminor_a
-        tot_obs = nobs_a.sum(1)
-        tot_s = s_a.sum(1)
-        maf = np.where(tot_obs > 0, tot_s / np.maximum(2.0 * tot_obs, 1.0), 0.0)
-        mean_x = np.where(tot_obs > 0, tot_s / np.maximum(tot_obs, 1.0), 0.0)
-        sparse = (maf < opts.sparse_maf)
-        dense_idx = np.flatnonzero(~sparse)
+        d = decode(setup, opts, np.ascontiguousarray(bed.variant_bytes(j0, j1)), timing)
+        f, dense, slot, mean_x = d.flip, d.dense, d.slot, d.mean_x
+        car_ptr, car_idx, car_val, mis_ptr, mis_idx = d.car_ptr, d.car_idx, d.car_val, d.mis_ptr, d.mis_idx
+        sparse, dense_idx = d.sparse, np.flatnonzero(~d.sparse)
         nd = dense_idx.size
-        slot = np.full(b, -1, np.int32)
-        slot[dense_idx] = np.arange(nd, dtype=np.int32)
-        car_count = np.where(sparse, car_a.sum(1), 0).astype(np.int64)
-        car_ptr = np.r_[0, np.cumsum(car_count)].astype(np.int64)
-        mis_count = mis_a.sum(1).astype(np.int64)
-        mis_ptr = np.r_[0, np.cumsum(mis_count)].astype(np.int64)
-        car_idx = np.empty(car_ptr[-1], np.int32)
-        car_val = np.empty(car_ptr[-1], np.uint8)
-        mis_idx = np.empty(mis_ptr[-1], np.int32)
-        dense = np.empty((nd, n), np.float32)
-        gwascore.fill_block(packed, setup.row_byte, setup.row_shift, flip, slot, dense, car_ptr, car_idx, car_val,
-                            mis_ptr, mis_idx, opts.threads)
         t2 = time.perf_counter()
 
         # ---------------------------------------------------------------- linear model products
@@ -191,8 +208,10 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         t3 = time.perf_counter()
 
         # ---------------------------------------------------------------- linear model assembly
-        s_t = s_a @ O
-        ss_t = ss_a @ O
+        nobs_a, het_a, homa1_a, mis_a = np.moveaxis(d.counts.astype(np.float64), -1, 0)
+        homminor_a = np.where(f[:, None], nobs_a - het_a - homa1_a, homa1_a)
+        s_t = (het_a + 2.0 * homminor_a) @ O
+        ss_t = (het_a + 4.0 * homminor_a) @ O
         nobs_t = nobs_a @ O
         mis_t = mis_a @ O
         a1_t = (het_a + 2.0 * homa1_a) @ O
@@ -256,38 +275,22 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
                 cj = Pb[:, c_off[j]:c_off[j + 1]]
                 cx.append(cj)
                 I[:, j] -= np.einsum("bk,bk->b", cj, cj)
-            s_l = s_t[:, L_idx]
-            nobs_l = nobs_t[:, L_idx]
-            mac = np.minimum(s_l, 2.0 * nobs_l - s_l)
-            maf_l = np.where(nobs_l > 0, s_l / np.maximum(2.0 * nobs_l, 1.0), 0.0)
-            # weighted variance of x before covariate adjustment; I below it / vif means x is nearly a covariate
             Vw = Psq - Pb[:, w_off:w_off + T] ** 2 / models.weight_sum[None, :]
-            valid = (mac >= opts.min_mac) & (centered[:, L_idx] > 1e-8) & (I > 0) & (Vw <= opts.vif * I)
-            safe_I = np.where(valid, I, 1.0)
-            z = np.where(valid, U / np.sqrt(safe_I), np.nan)
+            maf_l, valid, safe_I, z = families_mod.score_statistics(np, U, I, Vw, s_t[:, L_idx], nobs_t[:, L_idx],
+                                                                    centered[:, L_idx], opts)
             p = np.where(valid, 2.0 * stats.norm.sf(np.abs(z)), np.nan)
             t7 = time.perf_counter()
-            block = families_mod.ScoreBlock(setup, models, opts, dense, slot, car_ptr, car_idx, car_val, mis_ptr,
-                                            mis_idx, mean_x, f, maf_l, U, safe_I, cx, valid, inside, z, p, j0 - first)
-            for key, value in family.calibrate(block).items():
-                stats_out[key] = stats_out.get(key, 0) + value
-            t8 = time.perf_counter()
-            for key, value in family.refit(block, outputs.refits[family.name]).items():
-                stats_out[key] = stats_out.get(key, 0) + value
-            t9 = time.perf_counter()
+            families_mod.calibrate_and_refit(
+                families_mod.ScoreBlock(setup, models, opts, dense, slot, car_ptr, car_idx, car_val, mis_ptr, mis_idx,
+                                        mean_x, f, maf_l, U, safe_I, cx, valid, inside, z, p, np.arange(b) + j0 - first),
+                outputs.refits[family.name], stats_out, timing)
             sgn = np.where(f, -1.0, 1.0)[:, None]
             arrays = outputs.score[family.name]
             arrays["z"][:, c0:c1] = (z * sgn)[lo:hi].T
             arrays["p"][:, c0:c1] = p[lo:hi].T
             arrays["u"][:, c0:c1] = np.where(valid, U * sgn, np.nan)[lo:hi].T
             arrays["info"][:, c0:c1] = np.where(valid, I, np.nan)[lo:hi].T
-            if family.calibration_timing:
-                timing[family.calibration_timing] = timing.get(family.calibration_timing, 0.0) + t8 - t7
-            if family.refit_timing:
-                timing[family.refit_timing] = timing.get(family.refit_timing, 0.0) + t9 - t8
             timing["products"] += t7 - ts
-        timing["count"] += t1 - t0
-        timing["fill"] += t2 - t1
         timing["products"] += t3 - t2
         timing["assemble"] += (t4 - t3) + (t6 - t5)
         timing["downdate"] += t5 - t4
