@@ -12,7 +12,8 @@ and the engine's least squares follow: x and x less a constant have the same res
 leaves the regression by taking its person out of every sum. A score test with residuals r and weights w needs sum x r,
 sum w x z and sum w x^2, where 0 stands for the mean that replaces a missing call.
 
-The saddlepoint P values and Firth fits of a family run on the host, for the variants with a pair that needs them.
+The saddlepoint P values of common variants are computed on the GPU too. Those of rare variants, for which the carriers
+suffice, and the Firth fits run on the host, for the variants with a pair that needs them.
 
 Blocks go to the GPUs in turn, and each is computed whole by one of them. The products do not depend on the block; the
 small float64 products after them may round differently in blocks of another size.
@@ -70,7 +71,7 @@ class Inputs:
         n, k, d, p = setup.n, setup.Z.shape[1], self.people.size, setup.P
         tested = sum(models.T for models in setup.score)
         held = (factor_type(self.digits)().nbytes * (3 * p + k)           # the traits, their squares and a copy of these
-                + 8 * (k + d + (k * (k + 1) // 2 + d if self.pairs else k + k * d) + 2 * tested + 2 * k * len(setup.score)))
+                + 8 * (k + d + (k * (k + 1) // 2 + d if self.pairs else k + k * d) + 3 * tested + 2 * k * len(setup.score)))
         sums = 20 * p + 12 * k * d + 12 * d + tested * (8 * k + 24)       # values per variant, of 8 bytes
         return block_width(free_bytes, fixed=n * held + (4 << 30),
                            each=(setup.n_fam + 3 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 8 * sums, widest=WIDEST_BLOCK,
@@ -88,6 +89,8 @@ class _Scores:
     info: np.ndarray
     valid: np.ndarray
     maf: np.ndarray
+    calibrated: np.ndarray              # pairs whose P value the GPU replaced
+    failed: np.ndarray                  # and those where it could not
     rows: np.ndarray
     packed: np.ndarray
     adjusted: list                      # per trait: rows x covariates, C'x of the minor-allele count
@@ -109,6 +112,8 @@ class _Family:
         self.weight_sum = xp.asarray(models.weight_sum)[:, None]
         self.of = xp.asarray(inputs.of[models.index])
         self.index = xp.asarray(models.index)
+        self.calibration = models.family.device_calibration(products, models, order, inputs.setup.obs[order][:, models.index],
+                                                            self.weights.right)
 
 
 class _Worker:
@@ -228,17 +233,24 @@ class _Worker:
         maf, valid, safe, z = families_mod.score_statistics(
             xp, u, info, squares - xp.square(weighted[0]) / family.weight_sum, s[family.of], called[family.of], spread, opts)
         z, valid, u, info, maf = (p.to_host(value) for value in (z, valid, u, xp.where(valid, info, 1.0), maf))
-        normal = families_mod.normal_p(z)
-        rows = np.flatnonzero(models.family.candidates(valid, z, normal, opts).any(axis=0))
+        values = families_mod.normal_p(z)
+        calibrated = models.family.device_pairs(valid, z, maf, opts)
+        failed = np.zeros_like(calibrated)
+        traits, variants = np.nonzero(calibrated)
+        if traits.size:
+            on_covariates = (family.factors.swapaxes(-1, -2) @ adjusted)[xp.asarray(traits), :, xp.asarray(variants)]
+            found = family.calibration.p_values(block, variants, traits, u[calibrated], info[calibrated], on_covariates)
+            failed[calibrated] = np.isnan(found)
+            values[calibrated] = np.where(np.isnan(found), values[calibrated], found)
+        rows = np.flatnonzero(models.family.candidates(valid, z, values, calibrated, opts).any(axis=0))
         parts = []
         if rows.size:
             sign = np.where(flip[rows], -1.0, 1.0)
-            values = p.to_host(adjusted[:, :, xp.asarray(rows)])
-            for value, kept, lower in zip(values, models.kept, models.L):
+            for value, kept, lower in zip(p.to_host(adjusted[:, :, xp.asarray(rows)]), models.kept, models.L):
                 part = (value[kept] * sign).T
                 part[:, 0] += minor_mean[rows] * lower[0, 0]              # C'1 is the first row of L' (the intercept is kept)
                 parts.append(np.ascontiguousarray(part))
-        return _Scores(z, normal, u, info, valid, maf, rows, packed[rows].copy(), parts)
+        return _Scores(z, values, u, info, valid, maf, calibrated, failed, rows, packed[rows].copy(), parts)
 
 
 def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, progress_every: float = 30.0,
@@ -266,6 +278,8 @@ def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, prog
             summary["dense"] += hi - lo
             summary["downdates"] += int((called < people[:, None]).sum(axis=1) @ np.bincount(of))
             for models, scores in zip(setup.score, result["scores"]):
+                for key, value in models.family.device_counts(scores.calibrated[:, inside], scores.failed[:, inside]).items():
+                    summary[key] += value
                 if scores.rows.size:
                     _finish(setup, opts, models, scores, j0 - first, (lo, hi), outputs, summary, timing)
                 arrays = outputs.score[models.family.name]
@@ -305,11 +319,11 @@ def _finish(setup, opts, models, scores: _Scores, offset: int, inside: tuple[int
     rows = scores.rows
     d = decode(setup, opts, scores.packed, timing)
     sign = np.where(d.flip, -1.0, 1.0)[:, None]
-    u, info, z, p, valid, maf = (np.ascontiguousarray(value[:, rows].T) for value in (
-        scores.u, scores.info, scores.z, scores.p, scores.valid, scores.maf))
+    u, info, z, p, valid, maf, calibrated = (np.ascontiguousarray(value[:, rows].T) for value in (
+        scores.u, scores.info, scores.z, scores.p, scores.valid, scores.maf, scores.calibrated))
     families_mod.calibrate_and_refit(
         families_mod.ScoreBlock(setup, models, opts, d.dense, d.slot, d.car_ptr, d.car_idx, d.car_val, d.mis_ptr, d.mis_idx,
                                 d.mean_x, d.flip, maf, u * sign, info, scores.adjusted, valid,
-                                (rows >= inside[0]) & (rows < inside[1]), z * sign, p, rows + offset),
+                                (rows >= inside[0]) & (rows < inside[1]), z * sign, p, rows + offset, calibrated),
         outputs.refits[models.family.name], summary, timing)
     scores.p[:, rows] = p.T

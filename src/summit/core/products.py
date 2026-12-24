@@ -278,6 +278,15 @@ class Products:
             table[:, code] = np.square((count - block.mean) * block.inverse_sd)
         return self._square_sums(block, table, weights)
 
+    def add_genotypes(self, block: Block, variants, values, out) -> None:
+        """Add to row r of `out` (float64, rows x people) what the genotype of each person at `variants`[r] counts:
+        `values`[r] for the two-bit codes 0 to 3, which are two column-5 alleles, a missing call, one allele and none."""
+        self._own(block)
+        variants, values = _positions(variants, block.width, "variants"), np.asarray(values, dtype=np.float64)
+        if values.shape != (variants.size, 4) or out.shape != (variants.size, self.n) or out.dtype != np.float64:
+            raise ValueError("values must be rows x 4 and out rows x people, one row per variant given")
+        self._add_genotypes(block, variants, values, out)
+
     def gram(self, first: Block, second: Block | None = None):
         """g_j'g_k for every variant j of `first` and k of `second` (default: `first`), from exact integer counts.
 
@@ -461,6 +470,11 @@ class Products:
             hi = min(self.n, lo + 16384)
             out[:, lo:hi] = weights[:, used] @ self._decode(block, used, table[used], lo, hi)
         return out
+
+    def _add_genotypes(self, block: Block, variants: np.ndarray, values: np.ndarray, out) -> None:
+        for lo in range(0, self.n, 16384):
+            hi = min(self.n, lo + 16384)
+            out[:, lo:hi] += self._decode(block, variants, values, lo, hi)
 
     def _count_products(self, first: Block, second: Block, gaps_first: np.ndarray, gaps_second: np.ndarray):
         """Integer products over people of the rows [allele counts; missing calls of the variants `gaps`] of each block.

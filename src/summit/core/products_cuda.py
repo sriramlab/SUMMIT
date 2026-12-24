@@ -142,6 +142,14 @@ extern "C" __global__ void person_squares(const u32* packed, int words, int n, c
     for (int t = 0; t < 16; ++t) if (16 * k + t < n) out[16 * k + t] = a[t];
 }
 
+// out[r, i] += values[r, code of person i at variant variants[r]].
+extern "C" __global__ void add_genotypes(const u32* packed, int words, int n, const int* variants, const double* values,
+                                         double* out) {
+    int r = blockIdx.y, i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    out[(i64)r * n + i] += values[4 * r + ((packed[(i64)variants[r] * words + (i >> 4)] >> (2 * (i & 15))) & 3)];
+}
+
 __device__ __forceinline__ u64 join(const int* parts, i64 stride, int row, int rows, int digits, i64 column) {
     u64 v = 0;                                                      // rows of digit 0, then of digit 1, ...
     for (int d = 0; d < digits; ++d) v += (u64)(i64)parts[((i64)d * rows + row) * stride + column] << (8 * d);
@@ -639,6 +647,11 @@ class CudaProducts(Products):
                 raise self._unreliable("a genotype product")
             out[k] = sums.astype(cp.float64) * np.ldexp(1.0, -scale)
         return out
+
+    def _add_genotypes(self, block: Block, variants: np.ndarray, values: np.ndarray, out) -> None:
+        cp = self.xp
+        self._run("add_genotypes", self.n, 256, block.packed, np.int32(self.words), np.int32(self.n),
+                  cp.asarray(variants, dtype=cp.int32), cp.asarray(values), out, tasks=variants.size)
 
     def _count_products(self, first: Block, second: Block, gaps_first: np.ndarray, gaps_second: np.ndarray):
         """As on the CPU."""

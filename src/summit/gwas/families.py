@@ -90,6 +90,7 @@ class ScoreBlock:
     z: np.ndarray
     p: np.ndarray                 # P values; the calibration replaces some
     output: np.ndarray            # block: output index of each row
+    calibrated: np.ndarray        # block x T: pairs whose P value a GPU has replaced already (see device_pairs)
 
 
 def score_statistics(xp, U, I, spread, s, n, centered, opts):
@@ -147,11 +148,24 @@ class Family:
     def prepare(self, models: ScoreModels, setup) -> None:
         """Extra null quantities for the calibration and refit, stored in ``models.extra``."""
 
-    def candidates(self, valid: np.ndarray, z: np.ndarray, p: np.ndarray, opts) -> np.ndarray:
-        """The tested pairs whose P value `calibrate` may replace or that `refit` may fit, from the score test's z and
-        normal P values. After products on a GPU, only the variants with such a pair come to those two."""
+    def candidates(self, valid: np.ndarray, z: np.ndarray, p: np.ndarray, calibrated: np.ndarray, opts) -> np.ndarray:
+        """The tested pairs whose P value `calibrate` may replace or that `refit` may fit, from the score test's z and the
+        P values so far. After products on a GPU, only the variants with such a pair come to those two."""
         steps = type(self).calibrate is not Family.calibrate or type(self).refit is not Family.refit
         return valid if steps else np.zeros_like(valid)
+
+    def device_calibration(self, products, models: ScoreModels, people: np.ndarray, observed: np.ndarray, design):
+        """An object whose `p_values` replaces P values on a GPU (summit.gwas.saddlepoint), or None. `people` puts the
+        rows of the null models in the order of `products`, and `observed` and `design` are in that order."""
+        return None
+
+    def device_pairs(self, valid: np.ndarray, z: np.ndarray, maf: np.ndarray, opts) -> np.ndarray:
+        """The pairs whose P value that object replaces. `calibrate` then takes care of the others."""
+        return np.zeros_like(valid)
+
+    def device_counts(self, calibrated: np.ndarray, failed: np.ndarray) -> dict:
+        """What those pairs add to the run summary."""
+        return {}
 
     def calibrate(self, block: ScoreBlock) -> dict:
         """Replace P values in ``block.p``; returns counts for the run summary."""
@@ -287,15 +301,28 @@ class Logistic(Family):
         models.extra["y"] = np.ascontiguousarray(models.y)
         models.extra["kept_mask"] = np.ascontiguousarray(setup.colmask[models.index])
 
-    def candidates(self, valid, z, p, opts):
-        return valid & ((opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER))
-                        | (np.nan_to_num(p, nan=1.0) < opts.firth_threshold))
+    def candidates(self, valid, z, p, calibrated, opts):
+        return ((self._triggered(valid, z, opts) & ~calibrated)
+                | (valid & (np.nan_to_num(p, nan=1.0) < opts.firth_threshold)))
+
+    def device_calibration(self, products, models, people, observed, design):
+        from .saddlepoint import Saddlepoint
+        return Saddlepoint(products, models.extra["eta"][people], observed, design)
+
+    def device_pairs(self, valid, z, maf, opts):
+        """The carriers-only form is quick on the CPU."""
+        return self._triggered(valid, z, opts) & (maf >= opts.spa_fast_maf)
+
+    def device_counts(self, calibrated, failed):
+        return {"spa": int(calibrated.sum()), "spa_failed": int(failed.sum())}
+
+    @staticmethod
+    def _triggered(valid, z, opts):
+        return valid & opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER)
 
     def calibrate(self, block):
         opts = block.opts
-        if not opts.spa:
-            return {}
-        vv, jj = np.nonzero(block.valid & (np.abs(np.nan_to_num(block.z)) > Z_TRIGGER))
+        vv, jj = np.nonzero(self._triggered(block.valid, block.z, opts) & ~block.calibrated)
         if not vv.size:
             return {}
         m, setup = block.models, block.setup

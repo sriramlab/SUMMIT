@@ -73,6 +73,11 @@ def test_products_match_dense_arithmetic(device, case):
         np.testing.assert_allclose(p.to_host(p.transpose_squares(b, fine)),
                                    np.einsum("ij,isf->sfj", np.square(h), columns), rtol=0, atol=1e-7)
         absent = (counts if rows is None else counts[:, rows]) == 3
+        listed, table = rng.integers(0, h.shape[1], 5), rng.standard_normal((5, 4))
+        seen = (counts if rows is None else counts[:, rows])[np.arange(h.shape[1]) if perm is None else perm][listed]
+        filled = p.xp.asarray(np.ones((5, n)))
+        p.add_genotypes(b, listed, table, filled)
+        assert np.array_equal(p.to_host(filled), 1.0 + np.take_along_axis(table, LUT[seen].astype(int), axis=1))
         absent = np.einsum("ji,isf->sfj", absent if perm is None else absent[perm], columns)
         np.testing.assert_allclose(p.to_host(p.missing_sums(b, fine)), absent, atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.missing_sums(b, (p.columns(left, right, parts=2), 2, 5))), absent[2:5], atol=1e-10)

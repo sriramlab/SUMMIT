@@ -288,7 +288,8 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
             t7 = time.perf_counter()
             families_mod.calibrate_and_refit(
                 families_mod.ScoreBlock(setup, models, opts, dense, slot, car_ptr, car_idx, car_val, mis_ptr, mis_idx,
-                                        mean_x, f, maf_l, U, safe_I, cx, valid, inside, z, p, np.arange(b) + j0 - first),
+                                        mean_x, f, maf_l, U, safe_I, cx, valid, inside, z, p, np.arange(b) + j0 - first,
+                                        np.zeros_like(valid)),
                 outputs.refits[family.name], stats_out, timing)
             sgn = np.where(f, -1.0, 1.0)[:, None]
             arrays = outputs.score[family.name]
