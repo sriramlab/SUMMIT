@@ -241,8 +241,8 @@ def _describe_genes(path: Path) -> dict:
             problems.append(f"{name}.npy has shape {found}, expected {(len(store.traits), len(sets))}")
     top = {}
     for trait in store.traits if not problems else ():
-        frame = store.frame(trait)
-        best = frame.loc[frame.groupby(["GENE", "CHR"], sort=False)["P_BURDEN"].idxmin().dropna()]
+        frame = store.frame(trait).dropna(subset=["P_BURDEN"])
+        best = frame.loc[frame.groupby(["GENE", "CHR"], sort=False)["P_BURDEN"].idxmin()]
         best = best.sort_values("P_GENE", kind="stable").head(_GENES_SHOWN)
         top[trait] = json.loads(best.to_json(orient="records", double_precision=15))
     summary = [dict(mask=mask, max_af=limit, sets=int(len(g)), variants=int(g["VARIANTS"].sum()), alleles=int(g["ALLELES"].sum()))
