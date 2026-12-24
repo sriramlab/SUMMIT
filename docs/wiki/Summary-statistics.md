@@ -19,6 +19,7 @@ correlation needs. On a synthetic benchmark it ran faster than plink2 and regeni
 | `gxe` | additive and interaction statistics for one context per model, a column of the context table such as age or a treatment, with the terms that `summit fit gxe` needs ([G×E models](GxE-models.md)) | validated |
 | `quantile` | GWAS of 11 phenotypes derived from the ranks of one trait ([Quantile genetics](Quantile-genetics.md)) | validated |
 | `longitudinal` | GWAS of the level of a trait and of its change within people, from a table of repeated readings ([Longitudinal traits](Longitudinal-traits.md)) | experimental |
+| `genes` | tests of rare variants gene by gene, also after `binary` ([Rare variants](Rare-variants.md)) | experimental |
 | `relatives` | the related pairs' part of each trait's statistics ([Related individuals](Related-individuals.md)) | validated |
 | `ancestry` | effects estimated separately for the alleles inherited from each source population of an admixed sample ([Local ancestry](Local-ancestry.md)) | experimental |
 

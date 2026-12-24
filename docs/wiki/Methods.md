@@ -1203,6 +1203,84 @@ read at two or more times. The jackknife replicates of G are those of the pair f
 so the standard errors of the functions of G cover the GWAS and the LD scores, and
 treat the denominators as known.
 
+## Rare variants
+
+`summit sumstats genes` and `summit fit genes` ([Rare variants](Rare-variants.md)) take the variants of
+a gene, a mask and a frequency limit as a set. For a trait `y` let `P` be the projection off the `K`
+covariates among its `n` people, `r = P y` the residuals, `s² = r'r / (n - K)` their variance, and `x_j` the
+minor-allele counts of variant j. The burden is `b = Σ_j x_j`.
+
+**Tests.** The score of a variant is `U_j = x_j'r / s`, with variance `V_jj`, where `V = X'PX`. The burden test uses
+`Σ_j U_j`, SKAT uses `Q = Σ_j U_j²`, and ACAT-V combines the P values of the `U_j` with weights `V_jj`. In
+SKAT and ACAT-V the variants with at most 10 minor alleles are first replaced by the sum of their alleles.
+
+A score sums the residuals of a few carriers, so it is far from normal unless the trait is. Without an effect the carriers
+are a random draw of people, and with `n_c` people who have `c` alleles the cumulant generating function of their sum is
+
+```text
+K(z) = Σ_c n_c log( mean_i exp(c z r_i) )
+```
+
+The saddlepoint approximation of Barndorff-Nielsen gives the P value of the score from it, as the probability of a score
+of at least this size in either direction. It is used where the score is more than 1.5 standard deviations from
+zero. The score, `U_j` or the sum of the burden test, is then replaced by the value that has the same P value under a
+normal distribution.
+
+Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
+one standard deviation above its mean, its P value is
+
+```text
+P(Q > q) = 1/(2πi) ∫ exp(L(z) - z q) / z dz,     L(z) = -1/2 Σ_k log(1 - 2 λ_k z)
+```
+
+along a path through the saddle point of the integrand that opens to the right. The trapezoid rule converges
+exponentially there, with a relative error below 10⁻⁹ however small the P value is. Otherwise the P value is that of the scaled
+chi-square with the same mean and variance.
+
+**Effect from pairs of people.** Let every minor allele of the set have the effect `m`. For two different people i and k,
+
+```text
+E[b_i b_k r_i r_k] = b_i b_k ( m² (Pb)_i (Pb)_k + s² P_ik )
+```
+
+Summed over the ordered pairs of people who have no variant of the gene in common, this gives the unbiased estimate
+
+```text
+m̂² = Σ b_i b_k (r_i r_k - s² P_ik) / C,     C = Σ b_i (Pb)_i b_k (Pb)_k
+```
+
+The sum has no term from one person, so the variance of the trait among carriers does not enter. It has no term from
+two people with the same variant, who also share the haplotype around it and are more often distant relatives.
+When the effects of the variants differ, `m²` is the mean product of the effects of two different variants, weighted
+by their pairs of carriers.
+
+**Variance explained.** The burden of gene g explains `m_g² V_g / (n - K)` of the variance, with `V_g = b_g'P b_g`, and
+
+```text
+ĥ² = Σ_g m̂_g² V_g / (s² (n - K))
+```
+
+The estimate is unbiased for any distribution of the effects over genes, including one in which genes with fewer
+carriers have larger effects, because each gene has its own denominator. Sets with `C < 0.02 V²`, in which one variant
+has more than 99% of the alleles, are left out. For two traits the products `r_i r_k` of the one with the other give the
+covariance in the same way, with the denominators `√(C₁C₂)` and `√(V₁V₂)`.
+
+**Standard errors** hold the genes and their effects fixed and describe the sampling of people. With `h_tu` the variance or covariance
+explained, `ρ_tu` the correlation of the residuals of two traits in one person, and `N = Σ_g V_g² / (C_g (n - K)²)`,
+
+```text
+Cov(ĥ_tu, ĥ_vw) = N (ρ_tv ρ_uw + ρ_tw ρ_uv)
+                  + (h_tv ρ_uw + h_tw ρ_uv + h_uv ρ_tw + h_uw ρ_tv) / (n - K)
+```
+
+The first term is the noise of both people of a pair, and the second the noise of one next to the effect on the
+other. The variance of one estimate is thus `2N + 4 h²/(n - K)`, and that of a genetic correlation follows by the delta
+method. The jackknife deletes blocks of 25 neighbouring genes. The model file of `--write-model` has the replicates of the jackknife.
+
+If the effects of all genes have a mean other than zero, and some people have more rare alleles over the whole genome than
+others by more than chance, the estimate also takes up a part of the square of that mean. The covariates should therefore
+include the ancestry components and the sequencing batches.
+
 ## PGS posterior mean
 
 For each SNP j, let `b_j ~ N(0, Λ/M)`, where `b_j` holds the SNP's Q effects

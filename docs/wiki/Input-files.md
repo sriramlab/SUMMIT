@@ -13,13 +13,14 @@ of files.
 | PLINK 1 | `.bed`, `.bim`, `.fam` |
 | PLINK 2 | `.pgen`, `.pvar`, `.psam` |
 
-PGEN input must contain biallelic diploid variants and a plain-text PVAR. Stored
+PGEN input must contain biallelic diploid variants. The PVAR can be plain text or
+compressed by PLINK 2 (`.pvar.zst`, which needs the Python package `zstandard`). Stored
 fractional dosages are retained, and missing values are mean-imputed, except in
 `summit sumstats`, `summit ldmatrix` and the steps of
 [Multiple environments](Multiple-environments.md). These read hard calls (each dosage
 rounded to the nearest genotype, as `plink2 --make-bed` would write it) with the ALT
 allele as A1, and warn when a file holds dosages. Convert BGEN
-or compressed PVAR input before running SUMMIT. If both genotype formats share a
+input before running SUMMIT. If both genotype formats share a
 prefix, give the file name of the one to use.
 
 Genotypes in one set of files per chromosome are read as one with `@` in place

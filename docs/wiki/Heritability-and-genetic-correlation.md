@@ -19,6 +19,7 @@ the other models in the table.
 | `binary gxe` | liability-scale G×E by PCGC | experimental | [Generalized G×E PCGC](Generalized-GxE-PCGC.md) |
 | `quantile` | genetic correlations among 11 phenotypes derived from the ranks of a trait | validated | [Quantile genetics](Quantile-genetics.md) |
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, and their correlation | experimental | [Longitudinal traits](Longitudinal-traits.md) |
+| `genes` | variance and genetic correlations that rare variants explain gene by gene, from the output of `summit sumstats genes` | experimental | [Rare variants](Rare-variants.md) |
 | `direct` | h² of direct genetic effects, from sibships | experimental | [Related individuals](Related-individuals.md) |
 | `ancestry` | rg between the effects of alleles inherited from different source populations; `--step test` tests for variance tagged by local ancestry beyond the SNPs | experimental | [Local ancestry](Local-ancestry.md), [Admixed samples, details](SUMMIT-MIX-details.md) |
 

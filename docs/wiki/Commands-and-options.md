@@ -37,6 +37,8 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--covar FILE` | covariate table, `FID IID` then one column per covariate; `summit sumstats` also accepts `IID` alone |
 | `--readings FILE` | repeated readings, one row per reading with `FID IID`, the time and one column per trait ([Longitudinal traits](Longitudinal-traits.md)) |
 | `--time NAME`, `--source NAME` | columns of `--readings` with the time of each reading and where it comes from |
+| `--annotations FILE`, `--masks FILE` | variant, gene and class of each rare variant, and the classes of each mask ([Rare variants](Rare-variants.md)) |
+| `--max-af LIST`, `--mask NAME` | largest minor-allele frequencies of the sets of rare variants, and the masks to use in `summit fit genes` |
 | `--contexts FILE` | context table, `FID IID` then one column per context, an exposure such as age, sex or a treatment |
 | `--context NAME` | context columns of `--contexts`, separated by commas, each fitted as its own model; `summit ldscore gxe` and `summit sumstats gxe` use every column by default, and `summit fit gxe` takes one and needs it when the LD scores hold several contexts |
 | `--keep FILE` | people to analyze ([Input files](Input-files.md#covariates-contexts-and-phenotypes) gives the format of each command) |
