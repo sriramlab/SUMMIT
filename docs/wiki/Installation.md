@@ -20,8 +20,9 @@ SDK and deployment target.
 
 ## Install with conda
 
-SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and Apple Silicon). Create an environment with
-it.
+SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and Apple Silicon). Bioconda can be
+behind the latest release on GitHub, which you can [install from source](#install-from-source). Create an environment with the Bioconda package as
+follows.
 
 ```bash
 conda create -n summit -c conda-forge -c bioconda summit
@@ -29,11 +30,12 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.2.0. It added [fine-mapping](Fine-mapping.md), LD matrices from genotypes,
-[longitudinal traits](Longitudinal-traits.md) and [GPUs](#gpus). Version 1.1.0 introduced the commands on these pages
+These pages describe version 1.2.1, which corrects an error in the linear GWAS
+([Summary statistics](Summary-statistics.md#missing-calls-and-covariates)). Version 1.2.0 added
+[fine-mapping](Fine-mapping.md), LD matrices from genotypes, [longitudinal traits](Longitudinal-traits.md) and
+[GPUs](#gpus). Version 1.1.0 introduced the commands on these pages
 (`summit ldscore`, `summit sumstats`, `summit fit` and the others). Version 1.0.1 and earlier run the command lines of
-the previous form, which [Previous commands](Previous-commands.md) lists next to their new form. Bioconda publishes a new version a
-day or more after its release on GitHub.
+the previous form, which [Previous commands](Previous-commands.md) lists next to their new form.
 
 The package contains the compiled modules, built for Python 3.11 and 3.12 against OpenBLAS, and needs no compiler.
 Install from source (below) for development or for other Python versions. Source builds run on any CPU of the

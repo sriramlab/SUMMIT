@@ -61,6 +61,18 @@ summit report gwas/diseases.sumstats
 traits, the block size, the threads and the memory the run would use.
 [`summit report`](Reports.md) describes a finished output.
 
+## Missing calls and covariates
+
+The linear model leaves out the people without a genotype call at each variant.
+When those people make up a whole category of a covariate, such as one genotyping
+batch, the indicator of that category no longer varies. SUMMIT then leaves it out
+for that variant, and the standard error counts the covariates that remain.
+
+Versions 1.1.0 and 1.2.0 did not do this. At such a variant, the linear estimates
+were either empty or wrong. Repeat a GWAS made with those versions if it used
+categorical covariates and some variants have no calls in a whole category. Other
+variants are not affected, and neither are the logistic tests of binary traits.
+
 ## Splitting a run into parts
 
 On a cluster, a large GWAS can run as N separate jobs. `--part K/N` computes the
