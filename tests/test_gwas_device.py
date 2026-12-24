@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from summit.core.products import ProductError
 from summit.entrypoint import main
 from summit.gwas import bundle as bundle_mod
 from summit.gwas import device as device_pass
@@ -141,16 +142,39 @@ def test_products_of_covariates_held_either_way(data, tmp_path):
         np.testing.assert_allclose(few, many[:2], rtol=1e-6, atol=1e-9)
 
 
-def test_tiles_of_variants_with_missing_calls(data, monkeypatch, tmp_path):
+@pytest.mark.parametrize("precision", ["single", "double"])
+def test_tiles_of_missing_calls(data, monkeypatch, tmp_path, precision):
+    """Little working memory: a few variants at a time, and then a few people at a time of one variant."""
     monkeypatch.setattr(gwas_run, "choose_devices", lambda name, unsupported, log: ("cpu",))
-    whole = _run(data, tmp_path / "whole", options=dict(device="cuda"))
-    make = device_pass._Worker.__init__
+    options = dict(device="cuda", precision=precision)
+    whole = _run(data, tmp_path / "whole", options=options)
+    make, widths = device_pass._Worker.__init__, []
+    over = device_pass._Worker._over_missing
 
-    def small(self, *args):
-        make(self, *args)
-        self.tile = 3
-    monkeypatch.setattr(device_pass._Worker, "__init__", small)
-    _same(_run(data, tmp_path / "tiles", options=dict(device="cuda")), whole, ARRAYS, 1e-6)
+    def counted(self, block, at):
+        widths.append(len(at))
+        return over(self, block, at)
+    monkeypatch.setattr(device_pass._Worker, "_over_missing", counted)
+    for memory in (1 << 20, 1 << 12):
+        def small(self, *args):
+            make(self, *args)
+            self.p.scratch_bytes = memory
+        monkeypatch.setattr(device_pass._Worker, "__init__", small)
+        widths.clear()
+        _same(_run(data, tmp_path / f"tiles{memory}", options=options), whole, ARRAYS, 1e-6)
+        assert (max(widths) == 1) == (memory == 1 << 12) and max(widths) < 64, widths
+
+
+def test_wrong_sums_over_missing_calls_stop_the_run(data, monkeypatch, tmp_path):
+    monkeypatch.setattr(gwas_run, "choose_devices", lambda name, unsupported, log: ("cpu",))
+    make = device_pass._Worker.__init__
+    for column in range(3):
+        def off(self, *args):
+            make(self, *args)
+            self.expected[:, column] *= 1.01
+        monkeypatch.setattr(device_pass._Worker, "__init__", off)
+        with pytest.raises(ProductError, match="missing calls"):
+            _run(data, tmp_path / "wrong", options=dict(device="cuda"))
 
 
 def test_parts_and_devices_give_one_result(data, devices, tmp_path):

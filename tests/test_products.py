@@ -82,8 +82,8 @@ def test_products_match_dense_arithmetic(device, case):
         np.testing.assert_allclose(p.to_host(p.missing_sums(b, fine)), absent, atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.missing_sums(b, (p.columns(left, right, parts=2), 2, 5))), absent[2:5], atol=1e-10)
         some = rng.permutation(b.width)[:6]
-        np.testing.assert_array_equal(p.to_host(p.missing_sums(p.take(b, some), coarse)),
-                                      p.to_host(p.missing_sums(b, coarse))[..., some])
+        here = (counts if rows is None else counts[:, rows])[np.arange(h.shape[1]) if perm is None else perm] == 3
+        np.testing.assert_array_equal(p.to_host(p.missing_people(b, some)), np.concatenate([np.flatnonzero(here[j]) for j in some]))
         np.testing.assert_allclose(p.to_host(p.gram(b)), h.T @ h, atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.gram(b, p.block(plink_bytes(counts)[4:20]))), h.T @ g[:, 4:20], atol=1e-8)
 

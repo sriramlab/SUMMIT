@@ -210,11 +210,20 @@ class Products:
         return sum(self._missing(block, columns, s0, s1, part).astype(self.xp.float64)
                    * self._units(columns, s0, s1, part)[:, None] for part in range(columns.parts)).reshape(shape)
 
-    def take(self, block: Block, variants) -> Block:
-        """The block of some of its variants (positions)."""
-        at = _positions(variants, block.width, "variants")
-        return Block(block.packed[self.xp.asarray(at)], block.observed[at], block.mean[at], block.inverse_sd[at],
-                     block.heterozygous[at], block.homozygous[at])
+    def missing_people(self, block: Block, variants):
+        """The people without a call at each of `variants` (positions), one variant after another."""
+        self._own(block)
+        variants = _positions(variants, block.width, "variants")
+        xp, kind = self.xp, block.packed.dtype.type
+        each = 4 * kind().nbytes                                          # people per entry
+        codes = block.packed[xp.asarray(variants)]
+        codes = codes & ~(codes >> kind(1)) & kind(np.iinfo(kind).max // 3)
+        at = xp.flatnonzero(codes)
+        inside = xp.flatnonzero(codes.reshape(-1)[at][:, None] >> xp.arange(0, 2 * each, 2, dtype=kind) & kind(1))
+        out = at[inside // each] % self.row_words * each + inside % each
+        if out.size != int((self.n - block.observed[variants]).sum()):
+            raise ProductError(f"{self.device}: the missing calls of a block are not as many as were counted")
+        return out
 
     def forward(self, block: Block, weights, variants=None):
         """Gb over `variants` of the block (positions; default: all). `weights` is columns x variants (float64);
