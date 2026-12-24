@@ -171,32 +171,37 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     Ytilde = np.zeros((n, P))
     yPy = np.zeros(P)
     n_trait = obs.sum(0).astype(np.int64)
-    designs = []
     for t, name in enumerate(trait_names):
-        s = obs[:, t]
         if n_trait[t] < K + 2:
             raise core_tables.TableError(f"trait {name!r} has {int(n_trait[t])} people, too few for {K} covariate columns")
+    designs = [None] * P
+    first_of, pattern = missing_patterns(obs)
+    for d, first in enumerate(first_of):                       # the traits of one pattern share the design
+        s = obs[:, first]
         Zs = Z[s]
         kept = core_design.independent_columns(Zs, first=0)
-        colmask[t, kept] = 1
-        Hk = Zs[:, kept].T @ Zs[:, kept]
+        Zk = Zs[:, kept]
         Ht = np.eye(K)
-        Ht[np.ix_(kept, kept)] = Hk
-        H[t] = Ht
-        Hinv[t] = np.linalg.inv(Ht)
-        Q, _ = np.linalg.qr(Zs[:, kept])
-        y = Y[s, t]
-        res = y - Q @ (Q.T @ y)
-        Ytilde[s, t] = res
-        yPy[t] = float(res @ res)
-        dropped = tuple(names[j] for j in range(1, K) if not colmask[t, j])
-        d = TraitDesign(name, model_of.get(name, "linear"), int(n_trait[t]), int(kept.size), dropped,
-                        residual_variance=float(yPy[t] / (n_trait[t] - kept.size)))
-        if name in model_of:
-            families_mod.get(model_of[name]).annotate(d, y)
-        designs.append(d)
-        if log and dropped:
-            log.info(f"trait {name!r}: covariate(s) {', '.join(dropped)} constant or collinear among its people; left out")
+        Ht[np.ix_(kept, kept)] = Zk.T @ Zk
+        inverse = np.linalg.inv(Ht)
+        Q, _ = np.linalg.qr(Zk)
+        dropped = tuple(names[j] for j in range(1, K) if j not in kept)
+        for t in np.flatnonzero(pattern == d):
+            name = trait_names[t]
+            colmask[t, kept] = 1
+            H[t], Hinv[t] = Ht, inverse
+            y = Y[s, t]
+            res = y - Q @ (Q.T @ y)
+            Ytilde[s, t] = res
+            yPy[t] = float(res @ res)
+            designs[t] = TraitDesign(name, model_of.get(name, "linear"), int(n_trait[t]), int(kept.size), dropped,
+                                     residual_variance=float(yPy[t] / (n_trait[t] - kept.size)))
+            if name in model_of:
+                families_mod.get(model_of[name]).annotate(designs[t], y)
+    for design in designs:
+        if log and design.dropped:
+            log.info(f"trait {design.name!r}: covariate(s) {', '.join(design.dropped)} constant or collinear among its "
+                     "people; left out")
 
     setup = Setup(files, bim, n_fam, rows, (rows >> 2).astype(np.uint32), ((rows & 3) << 1).astype(np.uint8),
                   trait_names, designs, Y, obs, atom_start, O, group_start, OG, corr_ptr, corr_trait, corr_sign,
@@ -207,6 +212,13 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
         if index.size:
             setup.score.append(families_mod.prepare_models(setup, family, index, names, log))
     return setup
+
+
+def missing_patterns(obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The distinct columns of `obs` (people x traits, True where the trait is observed): the first trait of each, and
+    which of them each trait has."""
+    _, first, of = np.unique(np.packbits(obs, axis=0), axis=1, return_index=True, return_inverse=True)
+    return first, of.ravel()
 
 
 def select_binary(table: core_tables.ParticipantTable, binary: bool | Sequence[str], log=None) -> list:

@@ -33,7 +33,7 @@ from ..core.products import FINE, PERSON_CHUNK, STANDARD, factor_type, open_prod
 from . import families as families_mod
 from .engine import Options, Outputs, decode, new_summary
 from .linear import inverse_factors, linear_statistics
-from .setup import Setup
+from .setup import Setup, missing_patterns
 
 WIDEST_BLOCK = 8192
 
@@ -46,8 +46,7 @@ class Inputs:
         self.setup = setup
         self.order = np.argsort(setup.rows)
         self.rows = setup.rows[self.order]
-        _, first, of = np.unique(np.packbits(setup.obs, axis=0), axis=1, return_index=True, return_inverse=True)
-        self.of = of.ravel()                                              # each trait's pattern
+        first, self.of = missing_patterns(setup.obs)                      # each trait's pattern
         self.member = setup.obs[:, first][self.order].astype(np.float64)
         self.people = self.member.sum(axis=0)
         self.everyone = bool(self.member.all())
