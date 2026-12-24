@@ -812,8 +812,9 @@ def build_parser() -> argparse.ArgumentParser:
     gxe.add_argument("--gxe-overwrite", action="store_true", default=False,
                         help="Explicitly permit replacement of existing fixed-prefix GxE generation or fit outputs.")
     gxe.add_argument("--write-model", action="store_true", default=False,
-                        help="With --gxe-fit or --gxe-fit-batch, also write <out>.model.npz: the fit's estimates and "
-                             "jackknife replicates, which summit report reads.")
+                        help="With --gxe-fit, --gxe-fit-batch or an --rg manifest, also write <out>.model.npz, which "
+                             "summit report reads: the fit's estimates and jackknife replicates, or for a manifest the "
+                             "joint genetic covariance matrix of its traits, on the SNPs that every trait keeps.")
     ld.add_argument("--rand-dist", default="spherical", type=str, choices=["spherical", "gaussian", "normal", "rademacher"],
                         help="Distribution for randomized LD-score estimation.")
     ld.add_argument("--dtype", default="float32", type=str,
@@ -2967,6 +2968,23 @@ def _plan_rg_manifest_order(manifest_df: pd.DataFrame, log=None) -> list[int]:
     return plan
 
 
+def _add_pairs_with_themselves(manifest_df: pd.DataFrame) -> pd.DataFrame:
+    """The rows of a manifest, and each trait paired with itself unless it is there: the diagonal of --write-model's matrix.
+    The overlapping covariance of a trait with itself is 1."""
+    have = {row.sumstats1 for row in manifest_df.itertuples() if row.sumstats1 == row.sumstats2}
+    traits = {}
+    for row in manifest_df.itertuples():
+        for phen, spath, cov_rank in ((row.phen1, row.sumstats1, row.cov_rank1), (row.phen2, row.sumstats2, row.cov_rank2)):
+            traits.setdefault(spath, (phen, cov_rank))
+    last = int(manifest_df["row_id"].max())
+    rows = [{**dict.fromkeys(manifest_df.columns), "row_id": last + k, "phen1": phen, "phen2": phen, "sumstats1": spath,
+             "sumstats2": spath, "intercept_rg": 1.0, "overlap_source": "itself", "cov_rank1": cov_rank,
+             "cov_rank2": cov_rank, "out_stem": utils._pair_output_stem(phen, phen), "with_itself": True}
+            for k, (spath, (phen, cov_rank)) in enumerate(((s, t) for s, t in traits.items() if s not in have), start=1)]
+    return pd.concat([manifest_df, pd.DataFrame(rows, columns=manifest_df.columns)], ignore_index=True) if rows \
+        else manifest_df
+
+
 def _load_manifest_trait_entry(
     *,
     spath: str,
@@ -3083,6 +3101,12 @@ def _dispatch_rg_manifest(args, log):
         dispatch_rg_manifest_fast(args, log, manifest_df, trait_meta, verbose_level, execution_plan=execution_plan)
         return
 
+    matrix = None
+    manifest_df["with_itself"] = False
+    if args.write_model:
+        from .inference.model_file import GeneticMatrix
+        matrix = GeneticMatrix()
+        manifest_df = _add_pairs_with_themselves(manifest_df)
     execution_plan = _plan_rg_manifest_order(manifest_df, log=log)
     remaining_uses = _build_manifest_trait_use_counts(manifest_df)
 
@@ -3103,6 +3127,14 @@ def _dispatch_rg_manifest(args, log):
     trait_cache: dict[str, _ManifestTraitCacheEntry] = {}
     results_rows = []
     outdir = Path(args.out)
+    if matrix is not None:                 # replicates pair across pairs when every pair keeps the same SNPs
+        for spath, meta in trait_meta.items():
+            _load_manifest_trait_entry(spath=spath, meta=meta, shared_trace=shared_trace, args=args, cache=trait_cache,
+                                       log=log, verbose_level=verbose_level)
+        common = np.logical_and.reduce([entry.keep_mask for entry in trait_cache.values()])
+        for entry in trait_cache.values():
+            entry.keep_mask = common
+        log._log(f"[rg:manifest] {int(common.sum())} of {common.size} SNPs are kept by every trait; each pair uses them")
 
     for exec_pos, row_idx in enumerate(execution_plan, start=1):
         row = manifest_df.iloc[int(row_idx)]
@@ -3198,8 +3230,10 @@ def _dispatch_rg_manifest(args, log):
         h2_fit2 = res["h2_fit2"]
         intercept = res["intercept"]
         rg_fit = res["rg_fit"]
+        if matrix is not None:
+            matrix.add(row.phen1, row.phen2, rg_fit)
 
-        row_summary = build_manifest_summary_row(
+        row_summary = None if row.with_itself else build_manifest_summary_row(
             phen1=row.phen1,
             phen2=row.phen2,
             sumstats1=row.sumstats1,
@@ -3219,8 +3253,9 @@ def _dispatch_rg_manifest(args, log):
             report_rel=has_rel,
             report_long_range=long_range is not None,
         )
-        row_summary["_row_id"] = int(row.row_id)
-        results_rows.append(row_summary)
+        if row_summary is not None:
+            row_summary["_row_id"] = int(row.row_id)
+            results_rows.append(row_summary)
 
         log._log(
             f"[rg:manifest] completed pair {exec_pos}/{manifest_df.shape[0]} "
@@ -3242,6 +3277,11 @@ def _dispatch_rg_manifest(args, log):
     results_df[["cov_rank1", "cov_rank2"]] = results_df[["cov_rank1", "cov_rank2"]].astype("Int64")
     results_df.to_csv(summary_path, sep="\t", index=False)
     log._log(f"[rg:manifest] saved batch summary to {summary_path}")
+    if matrix is not None:
+        from .core.model import write_model
+        traits = list(dict.fromkeys(manifest_df[["phen1", "phen2"]].to_numpy().ravel().tolist()))
+        path = write_model(args.out, matrix.model(traits, made_from=f"summit --rg {args.rg}"), overwrite=True)
+        log._log(f"[rg:manifest] wrote the genetic covariance matrix of {len(traits)} traits to {path}")
 
 def _dispatch_make_rg_manifest(args, log):
     if args.phen_dir is None:
@@ -3379,8 +3419,9 @@ def main():
             "!!! Choose only one public GxE workflow mode. !!!"
         )
         raise SystemExit(1)
-    if args.write_model and not (gxe_fit_mode or gxe_fit_batch_mode):
-        log._log("!!! --write-model is valid only with --gxe-fit or --gxe-fit-batch (summit fit gxe). !!!")
+    if args.write_model and not (gxe_fit_mode or gxe_fit_batch_mode or (rg_manifest_mode and not args.rg_manifest_fast)):
+        log._log("!!! --write-model is valid only with --gxe-fit or --gxe-fit-batch (summit fit gxe), or with a regular "
+                 "--rg manifest (summit fit --matrix). !!!")
         raise SystemExit(1)
     if gxe_score_mode:
         if args.geno is None or args.env is None or args.gxe_pheno is None:

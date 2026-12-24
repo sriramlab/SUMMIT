@@ -75,10 +75,6 @@ def _unknown(path: str) -> int:
 
 
 # ------------------------------------------------------------------------------------------------ functions
-_COLUMNS = ("name", "expression", "estimate", "se", "se_jackknife", "se_between_block", "n_eff", "df", "t", "p",
-            "ci_low", "ci_high", "replicates_used", "replicates", "blocks", "note")
-
-
 def _load_models(args) -> tuple[list, list, list]:
     """The models of FILE (no label) and of each --model LABEL=PATH, their labels and the names used in notes."""
     from ..core import artifacts
@@ -109,13 +105,9 @@ def _load_models(args) -> tuple[list, list, list]:
     return models, labels, names
 
 
-def _fmt(x) -> str:
-    if isinstance(x, float):
-        return "nan" if not math.isfinite(x) else f"{x:.6g}"
-    return str(x)
-
-
 def _print_functions(rows: list[dict], names: list[str], out) -> None:
+    from ..core.functions import format_value as _fmt
+
     print("functions of " + ", ".join(names) + " (95% intervals from Student t with the degrees of freedom shown)",
           file=out)
     print(f"  {'name':<20} {'estimate':>12} {'se':>12} {'n_eff':>7} {'df':>7} {'P':>10}  95% interval", file=out)
@@ -129,20 +121,14 @@ def _print_functions(rows: list[dict], names: list[str], out) -> None:
 
 
 def _write_functions(prefix: str, rows: list[dict]) -> Path:
-    from ..core.io import atomic_path
+    from ..core.functions import write_table
 
     path = Path(prefix + ".functions.tsv")
     if path.exists():
         raise FileExistsError(f"{path} already exists; choose another --out or remove it")
     if not path.parent.is_dir():
         raise FileNotFoundError(f"--out {prefix}: the directory {path.parent} does not exist")
-    with atomic_path(path, exclusive=True) as tmp:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write("\t".join(_COLUMNS) + "\n")
-            for r in rows:
-                handle.write("\t".join(repr(r[c]) if isinstance(r[c], float) and math.isfinite(r[c])
-                                       else _fmt(r[c]).replace("\t", " ") for c in _COLUMNS) + "\n")
-    return path
+    return write_table(path, rows)
 
 
 def _functions(args) -> int:

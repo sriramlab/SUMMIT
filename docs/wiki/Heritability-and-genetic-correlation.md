@@ -18,6 +18,7 @@ the other models in the table.
 | `binary` | liability-scale h² by PCGC, from genotypes and 0/1 phenotypes; `--step cross` for a pair of traits, binary or quantitative | validated; `--step cross` experimental | [Binary traits](Binary-traits-and-PCGC.md) |
 | `binary gxe` | liability-scale G×E by PCGC | experimental | [Generalized G×E PCGC](Generalized-GxE-PCGC.md) |
 | `quantile` | genetic correlations among 11 phenotypes derived from the ranks of a trait | validated | [Quantile genetics](Quantile-genetics.md) |
+| `longitudinal` | genetic variances of the level of a trait and of its change within people, and their correlation | experimental | [Longitudinal traits](Longitudinal-traits.md) |
 | `direct` | h² of direct genetic effects, from sibships | experimental | [Related individuals](Related-individuals.md) |
 | `ancestry` | rg between the effects of alleles inherited from different source populations; `--step test` tests for variance tagged by local ancestry beyond the SNPs | experimental | [Local ancestry](Local-ancestry.md), [Admixed samples, details](SUMMIT-MIX-details.md) |
 
@@ -157,6 +158,20 @@ summit fit --sumstats gwas/traits.sumstats --ldscores ld/reference --matrix --ou
 the genetic covariance, rg and their standard errors. It also holds one log per
 pair and `batch.log`. Next to the directory, `OUT.pairs.tsv` lists the pairs and
 `OUT.run.json` records the run ([Reports](Reports.md#run-records)).
+
+`--write-model` adds `OUT.model.npz`, the genetic covariance matrix G of the traits
+with its aligned jackknife replicates. The phenotypes are standardized, so the
+diagonal of G holds the h² of each trait. SUMMIT then fits every pair on the SNPs that
+all traits share, and also fits each trait with itself.
+[`summit report`](Reports.md#functions-of-parameters) computes functions of the matrix, such
+as a difference of two genetic correlations, with standard errors that account for the
+overlap of the estimates.
+
+```bash
+summit fit --sumstats gwas/traits.sumstats --ldscores ld/reference --matrix --write-model --out results/traits
+summit report results/traits.model.npz --function "d=G['ldl','hdl']-G['ldl','tg']"
+```
+
 [Batch analyses](Batch-analyses.md) covers large batches and annotation models.
 
 ## From genotypes

@@ -395,30 +395,12 @@ def matrix_model(m, *, snp_axis=None, made_from="cross-quantile genetic covarian
     block weights are the sizes of contiguous blocks of equal SNP counts when they reproduce SUMMIT's SEs of the
     covariances (as SUMMIT's jackknife weighs blocks by size), else equal weights when those do."""
     from ..core.jackknife import delete_one
-    from ..core.model import (GENETIC_COVARIANCE, Model, ModelError, block_definition, identifier, matrix_group,
-                              unique_identifiers)
+    from ..core.model import Model, ModelError, block_definition, genetic_matrix
     from ..commands.registry import route_status
 
     m.validate()
     p, B = len(m.names), m.Gr.shape[1]
-    names, estimate, columns = [], [], []
-    groups = {}
-    for c, comp in enumerate(m.comps):
-        index = np.full((p, p), -1, dtype=np.int64)
-        for i in range(p):
-            for j in range(i, p):
-                if not np.isfinite(m.G[c, i, j]):
-                    continue
-                index[i, j] = index[j, i] = len(names)
-                names.append(identifier("G", *(() if comp == "total" else (comp,)), m.names[i], m.names[j]))
-                estimate.append(m.G[c, i, j])
-                columns.append(m.Gr[c, :, i, j])
-        groups["G" if comp == "total" else identifier("G", comp)] = matrix_group(
-            m.names, index, axis_name="phenotype", role=GENETIC_COVARIANCE, component=comp)
-    if not names:
-        raise ModelError("the matrix has no finite entry")
-    estimate = np.asarray(estimate, dtype=np.float64)
-    reps = np.column_stack(columns)
+    names, estimate, reps, groups = genetic_matrix(m.names, m.comps, m.G, m.Gr, axis_name="phenotype")
     snp_sets = [int(x) for x in np.atleast_1d(m.n_snps) if int(x) > 0]
     sizes = m.block_sizes
     G = groups["G"].index[..., 0]
@@ -446,7 +428,7 @@ def matrix_model(m, *, snp_axis=None, made_from="cross-quantile genetic covarian
     if chosen is None:
         raise ModelError("the replicates do not reproduce SUMMIT's SEs of the covariances (" + "; ".join(tried) + ")")
     model = Model(
-        parameters=unique_identifiers(names), estimate=estimate, replicates=reps, block_weights=chosen[1],
+        parameters=names, estimate=estimate, replicates=reps, block_weights=chosen[1],
         blocks=chosen[0], groups=groups, extra={"overlap_covariance": np.asarray(m.cov, dtype=np.float64)},
         command="fit", keywords=["quantile"], status=route_status("fit", ("quantile",)), traits=list(m.names),
         sample={} if n_snps is None else {"n_snps": n_snps}, source={"made_from": made_from},

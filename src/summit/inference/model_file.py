@@ -2,6 +2,8 @@
 
 - ``h2_model(DUMP)``: OUT.PHEN.jack written by ``summit --h2 ... --write-jack`` (with OUT.results.tsv and OUT.log);
 - ``rg_model(DUMP)``: OUT.rg.jack written by ``summit --rg ... --write-jack`` (with OUT.log);
+- ``GeneticMatrix``: the rg fits of the pairs of several traits in one run, which ``summit fit --matrix --write-model``
+  writes as their joint genetic covariance matrix;
 - ``gxe_fit_model(fit)``: the fit of ``summit --gxe-fit`` (``summit fit gxe``) in memory, which ``--write-model``
   writes; ``model_from_gxe_fit_json(PATH)`` reads the same from OUT.gxe.fit.json.
 
@@ -12,6 +14,7 @@ reported (in OUT.results.tsv or OUT.log), so that the model's standard errors ar
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,8 +24,8 @@ from typing import Any, Sequence
 import numpy as np
 
 from ..core.jackknife import Blocks, delete_one
-from ..core.model import GENETIC_COVARIANCE, Group, Model, ModelError, block_definition, matrix_group, \
-    unique_identifiers
+from ..core.model import GENETIC_COVARIANCE, Group, Model, ModelError, block_definition, genetic_matrix, \
+    matrix_group, unique_identifiers
 
 _NUM = r"([-+]?(?:[0-9.]+(?:[eE][-+]?[0-9]+)?|nan|inf))"
 _RESULTS_TOLERANCE = 1e-6    # results.tsv carries 12 significant digits
@@ -360,6 +363,72 @@ def _with_axis(blocks: dict, snp_axis: str | None) -> dict:
                                      labels=blocks["labels"], rule=blocks["rule"], n_snps=blocks["n_snps"],
                                      snp_axis=snp_axis, weights_source=blocks["weights_source"])
     return definition
+
+
+# ------------------------------------------------------------------------------------- the matrix of several traits
+class GeneticMatrix:
+    """The genetic covariance matrix of several traits from the rg fits of their pairs, each trait with itself included.
+
+    Every entry, diagonal ones too, comes from the covariance equation, so that proportional genetic effects give a
+    difference such as G_ii - G_ij^2 / G_jj of exactly 0. The fits must use one SNP set and one block design, so that their
+    replicates pair; ``add`` keeps the replicates of a fit and lets its other arrays go."""
+
+    def __init__(self) -> None:
+        self.entries: dict[tuple[str, str], np.ndarray] = {}
+        self.people: dict[str, int] = {}
+        self.sizes = self.view = None
+
+    def add(self, name1: str, name2: str, fit: Any) -> None:
+        p = fit.prepared
+        sizes = np.asarray(p.unit_sizes, dtype=np.float64)
+        view = p.trace_view
+        if self.sizes is None:
+            left_out = np.asarray(p.jackknife.D) > 0.5
+            if left_out.shape[0] != left_out.shape[1] or not np.all(left_out.sum(axis=0) == 1):
+                raise ModelError("a model holds delete-one replicates; fit with --njack N or --njack chr")
+            self.sizes, self.chromosomes = sizes, p.jackknife.mode == "chr"
+            self.classes = [str(x) for x in np.asarray(view.annot_header).ravel()]
+            self.n_snps, self.snp_axis = view.nsnps, _snp_axis(view.snps)
+        elif view.nsnps != self.n_snps or not np.array_equal(sizes, self.sizes):
+            raise ModelError(f"{name1} and {name2} kept other SNPs than the pairs before them, so their replicates do not "
+                             "pair; give the traits one set of SNPs and alleles")
+        reps = np.asarray(fit.gamma_reps, dtype=np.float64)
+        total = np.where(np.isnan(reps).all(axis=1), np.nan, np.nansum(reps, axis=1))
+        reps = np.column_stack([reps, total]) if reps.shape[1] > 1 else total[:, None]
+        with np.errstate(invalid="ignore"):
+            se = float(delete_one(reps[-1, -1:], reps[:-1, -1:], sizes).se[0])
+        if fit.rg_se_method == "jackknife" and np.isfinite(se) and abs(se / float(fit.gamma_total[1]) - 1.0) > 1e-6:
+            raise ModelError(f"the replicates of {name1} and {name2} do not reproduce the SE of their fit ({se:.6g} and "
+                             f"{float(fit.gamma_total[1]):.6g})")
+        self.entries[name1, name2] = reps
+        self.people.update({name1: int(round(float(p.n1_scale))), name2: int(round(float(p.n2_scale)))})
+
+    def model(self, traits: Sequence[str], *, made_from: str) -> Model:
+        n, B = len(traits), self.sizes.size
+        components = [*self.classes, "total"] if len(self.classes) > 1 else ["total"]
+        values = np.full((len(components), B + 1, n, n), np.nan)
+        for (a, b), reps in self.entries.items():
+            i, j = traits.index(a), traits.index(b)
+            values[:, :, i, j] = values[:, :, j, i] = reps.T
+        names, estimate, replicates, groups = genetic_matrix(traits, components, values[:, -1], values[:, :-1])
+        blocks, weights = block_definition(
+            B, sizes=self.sizes, rule="chromosomes" if self.chromosomes else "contiguous, equal SNP counts",
+            n_snps=self.n_snps, snp_axis=self.snp_axis, weights_source="the SNPs of each block of the fits")
+        return Model(
+            parameters=names, estimate=estimate, replicates=replicates, block_weights=weights, blocks=blocks,
+            groups=groups, command="fit", status=_route_status("fit", ()), traits=list(traits),
+            classes=self.classes if len(self.classes) > 1 else [], sample={"n_snps": self.n_snps},
+            counts={f"GWAS N of {name} less its covariate rank": self.people[name] for name in traits},
+            source={"made_from": made_from},
+            notes=["G is the genetic covariance of the standardized traits; its diagonal is the covariance of each trait "
+                   "with itself (close to its h2)"]).validate()
+
+
+def _snp_axis(snps: Any) -> str:
+    digest = hashlib.sha256()
+    for start in range(0, len(snps), 1 << 20):
+        digest.update(("\n".join(map(str, snps[start:start + (1 << 20)])) + "\n").encode("utf-8"))
+    return digest.hexdigest()
 
 
 # ------------------------------------------------------------------------------------------------------- G×E fits

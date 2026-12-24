@@ -273,6 +273,32 @@ def matrix_group(labels: Sequence[str], index: np.ndarray, *, axis_name: str, ro
                  component=component)
 
 
+def genetic_matrix(labels: Sequence[str], components: Sequence[str], G: np.ndarray, replicates: np.ndarray, *,
+                   axis_name: str = "trait") -> tuple[list[str], np.ndarray, np.ndarray, dict]:
+    """The parameters of a genetic covariance matrix: names, estimates, replicates (B, p) and groups.
+
+    G is (components, n, n) and ``replicates`` (components, B, n, n), symmetric; the parameters are the entries on and
+    above the diagonal of every component, less those that are not finite (pairs that were not fitted). The groups are ``G``,
+    the component "total", and ``G_<component>`` for the others, with the role genetic covariance."""
+    names, estimate, columns, groups = [], [], [], {}
+    n = len(labels)
+    for c, component in enumerate(components):
+        index = np.full((n, n), -1, dtype=np.int64)
+        for i in range(n):
+            for j in range(i, n):
+                if not np.isfinite(G[c, i, j]):
+                    continue
+                index[i, j] = index[j, i] = len(names)
+                names.append(identifier("G", *(() if component == "total" else (component,)), labels[i], labels[j]))
+                estimate.append(G[c, i, j])
+                columns.append(replicates[c, :, i, j])
+        groups["G" if component == "total" else identifier("G", component)] = matrix_group(
+            labels, index, axis_name=axis_name, role=GENETIC_COVARIANCE, component=component)
+    if not names:
+        raise ModelError("the matrix has no finite entry")
+    return unique_identifiers(names), np.asarray(estimate, dtype=np.float64), np.column_stack(columns), groups
+
+
 # ------------------------------------------------------------------------------------------------------- model
 @dataclass
 class Model:

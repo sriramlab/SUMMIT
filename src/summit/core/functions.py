@@ -23,12 +23,14 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import re
 from typing import Sequence
 
 import numpy as np
 from scipy import stats
 
+from .io import atomic_path
 from .jackknife import delete_one
 from .model import ADDED_TERMS, Model, ModelError, pairable
 
@@ -332,3 +334,26 @@ def evaluate(function: Function, models: Sequence[Model], names: Sequence[str], 
             "se_jackknife": se_jk, "se_between_block": se_cb, "n_eff": n_eff, "df": float(df), "t": t, "p": p,
             "ci_low": estimate - half, "ci_high": estimate + half, "replicates_used": total - left_out,
             "replicates": total, "blocks": blocks, "note": "; ".join(dict.fromkeys(notes))}
+
+
+# ------------------------------------------------------------------------------------------------------ tables
+COLUMNS = ("name", "expression", "estimate", "se", "se_jackknife", "se_between_block", "n_eff", "df", "t", "p",
+           "ci_low", "ci_high", "replicates_used", "replicates", "blocks", "note")
+
+
+def format_value(x) -> str:
+    if isinstance(x, float):
+        return "nan" if not np.isfinite(x) else f"{x:.6g}"
+    return str(x)
+
+
+def write_table(path: str | os.PathLike, rows: Sequence[dict], *, first: Sequence[str] = (),
+                overwrite: bool = False) -> Path:
+    """Write the rows of ``evaluate`` as a tab-separated table, atomically; ``first`` names further columns to put first."""
+    columns = (*first, *COLUMNS)
+    with atomic_path(path, exclusive=not overwrite) as tmp, open(tmp, "w", encoding="utf-8") as handle:
+        handle.write("\t".join(columns) + "\n")
+        for row in rows:
+            handle.write("\t".join(repr(float(row[c])) if isinstance(row[c], float) and np.isfinite(row[c])
+                                   else format_value(row[c]).replace("\t", " ") for c in columns) + "\n")
+    return Path(path)

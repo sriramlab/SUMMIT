@@ -72,6 +72,10 @@ def _njack(value: str) -> str:
 OPTION_HELP = {
     "geno": dict(help="genotypes: PREFIX of PLINK files PREFIX.bed, .bim and .fam"),
     "pheno": dict(help="phenotype table: FID IID (or IID) then one column per trait"),
+    "readings": dict(help="table of repeated readings, one row each: FID IID (or IID), the time, and one column per trait"),
+    "time": dict(metavar="NAME", help="column of --readings with the time of each reading, such as age"),
+    "source": dict(metavar="NAME", help="column of --readings naming where each reading comes from (each source has its own "
+                                        "mean and noise)"),
     "trait": dict(action="append", metavar="NAME", help="trait column(s); repeat or separate with commas"),
     "covar": dict(help="covariate table: FID IID (or IID) then one column per covariate"),
     "contexts": dict(help="context table: FID IID then one column per context, such as age, sex or a treatment"),
@@ -108,7 +112,8 @@ OPTION_HELP = {
                                "the SNP-block jackknife alone)"),
     "write_model": dict(action="store_true",
                         help="also write the model file OUT.model.npz (estimates, jackknife replicates and block "
-                             "weights), which summit report --function and summit propagate read"),
+                             "weights), which summit report --function and summit propagate read; with --matrix it "
+                             "holds the genetic covariance matrix of the traits, on the SNPs that every trait keeps"),
 }
 
 FLAG = dict(out="--out", threads="--num-threads", memory_gib="--memory-gib", seed="--seed", block_size="--block-size",

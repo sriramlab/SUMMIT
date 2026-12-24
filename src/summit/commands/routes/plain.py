@@ -9,6 +9,8 @@ from ..steps import Call, Context, FLAG, Step, is_rg_manifest, ld_header, ldscor
 def _fit_sumstats(ctx: Context) -> list[Call]:
     """summit fit [relatives]: heritability from one input, genetic correlation from two (or an rg manifest)."""
     a = ctx.args
+    if a.write_model and not a.matrix:
+        raise core_cli.CommandError("--write-model goes with --matrix: it writes the genetic covariance matrix of the traits")
     if (a.geno or a.pheno) and "relatives" in ctx.keywords:
         raise core_cli.CommandError("summit fit relatives starts from statistics that carry the related pairs' part "
                                     "(summit sumstats relatives) and LD scores with LD_REL columns (summit ldscore "
@@ -74,23 +76,27 @@ def _fit_matrix(ctx: Context, items=None, ldscores=None) -> list[Call]:
     if not a.out:
         raise core_cli.CommandError("summit fit --matrix needs --out (a directory)")
     items = items or _matrix_inputs(ctx)
-    pairs_file = a.out + ".pairs.tsv"
+    pairs = [(items[i], items[j]) for i in range(len(items)) for j in range(i + 1, len(items))]
+    return fit_pairs(ctx, pairs, a.out, ldscores or ldscore_file(a.ldscores), write_model=a.write_model)
+
+
+def fit_pairs(ctx: Context, pairs, out: str, ldscores: str, *, write_model: bool = False) -> list[Call]:
+    """The genetic correlation of pairs of traits, each trait given as (name, summary statistics): the table of the pairs,
+    then the fits (a directory ``out``), and with ``write_model`` their joint matrix OUT.model.npz."""
+    pairs_file = out + ".pairs.tsv"
 
     def write_pairs() -> int:
         from ...core import io as core_io
-        rows = ["phen1\tphen2\tsumstats1\tsumstats2"]
-        for i in range(len(items)):
-            for j in range(i + 1, len(items)):
-                rows.append("\t".join((items[i][0], items[j][0], items[i][1], items[j][1])))
+        rows = ["phen1\tphen2\tsumstats1\tsumstats2"] + ["\t".join((a[0], b[0], a[1], b[1])) for a, b in pairs]
         core_io.atomic_write_text(pairs_file, "\n".join(rows) + "\n")
         return 0
 
-    n = len(items)
-    write = Call([], function=write_pairs, label=f"{n * (n - 1) // 2} pair{'s' if n > 2 else ''} of {n} traits",
+    traits = len({item[0] for pair in pairs for item in pair})
+    write = Call([], function=write_pairs, label=f"{len(pairs)} pair{'s' if len(pairs) > 1 else ''} of {traits} traits",
                  shown=f"write {pairs_file}")
-    tokens = ["--rg", pairs_file, "--ldscores", ldscores or ldscore_file(a.ldscores), "--out", a.out]
+    tokens = ["--rg", pairs_file, "--ldscores", ldscores, "--out", out]
     tokens += tokens_for(ctx, ["annot", "njack", "seed", "threads", "quiet"],
-                          dict(FLAG, annot="--annot", njack="--njack"))
+                          dict(FLAG, annot="--annot", njack="--njack")) + (["--write-model"] if write_model else [])
     return [write, Call(tokens + ctx.extra, label="heritability of each trait and genetic correlation of each pair")]
 
 
@@ -148,7 +154,8 @@ command("report", "a readable description and check of a SUMMIT output", rank=8,
 FIT_PLAIN = Step((), "heritability (one input) or genetic correlation (two inputs, or an rg manifest); with --geno "
                      "and --pheno, the LD scores and summary statistics first (kept as OUT.ld.* and OUT.gwas.sumstats)",
                  {n: None for n in ("sumstats", "ldscores", "annot", "njack", "seed", "geno", "pheno", "trait",
-                                    "covar", "keep", "matrix", "device", "threads", "memory_gib", "quiet", "overwrite")},
+                                    "covar", "keep", "matrix", "write_model", "device", "threads", "memory_gib", "quiet",
+                                    "overwrite")},
                  build=_fit_sumstats, older="--h2, --rg", results=("{out}.results.tsv",))
 
 route("ldscore", "", {

@@ -19,7 +19,7 @@ the previous form ([below](#options-of-the-previous-form)).
 |---|---|---|
 | [`summit ldscore`](LD-scores.md) | LD scores | genotypes, and contexts or covariates where needed |
 | [`summit ldmatrix`](LD-matrices.md) | regional LD matrices for fine-mapping | genotypes, phenotypes and covariates; panel genotypes with `admixed` |
-| [`summit sumstats`](Summary-statistics.md) | summary statistics | genotypes, phenotypes and covariates |
+| [`summit sumstats`](Summary-statistics.md) | summary statistics | genotypes, phenotypes (or repeated readings) and covariates |
 | [`summit fit`](Heritability-and-genetic-correlation.md) | h², rg, G×E variance components, liability-scale PCGC fits, cross-quantile matrices | none, unless given `--geno` and `--pheno`, or `--pheno-rg`; with `quantile`, the rank-based phenotype files |
 | [`summit finemap`](Fine-mapping.md) | inclusion probabilities and credible sets of a region | none |
 | [`summit propagate`](Propagate.md) | the genetic covariance of derived phenotypes | the target sample's phenotypes in `--step loadings` |
@@ -35,6 +35,8 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--pheno FILE` | phenotype table, `FID IID` then one column per trait; `summit sumstats` also accepts `IID` alone |
 | `--trait NAME` | trait columns; repeat the option or separate names with commas |
 | `--covar FILE` | covariate table, `FID IID` then one column per covariate; `summit sumstats` also accepts `IID` alone |
+| `--readings FILE` | repeated readings, one row per reading with `FID IID`, the time and one column per trait ([Longitudinal traits](Longitudinal-traits.md)) |
+| `--time NAME`, `--source NAME` | columns of `--readings` with the time of each reading and where it comes from |
 | `--contexts FILE` | context table, `FID IID` then one column per context, an exposure such as age, sex or a treatment |
 | `--context NAME` | context columns of `--contexts`, separated by commas, each fitted as its own model; `summit ldscore gxe` and `summit sumstats gxe` use every column by default, and `summit fit gxe` takes one and needs it when the LD scores hold several contexts |
 | `--keep FILE` | people to analyze ([Input files](Input-files.md#covariates-contexts-and-phenotypes) gives the format of each command) |
@@ -51,6 +53,7 @@ the previous form ([below](#options-of-the-previous-form)).
 |---|---|
 | `--method NAME` | estimator of `summit fit binary`, `pcgc` (default), `liability`, `pcgc-inverse`, `pcgc-basis` or `pcgc-ld` ([PCGC methods](PCGC-methods.md)) |
 | `--matrix` | in `summit fit`, h² of each trait and rg of every pair ([`summit fit`](Heritability-and-genetic-correlation.md#many-traits)) |
+| `--write-model` | also write the estimates and their jackknife replicates as `OUT.model.npz`, in `summit fit --matrix` and `summit fit gxe` ([Reports](Reports.md#model-files)) |
 | `--njack N` | number of jackknife blocks (default 200; `chr` for `summit fit gxe`), or `chr` for one block per chromosome |
 | `--nxe-se auto\|on\|off` | person-level term of the standard errors of N×E in `summit sumstats gxe` and `summit fit gxe` (default `auto`); `off` skips the two weighted copies of each trait and leaves the N×E standard errors blank ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
 | `--crossblock-se auto\|on\|off` | between-block signal term of the standard errors of `summit fit gxe` (default `auto`: added when the reference carries its per-block LD scalars; `off` keeps the SNP-block jackknife alone) ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
