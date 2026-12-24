@@ -8,8 +8,9 @@ else (background.py). `fit` therefore takes H and u and does not know where they
 
 theta is a sum of L effects, each at one variant, drawn with the prior probabilities pi, of size N(0, V_l). Every effect
 is updated given the others, and V_l is set to the maximum of its marginal likelihood, or to 0 when no value beats 0.
-That likelihood can have two maxima in V, so the search looks at a grid of log V before it refines. Each update raises
-the lower bound of the log-likelihood, `objective`.
+That likelihood can have two maxima in V, so the search looks at a grid of log V before it refines. Most sweeps skip the
+search and take V_l = E theta_l^2, the EM step; the last one searches. Each update raises the lower bound of the
+log-likelihood, `objective`.
 
 Reference: Wang, Sarkar, Carbonetto and Stephens (2020), J R Stat Soc B 82:1273; Zou et al. (2022), PLoS Genet
 18:e1010299 for the form on summary statistics.
@@ -24,6 +25,8 @@ LOG_SCALES = np.linspace(-7.0, 14.0, 43)            # grid of log V, for effects
 BAND = 256                                           # rows of R converted to double precision at a time
 TRIAL_SWEEPS = 200                                   # of a fit that may be set aside
 DROPPED = 1e-6                                       # total change of the effects a product may leave out, z scale
+SINGLE = 1.0                                         # total change whose products may be summed in single precision
+SEARCH_EVERY = 10                                    # sweeps between two searches for the size of every effect
 
 
 class FitError(RuntimeError):
@@ -137,10 +140,20 @@ def product(H, columns):
 
 
 def _change(xp, H, change):
-    """H @ change, from the rows of H where the change is not negligible."""
+    """H @ change. The smallest entries, DROPPED in total, are left out, and those of at most SINGLE in total are summed in
+    the precision of H, where their rounding is far below the noise."""
     size = xp.abs(change)
-    used = xp.flatnonzero(size > DROPPED / size.size)
-    return product(H, change) if used.size > size.size // 8 else product(H[used], change[used])
+    order = xp.argsort(size)
+    dropped, single = (int(k) for k in xp.searchsorted(xp.cumsum(size[order]), xp.asarray([DROPPED, SINGLE])))
+    small, large = order[dropped:single], order[single:]
+    out = product(H[large], change[large]) if large.size else xp.zeros(size.size)
+    if small.size > size.size // 8:
+        rest = xp.zeros(size.size, dtype=H.dtype)
+        rest[small] = change[small]
+        out = out + rest @ H
+    elif small.size:
+        out = out + change[small].astype(H.dtype) @ H[small]
+    return out
 
 
 def fit(H, u, weights, *, effects: int = 10, start: Fit | None = None, people: float | None = None, noise: float = 1.0,
@@ -164,13 +177,17 @@ def fit(H, u, weights, *, effects: int = 10, start: Fit | None = None, people: f
     prior = _Prior(xp, whole / state.noise, log_prior)
     total = state.products.sum(axis=0)
     penalty = np.zeros(effects)                                       # KL divergence of each effect from its prior
-    objective, inclusion = -np.inf, state.inclusion()
+    objective, inclusion, settled = -np.inf, state.inclusion(), False
     for sweep in range(1, max_sweeps + 1):
+        search = settled or sweep <= 2 or sweep % SEARCH_EVERY == 0
         spread = 0.0                                                  # E theta'H theta beyond the squared mean
         for l in range(effects):
+            if not search and state.scale[l] == 0.0:
+                continue
             old = state.probability[l] * state.mean[l]
             score = (u - total + state.products[l]) / state.noise
-            state.scale[l] = prior.best_scale(score, state.scale[l])
+            state.scale[l] = (prior.best_scale(score, state.scale[l]) if search else
+                              float((state.probability[l] * state.second[l]).sum()))
             if state.scale[l] == 0.0:
                 state.probability[l], state.mean[l], state.second[l] = xp.exp(log_prior), 0.0, 0.0
                 state.log_bf[l] = penalty[l] = 0.0
@@ -205,7 +222,8 @@ def fit(H, u, weights, *, effects: int = 10, start: Fit | None = None, people: f
         if objective < previous - 1e-6 * max(1.0, abs(previous)) - tolerance:
             raise FitError("the objective of the fit fell; the LD matrix is not positive semidefinite or does not match "
                            "the statistics")
-        if sweep > 1 and objective - previous < tolerance and float(xp.abs(inclusion - before).max()) < tolerance:
+        settled = objective - previous < tolerance and float(xp.abs(inclusion - before).max()) < tolerance
+        if settled and search and sweep > 1:
             state.converged = True
             break
     state.objective, state.sweeps = float(objective), sweep

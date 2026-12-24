@@ -34,6 +34,8 @@ from typing import Iterator, Sequence
 
 import numpy as np
 
+from .design import inverse_factors
+
 STANDARD, FINE = 3, 5
 PERSON_CHUNK = 65536                    # people per matrix product (a multiple of 16)
 RARE = 0.1                              # share of people below which a row of genotypes counts as rare
@@ -238,6 +240,29 @@ class Products:
         first = _positions(first, left.shape[1], "first (columns)")
         second = None if second is None else _positions(second, left.shape[1], "second (columns)")
         return self._missing_products(people, offsets, left, first, second, right, wide)
+
+    def marked_lists(self, people, offsets, start, marks, columns: int):
+        """The lists of missing_people split by marks: for each list and each of `columns` marks, the people of the list who
+        carry the mark, in the same form. Person i carries marks[start[i]: start[i + 1]] (arrays of this device)."""
+        xp, lists = self.xp, offsets.size - 1
+        carried = start[people + 1] - start[people]
+        ends = xp.cumsum(carried)
+        total = int(ends[-1]) if people.size else 0
+        entry = xp.searchsorted(ends, xp.arange(total), side="right")
+        mark = marks[start[people[entry]] + xp.arange(total) - (ends - carried)[entry]]
+        key = xp.searchsorted(xp.asarray(offsets[1:]), entry, side="right") * columns + mark
+        size = self.to_host(xp.bincount(key, minlength=lists * columns))
+        return people[entry[xp.argsort(key)]], np.r_[0, np.cumsum(size)].astype(np.int64)
+
+    def factor_solve(self, gram, sides, least):
+        """L^-1 sides, with L the Cholesky factor of each of the symmetric matrices `gram` (m x K x K) and sides m x K x r,
+        and how many columns of each were left out, with zeros in their rows: those whose pivot is not above `least`
+        (d x K, for the matrices i with i mod d)."""
+        m, size = gram.shape[:2]
+        least = self.xp.asarray(least, dtype=self.xp.float64)
+        if gram.shape != (m, size, size) or sides.shape[:2] != (m, size) or least.shape[1] != size or m % len(least):
+            raise ValueError("factor_solve takes gram (m x K x K), sides (m x K x r) and least (d x K), m a multiple of d")
+        return self._factor_solve(gram, sides, least)
 
     def forward(self, block: Block, weights, variants=None):
         """Gb over `variants` of the block (positions; default: all). `weights` is columns x variants (float64);
@@ -477,6 +502,10 @@ class Products:
             rows = left[people[a:b]].astype(np.float64)
             value[:] = (rows[:, first] if second is None else rows[:, first] * rows[:, second]).T @ right[people[a:b]]
         return out
+
+    def _factor_solve(self, gram, sides, least):
+        factors, _, lost = inverse_factors(np, gram, np.tile(least, (len(gram) // len(least), 1)))
+        return factors @ sides, lost
 
     def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, words, base, unit) -> Iterator[tuple]:
         """(sum over `variants` of allele counts times `words`, plus the sum over variants[gaps] of missing calls times

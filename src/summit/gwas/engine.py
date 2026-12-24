@@ -18,9 +18,10 @@ import time
 import numpy as np
 
 from .. import gwascore
+from ..core.design import inverse_factors
 from . import families as families_mod
 from .families import Z_TRIGGER  # noqa: F401  (kept importable from here)
-from .linear import KEPT_VARIATION, inverse_factors, linear_statistics
+from .linear import KEPT_VARIATION, linear_statistics
 from .setup import Setup
 
 

@@ -16,26 +16,6 @@ import numpy as np
 KEPT_VARIATION = 1e-9                   # least share of a covariate's variation (after those before it) that must remain
 
 
-def inverse_factors(xp, gram, full=None):
-    """For symmetric matrices `gram` (... x K x K): lower triangular R with R'R = gram^-1, the pivots d of the
-    factorization (... x K: each column's sum of squares after the columns before it), and how many columns are left out.
-    Column k is left out, with a row of zeros in R, when its pivot is not above KEPT_VARIATION * full[..., k]."""
-    size = gram.shape[-1]
-    out, pivots = xp.zeros_like(gram), xp.zeros(gram.shape[:-1])
-    lost = xp.zeros(gram.shape[:-2], dtype=xp.int32)
-    for k in range(size):
-        before = out[..., :k, :k]
-        row = gram[..., k: k + 1, :k] @ before.swapaxes(-1, -2)
-        pivot = gram[..., k, k] - xp.square(row[..., 0, :]).sum(axis=-1)
-        keep = pivot > (0.0 if full is None else KEPT_VARIATION * full[..., k])
-        scale = keep / xp.sqrt(xp.where(keep, pivot, 1.0))
-        out[..., k, :k] = -scale[..., None] * (row @ before)[..., 0, :]
-        out[..., k, k] = scale
-        pivots[..., k] = pivot
-        lost += ~keep
-    return out, pivots, lost
-
-
 def linear_statistics(xp, u, xpx, ypy, n, s, ss, rank, vif):
     """Effect and standard error per allele, NaN where the variant cannot be tested: no variation left, or an inflation of
     its variance by the covariates above `vif`. `n`, `s` and `ss` are the number of people, the sum and the sum of squares

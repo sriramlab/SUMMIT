@@ -143,6 +143,30 @@ extern "C" __global__ void person_squares(const u32* packed, int words, int n, c
     for (int t = 0; t < 16; ++t) if (16 * k + t < n) out[16 * k + t] = a[t];
 }
 
+// Cholesky factors of symmetric matrices, and L^-1 of the sides appended to them. Matrix b lies in a[b], K x height:
+// column p of the matrix, then row p of its sides. A column whose pivot is not above least[b mod kinds] becomes 0. The
+// entries of a column below the pivot are divided among the threads; each barrier makes the writes before it visible.
+extern "C" __global__ void factor_solve(double* a, int K, int height, const double* least, int kinds, int* lost) {
+    double* m = a + (i64)blockIdx.x * K * height; const double* bound = least + (i64)(blockIdx.x % kinds) * K;
+    int left_out = 0;
+    for (int j = 0; j < K; ++j) {
+        double* column = m + (i64)j * height;
+        for (int i = j + threadIdx.x; i < height; i += blockDim.x) {
+            double s = column[i];
+            for (int p = 0; p < j; ++p) s = fma(-m[(i64)p * height + i], m[(i64)p * height + j], s);
+            column[i] = s;
+        }
+        __syncthreads();
+        double pivot = column[j]; bool keep = pivot > bound[j];
+        double scale = keep ? 1.0 / sqrt(pivot) : 0.0;
+        left_out += !keep;
+        __syncthreads();
+        for (int i = j + threadIdx.x; i < height; i += blockDim.x) column[i] *= scale;
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) lost[blockIdx.x] = left_out;
+}
+
 // out[r, i] += values[r, code of person i at variant variants[r]].
 extern "C" __global__ void add_genotypes(const u32* packed, int words, int n, const int* variants, const double* values,
                                          double* out) {
@@ -534,6 +558,14 @@ class CudaProducts(Products):
                   cp.asarray(second, dtype=cp.int32), np.int32(first.size), right, np.int32(right.shape[1]), out,
                   tasks=(first.size * -(-right.shape[1] // SPREAD) + 127) // 128, digits=STANDARD if left.dtype == cp.float32 else FINE)
         return out
+
+    def _factor_solve(self, gram, sides, least):
+        cp = self.xp
+        m, size, columns = sides.shape
+        held = cp.concatenate([gram, sides], axis=2)
+        lost = cp.empty(m, dtype=cp.int32)
+        self._run("factor_solve", m * 128, 128, held, np.int32(size), np.int32(size + columns), least, np.int32(len(least)), lost)
+        return held[:, :, size:], lost
 
     def _person_check(self, block: Block, variants, u, v, one, lo: int, hi: int):
         """one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 over `variants` for people lo..hi-1; the last word is padded

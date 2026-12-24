@@ -49,6 +49,27 @@ def pivoted_rank(design: np.ndarray, *, rtol: float | None = None) -> tuple[int,
     return int(np.count_nonzero(diagonal > tolerance)), pivot
 
 
+def inverse_factors(xp, gram, least=0.0):
+    """For symmetric matrices `gram` (... x K x K): lower triangular R with R'R = gram^-1, the pivots of the factorization
+    (... x K: each column's sum of squares after the columns before it), and how many columns are left out. Column k is
+    left out, with a row of zeros in R, when its pivot is not above `least` (a number, or ... x K). NumPy or CuPy."""
+    size = gram.shape[-1]
+    least = xp.broadcast_to(xp.asarray(least, dtype=xp.float64), gram.shape[:-1])
+    out, pivots = xp.zeros_like(gram), xp.zeros(gram.shape[:-1])
+    lost = xp.zeros(gram.shape[:-2], dtype=xp.int32)
+    for k in range(size):
+        before = out[..., :k, :k]
+        row = gram[..., k: k + 1, :k] @ before.swapaxes(-1, -2)
+        pivot = gram[..., k, k] - xp.square(row[..., 0, :]).sum(axis=-1)
+        keep = pivot > least[..., k]
+        scale = keep / xp.sqrt(xp.where(keep, pivot, 1.0))
+        out[..., k, :k] = -scale[..., None] * (row @ before)[..., 0, :]
+        out[..., k, k] = scale
+        pivots[..., k] = pivot
+        lost += ~keep
+    return out, pivots, lost
+
+
 def separation(gram: np.ndarray) -> np.ndarray:
     """Of each column of a design with cross-products `gram`: the part of its length outside the span of the others, 1 when
     it is orthogonal to them. Zeros where rounding could hide a dependence."""

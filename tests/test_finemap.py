@@ -434,3 +434,16 @@ def test_statistics_of_fewer_people_give_one_effect(fitted):
     table.loc[8, "Z"] = np.nan
     result = run.finemap_trait(region, table, "y", in_sample=True)
     assert result.record["without_statistics"] == 1 and len(result.variants) == len(table) - 1
+
+
+def test_products_of_a_change_match_the_whole_product_in_double_precision():
+    """A change is split into entries left out, summed in the matrix's own precision, and summed in double precision."""
+    rng = np.random.default_rng(5)
+    p = 3000
+    x = rng.normal(size=(4000, p)) + rng.normal(size=(4000, 1))
+    R = np.corrcoef(x, rowvar=False).astype(np.float32)
+    even = np.full(p, 0.3 / p) * rng.normal(size=p)
+    peaked = np.where(np.arange(p) < 12, 200.0 * rng.normal(size=p), 0.0)
+    for change in (even, peaked, even + peaked, 1e-12 * even, np.zeros(p)):
+        found = effects._change(np, R, change)
+        np.testing.assert_allclose(found, R.astype(np.float64) @ change, atol=3e-6)

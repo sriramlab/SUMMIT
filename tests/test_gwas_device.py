@@ -130,6 +130,26 @@ def test_a_covariate_category_without_any_call(devices, tmp_path):
 
 
 @pytest.mark.parametrize("precision", ["single", "double"])
+def test_traits_measured_in_few_and_in_most_people(devices, tmp_path, precision, monkeypatch):
+    """Sums over missing calls start from everyone for the one kind and from the trait's own people for the other."""
+    rng = np.random.default_rng(12)
+    n, m = 900, 90
+    X = rng.binomial(2, rng.uniform(0.05, 0.5, m), (n, m)).astype(float)
+    X[rng.random((n, m)) < rng.choice([0.0, 0.02, 0.2], m)] = np.nan
+    C = np.column_stack([rng.normal(size=(n, 2)), np.eye(4)[rng.integers(0, 4, n)][:, 1:]])
+    Y = 0.2 * np.nan_to_num(X[:, :6], nan=1.0) + C[:, :1] + rng.normal(size=(n, 6))
+    for share, traits in ((0.25, [0, 3]), (0.95, [1]), (0.4, [2]), (0.8, [4])):      # 5: everyone; 0 and 3: the same people
+        Y[np.ix_(rng.random(n) > share, traits)] = np.nan
+    data, seen = _written(tmp_path, X, Y, C), []
+    make = device_pass._Worker.__init__
+    monkeypatch.setattr(device_pass._Worker, "__init__", lambda self, *a: (make(self, *a), seen.append(self.fewer)) and None)
+    got, cpu = (_run(data, tmp_path / out, options=dict(precision=precision, **more))
+                for out, more in (("x", dict(device="cuda")), ("cpu", {})))
+    assert np.asarray(seen[0].tolist()).sum() == 2 and len(seen[0]) == 5
+    _same(got, cpu, ("beta", "se", "n", "af"), 3e-5 if precision == "single" else 1e-7)
+
+
+@pytest.mark.parametrize("precision", ["single", "double"])
 def test_person_with_an_extreme_trait_value(devices, tmp_path, precision):
     """A code left in the data, far from every other value: where its person has no call, the regression is one without it."""
     rng = np.random.default_rng(2)

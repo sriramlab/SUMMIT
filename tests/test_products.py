@@ -96,8 +96,39 @@ def test_products_match_dense_arithmetic(device, case):
             np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, np.arange(1, 4))), plain, atol=tolerance * n)
             np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, first, second, wide=True)), pairs,
                                        atol=1e-6 * n if kind is np.float32 else tolerance * n)
+        marked = rng.random((n, 3)) < [0.1, 0.0, 0.7]
+        lists, begins = p.marked_lists(people, offsets, p.xp.asarray(np.r_[0, np.cumsum(marked.sum(axis=1))]),
+                                       p.xp.asarray(np.nonzero(marked)[1]), 3)
+        lists = [np.sort(part) for part in np.split(p.to_host(lists), begins[1:-1])]
+        assert begins[-1] == sum(map(len, lists)) and len(lists) == 18
+        for k, part in enumerate(lists):
+            np.testing.assert_array_equal(part, np.flatnonzero(here[some[k // 3]] & marked[:, k % 3]))
         np.testing.assert_allclose(p.to_host(p.gram(b)), h.T @ h, atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.gram(b, p.block(plink_bytes(counts)[4:20]))), h.T @ g[:, 4:20], atol=1e-8)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("size, columns", [(1, 1), (17, 3), (140, 2)])
+def test_factors_leave_out_columns_without_a_part_of_their_own(device, size, columns):
+    rng = np.random.default_rng(size)
+    p = open_products(device, 8)
+    x = rng.standard_normal((6, 3 * size, size))
+    lost = {0: [], 1: [size - 1], 2: [size // 2, size - 1], 3: [], 4: [0], 5: []}
+    for i, left_out in lost.items():
+        for k in left_out:                                                 # a sum of the columns before it, or nothing
+            x[i, :, k] = x[i, :, :k].sum(axis=1)
+    gram, sides = x.swapaxes(1, 2) @ x, rng.standard_normal((6, size, columns))
+    least = 1e-9 * np.stack([np.ones(size), np.full(size, 2.0)])
+    solved, count = (p.to_host(v) for v in p.factor_solve(p.xp.asarray(gram), p.xp.asarray(sides), least))
+    for i, left_out in lost.items():
+        left_out = sorted(set(left_out))
+        kept = np.setdiff1d(np.arange(size), left_out)
+        assert count[i] == len(left_out) and not solved[i, left_out].any()
+        if kept.size:
+            truth = np.linalg.solve(np.linalg.cholesky(gram[i][np.ix_(kept, kept)]), sides[i, kept])
+            np.testing.assert_allclose(solved[i, kept], truth, atol=1e-9 * max(1.0, np.abs(truth).max()))
+    with pytest.raises(ValueError, match="multiple of d"):
+        p.factor_solve(p.xp.asarray(gram), p.xp.asarray(sides), np.ones((4, size)))
 
 
 @pytest.mark.parametrize("digits", [STANDARD, FINE])
