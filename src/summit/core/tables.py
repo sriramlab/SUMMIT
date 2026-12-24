@@ -142,7 +142,8 @@ def _numbers(series: pd.Series, missing: Iterable[str]) -> tuple[np.ndarray, int
 
 
 def _header(path: str | os.PathLike | io.BytesIO, source: str) -> tuple[list[str], str]:
-    """The column names and the delimiter: a tab when the header is delimited by tabs alone, else any whitespace."""
+    """The column names and the delimiter: a tab when the header is delimited by tabs alone, else any whitespace. A first
+    row with more fields than the header is refused here, because pandas would take its first field for a row name."""
     names = []
     for delimiter in ("\t", r"\s+"):
         if isinstance(path, io.BytesIO):
@@ -152,13 +153,20 @@ def _header(path: str | os.PathLike | io.BytesIO, source: str) -> tuple[list[str
         except pd.errors.EmptyDataError:
             raise TableError(f"{source} is empty") from None
         names.append([str(name) for name in row.iloc[0]])
-    if isinstance(path, io.BytesIO):
-        path.seek(0)
     header = names[1]
     if len(set(header)) != len(header):
         dup = sorted({name for name in header if header.count(name) > 1})
         raise TableError(f"{source}: repeated column name(s) {', '.join(map(repr, dup))}")
-    return header, "\t" if names[0] == header else r"\s+"
+    delimiter = "\t" if names[0] == header else r"\s+"
+    if isinstance(path, io.BytesIO):
+        path.seek(0)
+    try:
+        pd.read_csv(path, sep=delimiter, header=None, nrows=2, dtype=str, keep_default_na=False)
+    except pd.errors.ParserError:
+        raise TableError(f"{source}: rows have more fields than the header") from None
+    if isinstance(path, io.BytesIO):
+        path.seek(0)
+    return header, delimiter
 
 
 def _read(path: str | os.PathLike, columns: Iterable[str] | None, categorical: Iterable[str], missing: Iterable[str],
@@ -192,8 +200,6 @@ def _read(path: str | os.PathLike, columns: Iterable[str] | None, categorical: I
         raise TableError(f"{source}: rows have different numbers of fields ({str(error).split(':', 1)[0]})") from None
     if raw.empty:
         raise TableError(f"{source} has a header but no rows")
-    if not isinstance(raw.index, pd.RangeIndex):
-        raise TableError(f"{source}: rows have more fields than the header")
     short = int((raw[header[-1]] == "").sum()) if delimiter != "\t" else 0
     if short:
         raise TableError(f"{source}: {short} row(s) have fewer fields than the header; write NA for a missing value, or "

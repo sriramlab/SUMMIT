@@ -100,6 +100,9 @@ def test_table_with_tabs_keeps_empty_fields_in_their_column(tmp_path):
     ("FID\tIID\ta\tb\n1\t1\t2\t3\n2\t2\t4\t5\t6\n", "fields"),       # one field too many, between tabs
     ("FID IID a b\n1 1 2 3\n2 2 4 5 6\n", "fields"),                      # and between spaces
     ("FID IID a b\n1 1 2 3 4\n2 2 4 5 6\n", "more fields than the header"),
+    ("FID IID a\n0 S1 S1 2\n1 S2 S2 3\n", "more fields than the header"),     # row names without a column name, as R writes
+    ("FID\tIID\ta\n1\t1\t2\t\n2\t2\t3\t\n", "more fields than the header"),    # a tab at the end of each row
+    ("\nFID IID a\n\n1 S1 S1 2\n2 S2 S2 3\n", "more fields than the header"),
     ("FID IID a b\n1 1 2\n2 2 4 5\n", "1 row\\(s\\) have fewer fields"),
     ("FID\tIID\ta\n1 1 2\n2 2 3\n", "2 row\\(s\\) are delimited by spaces|text|identifier"),
     ("FID IID a a\n1 1 2 3\n", "repeated column name"),
@@ -109,6 +112,11 @@ def test_table_with_a_wrong_shape_is_refused(tmp_path, text, message):
     for read in (tables.read_table, tables.read_repeated):
         with pytest.raises(tables.TableError, match=message):
             read(_table(tmp_path, text))
+
+
+def test_table_with_blank_lines_and_spaces_at_the_end_of_rows(tmp_path):
+    t = tables.read_table(_table(tmp_path, "\nFID IID a b\n\n1 1 2 3 \n2 2 4 5  \n"))
+    np.testing.assert_array_equal(t.values, [[2, 3], [4, 5]])
 
 
 def test_table_missing_numbers_however_written_and_logical_values(tmp_path):
