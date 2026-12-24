@@ -40,6 +40,7 @@ correlation needs. On a synthetic benchmark it ran faster than plink2 and regeni
 | `--text` | also write one compressed table per trait |
 | `--out PREFIX` | output prefix; the statistics go to `PREFIX.sumstats/` |
 | `--threads`, `--memory-gib` | threads and memory budget (default every CPU the process may use and 90% of the available memory) |
+| `--device NAME` | where the genotype products run, `cpu` (default), `cuda`, `cuda:0,1` or `auto` ([GPUs](Installation.md#gpus)) |
 | `--part K/N`, `--merge` | split the variants into N parts run separately, then join them ([below](#splitting-a-run-into-parts)) |
 
 In the phenotype and covariate tables, `NA`, `N/A`, `na`, `nan`, `NaN`, `-9` and
@@ -90,10 +91,25 @@ summit sumstats --merge --out gwas/diseases
 ```
 
 The joined output holds the same numbers, to the last bit, as one run over every
-variant, provided the parts use the same block size and number of threads. Each
+variant, provided the parts use the same block size, number of threads and device. Each
 part also fits the null models of the binary traits, which takes little time next
 to the variants. `--merge` takes no data options, and it stops with the reason when
 a part is missing, failed, or was made from other inputs.
+
+## Running on GPUs
+
+```bash
+summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --device cuda --out gwas/traits
+```
+
+With `--device cuda` the products of the genotypes with traits and covariates run
+on the GPUs of the job, and each block of variants is computed by one of them
+([GPUs](Installation.md#gpus)). The statistics are those of the CPU up to rounding.
+With the keyword `binary`, the saddlepoint P values and the Firth fits
+run on the CPU, for the variants that need them, so give such a run several
+threads. SUMMIT chooses the number of variants per block from the free memory of the
+GPUs. Parts that should join to the last bit need the same `--block` and the same
+kind of GPU.
 
 ## Binary traits
 

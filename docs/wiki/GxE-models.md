@@ -160,7 +160,8 @@ pass. Each trait must be finite for every person in the reference. With
 `SCORES.TRAIT.gxe.gwis.tsv.gz` and the phenotype and N×E moments
 `SCORES.TRAIT.gxe.moments.json`, all aggregate. Unlike the other commands,
 this step refuses `--overwrite` and never replaces earlier files. A rerun
-needs a new `--out`.
+needs a new `--out`. With `--device cuda` the genotype products run on GPUs
+([GPUs](Installation.md#gpus)), and a reference made on either device can be used.
 
 The fit needs the marginal interaction score of each SNP. A conditional
 interaction statistic, such as the `ADDxE` coefficient of PLINK, measures a
