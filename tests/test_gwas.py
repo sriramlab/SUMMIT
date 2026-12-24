@@ -67,6 +67,38 @@ def test_linear_matches_least_squares(data, linear_oracle, anchor_min, precision
     assert b.trait_info("q1")["design_rank"] == 5
 
 
+@pytest.mark.parametrize("anchor_min", [512, 1])
+def test_a_covariate_category_without_any_call(tmp_path, anchor_min):
+    """At each variant every call of one category (a genotyping batch, say) is missing, so that the category's indicator
+    has no variation left: the estimates are those of the people called with the other covariates."""
+    rng = np.random.default_rng(3)
+    n, m = 900, 60
+    X = rng.binomial(2, rng.uniform(0.05, 0.95, m), size=(n, m)).astype(float)
+    batch = rng.integers(0, 7, n)
+    for j in range(m):
+        X[(batch == 1 + j % 6) | (rng.random(n) < 0.01 * (j % 3)), j] = np.nan
+    C = np.column_stack([rng.normal(size=(n, 2)), batch[:, None] == np.arange(1, 7)]).astype(float)
+    Y = np.column_stack([C @ rng.normal(size=8) + rng.normal(size=n) for _ in range(2)])
+    Y[rng.random(n) < 0.2, 1] = np.nan
+    H.write_bed(tmp_path / "geno", X)
+    for name, table in (("y", Y), ("c", C)):
+        with open(tmp_path / f"{name}.tsv", "w") as fh:
+            fh.write("FID IID " + " ".join(f"{name}{k}" for k in range(table.shape[1])) + "\n")
+            for i, row in enumerate(table):
+                fh.write(f"fp{i} p{i} " + " ".join("NA" if np.isnan(v) else f"{v:.17g}" for v in row) + "\n")
+    out = run_sumstats(geno=str(tmp_path / "geno"), pheno=str(tmp_path / "y.tsv"), covar=str(tmp_path / "c.tsv"),
+                       out=str(tmp_path / "o"), quiet=True, anchor_min=anchor_min, options=Options(precision="double"))
+    beta, se = np.load(out / "beta.npy"), np.load(out / "se.npy")
+    for t in range(2):
+        for j in range(m):
+            s = np.isfinite(X[:, j]) & np.isfinite(Y[:, t])
+            Q, _ = np.linalg.qr(np.column_stack([np.ones(s.sum()), np.delete(C[s], 2 + j % 6, axis=1)]))
+            x, y = (v - Q @ (Q.T @ v) for v in (X[s, j], Y[s, t]))
+            b = x @ y / (x @ x)
+            np.testing.assert_allclose([beta[t, j], se[t, j]], [b, np.sqrt((y @ y - b * (x @ y)) / (s.sum() - 9) / (x @ x))],
+                                       rtol=2e-6, atol=1e-7)
+
+
 def test_code_paths_agree(data):
     """Dense and carrier paths, block sizes and thread counts give the same numbers."""
     ref = _run(data, "path_ref", binary=True, options=Options(precision="double", sparse_maf=0.0, block=4096))

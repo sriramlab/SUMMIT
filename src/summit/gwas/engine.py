@@ -21,6 +21,7 @@ from scipy import stats
 from .. import gwascore
 from . import families as families_mod
 from .families import Z_TRIGGER  # noqa: F401  (kept importable from here)
+from .linear import KEPT_VARIATION, inverse_factors, linear_statistics
 from .setup import Setup
 
 
@@ -107,6 +108,8 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         Wt = np.ascontiguousarray(models.weight.astype(dtype))
         L_idx = models.index
         columns.append((models, T, Wb, c_off, w_off, Wt, L_idx))
+    pivots = np.ascontiguousarray(inverse_factors(np, setup.H)[1])
+    rank = np.array([d.design_rank for d in setup.designs], np.float64)
     whole = np.array([0, n], np.int32)
     # the summary and timing keys of every registered family, in a fixed order, whether or not it has traits here
     stats_out = {"variants": 0, "dense": 0, "sparse": 0, "downdates": 0}
@@ -202,30 +205,22 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
         xPx = ss_t - np.einsum("bpk,bpk->bp", w, Hw)
         u = score.copy()
         yy = np.broadcast_to(setup.yPy, (b, P)).copy()
+        lost = np.zeros((b, P))                                # covariates without variation among the people called
         t4 = time.perf_counter()
         if mis_ptr[-1]:
             gwascore.ols_missing_downdate(mis_ptr, mis_idx, setup.Z, np.ascontiguousarray(setup.Ytilde),
                                           setup.group_start, setup.OG, setup.corr_ptr, setup.corr_trait,
-                                          setup.corr_sign, setup.colmask, setup.H, np.ascontiguousarray(w),
-                                          np.ascontiguousarray(ss_t), setup.yPy, u, xPx, yy, opts.threads)
+                                          setup.corr_sign, setup.colmask, setup.H, pivots, KEPT_VARIATION,
+                                          np.ascontiguousarray(w), np.ascontiguousarray(ss_t), setup.yPy, u, xPx, yy,
+                                          lost, opts.threads)
             stats_out["downdates"] += int((mis_t[lo:hi] > 0).sum())
         t5 = time.perf_counter()
-        nn = nobs_t
-        rank = np.array([d.design_rank for d in setup.designs], np.float64)
-        centered = ss_t - s_t * s_t / np.maximum(nn, 1.0)
-        ok = (nn > rank[None, :] + 1) & (centered > 1e-8) & (xPx > 1e-9 * np.maximum(ss_t, 1.0))
-        ok &= np.where(ok, centered / np.where(ok, xPx, 1.0), np.inf) <= opts.vif
-        ok &= np.isfinite(u) & np.isfinite(xPx) & np.isfinite(yy)
-        safe_x = np.where(ok, xPx, 1.0)
-        beta = np.where(ok, u / safe_x, np.nan)
-        df = nn - rank[None, :] - 1.0
-        rss = yy - beta * u
-        se = np.where(ok, np.sqrt(np.maximum(rss, 0.0) / np.where(ok, df, 1.0) / safe_x), np.nan)
+        beta, se, centered = linear_statistics(np, u, xPx, yy, nobs_t, s_t, ss_t, rank - lost, opts.vif)
         sign = np.where(f, -1.0, 1.0)[:, None]
         outputs.beta[:, c0:c1] = (beta * sign)[lo:hi].T
         outputs.se[:, c0:c1] = se[lo:hi].T
         outputs.af[:, c0:c1] = np.where(nobs_t > 0, a1_t / np.maximum(2.0 * nobs_t, 1.0), np.nan)[lo:hi].T
-        outputs.n[:, c0:c1] = nn[lo:hi].T.astype(np.int32)
+        outputs.n[:, c0:c1] = nobs_t[lo:hi].T.astype(np.int32)
         t6 = time.perf_counter()
 
         # ---------------------------------------------------------------- score-test families

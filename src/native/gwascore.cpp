@@ -258,13 +258,17 @@ void csr_corrections(nb_vec1_ro<int64_t> ptr, nb_vec1_ro<int32_t> idx, nb::ndarr
 // exactly (PLINK 2's rule): H' = H_t - G_t, with G_t the covariate cross-products of the dropped people of trait t,
 // then u' = u + w'H'^{-1} f, xPx' = s2 - w'H'^{-1} w, yPy' = yPy - e - f'H'^{-1} f (section 9.6 of the design notes).
 // Trait membership: anchor groups (group_start, OG) plus per-person corrections (corr_ptr, corr_trait, corr_sign).
-bool cholesky_solve(int K, std::vector<double>& A, double* rhs, int nrhs) {
-    // A is K x K row-major SPD, overwritten by its Cholesky factor; rhs is K x nrhs row-major.
+// Solves A x = rhs and returns how many columns were left out (x = 0 there): those whose pivot is at most `tolerance`
+// times the pivot `full` they have before anyone is dropped. Their factor is infinite, so every division by it gives 0.
+int solve_kept(int K, std::vector<double>& A, const double* full, double tolerance, double* rhs, int nrhs) {
+    // A is K x K row-major, overwritten by its Cholesky factor; rhs is K x nrhs row-major.
+    int lost = 0;
     for (int j = 0; j < K; ++j) {
         double d = A[j * K + j];
         for (int k = 0; k < j; ++k) d -= A[j * K + k] * A[j * K + k];
-        if (!(d > 0.0) || !std::isfinite(d)) return false;
-        d = std::sqrt(d);
+        const bool keep = d > tolerance * full[j];
+        lost += !keep;
+        d = keep ? std::sqrt(d) : std::numeric_limits<double>::infinity();
         A[j * K + j] = d;
         for (int i = j + 1; i < K; ++i) {
             double s = A[i * K + j];
@@ -284,7 +288,7 @@ bool cholesky_solve(int K, std::vector<double>& A, double* rhs, int nrhs) {
             rhs[i * nrhs + c] = s / A[i * K + i];
         }
     }
-    return true;
+    return lost;
 }
 
 using arr3d = nb::ndarray<double, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
@@ -293,9 +297,9 @@ using arr3d_ro = nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device
 void ols_missing_downdate(nb_vec1_ro<int64_t> mis_ptr, nb_vec1_ro<int32_t> mis_idx, nb_mat2c_ro<double> Z,
                           nb_mat2c_ro<double> Ytilde, nb_vec1_ro<int32_t> group_start, nb_mat2c_ro<uint8_t> OG,
                           nb_vec1_ro<int64_t> corr_ptr, nb_vec1_ro<int32_t> corr_trait, nb_vec1_ro<int8_t> corr_sign,
-                          nb_mat2c_ro<uint8_t> colmask, arr3d_ro H, arr3d_ro w, nb_mat2c_ro<double> s2,
-                          nb_vec1_ro<double> yPy, nb_mat2c_rw<double> u, nb_mat2c_rw<double> xPx,
-                          nb_mat2c_rw<double> yy, int threads) {
+                          nb_mat2c_ro<uint8_t> colmask, arr3d_ro H, nb_mat2c_ro<double> pivots, double tolerance,
+                          arr3d_ro w, nb_mat2c_ro<double> s2, nb_vec1_ro<double> yPy, nb_mat2c_rw<double> u,
+                          nb_mat2c_rw<double> xPx, nb_mat2c_rw<double> yy, nb_mat2c_rw<double> lost, int threads) {
     const int64_t b = static_cast<int64_t>(mis_ptr.shape(0)) - 1;
     const int64_t n = static_cast<int64_t>(Z.shape(0));
     const int K = static_cast<int>(Z.shape(1));
@@ -307,7 +311,9 @@ void ols_missing_downdate(nb_vec1_ro<int64_t> mis_ptr, nb_vec1_ro<int32_t> mis_i
         || H.shape(0) != static_cast<size_t>(P) || H.shape(1) != static_cast<size_t>(K) || H.shape(2) != static_cast<size_t>(K)
         || w.shape(0) != static_cast<size_t>(b) || w.shape(1) != static_cast<size_t>(P) || w.shape(2) != static_cast<size_t>(K)
         || s2.shape(0) != static_cast<size_t>(b) || s2.shape(1) != static_cast<size_t>(P) || yPy.shape(0) != static_cast<size_t>(P)
-        || u.shape(0) != static_cast<size_t>(b) || xPx.shape(0) != static_cast<size_t>(b) || yy.shape(0) != static_cast<size_t>(b))
+        || u.shape(0) != static_cast<size_t>(b) || xPx.shape(0) != static_cast<size_t>(b) || yy.shape(0) != static_cast<size_t>(b)
+        || pivots.shape(0) != static_cast<size_t>(P) || pivots.shape(1) != static_cast<size_t>(K)
+        || lost.shape(0) != static_cast<size_t>(b) || lost.shape(1) != static_cast<size_t>(P))
         throw std::invalid_argument("ols_missing_downdate: shapes");
     const int64_t* MP = mis_ptr.data();
     const int32_t* MI = mis_idx.data();
@@ -326,6 +332,8 @@ void ols_missing_downdate(nb_vec1_ro<int64_t> mis_ptr, nb_vec1_ro<int32_t> mis_i
     double* ud = u.data();
     double* xd = xPx.data();
     double* yd = yy.data();
+    const double* full = pivots.data();
+    double* LD = lost.data();
     nb::gil_scoped_release release;
 #pragma omp parallel num_threads(thread_count(threads))
     {
@@ -395,10 +403,7 @@ void ols_missing_downdate(nb_vec1_ro<int64_t> mis_ptr, nb_vec1_ro<int32_t> mis_i
                 }
                 double wa = 0.0, wb = 0.0, fb = 0.0;
                 sol = rhs;
-                if (!cholesky_solve(K, A, sol.data(), 2)) {
-                    ud[v * P + t] = xd[v * P + t] = yd[v * P + t] = std::nan("");
-                    continue;
-                }
+                LD[v * P + t] = solve_kept(K, A, full + t * K, tolerance, sol.data(), 2);
                 for (int k = 0; k < K; ++k) {
                     wa += rhs[k * 2 + 0] * sol[k * 2 + 0];
                     wb += rhs[k * 2 + 0] * sol[k * 2 + 1];
@@ -1185,8 +1190,9 @@ NB_MODULE(gwascore, m) {
           nb::arg("threads") = 1);
     m.def("ols_missing_downdate", &ols_missing_downdate, nb::arg("mis_ptr"), nb::arg("mis_idx"), nb::arg("Z"),
           nb::arg("Ytilde"), nb::arg("group_start"), nb::arg("OG"), nb::arg("corr_ptr"), nb::arg("corr_trait"),
-          nb::arg("corr_sign"), nb::arg("colmask"), nb::arg("H"), nb::arg("w"), nb::arg("s2"), nb::arg("yPy"),
-          nb::arg("u"), nb::arg("xPx"), nb::arg("yy"), nb::arg("threads") = 1);
+          nb::arg("corr_sign"), nb::arg("colmask"), nb::arg("H"), nb::arg("pivots"), nb::arg("tolerance"), nb::arg("w"),
+          nb::arg("s2"), nb::arg("yPy"), nb::arg("u"), nb::arg("xPx"), nb::arg("yy"), nb::arg("lost"),
+          nb::arg("threads") = 1);
     m.def("spa_kernel", []() -> const char* { return cgf_sums == cgf_sums_scalar ? "scalar" : "avx2"; },
           "Which implementation of the saddlepoint sums this CPU uses");
     m.def("spa_batch", &spa_batch, nb::arg("pair_variant"), nb::arg("pair_trait"), nb::arg("fast"), nb::arg("dense"),
