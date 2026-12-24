@@ -21,7 +21,7 @@ def test_core_imports_no_feature_package():
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.level >= 2:
-                assert node.module is None and all(a.name in ("__version__", "gwldcore") for a in node.names), path.name
+                assert node.module is None and all(a.name in ("__version__", "gwldcore", "gwascore") for a in node.names), path.name
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 assert not node.module.startswith("summit."), path.name
             if isinstance(node, ast.Import):
