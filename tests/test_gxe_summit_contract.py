@@ -204,7 +204,7 @@ def test_cli_default_is_summit_post_projection_standardized():
 
     defaults = build_parser().parse_args([])
     assert defaults.gxe_kernel_mode == "standardized_projected"
-    assert defaults.gxe_native_backend == "python"
+    assert defaults.gxe_native_backend == "auto"
     assert defaults.gxe_native_workspace_gib == 16.0
     assert not hasattr(defaults, "gxe_jackknife_scratch_gib")
 

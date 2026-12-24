@@ -117,8 +117,7 @@ bash example/estimate_gwldscore.sh
 bash example/estimate_gxe_ldscore.sh
 ```
 
-The G×E shell script uses the NumPy backend. To try the optimized native backend,
-use the complete command in [G×E models](../docs/wiki/GxE-models.md#native-backend-on-linux-and-macos),
-with `--gxe-native-backend direct --rand-dist rademacher` and a new output prefix.
+The G×E shell script uses the compiled code where it can run and NumPy elsewhere
+([G×E models](../docs/wiki/GxE-models.md#compiled-code-and-numpy)).
 The [multiple-environment example](../docs/wiki/Multiple-environments.md#synthetic-reference-example)
 also runs with the standard OpenBLAS installation on macOS.

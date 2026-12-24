@@ -161,3 +161,36 @@ def test_steps_that_never_replace_files_say_so(tmp_path, capsys):
     (tmp_path / "l.gw.ldscore.gz").write_text("")
     assert main(["ldscore", "--geno", "g", "--out", str(tmp_path / "l")]) == 2
     assert "add --overwrite" in capsys.readouterr().err
+
+
+def test_the_compiled_code_makes_references_by_default_and_numpy_gives_the_same_ones(example, tmp_path, capsys, monkeypatch):
+    shared = ["--geno", str(example / "small"), "--covar", str(example / "small.cov"), "--annot", str(example / "small.annot")]
+    parts = ("gxx", "gxe", "exg", "gee")
+
+    def reference(out, contexts, *more):
+        _ok(["ldscore", "gxe", *shared, "--contexts", str(example / contexts), "--out", str(tmp_path / out), *PROBES, *more])
+        return "NumPy computes" not in capsys.readouterr().out
+
+    def scores(out):
+        tables = [pd.read_csv(tmp_path / f"{out}.{part}.ldscore.gz", sep=r"\s+") for part in parts]
+        return np.column_stack([table.select_dtypes("float").to_numpy() for table in tables])
+
+    assert reference("auto", "small.env")
+    reference("numpy", "small.env", "--gxe-native-backend", "python")
+    np.testing.assert_allclose(scores("auto"), scores("numpy"), rtol=1e-5, atol=1e-7)
+    names = lambda out: sorted(path.name.removeprefix(out) for path in tmp_path.glob(out + ".*"))
+    assert names("auto") == names("numpy")
+    assert reference("two", "two.env")
+    np.testing.assert_array_equal(scores("two.environment"), scores("auto"))
+    # what the compiled code does not do goes to NumPy: other vectors, and files that exist already
+    assert not reference("sphere", "small.env", "--rand-dist", "spherical")
+    assert np.abs(scores("sphere") / scores("auto") - 1).max() > 1e-3
+    before = scores("auto")
+    assert not reference("auto", "small.env", "--overwrite")
+    np.testing.assert_allclose(scores("auto"), before, rtol=1e-5, atol=1e-7)
+    assert reference("fresh", "small.env", "--overwrite")
+    # and so does a build without the shared BLAS library
+    monkeypatch.setattr("summit.ldscore.gxe_multi._validate_native_blas_runtime",
+                        lambda info: (_ for _ in ()).throw(RuntimeError("two BLAS libraries")))
+    assert not reference("pip", "small.env")
+    np.testing.assert_allclose(scores("pip"), before, rtol=1e-5, atol=1e-7)

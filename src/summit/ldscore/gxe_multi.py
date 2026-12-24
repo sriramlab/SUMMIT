@@ -6367,6 +6367,26 @@ def combine_multi_environment_reference_batches(
     return target
 
 
+def why_not_compiled(estimator: GenomewideEnvLDScore) -> str | None:
+    """Why the compiled code cannot make the reference of this estimator, or None when it can."""
+    for holds, reason in (
+        (estimator.genotype_format != "bed", "the genotypes are not in BED format"),
+        (estimator.rand_dist != "rademacher", f"it does not draw {estimator.rand_dist} vectors"),
+        (estimator.kernel_mode != "standardized_projected" or estimator.genotype_scale != "sample"
+         or estimator.impute_method != "mean", "it has one way to scale genotypes and fill in missing calls"),
+        (estimator.pheno is not None, "a phenotype is part of the run"),
+        (estimator.overwrite and any(path.exists() for path in estimator._planned_output_paths()),
+         "it never replaces the files of an earlier reference, and a new --out would let it run"),
+    ):
+        if holds:
+            return reason
+    try:
+        with _MultiEnvironmentGemm("direct", estimator, full_precision_layout="current"):
+            return None
+    except RuntimeError as error:
+        return str(error)
+
+
 def generate_multi_environment_references(
     estimators: Sequence[GenomewideEnvLDScore],
     *,

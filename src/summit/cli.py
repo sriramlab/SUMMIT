@@ -191,6 +191,7 @@ from .ldscore.gxe_multi import (
     combine_multi_environment_reference_batches,
     generate_multi_environment_references,
     safe_environment_suffix,
+    why_not_compiled,
 )
 from .ldscore.gxe_score import (
     score_phenotype_from_reference,
@@ -798,12 +799,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help=("Pre-projection genotype scaling. Defaults to sample scaling for standardized "
                               "SUMMIT kernels and HWE scaling for GENIE compatibility."))
     gxe.add_argument(
-        "--gxe-native-backend", default="python", choices=["python", "direct"],
-        help=("C++ BED reference calculation for "
-              "phenotype-free standardized/sample references with Rademacher "
-              "probes. The same native path handles one or multiple "
-              "environments; Python "
-              "is the default."),
+        "--gxe-native-backend", default="auto", choices=["auto", "direct", "python"],
+        help=("What computes a G×E reference on the CPU: the compiled code (direct), which reads BED files and draws "
+              "Rademacher vectors, NumPy (python), or the compiled code wherever it can and NumPy elsewhere (auto, the "
+              "default). Both give the same LD scores for the same seed and vectors, up to rounding."),
     )
     memory.add_argument(
         "--gxe-native-workspace-gib", default=16.0, type=float,
@@ -1057,6 +1056,22 @@ def _make_gxe_generator(args, log, verbose_on, low_level, *, env_col=None, out_p
         native_workspace_gib=args.gxe_native_workspace_gib,
         env_col=env_col,
     )
+
+
+def _gxe_vectors(args) -> None:
+    """G×E references use Rademacher vectors unless --rand-dist says otherwise, whatever computes them."""
+    if "--rand-dist" not in explicit_options(sys.argv[1:]):
+        args.rand_dist = "rademacher"
+
+
+def _compiled_gxe(args, estimator, log) -> bool:
+    """Whether the compiled code makes a reference on the CPU: --gxe-native-backend, with auto wherever it can."""
+    if args.gxe_native_backend != "auto":
+        return args.gxe_native_backend == "direct"
+    reason = why_not_compiled(estimator)
+    if reason is not None:
+        log._log(f"[gxe] NumPy computes the LD scores, which is several times slower than the compiled code: {reason}")
+    return reason is None
 
 
 def _dispatch_gxe_score(args, log):
@@ -1925,7 +1940,7 @@ def _dispatch_gxe_multi_reference(args, log, verbose_on, low_level):
             manifest = generate_multi_environment_references(
                 estimators,
                 batch_manifest=batch_manifest,
-                requested_backend=args.gxe_native_backend,
+                requested_backend="direct" if _compiled_gxe(args, estimators[0], log) else "python",
                 full_precision_layout="current",
             )
         log._log(
@@ -1943,6 +1958,7 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
     if relative_pairs is not None and (args.env is not None or args.ld_wind_kb is not None):
         raise ValueError("--relative-pairs is available for genome-wide additive LD scores only.")
     if args.env is not None:
+        _gxe_vectors(args)
         if args.write_ld_mc_var or args.skip_ld_mc:
             raise ValueError(
                 "Genome-wide GxE LD scores do not yet support the --write-ld-mc-var/"
@@ -1965,24 +1981,19 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
                 return
         log._log(f">>> LD score mode: genome-wide GxE cross/interaction LD scores, --env {args.env}"
                  + (f" (column {single_env_col})" if single_env_col else ""))
-        if args.gxe_native_backend == "python" and args.gxe_pheno is None and not _on_devices(args):
-            log._log("[gxe] For large cohorts, --gxe-native-backend direct --rand-dist rademacher computes these LD scores "
-                     "several times faster from BED files.")
-        unified_native_reference = bool(
-            args.gxe_native_backend == "direct"
-            and args.gxe_pheno is None
-            and not _on_devices(args)
-        )
+        single = args.gxe_pheno is None and not _on_devices(args)
         gwe = _make_gxe_generator(
             args,
             log,
             verbose_on,
             low_level,
             env_col=single_env_col,
-            native_backend=("python" if unified_native_reference or _on_devices(args) else None),
+            native_backend=("python" if single or _on_devices(args) or args.gxe_native_backend == "auto" else None),
         )
         try:
-            if unified_native_reference:
+            if single and args.gxe_overwrite and not any(path.exists() for path in gwe._planned_output_paths()):
+                gwe.overwrite = False
+            if single and _compiled_gxe(args, gwe, log):
                 manifest = generate_multi_environment_references(
                     [gwe],
                     batch_manifest=(
@@ -1992,10 +2003,9 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
                     requested_backend="direct",
                     full_precision_layout="current",
                 )
-                log._log(
-                    "[gxe:native] wrote the single-environment reference "
-                    f"through the unified descriptor-owned pipeline: {manifest}."
-                )
+                if args.gxe_native_backend == "auto":
+                    Path(manifest).unlink()         # an index of one reference: the files are those NumPy writes
+                log._log(f"[gxe] the compiled code wrote the reference {args.out}.gxe.ref.json")
             else:
                 gwe._compute_ldscore()
         finally:

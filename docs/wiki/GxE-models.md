@@ -103,7 +103,7 @@ and of the trait statistics.
 | Option | Meaning | Default |
 |---|---|---|
 | `--nvecs` | number of random vectors | 1,000 |
-| `--rand-dist` | distribution of the random vectors, `spherical`, `gaussian` or `rademacher` | `spherical` |
+| `--rand-dist` | distribution of the random vectors, `rademacher` (entries of 1 and -1), `spherical` or `gaussian` | `rademacher` |
 | `--seed` | seed of the random vectors | none |
 | `--block-size` | number of SNPs read from the genotype file at a time | 1,000 |
 | `--memory-gib` | memory budget in GiB for the random-vector panels | chosen from free memory |
@@ -119,7 +119,7 @@ a 16 GiB memory budget.
 
 ```bash
 summit ldscore gxe --geno geno/cohort --contexts contexts.tsv --covar covar.tsv \
-  --nvecs 1024 --seed 1 --rand-dist rademacher --memory-gib 16 --threads 8 \
+  --nvecs 1024 --seed 1 --memory-gib 16 --threads 8 \
   --out results/reference
 ```
 
@@ -137,22 +137,24 @@ table can be passed to every step, and
 `summit fit gxe --ldscores REF --context age --sumstats SCORES.age.TRAIT` fits
 one context.
 
-#### Native backend on Linux and macOS
+#### Compiled code and NumPy
 
-The default backend uses NumPy. `--gxe-native-backend direct` computes the
-reference in compiled code that reads the BED file directly. It needs Linux or
-macOS with the OpenBLAS build described in [Installation](Installation.md),
-and it requires `--rand-dist rademacher`. On synthetic data with 8,000 people,
-20,000 SNPs, 100 random vectors and two threads, it took 20 seconds and
-0.3 GiB of memory, against 50 seconds and 0.55 GiB for NumPy. With the same
-seed and Rademacher vectors, the two backends gave the same LD scores up to
-`float32` rounding and the same estimates.
+On the CPU, compiled code computes the reference from BED files. It needs Linux or
+macOS and the Conda installation described in [Installation](Installation.md). NumPy
+takes over for PGEN files, for `--rand-dist spherical` or `gaussian`, when `--overwrite`
+replaces an earlier reference, and in installations where the compiled code cannot run.
+The log says when this happens and why. `--gxe-native-backend python` always uses NumPy,
+and `--gxe-native-backend direct` stops with an error where the compiled code cannot run.
 
-```bash
-summit ldscore gxe --geno data/small --contexts data/small.env --covar data/small.cov \
-  --annot data/small.annot --nvecs 100 --block-size 256 --seed 1 --threads 2 \
-  --gxe-native-backend direct --rand-dist rademacher --out gxe/ref_native
-```
+With the same `--seed` and random vectors, the two give the same LD scores up to
+`float32` rounding. On synthetic data with 8,000 people, 20,000 SNPs, 100 random vectors
+and two threads, the compiled code took 20 seconds and 0.3 GiB of memory, against 50
+seconds and 0.55 GiB for NumPy. The gain is larger in large cohorts.
+
+Up to version 1.2.1 the default was NumPy with `spherical` vectors. To repeat such a run
+with its seed, add `--gxe-native-backend python --rand-dist spherical`. Both kinds of vectors
+give unbiased LD scores, and scores from different vectors differ only by the random error
+that `--nvecs` controls.
 
 ### Trait statistics: `summit sumstats gxe`
 

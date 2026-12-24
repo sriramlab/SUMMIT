@@ -105,9 +105,9 @@ summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --device
 With `--device cuda` the products of the genotypes with traits and covariates run
 on the GPUs of the job, and each block of variants is computed by one of them
 ([GPUs](Installation.md#gpus)). The statistics are those of the CPU up to rounding.
-With the keyword `binary`, the saddlepoint P values and the Firth fits
-run on the CPU, for the variants that need them, so give such a run several
-threads. SUMMIT chooses the number of variants per block from the free memory of the
+With the keyword `binary`, the saddlepoint P values of common variants also run on
+the GPUs. Those of rarer variants and the Firth fits run on the CPU, so give such a
+run several threads. SUMMIT chooses the number of variants per block from the free memory of the
 GPUs. Parts that should join to the last bit need the same `--block` and the same
 kind of GPU.
 

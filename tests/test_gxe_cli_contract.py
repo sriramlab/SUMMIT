@@ -1356,6 +1356,7 @@ def test_single_environment_direct_reference_uses_unified_descriptor_pipeline(
         gxe_env_cols=None,
         gxe_native_backend="direct",
         gxe_pheno=None,
+        gxe_overwrite=False,
         _gxe_multi_batch_manifest=None,
         out="reference",
     )
