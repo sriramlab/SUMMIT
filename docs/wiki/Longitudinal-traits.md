@@ -153,3 +153,12 @@ when its people or covariates differ.
 
 A trait with a million readings takes ten to twenty seconds on one CPU before the GWAS,
 and the time grows in proportion to the readings.
+
+## The covariance in versions 1.2.0 and 1.2.1
+
+For traits in which a few people have extreme readings, these versions could stop before the
+covariance of the readings had settled. The log then says `the covariance of the readings had not
+converged; its estimates are approximate`. The estimates of such a trait, and the phenotypes made
+from them, can be wrong. Make the phenotypes and the GWAS of that trait again with version 1.3.0 or
+later. In simulations with extreme readings, the estimates that came without this message were within 1% of
+those of version 1.3.0.

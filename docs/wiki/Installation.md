@@ -30,8 +30,11 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.2.1, which corrects an error in the linear GWAS
-([Summary statistics](Summary-statistics.md#missing-calls-and-covariates)). Version 1.2.0 added
+These pages describe version 1.3.0. It runs GWAS and the statistics of the one-context G×E model on
+[GPUs](#gpus), computes one-context G×E references with compiled code by default
+([G×E models](GxE-models.md#compiled-code-and-numpy)), and corrects the covariance of the readings in
+[longitudinal traits](Longitudinal-traits.md#the-covariance-in-versions-120-and-121). Version 1.2.1 corrected an error in
+the linear GWAS ([Summary statistics](Summary-statistics.md#missing-calls-and-covariates)). Version 1.2.0 added
 [fine-mapping](Fine-mapping.md), LD matrices from genotypes, [longitudinal traits](Longitudinal-traits.md) and
 [GPUs](#gpus). Version 1.1.0 introduced the commands on these pages
 (`summit ldscore`, `summit sumstats`, `summit fit` and the others). Version 1.0.1 and earlier run the command lines of
@@ -94,10 +97,9 @@ as `-DGWLDCORE_SOURCE_COMMIT=COMMIT -DGWLDCORE_SOURCE_TREE_SHA256=DIGEST`. Witho
 contexts refuses the build, because it records which source made each reference.
 
 Pip alone, without Conda, also installs SUMMIT, but the NumPy and SciPy packages from PyPI each carry their own
-OpenBLAS. Heritability, genetic correlation, GWAS and the one-context G×E model with its default backend then run,
-while `--gxe-native-backend direct` and the reference step of the G×E model of several contexts refuse to start,
-because they need one BLAS library shared by the whole process. Use
-Conda for that model. A pip build needs a system OpenBLAS (`apt install libopenblas-dev`, `dnf install
+OpenBLAS. Heritability, genetic correlation, GWAS and the one-context G×E model then run, the last with NumPy in
+place of its faster compiled code, while the reference step of the G×E model of several contexts refuses to start.
+Both need one BLAS library shared by the whole process. Use Conda for the model of several contexts. A pip build needs a system OpenBLAS (`apt install libopenblas-dev`, `dnf install
 openblas-devel` or `brew install openblas`) or a `BLA_VENDOR` in `CMAKE_ARGS`.
 
 `summit COMMAND --help` lists the keywords, steps and options most analyses need. `summit COMMAND --help-all` adds the
