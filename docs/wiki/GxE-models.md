@@ -96,6 +96,10 @@ the saved reference files, and later steps take either it or `REF` as
 reference can be reused for any trait with the same SNPs, annotation and
 context definition.
 
+The context and covariate tables need a row for every person of the genotype
+files. People with `NA` in a column that is used are left out of the reference
+and of the trait statistics.
+
 | Option | Meaning | Default |
 |---|---|---|
 | `--nvecs` | number of random vectors | 1,000 |

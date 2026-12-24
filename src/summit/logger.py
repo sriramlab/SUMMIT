@@ -1,6 +1,7 @@
 # logger.py
 from __future__ import annotations
 import sys, atexit, traceback, os, stat
+from contextlib import contextmanager
 from typing import Optional, TextIO
 
 class SummitWarning(UserWarning):
@@ -90,6 +91,16 @@ class Logger:
             except Exception:
                 pass
         sys.excepthook = _hook
+
+    @contextmanager
+    def errors_to_file(self):
+        """Write the message of an error that stops the block to the log file, for the caller to report on the terminal."""
+        try:
+            yield
+        except Exception as error:
+            if self._tee_fd is not None:
+                self._tee_fd.write(f"[error] {error}\n"); self._tee_fd.flush()
+            raise
 
     def install_warning_hook(self):
         """Write SummitWarning messages to the log (and the terminal unless suppressed); other warnings keep the

@@ -241,6 +241,13 @@ class Products:
         second = None if second is None else _positions(second, left.shape[1], "second (columns)")
         return self._missing_products(people, offsets, left, first, second, right, wide)
 
+    def missing_grams(self, people, offsets, left):
+        """For the lists of missing_people: the sums over the people of each variant of left' left, float64: variants x K x
+        K. `left` is an array of this device with K columns."""
+        if left.ndim != 2 or left.shape[0] != self.n:
+            raise ValueError("the products need one row per person")
+        return self._missing_grams(people, offsets, left)
+
     def marked_lists(self, people, offsets, start, marks, columns: int):
         """The lists of missing_people split by marks: for each list and each of `columns` marks, the people of the list who
         carry the mark, in the same form. Person i carries marks[start[i]: start[i + 1]] (arrays of this device)."""
@@ -502,6 +509,10 @@ class Products:
             rows = left[people[a:b]].astype(np.float64)
             value[:] = (rows[:, first] if second is None else rows[:, first] * rows[:, second]).T @ right[people[a:b]]
         return out
+
+    def _missing_grams(self, people, offsets, left):
+        rows = (left[people[a:b]].astype(np.float64) for a, b in zip(offsets, offsets[1:]))
+        return np.stack([x.T @ x for x in rows])
 
     def _factor_solve(self, gram, sides, least):
         factors, _, lost = inverse_factors(np, gram, np.tile(least, (len(gram) // len(least), 1)))

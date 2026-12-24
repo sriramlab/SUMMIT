@@ -148,14 +148,12 @@ class _Worker:
             self.expected[at] = xp.stack([z[at].sum(axis=1) * patterns, trait.sum(axis=1), square.sum(axis=1),
                                           xp.abs(z[at]).sum(axis=1) * patterns, xp.abs(trait).sum(axis=1)], axis=1)
         self.largest = xp.abs(z).max(axis=0)
-        self.lower = np.tril_indices(z.shape[1])
         # The people whose z z' are summed for a pattern: those outside it, to be taken from the sum over everyone, or those
         # in it when they are fewer. Person i is marked for the patterns marks[start[i]: start[i + 1]].
         fewer = inputs.people < 0.5 * len(inputs.member)
         marked = (inputs.member == 1.0) == fewer
         self.fewer, self.marks = xp.asarray(fewer), xp.asarray(np.nonzero(marked)[1].astype(np.int32))
         self.start = xp.asarray(np.r_[0, np.cumsum(marked.sum(axis=1))].astype(np.int64))
-        self.ones = xp.ones((p.n, 1), dtype=z.dtype)
 
     def block(self, packed: np.ndarray) -> dict:
         p, xp, inputs = self.p, self.xp, self.inputs
@@ -220,17 +218,14 @@ class _Worker:
         sums over people."""
         p, xp = self.p, self.xp
         z, y = self.design.right, self.traits.left
-        (d, k), traits, (a, b) = self.mask.shape, np.arange(self.of.size), self.lower
+        (d, k), traits = self.mask.shape, np.arange(self.of.size)
         rounding = float(np.finfo(y.dtype).eps) * (int((p.n - block.observed[at]).max()) + k * d + traits.size)
         for _ in range(2):
             people, offsets = p.missing_people(block, at)
-            sums = xp.repeat(p.missing_products(people, offsets, z, self.ones, a, b).transpose(0, 2, 1), d, axis=1)
+            gram = xp.repeat(p.missing_grams(people, offsets, z)[:, None], d, axis=1)
             if self.marks.size:
-                lists = p.marked_lists(people, offsets, self.start, self.marks, d)
-                some = p.missing_products(*lists, z, self.ones, a, b).reshape(sums.shape)
-                sums = xp.where(self.fewer[:, None], some, sums - some)
-            gram = xp.empty((at.size, d, k, k))
-            gram[:, :, a, b] = gram[:, :, b, a] = sums
+                some = p.missing_grams(*p.marked_lists(people, offsets, self.start, self.marks, d), z).reshape(gram.shape)
+                gram = xp.where(self.fewer[:, None, None], some, gram - some)
             f = p.missing_products(people, offsets, self.traits.right, y, np.arange(k))
             squares = p.missing_products(people, offsets, y, self.traits.right[:, :1].copy(), traits, traits, wide=True)[..., 0]
             expected = p.missing_products(people, offsets, z, self.expected, np.arange(k))

@@ -36,6 +36,7 @@ SQUARE_BITS = 62                        # the word that holds one person's sum o
 SPAN = 16                               # right-hand columns one form_digits block handles
 SPREAD = 8                              # columns one thread of the sums over missing calls handles
 RUNS = 256                              # people whose products add up in single precision
+HELD = 1536                             # values of people a block of missing_grams copies to shared memory
 PIECE = 1 << 26                         # bytes copied to the GPU at a time
 EVERY = 128                             # one variant in EVERY is read on the CPU too
 WIDEST = 65535                          # variants per block: a kernel launch has at most 65535 rows of blocks
@@ -324,6 +325,31 @@ __device__ __forceinline__ void add_products(const int* people, const i64* offse
     }
     for (int b = 0; b < SPREAD; ++b) if (b < width) out[((i64)j * pairs + p) * B + b0 + b] = whole[b];
 }
+
+// out[j] = the K x K sums over the people of list j, people[offsets[j]] on, of left[a] left[b]. The rows of a few people at
+// a time are copied to shared memory, where every thread adds up EACH pairs a >= b.
+#define EACH 8
+extern "C" __global__ void missing_grams(const int* people, const i64* offsets, const real* left, int K, double* out) {
+    __shared__ real held[HELD];
+    int j = blockIdx.x, rows = HELD / K, first[EACH], second[EACH]; double sum[EACH]; bool mine[EACH];
+    for (int q = 0; q < EACH; ++q) {
+        i64 p = ((i64)blockIdx.y * blockDim.x + threadIdx.x) * EACH + q;
+        int a = (int)((sqrt(8.0 * p + 1.0) - 1.0) / 2.0);
+        while ((i64)a * (a + 1) / 2 > p) --a;
+        while ((i64)(a + 1) * (a + 2) / 2 <= p) ++a;
+        mine[q] = a < K; first[q] = mine[q] ? a : 0; second[q] = mine[q] ? (int)(p - (i64)a * (a + 1) / 2) : 0; sum[q] = 0;
+    }
+    for (i64 q0 = offsets[j], e = offsets[j + 1]; q0 < e; q0 += rows) {
+        int count = e - q0 < rows ? (int)(e - q0) : rows;
+        for (int c = threadIdx.x; c < count * K; c += blockDim.x) held[c] = left[(i64)people[q0 + c / K] * K + c % K];
+        __syncthreads();
+        for (int t = 0; t < count * K; t += K)
+            for (int q = 0; q < EACH; ++q) sum[q] = fma((double)held[t + first[q]], (double)held[t + second[q]], sum[q]);
+        __syncthreads();
+    }
+    double* o = out + (i64)j * K * K;
+    for (int q = 0; q < EACH; ++q) if (mine[q]) o[(i64)first[q] * K + second[q]] = o[(i64)second[q] * K + first[q]] = sum[q];
+}
 #define PRODUCTS (const int* people, const i64* offsets, const real* left, int A, const int* first, const int* second, \
                   int pairs, const real* right, int B, double* out)
 extern "C" __global__ void missing_products PRODUCTS
@@ -351,7 +377,7 @@ def _cupy():
 def _module(digits: int, part: int):
     options = ("-std=c++14", "-fmad=false")
     if digits:
-        options += (f"-DDIGITS={digits}", f"-DPART={part}", f"-DSPAN={SPAN}", f"-DSPREAD={SPREAD}", f"-DRUNS={RUNS}")
+        options += (f"-DDIGITS={digits}", f"-DPART={part}", f"-DSPAN={SPAN}", f"-DSPREAD={SPREAD}", f"-DRUNS={RUNS}", f"-DHELD={HELD}")
     return _cupy().RawModule(code=SOURCE, options=options)
 
 
@@ -557,6 +583,15 @@ class CudaProducts(Products):
                   cp.asarray(offsets), left, np.int32(left.shape[1]), cp.asarray(first, dtype=cp.int32),
                   cp.asarray(second, dtype=cp.int32), np.int32(first.size), right, np.int32(right.shape[1]), out,
                   tasks=(first.size * -(-right.shape[1] // SPREAD) + 127) // 128, digits=STANDARD if left.dtype == cp.float32 else FINE)
+        return out
+
+    def _missing_grams(self, people, offsets, left):
+        cp, size = self.xp, left.shape[1]
+        if size > HELD:
+            raise ValueError(f"a GPU takes up to {HELD} covariate columns, not {size}")
+        out = cp.empty((offsets.size - 1, size, size))
+        self._run("missing_grams", len(out) * 256, 256, people.astype(cp.int32), cp.asarray(offsets), left, np.int32(size), out,
+                  tasks=-(-size * (size + 1) // 2 // 2048), digits=STANDARD if left.dtype == cp.float32 else FINE)
         return out
 
     def _factor_solve(self, gram, sides, least):

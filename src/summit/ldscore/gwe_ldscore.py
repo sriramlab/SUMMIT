@@ -616,6 +616,11 @@ def classic_environment_moments(environment: np.ndarray, *, residual_rank: int) 
     }
 
 
+def _people_without_a_row(count: int, table: str) -> str:
+    return (f"{count} people of the genotype files (.fam) have no row in the {table} table. The table needs a row for every "
+            "person of the genotype files, with NA for people to leave out; check FID and IID if nobody should be left out.")
+
+
 def read_env_and_cov(
     env_filename: str,
     fam_filename: str | None,
@@ -677,7 +682,7 @@ def read_env_and_cov(
     merged = fam.merge(env[["FID", "IID", env_name]], on=["FID", "IID"], how="left", indicator=True)
     n_missing_env = int((merged["_merge"] != "both").sum())
     if n_missing_env:
-        raise ValueError(f"{n_missing_env} .fam samples not found in environment file (FID/IID mismatch).")
+        raise ValueError(_people_without_a_row(n_missing_env, "context"))
     merged.drop(columns=["_merge"], inplace=True)
 
     cov_cols: list[str] = []
@@ -702,7 +707,7 @@ def read_env_and_cov(
         merged = merged.merge(cov, on=["FID", "IID"], how="left", indicator=True)
         n_missing_cov = int((merged["_merge"] != "both").sum())
         if n_missing_cov:
-            raise ValueError(f"{n_missing_cov} .fam samples not found in covariate file (FID/IID mismatch).")
+            raise ValueError(_people_without_a_row(n_missing_cov, "covariate"))
         merged.drop(columns=["_merge"], inplace=True)
         cov_cols = [c for c in merged.columns if c not in ("FID", "IID", env_name)]
 

@@ -447,3 +447,13 @@ def test_products_of_a_change_match_the_whole_product_in_double_precision():
     for change in (even, peaked, even + peaked, 1e-12 * even, np.zeros(p)):
         found = effects._change(np, R, change)
         np.testing.assert_allclose(found, R.astype(np.float64) @ change, atol=3e-6)
+
+
+def test_a_long_refinement_reports_its_progress(monkeypatch):
+    monkeypatch.setattr(effects, "SAY_EVERY", 0.0)
+    R, z = small_region(4)[:2]
+    said, w = [], np.ones(len(z))
+    first = effects.fit(R, z, w, effects=5)
+    sets = [np.array([k]) for k in range(3)]
+    effects.refine(R, z, w, first, sets, said.append, effects=5)
+    assert len(said) == 3 and said[1] == "1 of 3 credible sets tried without their variants"

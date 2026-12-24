@@ -131,9 +131,11 @@ the liability scale with case-control ascertainment, use PCGC
 `summit sumstats binary` is experimental. It was compared with regenie step 2 on
 synthetic data of 50,000 people with six traits of 1% to 50% cases. Its score
 statistics agreed with regenie's to within 1.2e-5 in z, and its saddlepoint P
-values to within 4e-5 in log10 P. The calibration of its P values under the null at low case
-fractions has not been checked by simulation, and its Firth estimates have not
-been compared with those of regenie and plink2.
+values to within 4e-5 in log10 P. Its Firth odds ratios agreed with those of plink2 to
+within 0.003 standard errors on the log scale for six traits in a cohort of several hundred thousand people. The SE
+that goes with them is the one for which BETA / SE gives the likelihood-ratio P value, so it
+can differ by a percent or so from the SE of plink2. The calibration of the P values
+under the null at low case fractions has not been checked by simulation.
 
 ## Output
 

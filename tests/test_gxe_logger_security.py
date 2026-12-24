@@ -36,3 +36,13 @@ def test_logger_rejects_multiply_linked_target_without_modifying_it(tmp_path):
     with pytest.raises(PermissionError, match="singly linked"):
         logger.attach_file(str(linked), mode="w")
     assert original.read_text(encoding="utf-8") == "preserve\n"
+
+
+def test_an_error_is_kept_in_the_log_file_and_raised(tmp_path, capsys):
+    logger = Logger()
+    logger.attach_file(str(tmp_path / "run.log"), mode="w")
+    with pytest.raises(ValueError, match="no such trait"), logger.errors_to_file():
+        raise ValueError("no such trait")
+    logger.close()
+    assert (tmp_path / "run.log").read_text(encoding="utf-8") == "[error] no such trait\n"
+    assert capsys.readouterr().out == ""

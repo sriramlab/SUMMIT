@@ -1965,6 +1965,9 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
                 return
         log._log(f">>> LD score mode: genome-wide GxE cross/interaction LD scores, --env {args.env}"
                  + (f" (column {single_env_col})" if single_env_col else ""))
+        if args.gxe_native_backend == "python" and args.gxe_pheno is None and not _on_devices(args):
+            log._log("[gxe] For large cohorts, --gxe-native-backend direct --rand-dist rademacher computes these LD scores "
+                     "several times faster from BED files.")
         unified_native_reference = bool(
             args.gxe_native_backend == "direct"
             and args.gxe_pheno is None
@@ -3579,23 +3582,24 @@ def main():
         )
         raise SystemExit(1)
 
-    if gxe_score_mode:
-        _dispatch_gxe_score(args, log)
-    elif gxe_fit_batch_mode:
-        _dispatch_gxe_fit_batch(args, log)
-    elif build_manifest_mode:
-        _dispatch_make_rg_manifest(args, log)
-    elif args.geno is not None:
-        _dispatch_ldscore(args, log, verbose_on, low_level)
-    elif args.gxe_fit is not None:
-        _dispatch_gxe_fit(args, log)
-    elif args.h2 is not None:
-        _dispatch_h2(args, log)
-    else:
-        if rg_manifest_mode:
-            _dispatch_rg_manifest(args, log)
+    with log.errors_to_file():
+        if gxe_score_mode:
+            _dispatch_gxe_score(args, log)
+        elif gxe_fit_batch_mode:
+            _dispatch_gxe_fit_batch(args, log)
+        elif build_manifest_mode:
+            _dispatch_make_rg_manifest(args, log)
+        elif args.geno is not None:
+            _dispatch_ldscore(args, log, verbose_on, low_level)
+        elif args.gxe_fit is not None:
+            _dispatch_gxe_fit(args, log)
+        elif args.h2 is not None:
+            _dispatch_h2(args, log)
         else:
-            _dispatch_rg(args, log)
+            if rg_manifest_mode:
+                _dispatch_rg_manifest(args, log)
+            else:
+                _dispatch_rg(args, log)
 
 
 if __name__ == "__main__":

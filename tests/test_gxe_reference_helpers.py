@@ -108,6 +108,25 @@ def test_complete_case_reader_treats_minus9_as_missing_and_deduplicates_rank(tmp
     assert env_transform["units"] == "per_environment_sd"
 
 
+def test_people_are_left_out_by_missing_values_and_not_by_missing_rows(tmp_path):
+    rng = np.random.default_rng(3)
+    ids = [f"i{i}" for i in range(20)]
+    fam, env, cov = (tmp_path / name for name in ("x.fam", "env.tsv", "cov.tsv"))
+    pd.DataFrame({"FID": ids, "IID": ids, "a": 0, "b": 0, "sex": 1, "y": -9}).to_csv(fam, sep="\t", header=False, index=False)
+    contexts = pd.DataFrame({"FID": ids, "IID": ids, "E": rng.normal(size=20)})
+    covariates = pd.DataFrame({"FID": ids, "IID": ids, "C": rng.normal(size=20)})
+    contexts.loc[3, "E"] = covariates.loc[8, "C"] = np.nan
+    contexts.to_csv(env, sep="\t", index=False, na_rep="NA")
+    covariates.to_csv(cov, sep="\t", index=False, na_rep="NA")
+    keep = read_env_and_cov(str(env), str(fam), str(cov))[4]
+    assert sorted(set(range(20)) - set(keep)) == [3, 8]
+    for table, path, name in ((contexts, env, "context"), (covariates, cov, "covariate")):
+        table[2:].to_csv(path, sep="\t", index=False, na_rep="NA")
+        with pytest.raises(ValueError, match=f"^2 people .* no row in the {name} table.*NA for people to leave out"):
+            read_env_and_cov(str(env), str(fam), str(cov))
+        table.to_csv(path, sep="\t", index=False, na_rep="NA")
+
+
 def test_nxe_trace_formula_matches_explicit_projected_kernel():
     rng = np.random.default_rng(9)
     n = 31

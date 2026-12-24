@@ -141,7 +141,7 @@ class _Point:
 
 
 def region(R, z, shape, weights, plain: Fit, *, people: float, compare=None, purity: float = 0.5, coverage: float = 0.95,
-           xp=np, rounds: int = 8) -> Background:
+           xp=np, rounds: int = 8, say=None) -> Background:
     """Fit the sparse effects and the region's background scale together, starting from the plain fit.
 
     R (p x p, float32) stays in host memory; one p x p matrix of double precision is held besides it. `compare`: prior
@@ -168,7 +168,7 @@ def region(R, z, shape, weights, plain: Fit, *, people: float, compare=None, pur
     sets = [s.members for s in single.credible_sets(current, R, coverage=coverage, purity=purity)]
     fresh = single.fit(point.H, point.u, weights, effects=effects, xp=xp)
     current = max(current, fresh, key=lambda f: f.objective)
-    current = single.refine(point.H, point.u, weights, current, sets, effects=effects, xp=xp)
+    current = single.refine(point.H, point.u, weights, current, sets, effects=effects, xp=xp, say=say)
     other = None if compare is None else single.fit(point.H, point.u, compare, effects=effects, start=current, xp=xp)
     variance = point.D if xp is np else point.D.get()
     return Background(current, other, scale, noise, current.objective + point.constant, inflation(R, variance), settled,

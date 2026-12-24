@@ -94,6 +94,8 @@ def test_products_match_dense_arithmetic(device, case):
             x, y = p.xp.asarray(x), p.xp.asarray(y)
             np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, first, second)), pairs, atol=tolerance * n)
             np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, np.arange(1, 4))), plain, atol=tolerance * n)
+            whole = np.einsum("ji,ia,ib->jab", here[some], right.astype(kind).astype(float), right.astype(kind).astype(float))
+            np.testing.assert_allclose(p.to_host(p.missing_grams(people, offsets, x)), whole, atol=1e-12 * n)
             np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, first, second, wide=True)), pairs,
                                        atol=1e-6 * n if kind is np.float32 else tolerance * n)
         marked = rng.random((n, 3)) < [0.1, 0.0, 0.7]

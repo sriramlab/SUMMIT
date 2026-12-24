@@ -88,7 +88,7 @@ def correlation_scale(t: np.ndarray, n: np.ndarray) -> np.ndarray:
     return t * np.sqrt(n / (t * t + n - 1.0))
 
 
-def _several(R, z, weights, options: Options, *, purity_of, people=None, noise=1.0, xp=np):
+def _several(R, z, weights, options: Options, *, purity_of, people=None, noise=1.0, xp=np, say=None):
     """The fit with as many effects as it needs, up to MOST_EFFECTS, refined. An effect whose posterior sits on a few
     correlated variants has a log Bayes factor of 3 or more against its prior spread over the region, so one below
     SPARE is not needed and says that there are enough."""
@@ -100,12 +100,12 @@ def _several(R, z, weights, options: Options, *, purity_of, people=None, noise=1
         count = min(2 * count, MOST_EFFECTS)
     found = single.credible_sets(result, purity_of, coverage=options.coverage, purity=options.purity)
     return single.refine(R, z, weights, result, [s.members for s in found], effects=count, people=people, noise=noise,
-                         xp=xp)
+                         xp=xp, say=say)
 
 
-def _with_background(R, on_device, z, weights, flat, shape, people, options, xp, record):
+def _with_background(R, on_device, z, weights, flat, shape, people, options, xp, record, say):
     """(fit, the same under a flat prior) of statistics whose LD is that of their own people."""
-    plain = _several(on_device, z, weights, options, purity_of=R, people=people, xp=xp)
+    plain = _several(on_device, z, weights, options, purity_of=R, people=people, xp=xp, say=say)
     if plain.noise > 1.01:
         raise FitError(f"the residual variance is {plain.noise:.3f}: the statistics and the LD matrix come from different "
                        "people, covariates or genotypes")
@@ -113,7 +113,7 @@ def _with_background(R, on_device, z, weights, flat, shape, people, options, xp,
     record.update(residual_variance=plain.noise, misfit=misfit(R, left, plain.noise))
     if shape is not None and options.background and background.matters(R, shape, plain.noise):
         found = background.region(R, z, shape, weights, plain, people=people, compare=flat, purity=options.purity,
-                                  coverage=options.coverage, xp=xp)
+                                  coverage=options.coverage, xp=xp, say=say)
         plain_sets = single.credible_sets(plain, R, coverage=options.coverage, purity=options.purity)
         record.update(model="several effects and a background", residual_variance=found.noise,
                       background_scale=found.scale, background_inflation=found.inflation,
@@ -125,16 +125,16 @@ def _with_background(R, on_device, z, weights, flat, shape, people, options, xp,
     return plain, other
 
 
-def _with_reference(R, on_device, z, weights, flat, error, options, xp, record):
+def _with_reference(R, on_device, z, weights, flat, error, options, xp, record, say):
     """The two fits for LD of other people; None when the errors of the matrix would add more than the noise itself."""
-    first = _several(on_device, z, weights, options, purity_of=R, xp=xp)
+    first = _several(on_device, z, weights, options, purity_of=R, xp=xp, say=say)
     moments = single._numbers((first.probability * first.second).sum(axis=0))
     noise = 1.0 + float(np.mean(error @ moments))
     record["residual_variance"] = noise
     if noise > LARGEST_INFLATION:
         return None
     record["model"] = "several effects, residual variance raised for the errors of the LD matrix"
-    result = _several(on_device, z, weights, options, purity_of=R, noise=noise, xp=xp)
+    result = _several(on_device, z, weights, options, purity_of=R, noise=noise, xp=xp, say=say)
     other = None if flat is None else single.fit(on_device, z, flat, effects=len(result.scale), noise=noise, start=result,
                                                  xp=xp)
     return result, other
@@ -236,11 +236,12 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
             if raised:
                 record["eigenvalue_raised"] = raised
         z = xp.asarray(z)
+        tell = lambda text: say(f"{trait}: {text}")
         on_device = R if xp is np else xp.asarray(R)
         if in_sample:
-            fitted = _with_background(R, on_device, z, weights, flat, shape, n, options, xp, record)
+            fitted = _with_background(R, on_device, z, weights, flat, shape, n, options, xp, record, tell)
         else:
-            fitted = _with_reference(R, on_device, z, weights, flat, error, options, xp, record)
+            fitted = _with_reference(R, on_device, z, weights, flat, error, options, xp, record, tell)
             if fitted is None:
                 reason = (f"the errors of the LD matrix would multiply the noise by {record['residual_variance']:.2f}; use LD "
                           "of the people of the GWAS")

@@ -18,12 +18,14 @@ Reference: Wang, Sarkar, Carbonetto and Stephens (2020), J R Stat Soc B 82:1273;
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import time
 
 import numpy as np
 
 LOG_SCALES = np.linspace(-7.0, 14.0, 43)            # grid of log V, for effects with |z| up to about a thousand
 BAND = 256                                           # rows of R converted to double precision at a time
 TRIAL_SWEEPS = 200                                   # of a fit that may be set aside
+SAY_EVERY = 30.0                                     # seconds between reports of progress
 DROPPED = 1e-6                                       # total change of the effects a product may leave out, z scale
 SINGLE = 1.0                                         # total change whose products may be summed in single precision
 SEARCH_EVERY = 10                                    # sweeps between two searches for the size of every effect
@@ -230,12 +232,16 @@ def fit(H, u, weights, *, effects: int = 10, start: Fit | None = None, people: f
     return state
 
 
-def refine(H, u, weights, first: Fit, sets: list, **options) -> Fit:
+def refine(H, u, weights, first: Fit, sets: list, say=None, **options) -> Fit:
     """Leave each credible set out of the prior, fit, and fit again from there with the full prior; keep the result with
-    the highest objective. This leaves solutions in which one variant stands for two."""
+    the highest objective. This leaves solutions in which one variant stands for two. `say` reports the progress of a long
+    refinement."""
     trial = dict(options, max_sweeps=TRIAL_SWEEPS)
-    best = first
-    for members in sets:
+    best, last = first, time.perf_counter()
+    for number, members in enumerate(sets):
+        if say and time.perf_counter() - last > SAY_EVERY:
+            say(f"{number} of {len(sets)} credible sets tried without their variants")
+            last = time.perf_counter()
         reduced = np.array(weights, dtype=np.float64)
         reduced[members] = 0.0
         if not reduced.any():

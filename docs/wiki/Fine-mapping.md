@@ -75,6 +75,13 @@ independent signals can do this, for example near the gene of a protein, and so 
 turned allele or a matrix of other people. `OUT.finemap.json` records the checks, and
 `summit report OUT.finemap.json` prints them.
 
+A missing genotype call counts as the mean of the called genotypes, in the LD matrix and in
+the statistics alike. Near a signal with |z| of 50 or more, this can turn a few tenths of
+a percent of missing calls into a separate signal when they fall mostly on one haplotype.
+Before relying on a second or later signal at such a locus, test its lead variant
+together with the other lead variants in the people who have every call, for example with
+`plink2 --glm --condition-list`.
+
 All variants of the matrix take part in the fit. The command warns when the strongest
 variant of a credible set has fewer than 20 minor alleles, because the statistic of a
 variant with so few carriers can be far from normal. For 0/1 traits it counts the minor
