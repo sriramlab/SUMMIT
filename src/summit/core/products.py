@@ -211,19 +211,33 @@ class Products:
                    * self._units(columns, s0, s1, part)[:, None] for part in range(columns.parts)).reshape(shape)
 
     def missing_people(self, block: Block, variants):
-        """The people without a call at each of `variants` (positions), one variant after another."""
+        """The people without a call at each of `variants` (positions), one variant after another, and where those of each
+        begin (NumPy, one more entry than variants)."""
         self._own(block)
         variants = _positions(variants, block.width, "variants")
         xp, kind = self.xp, block.packed.dtype.type
-        each = 4 * kind().nbytes                                          # people per entry
-        codes = block.packed[xp.asarray(variants)]
-        codes = codes & ~(codes >> kind(1)) & kind(np.iinfo(kind).max // 3)
-        at = xp.flatnonzero(codes)
-        inside = xp.flatnonzero(codes.reshape(-1)[at][:, None] >> xp.arange(0, 2 * each, 2, dtype=kind) & kind(1))
-        out = at[inside // each] % self.row_words * each + inside % each
-        if out.size != int((self.n - block.observed[variants]).sum()):
+        each, low = 4 * kind().nbytes, kind(np.iinfo(kind).max // 3)     # people per entry, the low bit of every code
+        parts, step = [xp.empty(0, dtype=xp.int64)], max(1, (1 << 26) // (self.row_words * kind().nbytes))
+        for a in range(0, variants.size, step):
+            codes = block.packed[xp.asarray(variants[a: a + step])]
+            codes = codes & ~(codes >> kind(1)) & low
+            at = xp.flatnonzero(codes)
+            inside = xp.flatnonzero(codes.reshape(-1)[at][:, None] >> xp.arange(0, 2 * each, 2, dtype=kind) & kind(1))
+            parts.append(at[inside // each] % self.row_words * each + inside % each)
+        people, offsets = xp.concatenate(parts), np.r_[0, np.cumsum(self.n - block.observed[variants])].astype(np.int64)
+        if people.size != offsets[-1]:
             raise ProductError(f"{self.device}: the missing calls of a block are not as many as were counted")
-        return out
+        return people, offsets
+
+    def missing_products(self, people, offsets, left, right, first, second=None, *, wide: bool = False):
+        """For the lists of missing_people: the sums over the people of each variant of left[:, first[p]] times
+        left[:, second[p]] (1 without `second`) times every column of `right`: variants x pairs x columns, float64.
+        `left` and `right` are arrays of this device and of one type; `wide` forms float32 products in float64."""
+        if left.dtype != right.dtype or left.shape[0] != self.n or right.shape[0] != self.n:
+            raise ValueError("the two sides of the products need one row per person and one type")
+        first = _positions(first, left.shape[1], "first (columns)")
+        second = None if second is None else _positions(second, left.shape[1], "second (columns)")
+        return self._missing_products(people, offsets, left, first, second, right, wide)
 
     def forward(self, block: Block, weights, variants=None):
         """Gb over `variants` of the block (positions; default: all). `weights` is columns x variants (float64);
@@ -456,6 +470,13 @@ class Products:
             gwldcore.missing_sums(block.packed, lo, q, sums)
             out += sums.astype(np.int64)
         return out.T
+
+    def _missing_products(self, people, offsets, left, first, second, right, wide: bool):
+        out = np.zeros((offsets.size - 1, first.size, right.shape[1]))
+        for value, a, b in zip(out, offsets, offsets[1:]):
+            rows = left[people[a:b]].astype(np.float64)
+            value[:] = (rows[:, first] if second is None else rows[:, first] * rows[:, second]).T @ right[people[a:b]]
+        return out
 
     def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, words, base, unit) -> Iterator[tuple]:
         """(sum over `variants` of allele counts times `words`, plus the sum over variants[gaps] of missing calls times

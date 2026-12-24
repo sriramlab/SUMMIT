@@ -51,6 +51,17 @@ def _run(data, out, geno=None, pheno="pheno.tsv", **kw):
         quiet=True, **kw))
 
 
+def _written(folder, X, Y, C):
+    """Files of genotypes, traits and covariates (arrays with a row per person)."""
+    H.write_bed(folder / "geno", X)
+    for name, table in (("pheno", Y), ("covar", C)):
+        frame = pd.DataFrame(table, columns=[f"{name}{k}" for k in range(table.shape[1])])
+        frame.insert(0, "IID", [f"p{i}" for i in range(len(X))])
+        frame.insert(0, "FID", [f"fp{i}" for i in range(len(X))])
+        frame.to_csv(folder / f"{name}.tsv", sep="\t", index=False, na_rep="NA")
+    return {"tmp": folder, "prefix": folder / "geno"}
+
+
 def _same(a, b, names, rtol, atol=0.0):
     for name in names:
         x, y = np.asarray(a.array(name), float), np.asarray(b.array(name), float)
@@ -111,40 +122,35 @@ def test_a_covariate_category_without_any_call(devices, tmp_path):
     C = np.column_stack([rng.normal(size=(n, 2)), batch[:, None] == np.arange(1, 7)]).astype(float)
     Y = np.column_stack([C @ rng.normal(size=8) + rng.normal(size=n) for _ in range(3)])
     Y[rng.random(n) < 0.2, 1] = np.nan
-    H.write_bed(tmp_path / "geno", X)
-    for name, table in (("pheno", Y), ("covar", C)):
-        columns = [f"{name}{k}" for k in range(table.shape[1])]
-        frame = pd.DataFrame(table, columns=columns)
-        frame.insert(0, "IID", [f"p{i}" for i in range(n)])
-        frame.insert(0, "FID", [f"fp{i}" for i in range(n)])
-        frame.to_csv(tmp_path / f"{name}.tsv", sep="\t", index=False, na_rep="NA")
-    data = {"tmp": tmp_path, "prefix": tmp_path / "geno"}
+    data = _written(tmp_path, X, Y, C)
     got, cpu = (_run(data, tmp_path / out, options=dict(precision="double", **more))
                 for out, more in (("x", dict(device="cuda")), ("cpu", {})))
     assert np.isfinite(got.array("beta")).all()
     _same(got, cpu, ARRAYS, 3e-7)
 
 
-def test_products_of_covariates_held_either_way(data, tmp_path):
-    """With few patterns of missing values the products z z' are held per pattern and covariate, else per pair."""
-    results = []
-    for traits, out in ((["q1", "q2"], "few"), (None, "many")):
-        options = Options(block=64, device="cuda", precision="double")
-        setup = prepare(str(data["prefix"]), str(data["tmp"] / "pheno.tsv"), traits, str(data["tmp"] / "covar.tsv"), None, (),
-                        None, False)
-        inputs = device_pass.Inputs(setup, options, ("cpu",))
-        outputs = engine.Outputs(setup.P, len(setup.bim), lambda name, shape, kind: np.empty(shape, kind))
-        device_pass.run(inputs, outputs, ("cpu",))
-        results.append((inputs.pairs, outputs))
-    assert [pairs for pairs, _ in results] == [False, True]
-    for name in ARRAYS:
-        few, many = (getattr(outputs, name) for _, outputs in results)
-        np.testing.assert_allclose(few, many[:2], rtol=1e-6, atol=1e-9)
+@pytest.mark.parametrize("precision", ["single", "double"])
+def test_person_with_an_extreme_trait_value(devices, tmp_path, precision):
+    """A code left in the data, far from every other value: where its person has no call, the regression is one without it."""
+    rng = np.random.default_rng(2)
+    n, m = 1500, 24
+    X = rng.binomial(2, rng.uniform(0.2, 0.8, m), size=(n, m)).astype(float)
+    X[rng.random((n, m)) < 0.05] = np.nan
+    X[17, ::2] = np.nan
+    C = rng.normal(size=(n, 3))
+    Y = np.column_stack([C @ rng.normal(size=3) + rng.normal(size=n) for _ in range(2)])
+    Y[17, 0] = 1e4 if precision == "single" else 1e6
+    data = _written(tmp_path, X, Y, C)
+    got, cpu = (_run(data, tmp_path / out, options=dict(precision=precision, **more))
+                for out, more in (("x", dict(device="cuda")), ("cpu", {})))
+    se = cpu.array("se")
+    assert (np.abs(got.array("beta") - cpu.array("beta")) / se).max() < 0.03
+    np.testing.assert_allclose(got.array("se"), se, rtol=1e-3 if precision == "single" else 1e-5)
 
 
 @pytest.mark.parametrize("precision", ["single", "double"])
 def test_tiles_of_missing_calls(data, monkeypatch, tmp_path, precision):
-    """Little working memory: a few variants at a time, and then a few people at a time of one variant."""
+    """Little working memory: a few variants at a time, and then one."""
     monkeypatch.setattr(gwas_run, "choose_devices", lambda name, unsupported, log: ("cpu",))
     options = dict(device="cuda", precision=precision)
     whole = _run(data, tmp_path / "whole", options=options)

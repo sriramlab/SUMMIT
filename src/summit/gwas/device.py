@@ -15,8 +15,8 @@ sum w x z and sum w x^2, where 0 stands for the mean that replaces a missing cal
 The saddlepoint P values of common variants are computed on the GPU too. Those of rare variants, for which the carriers
 suffice, and the Firth fits run on the host, for the variants with a pair that needs them.
 
-The sums over everyone are exact products of rounded columns. Those over the missing calls are floating-point products of
-small matrices with a row for each person without a call, in the precision of the traits.
+The sums over everyone are exact sums of rounded columns. Those over the missing calls are floating-point sums over the
+people without a call, with products in the precision of the traits for y z and in float64 for the others.
 
 Blocks go to the GPUs in turn, and each is computed whole by one of them. The exact products do not depend on the block; the
 others may round differently in blocks of another size.
@@ -62,8 +62,6 @@ class Inputs:
         by_pattern = np.split(np.argsort(self.of, kind="stable"), np.cumsum(shared)[:-1])
         self.sharing = [(np.flatnonzero(shared == count), np.stack([by_pattern[d] for d in np.flatnonzero(shared == count)]))
                         for count in np.unique(shared)]                   # patterns with as many traits, and those traits
-        k, d = setup.Z.shape[1], first.size
-        self.pairs = k * (k + 1) // 2 < k * d                             # the smaller way to hold the products z z' o
         self.digits = STANDARD if opts.precision == "single" else FINE
         self.opts = opts if opts.block else replace(opts, block=self._width(free_device_memory(devices)))
 
@@ -73,7 +71,7 @@ class Inputs:
         n, k, d, p = setup.n, setup.Z.shape[1], self.people.size, setup.P
         tested = sum(models.T for models in setup.score)
         held = (factor_type(self.digits)().nbytes * (2 * p + k)           # the traits, once more while they are placed
-                + 8 * (k + d + 6 + 3 * tested + 2 * k * len(setup.score)))
+                + 8 * (k + d + 5 + 3 * tested + 2 * k * len(setup.score)))
         sums = 20 * p + 12 * k * d + 12 * d + tested * (8 * k + 24)       # values per variant, of 8 bytes
         return block_width(free_bytes, fixed=n * held + (4 << 30),
                            each=(setup.n_fam + 3 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 8 * sums, widest=WIDEST_BLOCK,
@@ -131,16 +129,25 @@ class _Worker:
         self.design = p.columns(inputs.member, z)                                               # covariate x pattern
         self.families = [_Family(inputs, models, p) for models in setup.score]
         self.of = xp.asarray(inputs.of)
-        self.people, self.rank, self.ypy = (xp.asarray(v)[:, None] for v in (inputs.people, inputs.rank, setup.yPy))
+        self.people, self.rank = (xp.asarray(v)[:, None] for v in (inputs.people, inputs.rank))
         self.factors, self.mask = xp.asarray(inputs.factors), xp.asarray(inputs.mask)
         self.gram, self.pivots = xp.asarray(inputs.gram), xp.asarray(inputs.pivots)
         self.sharing = [(xp.asarray(patterns), xp.asarray(traits)) for patterns, traits in inputs.sharing]
-        # What each person adds to the checks of _over_missing, and the size of the terms behind it.
-        y, member = self.traits.left, self.design.left
-        sums = lambda values, of=lambda v: v: of(values).sum(axis=1, dtype=xp.float64)
-        patterns, z = member.sum(axis=1), self.design.right
-        self.expected = xp.stack([sums(z) * patterns, sums(y), sums(y, xp.square)], axis=1)
-        self.terms = xp.stack([sums(z, xp.abs) * patterns, sums(y, xp.abs), self.expected[:, 2]], axis=1)
+        # y'y is that of the y held here, whose squares the sums over missing calls take out of it: a person with an extreme y
+        # leaves it whole.
+        y, z = self.traits.left, self.design.right
+        self.ypy = xp.zeros((setup.P, 1))
+        # Per person, the sums over (pattern, covariate) of o z, over traits of y and of y^2, and those of |o z| and |y|:
+        # what _over_missing checks its sums with, and their rounding.
+        self.expected = xp.empty((p.n, 5))
+        for lo in range(0, p.n, PERSON_CHUNK):
+            at = slice(lo, lo + PERSON_CHUNK)
+            trait, square, patterns = y[at].astype(xp.float64), xp.square(y[at], dtype=xp.float64), self.design.left[at].sum(axis=1)
+            self.ypy[:, 0] += square.sum(axis=0)
+            self.expected[at] = xp.stack([z[at].sum(axis=1) * patterns, trait.sum(axis=1), square.sum(axis=1),
+                                          xp.abs(z[at]).sum(axis=1) * patterns, xp.abs(trait).sum(axis=1)], axis=1)
+        self.largest = xp.abs(z).max(axis=0)
+        self.lower = np.tril_indices(z.shape[1])
 
     def block(self, packed: np.ndarray) -> dict:
         p, xp, inputs = self.p, self.xp, self.inputs
@@ -191,58 +198,34 @@ class _Worker:
         return out
 
     def _tiles(self, lost: np.ndarray) -> Iterator[np.ndarray]:
-        """The variants with missing calls in groups that fit the working memory, those with the most missing calls first,
-        so that the variants of a group have about as many."""
-        order = np.argsort(-lost, kind="stable")[: np.count_nonzero(lost)]
-        k, d, traits = self.mask.shape[1], self.mask.shape[0], self.of.size
-        self.per_call = 8 * (3 * k + 2 * d + 8 + min(k * d, k * (k + 1) // 2)) + 2 * self.traits.left.itemsize * traits
-        lo = 0
-        while lo < order.size:
-            each = int(lost[order[lo]]) * self.per_call + 8 * (6 * d * k * k + 5 * k * traits)
-            hi = lo + max(1, self.p.scratch_bytes // each)
-            yield order[lo:hi]
-            lo = hi
+        """The variants with missing calls, as many at a time as the working memory holds sums and missing calls of."""
+        at, (d, k) = np.flatnonzero(lost), self.mask.shape
+        size = 8 * (6 * d * k * k + 5 * k * self.of.size) + 48 * lost[at]
+        while at.size:
+            count = max(1, int(np.searchsorted(np.cumsum(size), self.p.scratch_bytes, side="right")))
+            yield at[:count]
+            at, size = at[count:], size[count:]
 
     def _over_missing(self, block, at: np.ndarray):
         """Sums over the people without a call at each of the variants `at`: z z' (variant x pattern x k x k), z y (variant x
-        k x trait) and y^2 (variant x trait), as products of matrices with a row for each such person, padded with zeros.
-
-        The sums over traits, and over patterns and the last k, are checked against sums over people."""
+        k x trait) and y^2 (variant x trait). The sums of these over patterns and k, and over traits, are checked against
+        sums over people."""
         p, xp = self.p, self.xp
-        z, y, member, kind = self.design.right, self.traits.left, self.design.left, self.traits.left.dtype
-        (d, k), traits, width = self.mask.shape, y.shape[1], at.size
-        lost = p.n - block.observed[at]
-        longest = int(lost.max())
-        listed = xp.arange(longest) < xp.asarray(lost)[:, None]
-        people = xp.zeros((width, longest), dtype=xp.int64)
-        people.reshape(-1)[xp.flatnonzero(listed)] = p.missing_people(block, at)
-        rounding = float(np.finfo(kind).eps) * (longest + k * d + traits)
-        a, b = (xp.asarray(side) for side in np.tril_indices(k))
+        z, y, member = self.design.right, self.traits.left, self.design.left
+        (d, k), traits, (a, b) = self.mask.shape, np.arange(self.of.size), self.lower
+        rounding = float(np.finfo(y.dtype).eps) * (int((p.n - block.observed[at]).max()) + k * d + traits.size)
         for _ in range(2):
-            gram, f, squares = xp.zeros((width, d, k, k)), xp.zeros((width, k, traits)), xp.zeros((width, traits))
-            expected, terms = xp.zeros((2, width, k, 3))
-            step = max(1, p.scratch_bytes // (width * self.per_call))
-            for lo in range(0, longest, step):
-                rows, on = people[:, lo: lo + step], listed[:, lo: lo + step, None]
-                zm = z[rows] * on
-                across = zm.swapaxes(1, 2)
-                expected += across @ self.expected[rows]
-                terms += xp.abs(across) @ self.terms[rows]
-                if self.inputs.pairs:
-                    value = (member[rows] * on).swapaxes(1, 2) @ (zm[..., a] * zm[..., b])
-                    gram[:, :, a, b] += value
-                    gram[:, :, b, a] = gram[:, :, a, b]
-                else:
-                    value = across @ (member[rows][..., None] * zm[..., None, :]).reshape(width, -1, d * k)
-                    gram += value.reshape(width, k, d, k).swapaxes(1, 2)
-                ym = y[rows] * on
-                f += across.astype(kind) @ ym
-                squares += xp.square(ym, out=ym).sum(axis=1, dtype=xp.float64)
-            found = xp.stack([gram.sum(axis=(1, 3)), f.sum(axis=2)], axis=2)
-            sound = (bool((xp.abs(found - expected[..., :2]) <= rounding * terms[..., :2]).all())
-                     and bool((xp.abs(squares.sum(axis=1) - expected[:, 0, 2]) <= rounding * terms[:, 0, 2]).all()))
+            people, offsets = p.missing_people(block, at)
+            sums = p.missing_products(people, offsets, z, member, a, b)
+            gram = xp.empty((at.size, d, k, k))
+            gram[:, :, a, b] = gram[:, :, b, a] = sums.transpose(0, 2, 1)
+            f = p.missing_products(people, offsets, self.traits.right, y, np.arange(k))
+            squares = p.missing_products(people, offsets, y, self.traits.right[:, :1].copy(), traits, traits, wide=True)[..., 0]
+            expected = p.missing_products(people, offsets, z, self.expected, np.arange(k))
+            found = xp.stack([gram.sum(axis=(1, 3)), f.sum(axis=2)], axis=2)                       # variant x k x 2
             p.checks["checked_products"] += 1
-            if sound:
+            if (bool((xp.abs(found - expected[..., :2]) <= rounding * self.largest[:, None] * expected[:, :1, 3:]).all())
+                    and bool((xp.abs(squares.sum(axis=1) - expected[:, 0, 2]) <= rounding * expected[:, 0, 2]).all())):
                 return gram, f, squares
             p.checks["recomputed_products"] += 1
         raise ProductError(f"{p.device}: the sums over missing calls failed their check twice; the GPU or its memory is not "
@@ -292,7 +275,7 @@ class _Worker:
                 part = (value[kept] * sign).T
                 part[:, 0] += minor_mean[rows] * lower[0, 0]              # C'1 is the first row of L' (the intercept is kept)
                 parts.append(np.ascontiguousarray(part))
-        return _Scores(z, values, u, info, valid, maf, calibrated, failed, rows, packed[rows].copy(), parts)
+        return _Scores(z, values, u, info, valid, maf, calibrated, failed, rows, packed[rows], parts)
 
 
 def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, progress_every: float = 30.0,
@@ -334,13 +317,10 @@ def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, prog
         return store
 
     genotypes = open_genotypes(setup.files, setup.n_fam, total)
+    pipeline = None
     try:
         pipeline = BlockPipeline(devices, lambda index: _Worker(inputs, devices[index]), genotypes,
                                  reader_threads=max(1, min(16, opts.threads)))
-    except BaseException:
-        genotypes.close()
-        raise
-    try:
         for j0 in range(first - first % opts.block, stop, opts.block):
             j1 = min(total, j0 + opts.block)
             pipeline.submit(j0, j1, lambda worker, packed: worker.block(packed), then=keep(j0, j1))
@@ -350,7 +330,9 @@ def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, prog
             log.info(f"{checks['checked_products']} matrix products passed their integrity check, "
                      f"{checks['recomputed_products']} after being computed again")
     finally:
-        pipeline.close()
+        if pipeline is not None:
+            pipeline.close()
+        genotypes.close()
     timing["products"] = time.perf_counter() - began - sum(timing.values())
     summary["timing"] = timing
     return summary

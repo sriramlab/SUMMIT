@@ -156,8 +156,10 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     columns = []
     for models in setup.score:
         T = models.T
-        widths = [blk.shape[1] for blk in models.C_blocks]
-        Wb = np.ascontiguousarray(np.column_stack([models.resid] + models.C_blocks + [models.weight]).astype(dtype))
+        blocks = [families_mod.weighted_covariates(setup, models, j) for j in range(T)]
+        widths = [blk.shape[1] for blk in blocks]
+        Wb = np.ascontiguousarray(np.column_stack([models.resid] + blocks + [models.weight]).astype(dtype))
+        del blocks
         c_off = np.r_[T, T + np.cumsum(widths)]
         w_off = T + int(np.sum(widths))
         Wt = np.ascontiguousarray(models.weight.astype(dtype))

@@ -29,12 +29,13 @@ from typing import Sequence
 import numpy as np
 
 from .devices import DeviceError
-from .products import FINE, Block, Columns, ProductError, Products, factor_type, word_bits
+from .products import FINE, STANDARD, Block, Columns, ProductError, Products, factor_type, word_bits
 
 DENSE_MISSING = 0.05                    # missing calls above this share are summed by the matrix product
 SQUARE_BITS = 62                        # the word that holds one person's sum of squares
 SPAN = 16                               # right-hand columns one form_digits block handles
-SPREAD = 8                              # left-hand columns one missing_sums thread handles
+SPREAD = 8                              # columns one thread of the sums over missing calls handles
+RUNS = 256                              # people whose products add up in single precision
 PIECE = 1 << 26                         # bytes copied to the GPU at a time
 EVERY = 128                             # one variant in EVERY is read on the CPU too
 WIDEST = 65535                          # variants per block: a kernel launch has at most 65535 rows of blocks
@@ -275,6 +276,36 @@ extern "C" __global__ void missing_sums(const u32* packed, int words, const int*
     }
     for (int f = 0; f < SPREAD; ++f) if (f < width) out[(i64)(s * F + f0 + f) * variants + j] = whole[f];
 }
+
+// out[j, p, b] = the sum over the people of variant j, people[offsets[j]] on, of left[first[p]] left[second[p]] right[b],
+// without the second factor where second[p] < 0. A thread keeps one pair p and SPREAD columns b. T is the type of the
+// products, added up in float64 RUNS people at a time.
+__device__ __forceinline__ float fused(float a, float b, float c) { return fmaf(a, b, c); }
+__device__ __forceinline__ double fused(double a, double b, double c) { return fma(a, b, c); }
+template <typename T>
+__device__ __forceinline__ void add_products(const int* people, const i64* offsets, const real* left, int A, const int* first,
+                                             const int* second, int pairs, const real* right, int B, double* out) {
+    int j = blockIdx.x, id = blockIdx.y * blockDim.x + threadIdx.x, p = id % pairs, b0 = id / pairs * SPREAD;
+    if (b0 >= B) return;
+    int width = B - b0 < SPREAD ? B - b0 : SPREAD, one = first[p], other = second[p];
+    T a[SPREAD]; double whole[SPREAD];
+    for (int b = 0; b < SPREAD; ++b) { a[b] = 0; whole[b] = 0; }
+    for (i64 q = offsets[j], e = offsets[j + 1]; q < e; ) {
+        for (i64 stop = q + RUNS < e ? q + RUNS : e; q < stop; ++q) {
+            const real* l = left + (i64)people[q] * A; const real* r = right + (i64)people[q] * B + b0;
+            T value = other < 0 ? (T)l[one] : (T)l[one] * (T)l[other];
+            for (int b = 0; b < SPREAD; ++b) if (b < width) a[b] = fused(value, (T)r[b], a[b]);
+        }
+        for (int b = 0; b < SPREAD; ++b) { whole[b] += (double)a[b]; a[b] = 0; }
+    }
+    for (int b = 0; b < SPREAD; ++b) if (b < width) out[((i64)j * pairs + p) * B + b0 + b] = whole[b];
+}
+#define PRODUCTS (const int* people, const i64* offsets, const real* left, int A, const int* first, const int* second, \
+                  int pairs, const real* right, int B, double* out)
+extern "C" __global__ void missing_products PRODUCTS
+{ add_products<real>(people, offsets, left, A, first, second, pairs, right, B, out); }
+extern "C" __global__ void missing_products_wide PRODUCTS
+{ add_products<double>(people, offsets, left, A, first, second, pairs, right, B, out); }
 #endif
 """
 
@@ -296,7 +327,7 @@ def _cupy():
 def _module(digits: int, part: int):
     options = ("-std=c++14", "-fmad=false")
     if digits:
-        options += (f"-DDIGITS={digits}", f"-DPART={part}", f"-DSPAN={SPAN}", f"-DSPREAD={SPREAD}")
+        options += (f"-DDIGITS={digits}", f"-DPART={part}", f"-DSPAN={SPAN}", f"-DSPREAD={SPREAD}", f"-DRUNS={RUNS}")
     return _cupy().RawModule(code=SOURCE, options=options)
 
 
@@ -493,6 +524,16 @@ class CudaProducts(Products):
             self.checks["recomputed_products"] += 1
             block.extra.clear()
         raise self._unreliable("a sum over missing calls")
+
+    def _missing_products(self, people, offsets, left, first, second, right, wide: bool):
+        cp = self.xp
+        second = np.full(first.size, -1) if second is None else second
+        out = cp.empty((offsets.size - 1, first.size, right.shape[1]))
+        self._run("missing_products_wide" if wide else "missing_products", len(out) * 128, 128, people.astype(cp.int32),
+                  cp.asarray(offsets), left, np.int32(left.shape[1]), cp.asarray(first, dtype=cp.int32),
+                  cp.asarray(second, dtype=cp.int32), np.int32(first.size), right, np.int32(right.shape[1]), out,
+                  tasks=(first.size * -(-right.shape[1] // SPREAD) + 127) // 128, digits=STANDARD if left.dtype == cp.float32 else FINE)
+        return out
 
     def _person_check(self, block: Block, variants, u, v, one, lo: int, hi: int):
         """one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 over `variants` for people lo..hi-1; the last word is padded

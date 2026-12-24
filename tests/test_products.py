@@ -83,7 +83,19 @@ def test_products_match_dense_arithmetic(device, case):
         np.testing.assert_allclose(p.to_host(p.missing_sums(b, (p.columns(left, right, parts=2), 2, 5))), absent[2:5], atol=1e-10)
         some = rng.permutation(b.width)[:6]
         here = (counts if rows is None else counts[:, rows])[np.arange(h.shape[1]) if perm is None else perm] == 3
-        np.testing.assert_array_equal(p.to_host(p.missing_people(b, some)), np.concatenate([np.flatnonzero(here[j]) for j in some]))
+        people, offsets = p.missing_people(b, some)
+        np.testing.assert_array_equal(p.to_host(people), np.concatenate([np.flatnonzero(here[j]) for j in some]))
+        np.testing.assert_array_equal(np.diff(offsets), here[some].sum(axis=1))
+        first, second = np.tril_indices(right.shape[1])
+        for kind, tolerance in ((np.float32, 1e-5), (np.float64, 1e-12)):
+            x, y = right.astype(kind), left.astype(kind)
+            pairs = np.einsum("ji,ip,ib->jpb", here[some], (x[:, first] * x[:, second]).astype(float), y)
+            plain = np.einsum("ji,ip,ib->jpb", here[some], x[:, 1:4].astype(float), y)
+            x, y = p.xp.asarray(x), p.xp.asarray(y)
+            np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, first, second)), pairs, atol=tolerance * n)
+            np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, np.arange(1, 4))), plain, atol=tolerance * n)
+            np.testing.assert_allclose(p.to_host(p.missing_products(people, offsets, x, y, first, second, wide=True)), pairs,
+                                       atol=1e-6 * n if kind is np.float32 else tolerance * n)
         np.testing.assert_allclose(p.to_host(p.gram(b)), h.T @ h, atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.gram(b, p.block(plink_bytes(counts)[4:20]))), h.T @ g[:, 4:20], atol=1e-8)
 

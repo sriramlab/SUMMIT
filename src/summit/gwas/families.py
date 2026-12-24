@@ -48,7 +48,6 @@ class ScoreModels:
     resid: np.ndarray             # n x T  y - mean
     weight: np.ndarray            # n x T
     y: np.ndarray                 # n x T  trait values as analysed
-    C_blocks: list                # per trait: n x r_t, W Z_t L^-T
     L: list                       # per trait: Cholesky factor of Z_t' W Z_t
     kept: list                    # per trait: kept columns of Z
     meanZ: np.ndarray             # T x K  sum_i mean_i z_i over the trait's people
@@ -212,15 +211,24 @@ def registered() -> list[Family]:
     return list(_REGISTRY.values())
 
 
+def weighted_covariates(setup, models: "ScoreModels", j: int) -> np.ndarray:
+    """W Z L^-T of the family's trait j (people x covariates kept): x'(this) squared and summed is what the covariates take
+    out of the variance of the score."""
+    s, w = setup.obs[:, models.index[j]], models.weight[:, j]
+    out = np.zeros((setup.n, models.kept[j].size))
+    out[s] = linalg.solve_triangular(models.L[j], (setup.Z[np.ix_(s, models.kept[j])] * w[s, None]).T, lower=True).T
+    return out
+
+
 def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str], log=None) -> ScoreModels:
-    """Null fits of the family's traits and the columns [r | C | w] of the products."""
+    """Null fits of the family's traits."""
     n, K = setup.Z.shape
     T = index.size
     mean = np.zeros((n, T))
     resid = np.zeros((n, T))
     weight = np.zeros((n, T))
     yv = np.zeros((n, T))
-    C_blocks, L_list, kept_list, iterations = [], [], [], []
+    L_list, kept_list, iterations = [], [], []
     meanZ = np.zeros((T, K))
     null_coef = np.zeros((T, K))
     for j, t in enumerate(index):
@@ -238,16 +246,13 @@ def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str
         yv[s, j] = y
         Hw = (Zt * w[:, None]).T @ Zt
         L = linalg.cholesky(Hw, lower=True)
-        Cb = np.zeros((n, kept.size))
-        Cb[s] = linalg.solve_triangular(L, (Zt * w[:, None]).T, lower=True).T
-        C_blocks.append(Cb)
         L_list.append(L)
         kept_list.append(kept)
         iterations.append(null.iterations)
         meanZ[j] = m @ setup.Z[s]
         if log:
             log.info(family.null_message(setup.traits[t], setup.designs[t], null))
-    models = ScoreModels(family, np.asarray(index), mean, resid, weight, yv, C_blocks, L_list, kept_list, meanZ,
+    models = ScoreModels(family, np.asarray(index), mean, resid, weight, yv, L_list, kept_list, meanZ,
                          weight.sum(0), null_coef, iterations)
     family.prepare(models, setup)
     return models
