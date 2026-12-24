@@ -207,6 +207,11 @@ space otherwise. An empty field between tabs is a missing value. In a table deli
 by spaces, write `NA`. A row with more or fewer fields than the header, or a repeated column
 name, stops the command.
 
+`summit sumstats` of version 1.1.0 read the values after an empty field one column too far
+to the left, without a message. A GWAS made with that version from a tab-delimited phenotype
+or covariate table with empty fields must be run again. Tables that write `NA` were read
+correctly.
+
 A table of repeated readings (`--readings` of `summit sumstats longitudinal`) follows
 the same rules with one row per reading, so a person can have many rows
 ([Longitudinal traits](Longitudinal-traits.md)).

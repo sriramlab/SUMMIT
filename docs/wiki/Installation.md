@@ -29,9 +29,10 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.1.0 and later, which introduced the commands on them (`summit ldscore`,
-`summit sumstats`, `summit fit` and the others). Version 1.0.1 and earlier run the command lines of the previous
-form, which [Previous commands](Previous-commands.md) lists next to their new form. Bioconda publishes a new version a
+These pages describe version 1.2.0. It added [fine-mapping](Fine-mapping.md), LD matrices from genotypes,
+[longitudinal traits](Longitudinal-traits.md) and [GPUs](#gpus). Version 1.1.0 introduced the commands on these pages
+(`summit ldscore`, `summit sumstats`, `summit fit` and the others). Version 1.0.1 and earlier run the command lines of
+the previous form, which [Previous commands](Previous-commands.md) lists next to their new form. Bioconda publishes a new version a
 day or more after its release on GitHub.
 
 The package contains the compiled modules, built for Python 3.11 and 3.12 against OpenBLAS, and needs no compiler.
