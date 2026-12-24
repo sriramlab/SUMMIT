@@ -177,27 +177,26 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     designs = [None] * P
     first_of, pattern = missing_patterns(obs)
     for d, first in enumerate(first_of):                       # the traits of one pattern share the design
-        s = obs[:, first]
+        s, sharing = obs[:, first], np.flatnonzero(pattern == d)
         Zs = Z[s]
         kept = core_design.independent_columns(Zs, first=0)
-        Zk = Zs[:, kept]
+        Zk = Zs if kept.size == K else Zs[:, kept]
+        gram = Zk.T @ Zk
         Ht = np.eye(K)
-        Ht[np.ix_(kept, kept)] = Zk.T @ Zk
+        Ht[np.ix_(kept, kept)] = gram
         inverse = np.linalg.inv(Ht)
-        Q, _ = np.linalg.qr(Zk)
+        residual = core_design.residuals(Zk, Y[np.ix_(s, sharing)], gram)
         dropped = tuple(names[j] for j in range(1, K) if j not in kept)
-        for t in np.flatnonzero(pattern == d):
+        for t, res in zip(sharing, residual.T):
             name = trait_names[t]
             colmask[t, kept] = 1
             H[t], Hinv[t] = Ht, inverse
-            y = Y[s, t]
-            res = y - Q @ (Q.T @ y)
             Ytilde[s, t] = res
             yPy[t] = float(res @ res)
             designs[t] = TraitDesign(name, model_of.get(name, "linear"), int(n_trait[t]), int(kept.size), dropped,
                                      residual_variance=float(yPy[t] / (n_trait[t] - kept.size)))
             if name in model_of:
-                families_mod.get(model_of[name]).annotate(designs[t], y)
+                families_mod.get(model_of[name]).annotate(designs[t], Y[s, t])
     for design in designs:
         if log and design.dropped:
             log.info(f"trait {design.name!r}: covariate(s) {', '.join(design.dropped)} constant or collinear among its "

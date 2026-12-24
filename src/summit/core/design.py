@@ -12,6 +12,8 @@ from typing import Sequence
 import numpy as np
 from scipy import linalg
 
+APART = 1e-4                            # share of a column's length outside the others above which a Cholesky factor will do
+
 
 @dataclass(frozen=True)
 class CovariateDesign:
@@ -34,18 +36,32 @@ class CovariateDesign:
         return values - self.basis @ (self.basis.T @ values)
 
 
-def pivoted_rank(design: np.ndarray, *, rtol: float | None = None) -> tuple[np.ndarray, int, np.ndarray]:
-    """Column-pivoted economic QR: (Q, rank, pivot order)."""
+def pivoted_rank(design: np.ndarray, *, rtol: float | None = None) -> tuple[int, np.ndarray]:
+    """Rank and pivot order of a column-pivoted QR factorization."""
     design = np.asarray(design, dtype=np.float64)
     n, p = design.shape
     if p == 0:
-        return np.empty((n, 0)), 0, np.empty(0, dtype=np.int64)
-    q, upper, pivot = linalg.qr(design, mode="economic", pivoting=True, check_finite=False)
+        return 0, np.empty(0, dtype=np.int64)
+    upper, pivot = linalg.qr(design, mode="r", pivoting=True, check_finite=False)
     diagonal = np.abs(np.diag(upper))
     scale = float(diagonal[0]) if diagonal.size else 0.0
     tolerance = (max(n, p) * np.finfo(np.float64).eps if rtol is None else float(rtol)) * scale
-    rank = int(np.count_nonzero(diagonal > tolerance))
-    return q, rank, pivot
+    return int(np.count_nonzero(diagonal > tolerance)), pivot
+
+
+def separation(gram: np.ndarray) -> np.ndarray:
+    """Of each column of a design with cross-products `gram`: the part of its length outside the span of the others, 1 when
+    it is orthogonal to them. Zeros where rounding could hide a dependence."""
+    size = np.sqrt(np.diag(gram))
+    none = np.zeros(size.size)
+    if not (size > 0).all():
+        return none
+    try:
+        inverse = np.linalg.inv(np.linalg.cholesky(gram / np.outer(size, size)))
+    except np.linalg.LinAlgError:
+        return none
+    apart = 1.0 / np.sqrt(np.square(inverse).sum(axis=0))
+    return apart if (apart > APART).all() else none
 
 
 def independent_columns(design: np.ndarray, *, rtol: float | None = None, first: int | None = 0) -> np.ndarray:
@@ -58,8 +74,14 @@ def independent_columns(design: np.ndarray, *, rtol: float | None = None, first:
     p = design.shape[1]
     if p == 0:
         return np.empty(0, dtype=np.int64)
+    eps = max(design.shape) * np.finfo(np.float64).eps if rtol is None else float(rtol)
+    # Columns far from the span of the others need no pivoted factorization, which takes seconds for a large sample.
+    gram = design.T @ design
+    size = np.sqrt(np.diag(gram))
+    if (separation(gram) * size > 10.0 * eps * size.max()).all():
+        return np.arange(p, dtype=np.int64)
     if first is None or not np.any(design[:, first]):
-        _, rank, pivot = pivoted_rank(design, rtol=rtol)
+        rank, pivot = pivoted_rank(design, rtol=rtol)
         return np.sort(pivot[:rank])
     others = np.delete(np.arange(p), first)
     lead = design[:, [first]] / np.linalg.norm(design[:, first])
@@ -68,12 +90,25 @@ def independent_columns(design: np.ndarray, *, rtol: float | None = None, first:
         return np.array([first], dtype=np.int64)
     # The tolerance is relative to the largest column of the design, so that a covariate that only repeats the
     # intercept (a residual of rounding size) counts as collinear.
-    _, rank, pivot = pivoted_rank(rest, rtol=None if rtol is None else rtol)
+    rank, pivot = pivoted_rank(rest, rtol=None if rtol is None else rtol)
     column_scale = float(np.max(np.linalg.norm(design, axis=0)))
     residual_scale = np.linalg.norm(rest[:, pivot[:rank]], axis=0)
-    eps = max(design.shape) * np.finfo(np.float64).eps if rtol is None else float(rtol)
     good = pivot[:rank][residual_scale > eps * column_scale]
     return np.sort(np.r_[first, others[good]]).astype(np.int64)
+
+
+def residuals(design: np.ndarray, values: np.ndarray, gram: np.ndarray | None = None) -> np.ndarray:
+    """`values` (people x columns) less their least-squares fit on independent columns. `gram` is design'design."""
+    gram = design.T @ design if gram is None else gram
+    if not separation(gram).all():
+        basis, _ = np.linalg.qr(design)
+        return values - basis @ (basis.T @ values)
+    size = 1.0 / np.sqrt(np.diag(gram))
+    factor = linalg.cho_factor(gram * np.outer(size, size), lower=True, check_finite=False)
+    out = np.array(values, dtype=np.float64)
+    for _ in range(3):                                                    # each step multiplies the error by 1e-6 or less
+        out -= design @ (size[:, None] * linalg.cho_solve(factor, size[:, None] * (design.T @ out), check_finite=False))
+    return out
 
 
 def covariate_design(covariates: np.ndarray | None, names: Sequence[str] | None = None, *,
