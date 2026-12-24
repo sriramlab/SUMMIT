@@ -194,13 +194,22 @@ example `reference/chr@.gw.ldscore.gz`.
 ## Covariates, contexts and phenotypes
 
 These tables have a header with `FID IID` followed by named data columns.
-`summit sumstats` with no keyword or with `binary` also accepts `IID` alone in its
+`summit sumstats` with no keyword, with `binary` or with `longitudinal` also accepts `IID` alone in its
 phenotype, covariate and keep files. The other commands need both `FID` and `IID`.
 
 ```text
 FID IID cov1 cov2
 SIM000001 SIM000001 0.2 -0.4
 ```
+
+`summit sumstats` splits a table at tabs when tabs delimit its header, and at any white
+space otherwise. An empty field between tabs is a missing value. In a table delimited
+by spaces, write `NA`. A row with more or fewer fields than the header, or a repeated column
+name, stops the command.
+
+A table of repeated readings (`--readings` of `summit sumstats longitudinal`) follows
+the same rules with one row per reading, so a person can have many rows
+([Longitudinal traits](Longitudinal-traits.md)).
 
 Keep IDs as strings. `summit sumstats` codes the covariate columns named with
 `--categorical` as indicator columns. The other commands need numeric covariates,

@@ -83,6 +83,56 @@ def test_keep_and_binary_coding(tmp_path):
         tables.binary_coding(np.array([0.0, 3.0]))
 
 
+def _table(tmp_path, text):
+    f = tmp_path / "t.txt"
+    f.write_text(text)
+    return f
+
+
+def test_table_with_tabs_keeps_empty_fields_in_their_column(tmp_path):
+    t = tables.read_table(_table(tmp_path, "FID\tIID\ta\tb\tc\n1\t1\t\t3\t4\n2\t2\t5\t\t\n3\t3\t6\t7\t8\n"))
+    np.testing.assert_array_equal(t.values, [[np.nan, 3, 4], [5, np.nan, np.nan], [6, 7, 8]])
+    # the same table without its first column of values
+    np.testing.assert_array_equal(tables.read_table(tmp_path / "t.txt", columns=["c", "b"]).values, t.values[:, [2, 1]])
+
+
+@pytest.mark.parametrize("text, message", [
+    ("FID\tIID\ta\tb\n1\t1\t2\t3\n2\t2\t4\t5\t6\n", "fields"),       # one field too many, between tabs
+    ("FID IID a b\n1 1 2 3\n2 2 4 5 6\n", "fields"),                      # and between spaces
+    ("FID IID a b\n1 1 2 3 4\n2 2 4 5 6\n", "more fields than the header"),
+    ("FID IID a b\n1 1 2\n2 2 4 5\n", "1 row\\(s\\) have fewer fields"),
+    ("FID\tIID\ta\n1 1 2\n2 2 3\n", "2 row\\(s\\) are delimited by spaces|text|identifier"),
+    ("FID IID a a\n1 1 2 3\n", "repeated column name"),
+    ("FID\tIID\ta\n1\t\t2\n", "empty identifier"),
+    ("", "empty"), ("FID IID a\n", "no rows")])
+def test_table_with_a_wrong_shape_is_refused(tmp_path, text, message):
+    for read in (tables.read_table, tables.read_repeated):
+        with pytest.raises(tables.TableError, match=message):
+            read(_table(tmp_path, text))
+
+
+def test_table_missing_numbers_however_written_and_logical_values(tmp_path):
+    f = _table(tmp_path, "IID a b\n1 -9 1\n2 -9.0 2\n3 -9.00 99999999999999999999999\n4 9 NA\n")
+    np.testing.assert_allclose(tables.read_table(f).values, [[np.nan, 1], [np.nan, 2], [np.nan, 1e23], [9, np.nan]], rtol=1e-15)
+    with pytest.raises(tables.TableError, match="'a' \\(2 of 2 entries\\)"):
+        tables.read_table(_table(tmp_path, "IID a\n1 True\n2 False\n"))
+
+
+def test_repeated_table_lists_people_once_and_aligns_their_readings(tmp_path):
+    f = _table(tmp_path, "FID\tIID\tage\ty\tclinic\nf\t2\t1\t10\tA\ng\t1\t1\t20\tB\nf\t2\t2\t\tB\n"
+                         "g\t2\t5\t40\tB\nf\t2\t3\t30\t\n")
+    t = tables.read_repeated(f, categorical=["clinic"])
+    assert (t.n_rows, t.n_readings, list(zip(t.fid, t.iid))) == (3, 5, [("f", "2"), ("g", "1"), ("g", "2")])
+    np.testing.assert_array_equal(t.person, [0, 1, 0, 2, 0])
+    np.testing.assert_array_equal(t.column("y"), [10, 20, np.nan, 40, 30])
+    np.testing.assert_array_equal(t.column("clinic[0]"), [1, 0, 0, 0, np.nan])
+    given, counts = t.align(["g", "x", "f"], ["2", "9", "2"])
+    np.testing.assert_array_equal(given, [2, -1, 2, 0, 2])
+    assert counts == {"matched": 2, "table_only": 1, "given_only": 1}
+    with pytest.raises(tables.TableError, match="2 row\\(s\\) repeat a person"):
+        tables.read_table(f, categorical=["clinic"])
+
+
 def test_design_drops_constant_and_collinear_columns():
     rng = np.random.default_rng(1)
     n = 200

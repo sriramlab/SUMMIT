@@ -1,15 +1,18 @@
 """Participant tables (phenotypes, covariates, contexts) read with one rule for every command.
 
-A table is whitespace-delimited with a header. The first columns identify people: ``FID IID`` (``#FID`` is accepted, as
-PLINK 2 writes it) or ``IID`` alone (``#IID`` accepted). Every other column must hold numbers. The entries ``NA``, ``N/A``,
-``na``, ``nan``, ``NaN``, an empty field and the number -9 are missing values (PLINK's convention); the list can be changed.
-A column that holds text is refused unless it is named as categorical, in which case it is coded as indicator columns.
+A table is delimited by tabs or by other whitespace and has a header. The first columns identify people: ``FID IID``
+(``#FID`` is accepted, as PLINK 2 writes it) or ``IID`` alone (``#IID`` accepted). Every other column must hold numbers. The
+entries ``NA``, ``N/A``, ``na``, ``nan``, ``NaN``, an empty field (between tabs) and the number -9 are missing values
+(PLINK's convention); the list can be changed, and a number in it is missing however it is written. A column that holds text
+is refused unless it is named as categorical, in which case it is coded as indicator columns. A table of repeated
+measurements (``read_repeated``) has one row per reading, so a person's identifiers appear on several rows.
 
 Error messages give column names and counts only. They never print an identifier or a value from the table.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import io
 import os
 from typing import Iterable, Sequence
 
@@ -51,14 +54,11 @@ class ParticipantTable:
         if missing:
             raise TableError(f"{self.source}: no column named {', '.join(map(repr, missing))}")
         index = [self.columns.index(name) for name in names]
-        return ParticipantTable(self.source, self.fid, self.iid, tuple(names), self.values[:, index],
-                                self.has_fid, {k: v for k, v in self.categorical.items() if k in names})
+        return replace(self, columns=tuple(names), values=self.values[:, index],
+                       categorical={k: v for k, v in self.categorical.items() if k in names})
 
-    def align(self, fid: Sequence[str], iid: Sequence[str]) -> tuple[np.ndarray, dict]:
-        """Rows of this table in the order of the given people (for example a .fam), NaN for people not in the table.
-
-        Returns the aligned values and counts: people matched, people of the table not among the given people.
-        """
+    def find(self, fid: Sequence[str], iid: Sequence[str]) -> np.ndarray:
+        """The position of each given person (for example of a .fam) among the people of this table, -1 when absent."""
         if self.has_fid:
             target = person_keys(fid, iid)
             own = person_keys(self.fid, self.iid)
@@ -69,13 +69,42 @@ class ParticipantTable:
                     f"{self.source} has no FID column, and the genotype samples repeat an IID; add an FID column so "
                     "that people can be matched")
             own = pd.Index(self.iid)
-        position = own.get_indexer(target)
-        out = np.full((target.size, len(self.columns)), np.nan)
+        return own.get_indexer(target)
+
+    def align(self, fid: Sequence[str], iid: Sequence[str]) -> tuple[np.ndarray, dict]:
+        """Rows of this table in the order of the given people (for example a .fam), NaN for people not in the table.
+
+        Returns the aligned values and counts: people matched, people of the table not among the given people.
+        """
+        position = self.find(fid, iid)
+        out = np.full((position.size, len(self.columns)), np.nan)
         found = position >= 0
         out[found] = self.values[position[found]]
         counts = {"matched": int(found.sum()), "table_only": int(self.n_rows - found.sum()),
                   "given_only": int((~found).sum())}
         return out, counts
+
+
+@dataclass(frozen=True)
+class RepeatedTable(ParticipantTable):
+    """A table with one row per reading: ``fid`` and ``iid`` list each person once, ``person`` is the position in them of
+    each row's person, and ``values`` has one row per reading."""
+
+    person: np.ndarray | None = None
+
+    @property
+    def n_readings(self) -> int:
+        return int(self.person.size)
+
+    def align(self, fid: Sequence[str], iid: Sequence[str]) -> tuple[np.ndarray, dict]:
+        """For each reading, the position of its person among the given people (-1 when absent), and counts of people."""
+        position = self.find(fid, iid)
+        found = position >= 0
+        given = np.full(self.n_rows, -1, dtype=np.int64)
+        given[position[found]] = np.flatnonzero(found)
+        counts = {"matched": int(found.sum()), "table_only": int(self.n_rows - found.sum()),
+                  "given_only": int((~found).sum())}
+        return given[self.person], counts
 
 
 def person_keys(fid: Sequence[str], iid: Sequence[str]) -> pd.Index:
@@ -94,33 +123,52 @@ def _id_columns(header: list[str], source: str) -> tuple[list[str], bool]:
         f"it starts with {len(header)} column(s) whose first two are not FID and IID")
 
 
-def _parse_numeric(series: pd.Series, missing: frozenset[str]) -> tuple[np.ndarray, int]:
-    """Numbers of a text column with missing entries as NaN, and the count of entries that are neither."""
-    # fields of a whitespace-delimited file carry no surrounding whitespace, so no stripping is needed
-    is_missing = series.isin(missing).to_numpy()
-    # copy=True: pandas 3 (copy-on-write) returns a read-only view, and callers write into this array
-    numbers = pd.to_numeric(series.where(~is_missing), errors="coerce").to_numpy(dtype=np.float64, copy=True)
-    bad = np.isnan(numbers) & ~is_missing
-    # Spellings of NaN that pandas parses are only missing when listed; anything else unparsed is text.
-    return numbers, int(bad.sum())
+def _numbers(series: pd.Series, missing: Iterable[str]) -> tuple[np.ndarray, int]:
+    """Numbers of a column with missing entries as NaN, and the count of entries that are text. A number listed as missing
+    is missing however it is written (-9 and -9.0). pandas keeps a column as it was written when an entry is text (or an
+    integer beyond 64 bits), and reads True and False as logical values, which are text here."""
+    if series.dtype.kind in "iuf":
+        # copy=True: pandas 3 (copy-on-write) returns a read-only view, and callers write into this array
+        return series.to_numpy(dtype=np.float64, copy=True), 0
+    if pd.api.types.infer_dtype(series, skipna=True) == "boolean":
+        return np.full(len(series), np.nan), int(series.notna().sum())
+    series = series.mask(series.isin(list(missing)))
+    numbers = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64, copy=True)
+    # Spellings of NaN that are not listed as missing are text, like anything else that is not a number.
+    text = int((np.isnan(numbers) & series.notna().to_numpy()).sum())
+    codes = pd.to_numeric(pd.Series(list(missing), dtype=object), errors="coerce").dropna()
+    numbers[np.isin(numbers, codes.to_numpy(dtype=np.float64))] = np.nan
+    return numbers, text
 
 
-def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
-               categorical: Iterable[str] = (), missing: Iterable[str] = DEFAULT_MISSING,
-               label: str = "table") -> ParticipantTable:
-    """Read a participant table; ``columns`` limits it to the named value columns (in that order)."""
-    source = f"{label} {os.fspath(path)}"
-    try:
-        raw = pd.read_csv(path, sep=r"\s+", dtype=str, keep_default_na=False, na_filter=False, comment=None)
-    except pd.errors.EmptyDataError:
-        raise TableError(f"{source} is empty") from None
-    except pd.errors.ParserError as error:
-        # The pandas message can quote a line of the file, so only the line count is kept.
-        raise TableError(f"{source}: rows have different numbers of fields ({str(error).split(':', 1)[0]})") from None
-    header = [str(name) for name in raw.columns]
+def _header(path: str | os.PathLike | io.BytesIO, source: str) -> tuple[list[str], str]:
+    """The column names and the delimiter: a tab when the header is delimited by tabs alone, else any whitespace."""
+    names = []
+    for delimiter in ("\t", r"\s+"):
+        if isinstance(path, io.BytesIO):
+            path.seek(0)
+        try:
+            row = pd.read_csv(path, sep=delimiter, header=None, nrows=1, dtype=str, keep_default_na=False)
+        except pd.errors.EmptyDataError:
+            raise TableError(f"{source} is empty") from None
+        names.append([str(name) for name in row.iloc[0]])
+    if isinstance(path, io.BytesIO):
+        path.seek(0)
+    header = names[1]
     if len(set(header)) != len(header):
         dup = sorted({name for name in header if header.count(name) > 1})
         raise TableError(f"{source}: repeated column name(s) {', '.join(map(repr, dup))}")
+    return header, "\t" if names[0] == header else r"\s+"
+
+
+def _read(path: str | os.PathLike, columns: Iterable[str] | None, categorical: Iterable[str], missing: Iterable[str],
+          source: str) -> tuple[pd.DataFrame, list[str], bool, list[str], list[str]]:
+    """The table with its identifier and categorical columns as text and the missing entries of the numeric ones as NaN.
+    Returns the frame, the identifier columns, whether there is an FID, and the value and categorical columns."""
+    if not os.path.isfile(path) and os.path.exists(path):        # a pipe can be read once
+        with open(path, "rb") as handle:
+            path = io.BytesIO(handle.read())
+    header, delimiter = _header(path, source)
     ids, has_fid = _id_columns(header, source)
     value_names = [name for name in header if name not in ids]
     if columns is not None:
@@ -133,20 +181,76 @@ def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
     unknown = [name for name in categorical if name not in value_names]
     if unknown:
         raise TableError(f"{source}: --categorical names column(s) not in the table: {', '.join(map(repr, unknown))}")
+    # Every column is read, also those not asked for: with usecols pandas would not notice a row with too many fields.
+    # The last column stays text when the delimiter is whitespace, so that a row with too few fields shows as "" there.
+    text = {*ids, *categorical, *(header[-1:] if delimiter != "\t" else ())}
+    try:
+        raw = pd.read_csv(path, sep=delimiter, dtype={name: str for name in text}, keep_default_na=False,
+                          na_values={name: list(missing) for name in header if name not in text}, low_memory=False)
+    except pd.errors.ParserError as error:
+        # The pandas message can quote a line of the file, so only the line count is kept.
+        raise TableError(f"{source}: rows have different numbers of fields ({str(error).split(':', 1)[0]})") from None
     if raw.empty:
         raise TableError(f"{source} has a header but no rows")
+    if not isinstance(raw.index, pd.RangeIndex):
+        raise TableError(f"{source}: rows have more fields than the header")
+    short = int((raw[header[-1]] == "").sum()) if delimiter != "\t" else 0
+    if short:
+        raise TableError(f"{source}: {short} row(s) have fewer fields than the header; write NA for a missing value, or "
+                         "delimit the table by tabs")
+    return raw, ids, has_fid, value_names, categorical
 
+
+def _people(raw: pd.DataFrame, ids: list[str]) -> tuple[np.ndarray, np.ndarray]:
     iid = raw[ids[-1]].to_numpy(dtype=object)
-    fid = raw[ids[0]].to_numpy(dtype=object) if has_fid else iid.copy()
-    keys = person_keys(fid, iid) if has_fid else pd.Index(iid)
-    if keys.has_duplicates:
-        raise TableError(f"{source}: {int(keys.duplicated().sum())} row(s) repeat a person already in the table")
+    return (raw[ids[0]].to_numpy(dtype=object) if len(ids) > 1 else iid.copy()), iid
+
+
+def _check_people(fid: np.ndarray, iid: np.ndarray, source: str) -> None:
+    spaced = sum(" " in f or " " in i for f, i in zip(fid, iid))
+    if spaced:
+        raise TableError(f"{source}: the header is delimited by tabs, but {spaced} row(s) are delimited by spaces")
     empty_ids = int(((fid == "") | (iid == "")).sum())
     if empty_ids:
         raise TableError(f"{source}: {empty_ids} row(s) have an empty identifier")
 
+
+def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
+               categorical: Iterable[str] = (), missing: Iterable[str] = DEFAULT_MISSING,
+               label: str = "table") -> ParticipantTable:
+    """Read a participant table; ``columns`` limits it to the named value columns (in that order)."""
+    source = f"{label} {os.fspath(path)}"
+    raw, ids, has_fid, value_names, categorical = _read(path, columns, categorical, missing, source)
+    fid, iid = _people(raw, ids)
+    _check_people(fid, iid, source)
+    keys = person_keys(fid, iid) if has_fid else pd.Index(iid)
+    if keys.has_duplicates:
+        raise TableError(f"{source}: {int(keys.duplicated().sum())} row(s) repeat a person already in the table")
+    names, values, levels = _values(raw, value_names, categorical, missing, source)
+    return ParticipantTable(source, fid, iid, names, values, has_fid, levels)
+
+
+def read_repeated(path: str | os.PathLike, *, columns: Iterable[str] | None = None, categorical: Iterable[str] = (),
+                  missing: Iterable[str] = DEFAULT_MISSING, label: str = "table") -> RepeatedTable:
+    """Read a table of repeated measurements, one row per reading, with the rules of ``read_table``."""
+    source = f"{label} {os.fspath(path)}"
+    raw, ids, has_fid, value_names, categorical = _read(path, columns, categorical, missing, source)
+    fid, iid = _people(raw, ids)
+    person, first = pd.factorize(iid)
+    if has_fid:
+        family, _ = pd.factorize(fid)
+        person, first = pd.factorize(person.astype(np.int64) * (int(family.max()) + 1) + family)
+    row = np.empty(len(first), dtype=np.int64)
+    row[person[::-1]] = np.arange(person.size)[::-1]              # the first row of each person
+    _check_people(fid[row], iid[row], source)
+    names, values, levels = _values(raw, value_names, categorical, missing, source)
+    return RepeatedTable(source, fid[row], iid[row], names, values, has_fid, levels, person)
+
+
+def _values(raw: pd.DataFrame, value_names: list[str], categorical: list[str], missing: Iterable[str],
+            source: str) -> tuple[tuple[str, ...], np.ndarray, dict]:
+    """Names and numbers of the value columns, categorical ones as indicators, and the levels of the categorical ones."""
     missing_set = frozenset(str(token) for token in missing)
-    minus_nine_missing = "-9" in missing_set
     out_names: list[str] = []
     out_columns: list[np.ndarray] = []
     text_columns: list[tuple[str, int]] = []
@@ -174,7 +278,7 @@ def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
                 out_names.append(f"{name}[{k}]")
                 out_columns.append(indicator)
             continue
-        numbers, n_text = _parse_numeric(raw[name], missing_set)
+        numbers, n_text = _numbers(raw[name], missing_set)
         if n_text:
             text_columns.append((name, n_text))
             continue
@@ -182,8 +286,6 @@ def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
         if n_inf:
             infinite_columns.append((name, n_inf))
             continue
-        if minus_nine_missing:
-            numbers[numbers == -9.0] = np.nan
         out_names.append(name)
         out_columns.append(numbers)
     if text_columns:
@@ -197,8 +299,7 @@ def read_table(path: str | os.PathLike, *, columns: Iterable[str] | None = None,
         parts = "; ".join(f"{name!r} ({n} entries)" for name, n in infinite_columns)
         raise TableError(f"{source}: column(s) with infinite values: {parts}")
     values = np.column_stack(out_columns) if out_columns else np.empty((len(raw), 0))
-    return ParticipantTable(source, fid, iid, tuple(out_names), np.ascontiguousarray(values, dtype=np.float64),
-                            has_fid, levels_kept)
+    return tuple(out_names), np.ascontiguousarray(values, dtype=np.float64), levels_kept
 
 
 def read_keep(path: str | os.PathLike, *, label: str = "--keep") -> pd.Index:
