@@ -75,7 +75,7 @@ def _sumstats_gxe(ctx: Context) -> list[Call]:
     population = "--gxe-population-reference" in ctx.extra
     if population and len(traits) > 1:
         raise core_cli.CommandError("--gxe-population-reference scores one trait per run; give one --trait")
-    names = ["geno", "contexts", "covar", "pheno", "trait", "nxe_se", "threads", "memory_gib", "quiet"]
+    names = ["geno", "contexts", "covar", "pheno", "trait", "nxe_se", "device", "threads", "memory_gib", "quiet"]
     mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno",
                    trait="--gxe-pheno-col" if population else "--gxe-pheno-cols", nxe_se="--gxe-nxe-se")
     calls = []
@@ -105,7 +105,7 @@ route("sumstats", "gxe", {
     "": Step((), "additive and interaction statistics of each trait and context, and the moments the fit needs "
                  "(OUT.TRAIT.gxe.gwas.tsv.gz, .gxe.gwis.tsv.gz, .gxe.moments.json)",
              {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "nxe_se",
-                                "threads", "memory_gib", "quiet")},
+                                "device", "threads", "memory_gib", "quiet")},
              ("ldscores", "geno", "contexts", "pheno", "out"), build=_sumstats_gxe, older="--gxe-score-reference",
              replaces=False)},
       status=VALIDATED, note="additive and interaction statistics for one context per model")

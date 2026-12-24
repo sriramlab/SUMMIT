@@ -3758,7 +3758,8 @@ class GenomewideEnvLDScore:
         return ContextInputs(
             rows=self.row_sel, n=self.nsamp, ddof=self.ddof, covariates=self._projection_basis(),
             annotations=self.annot, variance_weights=False, smallest_variance=self.eps_var, vectors=self.nvecs,
-            digits=STANDARD if self.dtype is np.float32 else FINE, context=self.env, phenotype=self.pheno,
+            digits=STANDARD if self.dtype is np.float32 else FINE, context=self.env,
+            phenotype=None if self.pheno is None else self.pheno[:, None],
             hwe=self.genotype_scale == "hwe", unit_variance=self.kernel_mode == "standardized_projected")
 
     def _take_device_sums(self, sums) -> dict[str, np.ndarray]:
@@ -3771,7 +3772,7 @@ class GenomewideEnvLDScore:
         if self.pheno is not None:
             # A .pgen block counts the other allele than the reference's A1.
             sign = -1.0 if self.genotype_format == "pgen" else 1.0
-            arrays.update(score_x=sign * facts["scores"][0], score_w=sign * facts["scores"][1])
+            arrays.update(score_x=sign * facts["scores"][0, 0], score_w=sign * facts["scores"][1, 0])
         self._store_features(dict(arrays, corr_xw=facts["correlation"]), *leakage, "device")
         self._vtiles_used = [(0, self.nvecs)]
         self.resource_estimates = {"devices": len(self.devices)}

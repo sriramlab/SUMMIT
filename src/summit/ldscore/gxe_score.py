@@ -26,14 +26,16 @@ from bed_reader import open_bed
 from threadpoolctl import threadpool_limits
 
 from ..context import person_level as _person_level
-from ..core.genotype import require_plink1
+from ..core.devices import choose_devices, free_device_memory
+from ..core.genotype import BedFile, require_plink1
+from ..core.products import FINE
 from ..inference.gxe import (
     _population_same_individual_products,
     _validate_reference_design_diagnostics,
     used_variants,
 )
 from ._pinned_genotype import DescriptorBEDReader, descriptor_directory, read_metadata_table
-from .gwe_ldscore_device import feature_scales
+from .gwe_ldscore_device import ContextInputs, feature_pass, feature_scales
 from .gwe_ldscore import (
     _canonical_bfile_prefix,
     _native_strict_feature_moment_verification_policy,
@@ -639,6 +641,24 @@ def _require_study_variation(scale: np.ndarray, reference: _ValidatedReference, 
             "the study once the fixed effects are taken out. Build the reference from the people of the study.")
 
 
+def _check_features(
+    reference: _ValidatedReference, start: int, end: int, scale: Sequence[np.ndarray], norm: Sequence[np.ndarray],
+    exact_reference: bool,
+) -> None:
+    """The scales and norms of the features X and W of variants start..end-1, formed from the study's genotypes: every
+    variant of the reference varies in the study and, with the people of the reference, has the values stored there."""
+    _require_study_variation(scale[0], reference, start, end)
+    if not exact_reference:
+        return
+    where = f"in block [{start}:{end})."
+    for found, stored in zip(scale, (reference.scale_x, reference.scale_w)):
+        if not np.allclose(found, stored[start:end], rtol=1.0e-9, atol=1.0e-10):
+            raise ValueError(f"Stored feature scales disagree with the supplied genotype/design {where}")
+    for found, stored in zip(norm, (reference.norm_x, reference.norm_w)):
+        if not np.allclose(found, stored[start:end], rtol=1.0e-9, atol=1.0e-9):
+            raise ValueError(f"Genotype scaling/projected feature norms disagree with the reference {where}")
+
+
 def _read_genotype_block(
     bed,
     row_selection: np.ndarray,
@@ -864,47 +884,8 @@ def _score_one_genotype_pass_native(
                     False,
                 )
             )
-            exact_scale_x = np.asarray(block["scale_x"], dtype=np.float64)
-            exact_scale_w = np.asarray(block["scale_w"], dtype=np.float64)
-            _require_study_variation(exact_scale_x, reference, start, end)
-            observed_norm_x = np.asarray(block["norm_x"], dtype=np.float64)
-            observed_norm_w = np.asarray(block["norm_w"], dtype=np.float64)
-            if exact_reference and (
-                not np.allclose(
-                    exact_scale_x,
-                    reference.scale_x[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-10,
-                )
-                or not np.allclose(
-                    exact_scale_w,
-                    reference.scale_w[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-10,
-                )
-            ):
-                raise ValueError(
-                    "Stored feature scales disagree with the supplied genotype/design "
-                    f"in block [{start}:{end})."
-                )
-            if exact_reference and (
-                not np.allclose(
-                    observed_norm_x,
-                    reference.norm_x[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-9,
-                )
-                or not np.allclose(
-                    observed_norm_w,
-                    reference.norm_w[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-9,
-                )
-            ):
-                raise ValueError(
-                    "Genotype scaling/projected feature norms disagree with the "
-                    f"reference in block [{start}:{end})."
-                )
+            _check_features(reference, start, end, (block["scale_x"], block["scale_w"]), (block["norm_x"], block["norm_w"]),
+                            exact_reference)
             score_x[start:end, :] = (
                 np.asarray(block["score_x"], dtype=np.float64) / root_rank
             )
@@ -965,6 +946,47 @@ def _score_one_genotype_pass_native(
     }
 
 
+def _score_one_genotype_pass_devices(
+    *,
+    devices: Sequence[str],
+    reference: _ValidatedReference,
+    genotypes: BedFile,
+    row_selection: np.ndarray,
+    environment: np.ndarray,
+    fixed_basis: np.ndarray,
+    phenotype_matrix: np.ndarray,
+    eps_var: float,
+    num_threads: int | None,
+    exact_reference: bool,
+    score_x: np.ndarray,
+    score_w: np.ndarray,
+    feature_nxe_x: np.ndarray | None,
+    feature_nxe_w: np.ndarray | None,
+) -> dict[str, Any]:
+    """The pass on GPUs: the features' moments and scores come from exact products of the genotypes with columns of
+    people (`gwe_ldscore_device`), so blocks may have any width."""
+    n, missing_calls = len(row_selection), 0
+    inputs = ContextInputs(
+        rows=np.asarray(row_selection, dtype=np.int64), n=n, ddof=int(reference.payload["environment_transform"]["ddof"]),
+        covariates=np.column_stack([np.full(n, 1.0 / math.sqrt(float(n))), fixed_basis]),
+        annotations=np.empty((len(reference.diagonal), 0)), variance_weights=False, smallest_variance=eps_var, vectors=0,
+        digits=FINE, context=np.asarray(environment, dtype=np.float64), phenotype=phenotype_matrix,
+        hwe=str(reference.payload["genotype_scale"]) == "hwe",
+        unit_variance=str(reference.payload["feature_convention"]) == "standardized_projected")
+
+    def keep(start: int, end: int, facts: dict) -> None:
+        nonlocal missing_calls
+        _check_features(reference, start, end, facts["inverse_sd"], facts["norm"], exact_reference)
+        score_x[start:end], score_w[start:end] = facts["scores"].transpose(0, 2, 1)
+        if feature_nxe_x is not None and feature_nxe_w is not None:
+            feature_nxe_x[start:end], feature_nxe_w[start:end] = facts["diagonal"]
+        missing_calls += int(facts["missing"].sum())
+
+    evidence = feature_pass(devices, genotypes, inputs, keep, free_bytes=free_device_memory(devices),
+                            reader_threads=max(1, min(16, num_threads or 4)))
+    return {"execution_mode": "devices_one_pass", "genotype_passes": 1, "missing_genotype_calls": missing_calls, **evidence}
+
+
 def _score_one_genotype_pass(
     *,
     prefix: str,
@@ -982,32 +1004,11 @@ def _score_one_genotype_pass(
     return_feature_nxe: bool = False,
     genotype_descriptors: Mapping[str, int] | None = None,
     backend_diagnostics: dict[str, Any] | None = None,
+    devices: Sequence[str] = (),
 ) -> (
     tuple[np.ndarray, np.ndarray]
     | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 ):
-    if descriptor_directory() != Path("/proc/self/fd"):
-        if genotype_descriptors is None:
-            raise RuntimeError("Pinned BED descriptors are required for macOS scoring.")
-        bed = DescriptorBEDReader(
-            genotype_descriptors, (int(total_samples), len(reference.diagonal)), num_threads
-        )
-    elif num_threads is None:
-        bed = open_bed(prefix + ".bed")
-    else:
-        try:
-            bed = open_bed(prefix + ".bed", num_threads=num_threads)
-        except TypeError:
-            # Compatibility with older bed-reader versions; read() has its own
-            # corresponding fallback below.
-            bed = open_bed(prefix + ".bed")
-    expected_shape = (int(total_samples), len(reference.diagonal))
-    # The shape was already established from exact FAM/BIM row counts.  This
-    # reader check guards an inconsistent backend before the first decode.
-    if tuple(bed.shape) != expected_shape:
-        raise RuntimeError(
-            f"BED reader shape {bed.shape} disagrees with validated FAM/BIM shape {expected_shape}."
-        )
     m = len(reference.diagonal)
     residual_rank = (
         int(reference.payload["residual_rank"])
@@ -1053,42 +1054,53 @@ def _score_one_genotype_pass(
     ddof = int(reference.payload["environment_transform"]["ddof"])
     feature_convention = str(reference.payload["feature_convention"])
 
-    native_module = _direct_native_score_module(reference)
-    if native_module is not None and genotype_descriptors is not None:
-        diagnostics = _score_one_genotype_pass_native(
-            native_module=native_module,
-            reference=reference,
-            genotype_descriptors=genotype_descriptors,
-            row_selection=row_selection,
-            environment=environment,
-            fixed_basis=fixed_basis,
-            phenotype_matrix=phenotype_matrix,
-            step_size=step_size,
-            eps_var=eps_var,
-            num_threads=num_threads,
-            residual_rank=residual_rank,
-            exact_reference=exact_reference,
-            return_feature_nxe=return_feature_nxe,
-            score_x=score_x,
-            score_w=score_w,
-            feature_nxe_x=feature_nxe_x,
-            feature_nxe_w=feature_nxe_w,
-        )
+    def finish(diagnostics: Mapping[str, Any]):
         if backend_diagnostics is not None:
             backend_diagnostics.update(diagnostics)
-        if return_feature_nxe:
-            assert feature_nxe_x is not None and feature_nxe_w is not None
-            return (
-                score_x[:, 0] if single_trait else score_x,
-                score_w[:, 0] if single_trait else score_w,
-                feature_nxe_x,
-                feature_nxe_w,
-            )
-        return (
-            score_x[:, 0] if single_trait else score_x,
-            score_w[:, 0] if single_trait else score_w,
-        )
+        scores = (score_x[:, 0], score_w[:, 0]) if single_trait else (score_x, score_w)
+        return (*scores, feature_nxe_x, feature_nxe_w) if return_feature_nxe else scores
 
+    common: dict[str, Any] = dict(
+        reference=reference, row_selection=row_selection, environment=environment, fixed_basis=fixed_basis,
+        phenotype_matrix=phenotype_matrix, eps_var=eps_var, num_threads=num_threads, exact_reference=exact_reference,
+        score_x=score_x, score_w=score_w, feature_nxe_x=feature_nxe_x, feature_nxe_w=feature_nxe_w)
+    if devices:
+        if residual_rank != len(row_selection) - fixed_basis.shape[1] - 1:
+            raise RuntimeError("The residual rank of the study disagrees with its design.")
+        genotypes = BedFile(prefix + ".bed", int(total_samples), m,
+                            descriptor=None if genotype_descriptors is None else genotype_descriptors[".bed"])
+        try:
+            return finish(_score_one_genotype_pass_devices(devices=devices, genotypes=genotypes, **common))
+        finally:
+            genotypes.close()
+    native_module = _direct_native_score_module(reference)
+    if native_module is not None and genotype_descriptors is not None:
+        return finish(_score_one_genotype_pass_native(
+            native_module=native_module, genotype_descriptors=genotype_descriptors, step_size=step_size,
+            residual_rank=residual_rank, return_feature_nxe=return_feature_nxe, **common))
+
+    if descriptor_directory() != Path("/proc/self/fd"):
+        if genotype_descriptors is None:
+            raise RuntimeError("Pinned BED descriptors are required for macOS scoring.")
+        bed = DescriptorBEDReader(
+            genotype_descriptors, (int(total_samples), len(reference.diagonal)), num_threads
+        )
+    elif num_threads is None:
+        bed = open_bed(prefix + ".bed")
+    else:
+        try:
+            bed = open_bed(prefix + ".bed", num_threads=num_threads)
+        except TypeError:
+            # Compatibility with older bed-reader versions; read() has its own
+            # corresponding fallback below.
+            bed = open_bed(prefix + ".bed")
+    expected_shape = (int(total_samples), len(reference.diagonal))
+    # The shape was already established from exact FAM/BIM row counts.  This
+    # reader check guards an inconsistent backend before the first decode.
+    if tuple(bed.shape) != expected_shape:
+        raise RuntimeError(
+            f"BED reader shape {bed.shape} disagrees with validated FAM/BIM shape {expected_shape}."
+        )
     blas_scope = (
         threadpool_limits(limits=num_threads) if num_threads is not None else nullcontext()
     )
@@ -1128,25 +1140,6 @@ def _score_one_genotype_pass(
             exact_scale_x, exact_scale_w = feature_scales(
                 raw_norm_x, raw_norm_w, eps_var, feature_convention == "standardized_projected"
             )
-            _require_study_variation(exact_scale_x, reference, start, end)
-            if exact_reference and (
-                not np.allclose(
-                    exact_scale_x,
-                    reference.scale_x[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-10,
-                )
-                or not np.allclose(
-                    exact_scale_w,
-                    reference.scale_w[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-10,
-                )
-            ):
-                raise ValueError(
-                    "Stored feature scales disagree with the supplied "
-                    f"genotype/design in block [{start}:{end})."
-                )
             additive *= exact_scale_x[None, :]
             interaction *= exact_scale_w[None, :]
 
@@ -1156,24 +1149,8 @@ def _score_one_genotype_pass(
             observed_norm_w = (
                 np.sum(interaction * interaction, axis=0, dtype=np.float64) / residual_rank
             )
-            if exact_reference and (
-                not np.allclose(
-                    observed_norm_x,
-                    reference.norm_x[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-9,
-                )
-                or not np.allclose(
-                    observed_norm_w,
-                    reference.norm_w[start:end],
-                    rtol=1.0e-9,
-                    atol=1.0e-9,
-                )
-            ):
-                raise ValueError(
-                    "Genotype scaling/projected feature norms disagree with the "
-                    f"reference in block [{start}:{end})."
-                )
+            _check_features(reference, start, end, (exact_scale_x, exact_scale_w), (observed_norm_x, observed_norm_w),
+                            exact_reference)
             score_x[start:end, :] = (additive.T @ phenotype_matrix) / root_rank
             score_w[start:end, :] = (interaction.T @ phenotype_matrix) / root_rank
             if return_feature_nxe:
@@ -1190,28 +1167,14 @@ def _score_one_genotype_pass(
                 feature_nxe_w[start:end] = (
                     environment_squared @ interaction / float(residual_rank)
                 )
-    if backend_diagnostics is not None:
-        backend_diagnostics.update(
-            {
-                "execution_mode": "python_numpy_one_pass",
-                "genotype_passes": 1,
-                "repaired_gemm_output_columns": 0,
-                "retried_gemm_input_mutations": 0,
-            }
-        )
     if return_feature_nxe:
         assert feature_nxe_x is not None and feature_nxe_w is not None
         if not np.all(np.isfinite(feature_nxe_x)) or not np.all(
             np.isfinite(feature_nxe_w)
         ):
             raise RuntimeError("Study genetic-by-NxE feature moments are non-finite.")
-    if single_trait:
-        scores = (score_x[:, 0], score_w[:, 0])
-    else:
-        scores = (score_x, score_w)
-    if return_feature_nxe:
-        return scores[0], scores[1], feature_nxe_x, feature_nxe_w
-    return scores
+    return finish({"execution_mode": "python_numpy_one_pass", "genotype_passes": 1, "repaired_gemm_output_columns": 0,
+                   "retried_gemm_input_mutations": 0})
 
 
 def _nxe_traces(
@@ -1462,6 +1425,8 @@ def score_phenotype_from_reference(
     num_threads: int | None = None,
     population_transfer: bool = False,
     person_level: bool = True,
+    device: str = "cpu",
+    log: Callable[[str], None] = lambda text: None,
 ) -> GxEPhenotypeScoreArtifacts:
     """Score one quantitative phenotype against an existing GxE reference.
 
@@ -1471,7 +1436,8 @@ def score_phenotype_from_reference(
     the population trace statistic required to transfer its kernel moments.
     ``person_level`` (default) also scores two weighted phenotypes in the same
     pass and writes the person-level moments the fit needs for the N×E
-    standard errors (summit.context.person_level).
+    standard errors (summit.context.person_level). ``device`` says where the
+    genotype products run (summit.core.devices.DEVICE_HELP).
     """
 
     step_size = int(step_size)
@@ -1481,6 +1447,7 @@ def score_phenotype_from_reference(
     if not np.isfinite(eps_var) or eps_var <= 0.0:
         raise ValueError("eps_var must be positive and finite.")
     num_threads = _validate_num_threads(num_threads)
+    devices = choose_devices(device, (), log)
     require_plink1(bed_path, "summit sumstats gxe")
     prefix = os.path.abspath(_canonical_bfile_prefix(str(bed_path)))
 
@@ -1547,6 +1514,7 @@ def score_phenotype_from_reference(
             return_feature_nxe=population_transfer,
             genotype_descriptors=stable_descriptors,
             backend_diagnostics=score_backend,
+            devices=devices,
         )
         if population_transfer:
             score_x, score_w, feature_nxe_x, feature_nxe_w = score_result
@@ -1838,6 +1806,8 @@ def score_phenotypes_from_reference(
     eps_var: float = 1.0e-10,
     num_threads: int | None = None,
     person_level: bool = True,
+    device: str = "cpu",
+    log: Callable[[str], None] = lambda text: None,
 ) -> dict[str, GxEPhenotypeScoreArtifacts]:
     """Score an all-complete wide quantitative phenotype table in one BED pass.
 
@@ -1846,7 +1816,8 @@ def score_phenotypes_from_reference(
     rows; the API never creates trait-specific sample sets.  All trait triplets
     are staged and published as one all-or-none batch.  ``person_level``
     (default) scores two weighted phenotypes per trait in the same pass for the
-    N×E standard errors (summit.context.person_level).
+    N×E standard errors (summit.context.person_level).  ``device`` says where
+    the genotype products run (summit.core.devices.DEVICE_HELP).
     """
 
     step_size = int(step_size)
@@ -1856,6 +1827,7 @@ def score_phenotypes_from_reference(
     if not np.isfinite(eps_var) or eps_var <= 0.0:
         raise ValueError("eps_var must be positive and finite.")
     num_threads = _validate_num_threads(num_threads)
+    devices = choose_devices(device, (), log)
     require_plink1(bed_path, "summit sumstats gxe")
     prefix = os.path.abspath(_canonical_bfile_prefix(str(bed_path)))
 
@@ -1934,6 +1906,7 @@ def score_phenotypes_from_reference(
             num_threads=num_threads,
             genotype_descriptors=stable_descriptors,
             backend_diagnostics=score_backend,
+            devices=devices,
         )
         person_blocks = None
         if person_level:

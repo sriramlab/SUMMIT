@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("pgenlib")
 
-from summit.ldscore import gw_ldscore_device, gwe_ldscore
+from summit.ldscore import gw_ldscore_device, gwe_ldscore, gwe_ldscore_device, gxe_score
 from summit.ldscore.gwe_ldscore import GenomewideEnvLDScore, generate_references_on_devices
 from summit.ldscore.gxe_multi import generate_multi_environment_references
 from test_pgen_gwld import _Log, _write_hardcall_pgen, _write_matching_bed
@@ -275,6 +275,104 @@ def test_flat_variants_change_nothing_else(data, tmp_path):
         np.testing.assert_allclose(b[numbers], a[numbers], rtol=1e-5, atol=1e-8)
 
 
+def _use_devices(monkeypatch, devices):
+    """Let --device cuda name `devices`, which may be "cpu" several times."""
+    monkeypatch.setattr("summit.core.devices.resolve_devices", lambda request: () if request == "cpu" else devices)
+    monkeypatch.setattr(gxe_score, "free_device_memory", lambda devices: 1 << 40)
+
+
+def _statistics(folder, out, reference, *, device="cpu", traits=("Y", "Z"), pheno="wide.pheno", **options):
+    """The tables and moments of every trait."""
+    common = dict(reference_manifest=f"{reference}.gxe.ref.json", bed_path=folder / "g", env_path=folder / "one.env",
+                  covar_path=folder / "c.cov", pheno_path=folder / pheno, output_prefix=out, device=device, **options)
+    if options.get("population_transfer"):
+        artifacts = {traits[0]: gxe_score.score_phenotype_from_reference(pheno_col=traits[0], **common)}
+    else:
+        artifacts = gxe_score.score_phenotypes_from_reference(pheno_cols=traits, **common)
+    return {trait: (pd.read_csv(found.gwas, sep="\t"), pd.read_csv(found.gwis, sep="\t"),
+                    json.loads(found.moments.read_text())) for trait, found in artifacts.items()}
+
+
+def _same_statistics(expected, found, tolerance=1e-8):
+    assert list(expected) == list(found)
+    for trait in expected:
+        for a, b in zip(expected[trait][:2], found[trait][:2]):
+            pd.testing.assert_frame_equal(a.drop(columns=["SCORE", "DNXE"], errors="ignore"),
+                                          b.drop(columns=["SCORE", "DNXE"], errors="ignore"))
+            for name in set(a) & {"SCORE", "DNXE"}:
+                np.testing.assert_allclose(b[name], a[name], rtol=0, atol=tolerance * a[name].abs().max(), err_msg=name)
+        a, b = expected[trait][2], found[trait][2]
+        assert a.keys() == b.keys()
+        for name in ("q_nxe", "q_residual"):
+            assert a[name] == b[name]
+        for name in ("s_ff", "y_fc", "w_fh"):
+            x, y = (np.asarray(part["person_level"][name]) for part in (a, b))
+            np.testing.assert_allclose(y, x, rtol=0, atol=tolerance * np.abs(x).max(), err_msg=name)
+
+
+@pytest.fixture(scope="module")
+def scored(data, with_flat, tmp_path_factory):
+    """Both folders with one context column and two complete traits, and a reference for each kind of feature."""
+    out, rng = tmp_path_factory.mktemp("scored"), np.random.default_rng(8)
+    for folder in (data, with_flat):
+        ids = pd.read_csv(folder / "e.env", sep="\t")
+        ids.drop(columns="age").to_csv(folder / "one.env", sep="\t", index=False)
+        ids = ids[["FID", "IID"]]
+        table = ids.assign(Y=rng.normal(size=PEOPLE), Z=rng.gamma(1.0, size=PEOPLE))
+        table.to_csv(folder / "wide.pheno", sep="\t", index=False)
+        table.assign(Y=table.Y.where(np.arange(PEOPLE) > 6)).to_csv(folder / "fewer.pheno", sep="\t", index=False, na_rep="NA")
+        for name, options in dict(sample=dict(), raw=dict(kernel_mode="raw_projected"), hwe=dict(genotype_scale="hwe")).items():
+            _run(folder, out / f"{folder.name}.{name}", pheno_path=str(folder / "wide.pheno"), **options)
+    return lambda folder, name="sample": out / f"{folder.name}.{name}"
+
+
+@pytest.mark.parametrize("devices", DEVICES)
+@pytest.mark.parametrize("features", ["sample", "raw", "hwe"])
+def test_statistics_of_traits_repeat_the_host(data, with_flat, scored, tmp_path, monkeypatch, devices, features):
+    """Genotypes with missing calls, and variants that do not vary; blocks of every width give the same bits."""
+    _use_devices(monkeypatch, devices)
+    monkeypatch.setattr(gwe_ldscore_device, "WIDEST_BLOCK", 17)
+    for number, folder in enumerate((data, with_flat)):
+        expected = _statistics(folder, tmp_path / f"host{number}", scored(folder, features), step_size=10)
+        found = _statistics(folder, tmp_path / f"device{number}", scored(folder, features), device="cuda")
+        _same_statistics(expected, found)
+        backend = found["Z"][2]["score_backend"]
+        assert backend["execution_mode"] == "devices_one_pass" and backend["devices"] == list(devices)
+        assert backend["blocks"] == -(-len(found["Z"][0]) // 17)
+    monkeypatch.setattr(gwe_ldscore_device, "WIDEST_BLOCK", 4096)
+    whole = _statistics(folder, tmp_path / "whole", scored(folder, features), device="cuda", traits=("Z",))
+    for a, b in zip(found["Z"][:2], whole["Z"][:2]):
+        pd.testing.assert_frame_equal(a, b, check_exact=True)
+
+
+@pytest.mark.parametrize("devices", DEVICES)
+def test_statistics_of_other_people_than_the_reference(data, scored, tmp_path, monkeypatch, devices):
+    _use_devices(monkeypatch, devices)
+    options = dict(traits=("Y",), pheno="fewer.pheno", population_transfer=True)
+    expected = _statistics(data, tmp_path / "host", scored(data), **options)
+    found = _statistics(data, tmp_path / "device", scored(data), device="cuda", **options)
+    assert "DNXE" in found["Y"][0] and found["Y"][2]["n_samples"] == PEOPLE - 7
+    _same_statistics(expected, found)
+    np.testing.assert_allclose(*(part["Y"][2]["population_design"]["genetic_nxe_traces"] for part in (found, expected)), rtol=1e-8)
+
+
+def test_statistics_on_a_device_refuse_other_genotypes_and_small_memory(data, scored, tmp_path, monkeypatch):
+    _use_devices(monkeypatch, ("cpu",))
+    calls = np.random.default_rng(5).binomial(2, 0.4, (VARIANTS, PEOPLE)).astype(np.int8)
+    _write_matching_bed(tmp_path / "other", calls)
+    for name in ("one.env", "c.cov", "wide.pheno"):
+        (tmp_path / name).write_bytes((data / name).read_bytes())
+    for end in (".bim", ".fam"):
+        (tmp_path / f"g{end}").write_bytes((data / f"g{end}").read_bytes())
+    (tmp_path / "g.bed").write_bytes((tmp_path / "other.bed").read_bytes())
+    with pytest.raises(ValueError, match="disagree"):
+        _statistics(tmp_path, tmp_path / "wrong", scored(data), device="cuda")
+    monkeypatch.setattr(gxe_score, "free_device_memory", lambda devices: 1 << 30)
+    with pytest.raises(MemoryError, match="scoring 211 people and 6 phenotype columns needs about .* Give fewer traits"):
+        _statistics(data, tmp_path / "small", scored(data), device="cuda")
+    assert not list(tmp_path.glob("*.gxe.moments.json"))
+
+
 def test_unsupported_work_stops_or_stays_on_the_cpu(data, tmp_path, monkeypatch):
     monkeypatch.setattr("summit.core.devices.resolve_devices", lambda request: () if request == "cpu" else ("cpu",))
     with pytest.raises(ValueError, match="native_backend='direct'.*--device cpu"):
@@ -306,4 +404,16 @@ def test_commands_pass_the_device_on(data, tmp_path, monkeypatch):
                 numbers = a.select_dtypes("number").columns
                 assert list(a) == list(b)
                 np.testing.assert_allclose(b[numbers], a[numbers], rtol=2e-4, atol=1e-6)
+    monkeypatch.setattr(gxe_score, "free_device_memory", lambda devices: 1 << 40)
+    pd.read_csv(data / "e.env", sep="\t")[["FID", "IID"]].assign(Y=np.random.default_rng(3).normal(size=PEOPLE)).to_csv(
+        tmp_path / "y.pheno", sep="\t", index=False)
+    for out, more in (("s0", ()), ("s1", ("--device", "cuda"))):
+        main(["sumstats", "gxe", "--ldscores", str(tmp_path / "host0"), "--geno", str(data / "g"), "--contexts",
+              str(data / "e.env"), "--covar", str(data / "c.cov"), "--pheno", str(tmp_path / "y.pheno"), "--quiet",
+              "--out", str(tmp_path / out), *more])
+    for context in ("E", "age"):
+        moments = [json.loads((tmp_path / f"{out}.{context}.Y.gxe.moments.json").read_text()) for out in ("s0", "s1")]
+        assert [part["score_backend"]["execution_mode"] == "devices_one_pass" for part in moments] == [False, True]
+        a, b = (pd.read_csv(tmp_path / f"{out}.{context}.Y.gxe.gwis.tsv.gz", sep="\t").SCORE for out in ("s0", "s1"))
+        np.testing.assert_allclose(b, a, atol=1e-8 * a.abs().max())
     assert json.loads((tmp_path / "card0.gxe.multi.json").read_text())["execution"] == "devices"

@@ -879,7 +879,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     runtime.add_argument("--device", type=device_name, default="cpu",
-                        help=f"For genome-wide LD scores, {DEVICE_HELP}.")
+                        help=f"For genome-wide LD scores and G×E statistics, {DEVICE_HELP}.")
     runtime.add_argument("--numa-mode", default="interleave", choices=["interleave", "membind", "cpunodebind", "preferred"],
                         help="NUMA policy over --numa-nodes (default interleave).")
     runtime.add_argument("--numa-nodes", default="all",
@@ -1083,6 +1083,8 @@ def _dispatch_gxe_score(args, log):
         step_size=args.step_size,
         num_threads=args.num_threads,
         person_level=getattr(args, "gxe_nxe_se", "auto") != "off",
+        device=args.device,
+        log=log._log,
     )
     if args.gxe_population_reference:
         if args.gxe_pheno_cols is not None or args.gxe_pheno_col is None:
@@ -3351,9 +3353,9 @@ def main():
     if args.genome_build is not None:
         parser.error("--genome-build applies to binary preparation in this command")
     if args.device != "cpu":
-        if args.geno is None or args.gxe_score_reference is not None or args.ld_wind_kb is not None:
+        if args.geno is None or args.ld_wind_kb is not None:
             parser.error("--device is for genome-wide LD scores (--geno, with or without --env, and without "
-                         "--ld-wind-kb); the other commands run on the CPU")
+                         "--ld-wind-kb) and G×E statistics (--gxe-score-reference); the other commands run on the CPU")
         try:
             resolve_devices(args.device)
         except DeviceError as exc:

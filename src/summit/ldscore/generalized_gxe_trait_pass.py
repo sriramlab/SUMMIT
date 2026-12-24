@@ -28,7 +28,7 @@ import numpy as np
 from ..context import person_level as _person_level
 from ..context.masses import annotation_masses, weights_of_varying_variants
 from ..context.spec import ContextPairIndex, array_sha256
-from ..core.blocks import BlockPipeline
+from ..core.blocks import BlockPipeline, block_width
 from ..core.products import PERSON_CHUNK, open_products
 from .generalized_gxe_trait_summary import (
     GeneralizedGxEPerVariantTraitStatistics, GeneralizedGxETraitSummary, GeneticSums, StudyDesign, TraitAxes, _pair_arrays,
@@ -83,14 +83,8 @@ class TraitInputs:
                    + self.square[0].shape[1] + 2 * self.study.phenotypes.shape[1])
         fixed = 16 * n * columns + (3 << 30)
         each = (n_total + 4 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 8 * self.values
-        width = WIDEST_BLOCK
-        while width > 256 and fixed + width * each > 0.85 * free_bytes:
-            width //= 2
-        if fixed + width * each > 0.85 * free_bytes:
-            raise MemoryError(f"the trait pass for {n:,} people and {self.study.phenotypes.shape[1]} traits needs about "
-                              f"{(fixed + width * each) / 0.85 / 2**30:.1f} GiB of free GPU memory; "
-                              f"{free_bytes / 2**30:.1f} are free. Give fewer traits at a time")
-        return width
+        return block_width(free_bytes, fixed=fixed, each=each, widest=WIDEST_BLOCK, less="Give fewer traits at a time",
+                           what=f"the trait pass for {n:,} people and {self.study.phenotypes.shape[1]} traits")
 
 
 class _Worker:

@@ -18,6 +18,18 @@ from .genotype import ParallelReader
 SLOTS = 2                               # blocks in flight per device
 
 
+def block_width(free_bytes: int, *, fixed: int, each: int, widest: int, what: str, less: str) -> int:
+    """Variants per block when a GPU with `free_bytes` of memory needs `fixed` bytes and `each` more per variant. `what`
+    needs them and `less` is the advice when not even a narrow block fits."""
+    width = widest
+    while width > 256 and fixed + width * each > 0.85 * free_bytes:
+        width //= 2
+    if fixed + width * each > 0.85 * free_bytes:
+        raise MemoryError(f"{what} needs about {(fixed + width * each) / 0.85 / 2**30:.1f} GiB of free GPU memory; "
+                          f"{free_bytes / 2**30:.1f} are free. {less}")
+    return width
+
+
 class BlockPipeline:
     def __init__(self, devices: Sequence[str], make_worker: Callable[[int], object], genotypes, *,
                  first_variant: int = 0, reader_threads: int = 4) -> None:

@@ -15,11 +15,14 @@ those of an outlier: the columns that hold powers of e take two words (`summit.c
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import ClassVar, Sequence
+from functools import cached_property
+from typing import Callable, ClassVar, Sequence
 
 import numpy as np
 
-from .gw_ldscore_device import LDScoreInputs, StudySums
+from ..core.blocks import BlockPipeline, block_width
+from ..core.products import PERSON_CHUNK, open_products
+from .gw_ldscore_device import WIDEST_BLOCK, LDScoreInputs, StudySums
 
 MOMENT_VALUES = 1 << 23                 # squares of the X_skv formed at once
 
@@ -45,7 +48,7 @@ def largest_share(part: np.ndarray, whole: np.ndarray, scale: np.ndarray) -> flo
 class ContextInputs(LDScoreInputs):
     """`covariates` holds the intercept as well."""
     context: np.ndarray                 # e, one value per person
-    phenotype: np.ndarray | None        # residualized, or none
+    phenotype: np.ndarray | None        # people x traits, residualized, or none
     hwe: bool                           # scale genotypes by the binomial standard deviation, not the sample's
     unit_variance: bool                 # rescale the projected features to variance 1
 
@@ -56,8 +59,12 @@ class ContextInputs(LDScoreInputs):
         return self.n - self.fixed
 
     @property
+    def traits(self) -> int:
+        return 0 if self.phenotype is None else self.phenotype.shape[1]
+
+    @property
     def person_columns(self) -> int:
-        return 14 + 2 * self.annotations.shape[1]
+        return 12 + 2 * self.annotations.shape[1] + 2 * self.traits
 
     def on(self, products) -> "ContextSums":
         return ContextSums(self, products)
@@ -73,9 +80,7 @@ class ContextSums(StudySums):
         self.second = (basis * square[:, None]).T @ basis                   # M
         self.moments = products.columns(xp.stack([e, square, xp.square(square)], axis=1), parts=2)
         self.factors = xp.stack([xp.ones_like(e), e], axis=1)
-        traits = [e] if inputs.phenotype is None else [e, xp.asarray(inputs.phenotype, dtype=xp.float64)]
-        self.centred = products.columns(xp.stack([values - values.mean() for values in traits], axis=1))
-        self.scores = None if inputs.phenotype is None else products.columns(traits[1][:, None], self.factors)
+        self.scores = None if inputs.phenotype is None else products.columns(inputs.phenotype, self.factors)
         kinds = 2 * inputs.annotations.shape[1]
         self.square_sums = xp.zeros((kinds, inputs.n))
         self.same_vector = xp.zeros((kinds, kinds))
@@ -86,11 +91,25 @@ class ContextSums(StudySums):
         return self.p.columns(self.inputs.covariates, self.xp.stack([self.xp.ones_like(e), e, e * e, e * e * e], axis=1),
                               parts=2)
 
+    @cached_property
+    def centred(self):
+        """The context and the phenotypes less their means."""
+        columns = self.context[:, None] if self.scores is None else self.xp.concatenate(
+            [self.context[:, None], self.scores.left], axis=1)
+        return self.p.columns(columns - columns.mean(axis=0))
+
     def standardize(self, block) -> dict[str, np.ndarray]:
+        """The `features` of the block, and the sums of the centred context and phenotypes over the missing calls of each
+        variant."""
+        facts = self.features(block)
+        facts["missing_sums"] = (-self.p.to_host(self.p.called_sums(block, self.centred)[0]) if facts["missing"].any()
+                                 else np.zeros((1 + self.inputs.traits, block.width)))
+        return facts
+
+    def features(self, block) -> dict[str, np.ndarray]:
         """Facts of the features X and W, first axis: t relative to the genotype standardized in the sample ("scale")
-        and relative to the scale asked for ("inverse_sd"), norm / df, and sum e^2 feature^2 / df ("diagonal"); of the
-        variant: X'W / df, missing calls, the sums of the centred e (and phenotype) over its missing calls, and
-        feature'phenotype / sqrt(df)."""
+        and relative to the scale asked for ("inverse_sd"), norm / df, sum e^2 feature^2 / df ("diagonal"), and
+        feature'phenotype / sqrt(df) for every trait ("scores"); of the variant: X'W / df and missing calls."""
         xp, inputs, df = self.xp, self.inputs, self.inputs.df
         requests = [self.covariates] + ([self.scores] if self.scores else [])
         products = self.p.transpose(block, *requests)
@@ -112,10 +131,8 @@ class ContextSums(StudySums):
         facts = {"scale": scale, "inverse_sd": inverse,
                  "norm": scale * scale * norm, "diagonal": scale * scale * diagonal,
                  "correlation": scale[0] * scale[1] * cross, "missing": self.p.n - block.observed}
-        facts["missing_sums"] = (-self.p.to_host(self.p.called_sums(block, self.centred)[0]) if facts["missing"].any()
-                                 else np.zeros((self.centred.shape[1], block.width)))
         if self.scores:
-            facts["scores"] = scale * self.p.to_host(next(products)[:, 0]) / np.sqrt(df)
+            facts["scores"] = scale[:, None] * self.p.to_host(next(products)) / np.sqrt(df)
         return facts
 
     def observe(self) -> None:
@@ -147,3 +164,35 @@ def together(people: Sequence[dict]) -> tuple[np.ndarray, np.ndarray, np.ndarray
     """What the GPUs gathered: people x kinds, kinds x kinds, and the largest leakage of either family."""
     return (sum(part["square_sums"] for part in people).T, sum(part["same_vector"] for part in people),
             np.max([part["leakage"] for part in people], axis=0))
+
+
+class _FeatureWorker:
+    """The features of one context on one GPU, for a run that needs nothing else."""
+
+    def __init__(self, inputs: ContextInputs, device: str, n_total: int) -> None:
+        self.p = open_products(device, n_total, inputs.rows, ddof=inputs.ddof)
+        self.sums = inputs.on(self.p)
+
+    def features(self, packed: np.ndarray) -> dict[str, np.ndarray]:
+        return self.sums.features(self.p.block(packed))
+
+
+def feature_pass(devices: Sequence[str], genotypes, inputs: ContextInputs, keep: Callable[[int, int, dict], None], *,
+                 free_bytes: int, reader_threads: int = 4) -> dict:
+    """`ContextSums.features` of every variant in one pass over `genotypes` (a `summit.core.genotype` file): `keep` gets
+    start, stop and the facts of each block in the order of the file. Returns the evidence of the run."""
+    n, n_total, columns = inputs.n, genotypes.n_samples, 2 * (4 * inputs.fixed + 6) + 2 * inputs.traits
+    width = block_width(free_bytes, fixed=16 * n * (inputs.fixed + inputs.person_columns) + (3 << 30),
+                        each=(n_total + 4 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 50 * columns, widest=WIDEST_BLOCK,
+                        what=f"scoring {n:,} people and {inputs.traits} phenotype columns", less="Give fewer traits at a time")
+    pipeline = BlockPipeline(devices, lambda index: _FeatureWorker(inputs, devices[index], n_total), genotypes,
+                             reader_threads=reader_threads)
+    try:
+        for start in range(0, genotypes.n_variants, width):
+            stop = min(genotypes.n_variants, start + width)
+            pipeline.submit(start, stop, lambda worker, packed: worker.features(packed),
+                            then=lambda facts, start=start, stop=stop: keep(start, stop, facts))
+        pipeline.wait()
+        return pipeline.evidence()
+    finally:
+        pipeline.close()
