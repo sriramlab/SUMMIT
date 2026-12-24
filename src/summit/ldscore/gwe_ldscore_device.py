@@ -102,8 +102,7 @@ class ContextSums(StudySums):
         """The `features` of the block, and the sums of the centred context and phenotypes over the missing calls of each
         variant."""
         facts = self.features(block)
-        facts["missing_sums"] = (-self.p.to_host(self.p.called_sums(block, self.centred)[0]) if facts["missing"].any()
-                                 else np.zeros((1 + self.inputs.traits, block.width)))
+        facts["missing_sums"] = self.p.to_host(self.p.missing_sums(block, self.centred)[0])
         return facts
 
     def features(self, block) -> dict[str, np.ndarray]:

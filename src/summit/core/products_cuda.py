@@ -431,7 +431,8 @@ class CudaProducts(Products):
     def _missing_words(self, block: Block, skip: np.ndarray):
         """The code words with a missing call, as positions in their variant's row, variant after variant, and where
         those of each variant begin. The variants of `skip` are left out. Takes at most 4 bytes a word."""
-        if "missing" not in block.extra:
+        name = "missing", bool(skip.any())
+        if name not in block.extra:
             cp = self.xp
             lost = np.where(skip, 0, self.n - block.observed)
             where = cp.empty(int(np.minimum(lost, self.words).sum()), dtype=cp.int32)
@@ -447,8 +448,43 @@ class CudaProducts(Products):
                 if at.size:
                     where[offsets[a]: offsets[a] + at.size] = at % self.words
                     offsets[a + 1: e + 1] += cp.asnumpy(cp.searchsorted(at, cp.arange(1, e - a + 1) * self.words))
-            block.extra["missing"] = where, cp.asarray(offsets)
-        return block.extra["missing"]
+            block.extra[name] = where, cp.asarray(offsets)
+        return block.extra[name]
+
+    def _sparse_sums(self, block: Block, columns: Columns, a: int, e: int, part: int, scale, skip: np.ndarray):
+        """The integer sums of the words over the missing calls of the variants outside `skip`: columns x variants."""
+        width, left = block.width, columns.shape[1]
+        out = self.xp.zeros(((e - a) * left, width), dtype=self.xp.int64)
+        where, offsets = self._missing_words(block, skip)
+        self._run("missing_sums", width * 128, 128, block.packed, np.int32(self.words), where, offsets, np.int32(width),
+                  columns.left, columns.right, np.int32(left), np.int32(columns.shape[0]), np.int32(a), np.int32(e - a),
+                  scale, out, tasks=((e - a) * -(-left // SPREAD) + 127) // 128, digits=columns.digits, part=part)
+        return out
+
+    def _scale(self, columns: Columns, a: int, e: int):
+        cp = self.xp
+        scale = cp.ldexp(cp.ones((), columns.right.dtype), word_bits(columns.digits) - columns.exponent[a:e])
+        return cp.ascontiguousarray(scale.astype(columns.right.dtype))
+
+    def _missing(self, block: Block, columns: Columns, s0: int, s1: int, part: int):
+        """As on the CPU. With random odd weights v, sum_j v_j lost_jc = sum_i q_ic sum_j v_j missing_ij modulo 2^64."""
+        cp = self.xp
+        width, scale, none = block.width, self._scale(columns, s0, s1), np.zeros(block.width, dtype=bool)
+        v = self._weights(width)
+        for _ in range(2):
+            check = self._person_check(block, cp.arange(width, dtype=cp.int32), cp.zeros(width, dtype=cp.uint64), v, 0, 0, self.n)
+            expected = cp.zeros((s1 - s0) * columns.shape[1], dtype=cp.uint64)
+            self._run("form_digits", self.n, 256, columns.left, columns.right, np.int32(columns.shape[1]),
+                      np.int32(columns.shape[0]), np.int32(0), np.int32(self.n), np.int32(0), np.int32(s0), np.int32(s1 - s0),
+                      scale, check, cp.empty(1, dtype=cp.int8), expected, tasks=(s1 - s0 + SPAN - 1) // SPAN,
+                      digits=columns.digits, part=part)                   # the sums only: no digit is written
+            out = self._sparse_sums(block, columns, s0, s1, part, scale, none)
+            self.checks["checked_products"] += 1
+            if bool(((out.view(cp.uint64) * v).sum(axis=1) == expected).all()):
+                return out
+            self.checks["recomputed_products"] += 1
+            block.extra.clear()
+        raise self._unreliable("a sum over missing calls")
 
     def _person_check(self, block: Block, variants, u, v, one, lo: int, hi: int):
         """one + sum_j (u_j x_ij + v_j missing_ij) modulo 2^64 over `variants` for people lo..hi-1; the last word is padded
@@ -480,8 +516,7 @@ class CudaProducts(Products):
             for a in range(s0, s1, step):
                 e = min(s1, a + step)
                 count = (e - a) * columns.shape[1]
-                scale = cp.ldexp(cp.ones((), columns.right.dtype), word_bits(columns.digits) - columns.exponent[a:e])
-                tiles.append((number, columns, a, e, part, cp.ascontiguousarray(scale.astype(columns.right.dtype)),
+                tiles.append((number, columns, a, e, part, self._scale(columns, a, e),
                               cp.zeros((columns.digits * count, height), dtype=cp.int32), cp.zeros(count, dtype=cp.uint64)))
         dense_rows = cp.asarray(dense, dtype=cp.int32)
         for lo in range(0, self.n, self.chunk):
@@ -512,7 +547,7 @@ class CudaProducts(Products):
                 if repeated:
                     raise self._unreliable("a genotype product")
                 self.checks["recomputed_products"] += 1
-                block.extra.pop("missing", None)
+                block.extra.clear()
                 yield from self._transpose(block, [request], repeated=True)
                 continue
             yield parts[0][0] if len(parts) == 1 else cp.concatenate([part[0] for part in parts])
@@ -525,13 +560,8 @@ class CudaProducts(Products):
         cp = self.xp
         width = block.width
         _, columns, a, e, part, scale, product, sums = tile
-        missing = cp.zeros((sums.size, width) if sparse else 1, dtype=cp.int64)
-        if sparse:
-            where, offsets = self._missing_words(block, self.n - block.observed > DENSE_MISSING * self.n)
-            self._run("missing_sums", width * 128, 128, block.packed, np.int32(self.words), where,
-                      offsets, np.int32(width), columns.left, columns.right, np.int32(columns.shape[1]),
-                      np.int32(columns.shape[0]), np.int32(a), np.int32(e - a), scale, missing,
-                      tasks=((e - a) * -(-columns.shape[1] // SPREAD) + 127) // 128, digits=columns.digits, part=part)
+        missing = (self._sparse_sums(block, columns, a, e, part, scale, self.n - block.observed > DENSE_MISSING * self.n)
+                   if sparse else cp.zeros(1, dtype=cp.int64))
         out, found = cp.empty((sums.size, width)), cp.zeros(sums.size, dtype=cp.uint64)
         self._run("join_transpose", width, 256, product, np.int64(product.shape[1]), np.int32(sums.size),
                   np.int32(columns.digits), np.int32(width), missing, np.int32(sparse), dense, mean, inverse,

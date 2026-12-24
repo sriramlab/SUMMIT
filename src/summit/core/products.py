@@ -186,12 +186,8 @@ class Products:
     def transpose(self, block: Block, *requests: Columns | tuple[Columns, int, int]) -> Iterator[object]:
         """G'b for columns, or for the range s0..s1-1 of their right-hand factor, given as (columns, s0, s1). Each
         request yields a float64 array (s1 - s0) x F x variants. The genotypes are decoded once for all requests."""
-        requests = [(c, 0, c.shape[0]) if isinstance(c, Columns) else c for c in requests]
         self._own(block)
-        for columns, s0, s1 in requests:                                  # a GPU would read whatever lies there
-            if columns.left.shape[0] != self.n or not 0 <= s0 <= s1 <= columns.shape[0]:
-                raise ValueError(f"columns {s0} to {s1} of a right-hand factor of {columns.left.shape[0]} people x "
-                                 f"{columns.shape[0]} columns, for {self.n} people")
+        requests = [self._request(request) for request in requests]
         values = self._transpose(block, [(columns, s0, s1, part) for columns, s0, s1 in requests
                                          if (s1 - s0) * columns.shape[1] for part in range(columns.parts)])
         for columns, s0, s1 in requests:
@@ -203,6 +199,22 @@ class Products:
             for _ in range(1, columns.parts):
                 value += next(values)
             yield value.reshape(shape)
+
+    def missing_sums(self, block: Block, request: Columns | tuple[Columns, int, int]):
+        """The sum of every column over the people without a call at each variant, in the shape `transpose` yields."""
+        self._own(block)
+        columns, s0, s1 = self._request(request)
+        shape = (s1 - s0, columns.shape[1], block.width)
+        if not shape[0] * shape[1] or not (block.observed < self.n).any():
+            return self.xp.zeros(shape)
+        return sum(self._missing(block, columns, s0, s1, part).astype(self.xp.float64)
+                   * self._units(columns, s0, s1, part)[:, None] for part in range(columns.parts)).reshape(shape)
+
+    def take(self, block: Block, variants) -> Block:
+        """The block of some of its variants (positions)."""
+        at = _positions(variants, block.width, "variants")
+        return Block(block.packed[self.xp.asarray(at)], block.observed[at], block.mean[at], block.inverse_sd[at],
+                     block.heterozygous[at], block.homozygous[at])
 
     def forward(self, block: Block, weights, variants=None):
         """Gb over `variants` of the block (positions; default: all). `weights` is columns x variants (float64);
@@ -240,23 +252,19 @@ class Products:
         xp = self.xp
         mean, scale = block.mean, block.inverse_sd
         linear = next(self.transpose(block, columns)) if linear is None else linear
-        twos = next(self.transpose(self._recoded(block, True, -0.5 * (mean - mean * mean)), columns))
+        twos = next(self.transpose(self.two_alleles(block, -0.5 * (mean - mean * mean)), columns))
         return twos * xp.asarray(2.0 * scale * scale) + linear * xp.asarray(scale * (1.0 - 2.0 * mean))
 
-    def called_sums(self, block: Block, columns: Columns):
-        """The sum of every column over the people with a call at each variant: S x F x variants."""
-        return next(self.transpose(self._recoded(block, False, np.full(block.width, -1.0)), columns))
-
-    def _recoded(self, block: Block, twos: bool, mean: np.ndarray) -> Block:
-        """The block that counts 1 for two alleles (`twos`), or 0 for everyone, and 0 for the other called people; not
-        rescaled, and centred at `mean`. Its missing calls are those of the block."""
+    def two_alleles(self, block: Block, mean: np.ndarray) -> Block:
+        """The block that counts 1 for two alleles and 0 for the other people with a call, not rescaled and centred at
+        `mean`. Its missing calls are those of the block."""
         kind = block.packed.dtype.type
         bit = kind(np.iinfo(kind).max // 3)                              # the low bit of every two-bit code
         packed = self.xp.empty_like(block.packed)
         for a in range(0, block.width, 256):
             low = block.packed[a: a + 256]
             high = low >> kind(1)
-            packed[a: a + 256] = ((high | ~low) & bit) << kind(1) | ((low | high) & bit if twos else bit)
+            packed[a: a + 256] = ((high | ~low) & bit) << kind(1) | ((low | high) & bit)
         return replace(block, packed=packed, mean=mean, inverse_sd=np.ones(block.width))
 
     def squares(self, block: Block, weights):
@@ -291,6 +299,14 @@ class Products:
         if gaps[0].size and gaps[1].size:
             out[rows[:, None], cols] += counts[first.width:, second.width:] * xp.outer(a[rows], b[cols])
         return out * xp.asarray(first.inverse_sd)[:, None] * xp.asarray(second.inverse_sd)
+
+    def _request(self, request: Columns | tuple[Columns, int, int]) -> tuple[Columns, int, int]:
+        """Columns, or a range of their right-hand factor, checked: a GPU would read whatever lies beyond."""
+        columns, s0, s1 = (request, 0, request.shape[0]) if isinstance(request, Columns) else request
+        if columns.left.shape[0] != self.n or not 0 <= s0 <= s1 <= columns.shape[0]:
+            raise ValueError(f"columns {s0} to {s1} of a right-hand factor of {columns.left.shape[0]} people x "
+                             f"{columns.shape[0]} columns, for {self.n} people")
+        return columns, s0, s1
 
     def _own(self, block: Block) -> None:
         if block.packed.shape[1] != self.row_words:
@@ -407,6 +423,21 @@ class Products:
             value = (total[a:b, None] - missing[:, a:b].T).astype(np.float64) * block.mean
             value = (product[:, a:b].T.astype(np.float64) - value) * block.inverse_sd
             yield np.ascontiguousarray(value) * self._units(columns, s0, s1, part)[:, None]
+
+    def _missing(self, block: Block, columns: Columns, s0: int, s1: int, part: int):
+        """The integer sums of the words `part` over the missing calls: columns (in the order s, f) x variants."""
+        from .. import gwldcore
+        out = np.zeros((block.width, (s1 - s0) * columns.shape[1]), np.int64)
+        scale = np.ldexp(1.0, word_bits(columns.digits) - columns.exponent[s0:s1])
+        step = min(self.chunk, 1 << (52 - word_bits(columns.digits)))
+        for lo in range(0, self.n, step):
+            hi = min(self.n, lo + step)
+            q, sums = self._held("words", hi - lo, out.shape[1]), self._held("sums", *out.shape)
+            gwldcore.fixed_words(columns.left[lo:hi], columns.right[lo:hi], s0, scale, q, 0,
+                                 finer=2.0 ** word_bits(columns.digits) if part else 0.0)
+            gwldcore.missing_sums(block.packed, lo, q, sums)
+            out += sums.astype(np.int64)
+        return out.T
 
     def _forward(self, block: Block, variants: np.ndarray, gaps: np.ndarray, words, base, unit) -> Iterator[tuple]:
         """(sum over `variants` of allele counts times `words`, plus the sum over variants[gaps] of missing calls times

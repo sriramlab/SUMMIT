@@ -72,9 +72,13 @@ def test_products_match_dense_arithmetic(device, case):
         columns = right[:, :, None] * left[:, None, :]
         np.testing.assert_allclose(p.to_host(p.transpose_squares(b, fine)),
                                    np.einsum("ij,isf->sfj", np.square(h), columns), rtol=0, atol=1e-7)
-        called = (counts if rows is None else counts[:, rows]) < 3
-        np.testing.assert_allclose(p.to_host(p.called_sums(b, fine)),
-                                   np.einsum("ji,isf->sfj", called if perm is None else called[perm], columns), atol=1e-8)
+        absent = (counts if rows is None else counts[:, rows]) == 3
+        absent = np.einsum("ji,isf->sfj", absent if perm is None else absent[perm], columns)
+        np.testing.assert_allclose(p.to_host(p.missing_sums(b, fine)), absent, atol=1e-8)
+        np.testing.assert_allclose(p.to_host(p.missing_sums(b, (p.columns(left, right, parts=2), 2, 5))), absent[2:5], atol=1e-10)
+        some = rng.permutation(b.width)[:6]
+        np.testing.assert_array_equal(p.to_host(p.missing_sums(p.take(b, some), coarse)),
+                                      p.to_host(p.missing_sums(b, coarse))[..., some])
         np.testing.assert_allclose(p.to_host(p.gram(b)), h.T @ h, atol=1e-8)
         np.testing.assert_allclose(p.to_host(p.gram(b, p.block(plink_bytes(counts)[4:20]))), h.T @ g[:, 4:20], atol=1e-8)
 
@@ -93,7 +97,7 @@ def test_products_do_not_depend_on_the_device_or_the_tiles(digits):
             parts = [p.to_host(v) for v in p.transpose(b, (c, 0, 2), (c, 2, 6))]
             assert np.array_equal(np.concatenate(parts), whole)
             now = (whole, *(p.to_host(v) for v in (p.forward(b, w), p.gram(b), p.transpose_squares(b, c),
-                                                   p.called_sums(b, c))))
+                                                   p.missing_sums(b, c))))
             seen = seen or now
             assert all(np.array_equal(x, y) for x, y in zip(seen, now)), (device, chunk)
 
