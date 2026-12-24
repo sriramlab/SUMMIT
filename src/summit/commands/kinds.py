@@ -216,6 +216,82 @@ def _is_bundle(path: Path) -> bool:
     return is_bundle(path)
 
 
+# ------------------------------------------------------------------------------------------------ genes
+def _is_genes(path: Path) -> bool:
+    from ..genes.store import KIND
+
+    try:
+        return path.is_dir() and json.loads((path / "manifest.json").read_text()).get("summit_file") == KIND
+    except (OSError, ValueError):
+        return False
+
+
+_GENES_SHOWN = 10
+
+
+def _describe_genes(path: Path) -> dict:
+    from ..genes.store import GeneStore
+
+    store = GeneStore(path)
+    m, sets = store.manifest, store.sets
+    problems = []
+    for name in ("beta", "se", "pair_products", "skat_p", "variants_p"):
+        found = tuple(store.array(name).shape) if (path / f"{name}.npy").exists() else None
+        if found != (len(store.traits), len(sets)):
+            problems.append(f"{name}.npy has shape {found}, expected {(len(store.traits), len(sets))}")
+    top = {}
+    for trait in store.traits if not problems else ():
+        frame = store.frame(trait)
+        best = frame.loc[frame.groupby(["GENE", "CHR"], sort=False)["P"].idxmin().dropna()]
+        best = best.sort_values("P_GENE", kind="stable").head(_GENES_SHOWN)
+        top[trait] = json.loads(best.to_json(orient="records", double_precision=15))
+    summary = [dict(mask=mask, max_af=limit, sets=int(len(g)), variants=int(g["VARIANTS"].sum()), alleles=int(g["ALLELES"].sum()))
+               for (mask, limit), g in sets.groupby(["MASK", "MAX_AF"], sort=False)]
+    return {"path": str(path), "kind": "rare variants by gene",
+            "header": {k: m.get(k) for k in ("content", "summit_version", "command", "keywords", "status", "created")},
+            "people_analysed": m["people_analysed"], "covariates": m["covariates"], "masks": m["masks"], "genes": m["genes"],
+            "sets": summary, "traits": m["traits"], "top": top, "problems": problems}
+
+
+def _show_genes(d: dict, out) -> int:
+    h = d["header"]
+    print(f"{d['path']}: rare variants by gene, {'aggregate statistics only' if h['content'] == 'aggregate' else h['content']}",
+          file=out)
+    print(f"made by summit {h['summit_version']}: summit {h['command']} {' '.join(h['keywords'])}, {h['created']}", file=out)
+    print(f"{d['people_analysed']} people, {d['genes']} genes, {len(d['traits'])} trait(s)", file=out)
+    print(f"  {'mask':<20} {'max AF':>8} {'genes':>7} {'variants':>9} {'minor alleles':>14}  classes", file=out)
+    for r in d["sets"]:
+        print(f"  {r['mask']:<20} {r['max_af']:>8g} {r['sets']:>7} {r['variants']:>9} {r['alleles']:>14}  "
+              f"{', '.join(d['masks'][r['mask']])}", file=out)
+    number = lambda x, form: "NA" if x is None else format(x, form)
+    for trait, rows in d["top"].items():
+        print(f"{trait}: genes with the smallest P over all tests, each with its set of the smallest burden P", file=out)
+        print(f"  {'gene':<18} {'P gene':>9} {'mask':<16} {'max AF':>7} {'alleles':>8} {'BETA':>9} {'SE':>8} {'P burden':>9} "
+              f"{'P SKAT':>9} {'BETA2_PAIRS':>12} {'SE':>8}", file=out)
+        for r in rows:
+            print(f"  {r['GENE']:<18} {number(r['P_GENE'], '.2g'):>9} {r['MASK']:<16} {r['MAX_AF']:>7g} {r['ALLELES']:>8} "
+                  f"{number(r['BETA'], '.4g'):>9} {number(r['SE'], '.3g'):>8} {number(r['P'], '.2g'):>9} "
+                  f"{number(r['P_SKAT'], '.2g'):>9} {number(r['BETA2_PAIRS'], '.4g'):>12} {number(r['SE_PAIRS'], '.3g'):>8}",
+                  file=out)
+    for line in d["problems"]:
+        print(f"problem: {line}", file=out)
+    return 1 if d["problems"] else 0
+
+
+def _genes_counts(d: dict) -> list[Count]:
+    return _sumstats_counts({**d, "overlaps": []})
+
+
+def _genes_rare(path: Path, minimum: int) -> list[Count]:
+    """The sets with fewer than `minimum` minor alleles, or carriers, among the people analysed."""
+    from ..genes.store import GeneStore
+
+    sets = GeneStore(path).sets
+    return [Count(f"sets of variants with fewer than {minimum} {name}", int((sets[column] < minimum).sum()),
+                  flag=bool((sets[column] < minimum).any()))
+            for name, column in (("minor alleles", "ALLELES"), ("carriers", "CARRIERS"))]
+
+
 # ------------------------------------------------------------------------------------------------ run records
 def _describe_run_record(path: Path) -> dict:
     record = json.loads(path.read_text())
@@ -712,6 +788,8 @@ def _register() -> None:
     register(Kind("sumstats", "summit sumstats output (PREFIX.sumstats)", _is_bundle, describe_sumstats,
                   _show_sumstats, content=_sumstats_content, counts=_sumstats_counts, rare=_sumstats_rare,
                   resolve=lambda p: Path(str(p) + ".sumstats")))
+    register(Kind("genes", "summit sumstats genes output (PREFIX.genes)", _is_genes, _describe_genes, _show_genes,
+                  content=_sumstats_content, counts=_genes_counts, rare=_genes_rare, resolve=lambda p: Path(str(p) + ".genes")))
     register(Kind("gwas-parts", "the PREFIX of a GWAS run in parts (summit sumstats --part K/N)", _is_gwas_parts,
                   _describe_gwas_parts, _show_gwas_parts))
     register(Kind("run", "run record (OUT.run.json)", lambda p: p.name.endswith(".run.json") and p.is_file(),

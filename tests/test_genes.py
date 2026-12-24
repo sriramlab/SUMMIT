@@ -266,6 +266,19 @@ def test_commands(data, result, capsys):
     assert "none is not in --sumstats" in capsys.readouterr().err
 
 
+def test_report(result, capsys):
+    path = str(result.path)
+    assert main(["report", path]) in (0, None)
+    text = capsys.readouterr().out
+    assert "rare variants by gene, aggregate statistics only" in text and "LoF, missense" in text and "women: genes" in text
+    assert main(["report", path, "--json"]) in (0, None)
+    d = json.loads(capsys.readouterr().out)
+    frame = result.frame("a")
+    assert np.isclose(d["top"]["a"][0]["P_GENE"], frame.P_GENE.min()) and len(d["top"]["a"]) == 10
+    main(["report", path, "--release-check"])
+    assert "sets of variants with fewer than" in capsys.readouterr().out
+
+
 def test_input_errors(tmp_path):
     variants = pd.DataFrame({"CHR": ["1", "1"], "POS": [5, 9], "SNP": ["v0", "v1"]})
     for text, message in (("v0 A LoF\nv0 A missense\n", "two classes"), ("z A LoF\n", "none of its variants"), ("", "empty")):
