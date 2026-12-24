@@ -97,13 +97,21 @@ void gene_pairs(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_vec
     double *Bp = products.data(), *Dp = coefficient.data(), *Np = hat.data(), *Sp = hat_shared.data(), *Vp = variation.data();
     const int64_t L = T + D + KQ;
     bool bad = false;
+    // the genes with the most carriers first, so that no thread is left with one at the end
+    std::vector<int64_t> order(G), size(G, 0);
+    for (int64_t gene = 0; gene < G; ++gene) {
+        order[gene] = gene;
+        for (int64_t e = GP[gene]; e < GP[gene + 1]; ++e) size[gene] += CP[GV[e] + 1] - CP[GV[e]];
+    }
+    std::stable_sort(order.begin(), order.end(), [&](int64_t a, int64_t b) { return size[a] > size[b]; });
     nb::gil_scoped_release release;
 #pragma omp parallel num_threads(thread_count(threads)) reduction(|| : bad)
     {
         std::vector<int32_t> slot(n, -1);
         std::vector<uint8_t> inside;
-        std::vector<double> A, b, sums(L), F, s(K), h(D * K);
+        std::vector<double> A, b, sums(L), F, E, s(K), h(D * K);
         std::vector<int32_t> used, who, place;
+        std::vector<uint8_t> filled;                              // groups with people who have minor alleles of the row
         std::vector<int64_t> var_ptr, fill;
         GenePeople g;
         // adds scale * (products of two columns of trait values, squares of the others)
@@ -121,7 +129,8 @@ void gene_pairs(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_vec
             *shared += scale * q;
         };
 #pragma omp for schedule(dynamic, 1)
-        for (int64_t gene = 0; gene < G; ++gene) {
+        for (int64_t place_in = 0; place_in < G; ++place_in) {
+            const int64_t gene = order[place_in];
             const int64_t m = GP[gene + 1] - GP[gene];
             if (GR[gene + 1] == GR[gene]) continue;
             gene_people(CP, CI, CV, GV + GP[gene], m, slot, g);
@@ -166,7 +175,7 @@ void gene_pairs(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_vec
                 A.resize(used.size() * L);
                 std::fill(sums.begin(), sums.end(), 0.0);
                 place.resize(k);
-                F.assign(static_cast<size_t>(g.groups) * L, 0.0);
+                F.assign(static_cast<size_t>(g.groups) * L, 0.0); filled.assign(g.groups, 0);
                 for (size_t u = 0; u < used.size(); ++u) {
                     const int32_t i = used[u];
                     const int64_t person = g.people[i];
@@ -185,6 +194,7 @@ void gene_pairs(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_vec
                     for (int64_t c = 0; c < KQ; ++c) a[T + D + c] = b[i] * Qp[person * KQ + c];
                     for (int64_t c = 0; c < L; ++c) sums[c] += a[c];
                     if (g.group[i] >= 0) {
+                        filled[g.group[i]] = 1;
                         double* f = F.data() + static_cast<int64_t>(g.group[i]) * L;
                         for (int64_t c = 0; c < L; ++c) f[c] += a[c];
                     }
@@ -205,8 +215,16 @@ void gene_pairs(nb_vec1_ro<int64_t> car_ptr, nb_vec1_ro<int32_t> car_idx, nb_vec
                     }
                     if (have) { const double* x = have == 1 ? only : sums.data(); add(x, x, -1.0, out, den, shared); }
                 }
-                for (const auto& c : g.common)
-                    add(F.data() + c.p * L, F.data() + c.q * L, c.weight, out, den, shared);
+                // sum_{p, q} weight F_p F_q' = sum_p F_p (sum_q weight F_q)': large genes have far more pairs than groups
+                E.assign(F.size(), 0.0);
+                for (const auto& c : g.common) {
+                    if (!filled[c.p] || !filled[c.q]) continue;
+                    double* e = E.data() + static_cast<int64_t>(c.q) * L;
+                    const double* f = F.data() + static_cast<int64_t>(c.p) * L;
+                    for (int64_t x = 0; x < L; ++x) e[x] += c.weight * f[x];
+                }
+                for (int32_t q = 0; q < g.groups; ++q)
+                    if (filled[q]) add(F.data() + static_cast<int64_t>(q) * L, E.data() + static_cast<int64_t>(q) * L, 1.0, out, den, shared);
                 *shared = -*shared;                               // over the pairs that do share a variant, i = i' included
             }
         }

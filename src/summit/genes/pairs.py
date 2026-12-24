@@ -23,6 +23,7 @@ from .burden import Sets
 TRAITS = 256                        # per call of the compiled code
 MATRIX = 100                        # traits up to which their covariances are formed too
 GENES = 25                          # neighbouring genes in a block of the jackknife
+CALL = 20                           # blocks per call of the compiled code
 LEAST = 0.02                        # of the squared variation of a burden: with less in pairs, one variant has over 99% of it
 
 
@@ -74,12 +75,11 @@ def pair_sums(setup, sets: Sets, burden, carriers: Carriers, designs: Designs, t
     shared = overlap_covariance(setup)[0][first, second]
     df = np.array([d.n - d.design_rank for d in setup.designs], float)
     G = len(sets.gene_ptr) - 1
-    starts = np.arange(0, G, GENES)
+    blocks = -(-G // GENES)
     out = Pairs(np.empty((len(sets), T)), np.empty((len(sets), D)), np.empty((len(sets), D)),
-                np.zeros((len(sets.kinds), len(starts), first.size)),
-                np.bincount(np.unique(sets.gene) // GENES, minlength=len(starts)))
-    for b, start in enumerate(starts):
-        stop = min(start + GENES, G)
+                np.zeros((len(sets.kinds), blocks, first.size)), np.bincount(np.unique(sets.gene) // GENES, minlength=blocks))
+    for start in range(0, G, CALL * GENES):
+        stop = min(start + CALL * GENES, G)
         rows, entries = slice(sets.gene_row[start], sets.gene_row[stop]), slice(sets.gene_ptr[start], sets.gene_ptr[stop])
         count = rows.stop - rows.start
         if not count:
@@ -108,6 +108,7 @@ def pair_sums(setup, sets: Sets, burden, carriers: Carriers, designs: Designs, t
         out.products[rows], out.coefficient[rows], out.variation[rows] = products[:, itself], coefficient, variation
         use = apart(coefficient, variation)
         weight = np.sqrt(np.where(use, variation / np.where(use, coefficient, 1.0), 0.0))
-        np.add.at(out.explained[:, b], sets.kind[rows], products * weight[:, design[first]] * weight[:, design[second]]
-                  / np.sqrt(df[first] * df[second]))
+        products *= weight[:, design[first]]
+        products *= weight[:, design[second]] / np.sqrt(df[first] * df[second])
+        np.add.at(out.explained, (sets.kind[rows], sets.gene[rows] // GENES), products)
     return out
