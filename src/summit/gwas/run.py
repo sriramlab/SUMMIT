@@ -1,7 +1,7 @@
 """`summit sumstats` from genotypes: read the inputs, run the genotype pass, write PREFIX.sumstats/."""
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Sequence
 
@@ -11,6 +11,7 @@ from ..core import genotype as core_genotype
 from ..core import io as core_io
 from ..core import tables as core_tables
 from ..core import variants as core_variants
+from ..core.devices import choose_devices
 from ..core.log import RunLog
 from . import bundle as bundle_mod
 from . import parts as parts_mod
@@ -46,6 +47,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
     for warning in warnings:
         log.warn(warning)
     try:
+        devices = choose_devices(opts.device, (), log.info)
         setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, binary, missing,
                         anchor_min=anchor_min, log=log, families=families)
         if made_by:
@@ -60,12 +62,21 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 log.info(f"{models.T} trait(s) with the {models.family.name} model")
         if part is not None:
             log.info(f"part {part[0]} of {part[1]}: variants {first + 1} to {stop} of {M_all} in .bim order")
+        if devices:
+            from . import device as device_pass
+            inputs = device_pass.Inputs(setup, opts, devices)
+            opts = inputs.opts
+        elif not opts.block:
+            opts = replace(opts, block=choose_block(setup.n))
         with core_io.staged_directory(final, overwrite=overwrite) as stage:
             def alloc(name, shape, dtype):
                 return np.lib.format.open_memmap(stage / f"{name}.npy", mode="w+", dtype=dtype, shape=shape)
 
             outputs = Outputs(P, M, alloc, [(m.family.name, m.T) for m in setup.score])
-            summary = run_pass(setup, opts, outputs, log=log, variants=(first, stop))
+            if devices:
+                summary = device_pass.run(inputs, outputs, devices, log=log, variants=(first, stop))
+            else:
+                summary = run_pass(setup, opts, outputs, log=log, variants=(first, stop))
             outputs.flush()
             for models in setup.score:
                 models.family.write_refits(stage, outputs.refits[models.family.name], setup, models, first)
@@ -101,8 +112,9 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             core_io.write_json(stage / "manifest.json", manifest)
         for name, seconds in summary["timing"].items():
             log.time(name, seconds)
-        log.info(f"variants on the dense path {summary['dense']}, carrier path {summary['sparse']}; "
-                 f"missing-call corrections {summary['downdates']}")
+        how = (f"{summary['variants']} variants in blocks of {opts.block}" if devices else
+               f"variants on the dense path {summary['dense']}, carrier path {summary['sparse']}")
+        log.info(f"{how}; missing-call corrections {summary['downdates']}")
         for models in setup.score:
             message = models.family.summary_message(summary)
             if message:
@@ -175,9 +187,11 @@ def overlap_covariance(setup) -> tuple[np.ndarray, np.ndarray]:
     return c, n
 
 
-def choose_block(n_people: int, memory_bytes: int, requested: int | None = None) -> int:
-    """Variants per block: the decoded block (float32, people x variants) takes at most a third of the memory."""
+def choose_block(n_people: int, memory_bytes: int | None = None, requested: int | None = None) -> int:
+    """Variants per block on the CPU: the decoded block (float32, people x variants) takes at most a third of the memory."""
     if requested:
         return int(requested)
+    if memory_bytes is None:
+        return 2048
     per_variant = 4 * max(1, n_people) * 1.25
     return int(max(64, min(2048, (memory_bytes // 3) // per_variant)))

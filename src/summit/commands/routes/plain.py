@@ -117,8 +117,8 @@ def _fit_from_genotypes(ctx: Context) -> list[Call]:
         ctx, ["covar", "annot", "seed", "device", "threads", "memory_gib", "quiet"],
         dict(FLAG, covar="--covar", annot="--annot"))
     gw = ["sumstats", "--geno", a.geno, "--pheno", a.pheno, "--out", out + ".gwas", "--quiet"]
-    gw += tokens_for(ctx, ["covar", "keep", "threads", "memory_gib"],
-                      dict(covar="--covar", keep="--keep", threads="--threads", memory_gib="--memory-gib"))
+    gw += tokens_for(ctx, ["covar", "keep", "device", "threads", "memory_gib"],
+                      dict(covar="--covar", keep="--keep", device="--device", threads="--threads", memory_gib="--memory-gib"))
     if a.trait:
         gw += ["--trait", ",".join(core_cli.split_list(a.trait))]
     if a.overwrite:

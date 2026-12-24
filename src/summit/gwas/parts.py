@@ -28,7 +28,7 @@ from ..core.log import RunLog
 from . import bundle as bundle_mod
 
 # options that change how the work is spread, not the arithmetic of a variant given its block
-TUNING = ("block", "threads")
+TUNING = ("block", "threads", "device")
 NULL_RTOL = 1e-9          # null-model coefficients and overlaps of parts run on different machines differ in last bits
 
 

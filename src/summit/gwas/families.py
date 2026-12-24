@@ -103,6 +103,11 @@ def score_statistics(xp, U, I, spread, s, n, centered, opts):
     return maf, valid, safe, xp.where(valid, U / xp.sqrt(safe), np.nan)
 
 
+def normal_p(z: np.ndarray) -> np.ndarray:
+    """Two-sided P values; NaN where z is."""
+    return 2.0 * stats.norm.sf(np.abs(z))
+
+
 def calibrate_and_refit(block: ScoreBlock, refits: list, summary: dict, timing: dict) -> None:
     """The family's own steps for a block: P values in block.p, rows of `refits`, counts and seconds."""
     family = block.models.family
@@ -141,6 +146,12 @@ class Family:
 
     def prepare(self, models: ScoreModels, setup) -> None:
         """Extra null quantities for the calibration and refit, stored in ``models.extra``."""
+
+    def candidates(self, valid: np.ndarray, z: np.ndarray, p: np.ndarray, opts) -> np.ndarray:
+        """The tested pairs whose P value `calibrate` may replace or that `refit` may fit, from the score test's z and
+        normal P values. After products on a GPU, only the variants with such a pair come to those two."""
+        steps = type(self).calibrate is not Family.calibrate or type(self).refit is not Family.refit
+        return valid if steps else np.zeros_like(valid)
 
     def calibrate(self, block: ScoreBlock) -> dict:
         """Replace P values in ``block.p``; returns counts for the run summary."""
@@ -275,6 +286,10 @@ class Logistic(Family):
         models.extra["mu"] = np.ascontiguousarray(mu)
         models.extra["y"] = np.ascontiguousarray(models.y)
         models.extra["kept_mask"] = np.ascontiguousarray(setup.colmask[models.index])
+
+    def candidates(self, valid, z, p, opts):
+        return valid & ((opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER))
+                        | (np.nan_to_num(p, nan=1.0) < opts.firth_threshold))
 
     def calibrate(self, block):
         opts = block.opts

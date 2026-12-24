@@ -8,6 +8,7 @@ from typing import Sequence
 
 from ..core import cli as core_cli
 from . import registry
+from ..core.devices import DEVICE_HELP, DeviceError, device_name, resolve_devices
 from ..core.genotype import GenotypeError
 from ..core.tables import TableError
 from ..gwas.null import SeparationError
@@ -15,7 +16,7 @@ from ..gwas.parts import PartError
 
 # errors whose messages are written for users (they name files, columns and counts, never values)
 USER_ERRORS = (core_cli.CommandError, FileExistsError, FileNotFoundError, TableError, GenotypeError, SeparationError,
-               PartError)
+               PartError, DeviceError, MemoryError)
 
 DESCRIPTION = """\
 Association statistics of every trait in a phenotype table, from PLINK 1 genotype files (or the hard calls of PLINK 2
@@ -69,12 +70,13 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
                         help="join OUT.part-K-of-N.sumstats into OUT.sumstats once all N parts are present; give "
                              "--out only")
     tuning = parser.add_argument_group("numerics")
+    tuning.add_argument("--device", type=device_name, default="cpu", help=DEVICE_HELP)
     tuning.add_argument("--precision", choices=("single", "double"), default="single",
                         help=hidden("precision of the genotype products (default single; sums are always in double)"))
     tuning.add_argument("--vif", type=float, default=50.0,
                         help=hidden("largest variance inflation of a variant by the covariates before it is skipped"))
     tuning.add_argument("--block", type=int, default=None,
-                        help=hidden("variants per block (default: from the memory available, at most 2048)"))
+                        help=hidden("variants per block (default: from the memory available, at most 2048 on the CPU)"))
     tuning.add_argument("--sparse-maf", type=float, default=0.2,
                         help=hidden("variants below this minor-allele frequency use the carrier lists"))
     tuning.add_argument("--anchor-min", type=int, default=512,
@@ -140,12 +142,13 @@ def _plan(keywords, args, state, note) -> list[str]:
     from ..gwas.run import choose_block
 
     memory = memory_budget(args.memory_gib)
-    block = choose_block(n, memory, args.block)
+    devices = resolve_devices(args.device)
+    block = args.block if devices else choose_block(n, memory, args.block)
     P = len(traits)
     T = P if "binary" in keywords else 0
     k = len(covs)
     setup_bytes = 8 * n * (3 * P + 2 * (k + 1) + T * (k + 6))
-    block_bytes = 4 * n * block * 1.25
+    block_bytes = 0 if devices else 4 * n * block * 1.25
     out_bytes = m * (P * 16 + T * 20)
     threads = args.threads or len(allowed_cpus())
     words = " ".join(keywords) if keywords else "(no keyword)"
@@ -172,8 +175,10 @@ def _plan(keywords, args, state, note) -> list[str]:
         "steps",
         "  1. read the tables; per trait, the people with the trait and every covariate, and the covariates kept"
         + ("; null logistic fits of the traits coded 0/1" if T else ""),
-        f"  2. one pass over the genotypes in blocks of {block} variants on {threads} thread(s): least squares for "
-        "every trait" + ("; score tests, saddlepoint P values and Firth fits for the binary traits" if T else ""),
+        "  2. one pass over the genotypes in blocks of " + (f"{block} variants" if block else "as many variants as fit")
+        + f" on {', '.join(devices) if devices else f'{threads} thread(s)'}: least squares for every trait"
+        + ("; score tests, saddlepoint P values and Firth fits for the binary traits" if T else "")
+        + (f" (the last two on {threads} thread(s))" if T and devices else ""),
         f"  3. write {output}/ (about {core_cli.human_bytes(out_bytes)})" + (" and text tables" if args.text else ""),
         "resources",
         f"  memory about {core_cli.human_bytes(setup_bytes + block_bytes)} of {core_cli.human_bytes(memory)} available; "
@@ -233,8 +238,10 @@ def _run(keywords, args, state, note, argv, record_keywords=None, made_by=None) 
 
     threads = runtime.configure_threads(args.threads)
     n = dimensions(resolve_genotypes(args.geno, "summit sumstats"))[0]
-    block = choose_block(n, runtime.memory_budget(args.memory_gib), args.block)
-    options = Options(block=block, threads=threads, precision=args.precision, sparse_maf=args.sparse_maf, vif=args.vif,
+    block = (args.block or 0 if resolve_devices(args.device) else
+             choose_block(n, runtime.memory_budget(args.memory_gib), args.block))
+    options = Options(block=block, device=args.device, threads=threads, precision=args.precision,
+                      sparse_maf=args.sparse_maf, vif=args.vif,
                       min_mac=args.min_mac, spa=not args.no_spa,
                       firth_threshold=0.0 if args.firth == "off" else args.firth_threshold,
                       firth="approx" if args.firth == "approx" else "exact")

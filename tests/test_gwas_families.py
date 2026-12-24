@@ -111,10 +111,11 @@ def poisson_oracle(data, t):
 
 
 # outputs are stored in float32, so double-precision products agree to float32 rounding
-@pytest.mark.parametrize("precision, tol", [("double", 3e-7), ("single", 1e-4)])
-def test_poisson_score_matches_numpy(data, poisson, precision, tol):
-    b = _run(data, f"pois_{precision}", families={"poisson": ["c1", "c2"]},
-             options=Options(precision=precision, block=64))
+@pytest.mark.parametrize("precision, tol, device", [("double", 3e-7, "cpu"), ("single", 1e-4, "cpu"), ("double", 3e-7, "cuda")])
+def test_poisson_score_matches_numpy(data, poisson, monkeypatch, precision, tol, device):
+    monkeypatch.setattr("summit.gwas.run.choose_devices", lambda name, *_: ("cpu",) if name == "cuda" else ())
+    b = _run(data, f"pois_{precision}_{device}", families={"poisson": ["c1", "c2"]},
+             options=Options(precision=precision, block=64, device=device))
     assert b.families == {"poisson": ["c1", "c2"]} and b.logistic == []
     assert b.trait_info("c2")["model"] == "poisson" and b.trait_info("b2")["model"] == "linear"
     assert b.array("poisson_u").shape == (2, 240) and b.array("poisson_p").dtype == np.float64

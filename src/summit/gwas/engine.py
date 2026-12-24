@@ -16,7 +16,6 @@ from dataclasses import dataclass
 import time
 
 import numpy as np
-from scipy import stats
 
 from .. import gwascore
 from . import families as families_mod
@@ -27,7 +26,7 @@ from .setup import Setup
 
 @dataclass
 class Options:
-    block: int = 2048
+    block: int = 0                     # variants per block; 0: run_sumstats chooses
     threads: int = 1
     precision: str = "single"          # "single" (float32 products) or "double"
     sparse_maf: float = 0.2            # variants below this minor-allele frequency use the carrier path
@@ -39,6 +38,7 @@ class Options:
     firth: str = "exact"               # "exact": all covariates refitted; "approx": covariate effects fixed at the null
     tile: int = 1024
     dense_chunk: int = 65536           # people per float32 product; partial products are summed in double
+    device: str = "cpu"                # where the genotype products run (summit.core.devices.DEVICE_HELP)
 
 
 SCORE_DTYPES = {"z": np.float32, "p": np.float64, "u": np.float32, "info": np.float32}
@@ -65,6 +65,17 @@ class Outputs:
             flush = getattr(array, "flush", None)
             if flush:
                 flush()
+
+
+def new_summary() -> tuple[dict, dict]:
+    """The counts and timings of a pass at 0, with the keys of every registered family in a fixed order, whether or not
+    it has traits here."""
+    counts = {"variants": 0, "dense": 0, "sparse": 0, "downdates": 0}
+    timing = {"count": 0.0, "fill": 0.0, "products": 0.0, "assemble": 0.0, "downdate": 0.0}
+    for family in families_mod.registered():
+        counts.update({key: 0 for key in family.counts})
+        timing.update({key: 0.0 for key in (family.calibration_timing, family.refit_timing) if key})
+    return counts, timing
 
 
 def _empty_vals():
@@ -155,12 +166,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     pivots = np.ascontiguousarray(inverse_factors(np, setup.H)[1])
     rank = np.array([d.design_rank for d in setup.designs], np.float64)
     whole = np.array([0, n], np.int32)
-    # the summary and timing keys of every registered family, in a fixed order, whether or not it has traits here
-    stats_out = {"variants": 0, "dense": 0, "sparse": 0, "downdates": 0}
-    timing = {"count": 0.0, "fill": 0.0, "products": 0.0, "assemble": 0.0, "downdate": 0.0}
-    for family in families_mod.registered():
-        stats_out.update({key: 0 for key in family.counts})
-        timing.update({key: 0.0 for key in (family.calibration_timing, family.refit_timing) if key})
+    stats_out, timing = new_summary()
     M = len(setup.bim)
     first, stop = (0, M) if variants is None else (int(variants[0]), int(variants[1]))
     if not 0 <= first < stop <= M:
@@ -278,7 +284,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
             Vw = Psq - Pb[:, w_off:w_off + T] ** 2 / models.weight_sum[None, :]
             maf_l, valid, safe_I, z = families_mod.score_statistics(np, U, I, Vw, s_t[:, L_idx], nobs_t[:, L_idx],
                                                                     centered[:, L_idx], opts)
-            p = np.where(valid, 2.0 * stats.norm.sf(np.abs(z)), np.nan)
+            p = families_mod.normal_p(z)
             t7 = time.perf_counter()
             families_mod.calibrate_and_refit(
                 families_mod.ScoreBlock(setup, models, opts, dense, slot, car_ptr, car_idx, car_val, mis_ptr, mis_idx,
