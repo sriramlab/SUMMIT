@@ -106,7 +106,7 @@ class LocoSetup:
             if not self.left_out(chromosome):
                 log.warn(f"chromosome {chromosome} is not in {self.store.path.name}: its variants are tested less the predictions of "
                          "every chromosome there. If one of them is this chromosome under another name, its signal is lost")
-            log.info(f"chromosome {chromosome}: the predictors of the other chromosomes explain "
+            log.info(f"chromosome {chromosome}: the predictors in use explain "
                      f"{100 * np.median(self.explained[chromosome]):.1f}% of a trait's variance after covariates (median of "
                      f"{P} trait(s))")
         return replace(self.double, Ytilde=np.concatenate([single.Ytilde, left], axis=1), score=score,

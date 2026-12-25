@@ -1302,23 +1302,27 @@ validation sample.
 
 **The fit.** The posterior is approximated by one in which the variants are independent (variational Bayes). Its means are updated
 one variant at a time within blocks of 1000 neighbours, from the products of the block with the current residuals and the LD of the block, and
-the residuals of all traits are updated after each block. The LD of a block is computed in about 50,000 people. It only steers the updates, since
-the products of the next pass use everyone. A trait is finished when a pass lowers its prediction error by less than 0.1%.
+the residuals of all traits are updated after each block. The updates of a block go round its variants at most 10 times. The LD of a block is
+computed in about 50,000 people. It steers the updates, while the products of every pass use everyone. A fit is finished when a pass no longer
+lowers its prediction error by at least 0.1%.
 
-**Variances.** The heritability is estimated first, by Haseman-Elston regression in the pass that computes the LD. It fixes `σ² = 1 - h²` and
-`Σ_k π_k v_k = h²/M`. `π` is not estimated. The approximate posterior is too narrow for that, and the estimates make very polygenic
+**Variances.** The heritability is estimated first, by Haseman-Elston regression in the pass that computes the LD, and kept within 0.001 and 0.95. It fixes
+`σ² = 1 - h²` and `Σ_k π_k v_k = h²/M`. `π` is not estimated. The approximate posterior is too narrow for that, and the estimates make very polygenic
 traits look sparse, which predicts them worse.
 
 **Predictions without the person's own value.** The fitted value `ŷ_i` contains `y_i`. With `h_i = ∂ŷ_i/∂y_i`, the prediction without it is
 `y_i - (y_i - ŷ_i)/(1 - h_i)`, as in the leave-one-out residuals of a linear smoother. Among many variants
-`h_i` is nearly the same for everyone and is replaced by its mean, `tr(∂ŷ/∂y)/n`. A vector `u` of random signs goes through the derivative of the same
-updates, and `u'(∂ŷ/∂y)u` has the trace as its expectation. The products of `u` with single chromosomes give the part `h_c` of each one. Because the
-derivative is that of the updates as they were run, it holds for a fit stopped at any pass. The prediction of chromosome c for
-person i is
+`h_i` is nearly the same for everyone and is replaced by its mean, `h = tr(∂ŷ/∂y)/n`. The K covariates give the part `K/n` of it. For the variants,
+a vector `u` of random signs goes through the derivative of the updates as they were run, and `u'(∂(X b)/∂y)u` has the trace as its
+expectation. The products of `u` with single chromosomes give the part `h_c` of each one. The prediction of chromosome c for person i is
 
 ```text
-x_ic' b_c - h_c (y_i - ŷ_i)/(1 - h),     h = Σ_c h_c
+x_ic' b_c - h_c (y_i - ŷ_i)/(1 - h),     h = K/n + Σ_c h_c
 ```
+
+for a person with the trait and `x_ic' b_c` for one without it. Each of the two priors has its own `b`, `ŷ` and `h`, and the output has the sum of the
+two predictions with the weights `g`. The division by `1 - h` is exact for a linear smoother that has converged. For a fit stopped before, the
+prediction is close to a multiple of one that does not contain the person's value, and the slopes of the tests below take up the multiple.
 
 **The tests.** For a variant of chromosome c let `L_c` have the sums of these predictions over the other chromosomes, one column per
 trait of the output. The trait tested is `r_c = y - L_c g_c`, with the least-squares slopes `g_c` of `y` on `L_c` given the covariates, and its statistics are

@@ -44,7 +44,7 @@ or in the free memory. Traits can then be fitted in groups with `--trait`, one o
 
 `PREFIX.loco/` holds one value per person, trait and chromosome (`scores.npy`), the people (`people.tsv`) and
 the record of the fit (`manifest.json`), with the heritability used for each trait and the share of its variance
-that the variants predict in people left out of the fit. These are participant-level data, and SUMMIT makes the
+that the variants predict once each person's own value is taken out. These are participant-level data, and SUMMIT makes the
 directory readable by its owner only. `summit report PREFIX.loco` prints the aggregate figures.
 
 The fit is a Bayesian regression on all variants ([Methods](Methods.md#whole-genome-predictors)). Every trait is fitted twice in the same
@@ -58,11 +58,16 @@ much each person's own trait value contributes to their prediction and takes tha
 **Quantitative traits.** The tests of chromosome c regress the trait on the predictions of every trait in `PREFIX.loco` from
 the other chromosomes, along with the covariates. A trait that is genetically correlated with the one tested, and
 is measured in more people or is more heritable, thus adds to the power. Give `summit pgs loco` all such traits. A trait
-with fewer than 100 people per predictor uses only its own. `BETA` keeps the scale of the trait.
+with fewer than 100 people for each trait in `PREFIX.loco` uses only its own predictor. People who share the trait's most common value do
+not count in this rule. `BETA` keeps the scale of the trait.
 
 **0/1 traits.** With the keyword `binary`, the logistic model of the
-[score test](Summary-statistics.md#binary-traits) has the predictor and its square as further covariates. The number of
-cases takes the place of the number of people in the rule above. The predictors themselves are fitted to the 0/1 values.
+[score test](Summary-statistics.md#binary-traits) has the predictor and its square as fixed terms. The number of
+cases, or of controls when they are fewer, takes the place of the number of people in the rule above. The predictors themselves are fitted to the 0/1 values.
+
+**Chromosomes.** The names of PLINK 1 and PLINK 2 for the sex chromosomes are taken as the same (23 and X, 24 and Y, 26 and MT), and
+tests on X also leave out the regions that X shares with Y (25, XY, PAR1 and PAR2). A warning names a tested chromosome that is not in `PREFIX.loco`. Its
+variants are tested less the predictions of all chromosomes there.
 
 **Related people.** The tests assume unrelated people. With close relatives in the sample the P values are too small, with
 or without predictors, because the predictors take out only a part of the resemblance of relatives.
