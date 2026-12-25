@@ -1307,7 +1307,7 @@ computed in about 50,000 people. It steers the updates, while the products of ev
 lowers its prediction error by at least 0.1%.
 
 **Variances.** The heritability is estimated first, by Haseman-Elston regression in the pass that computes the LD, and kept within 0.001 and 0.95. An
-estimate above 0.7 is lowered by two standard errors, but not below 0.7, since a fit in few people with a high `h²` nearly repeats each
+estimate above 0.7 is limited to 1 and lowered by two standard errors, but not below 0.7, since a fit in few people with a high `h²` nearly repeats each
 person's own value. It fixes `σ² = 1 - h²` and `Σ_k π_k v_k = h²/M`. `π` is not estimated. The approximate posterior is too narrow for that, and the estimates make very polygenic
 traits look sparse, which predicts them worse.
 

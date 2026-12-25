@@ -46,7 +46,7 @@ from ..core.products import open_products
 from ..gwas.setup import Setup
 from .products import open_residuals
 
-LIMITS = 0.001, 0.7, 0.95               # of the heritability of a fit; above the second, no more than the estimate less 2 of its SE
+LIMITS = 0.001, 0.7, 0.95               # of the heritability of a fit; above the second, at most the estimate less 2 of its SE
 LEAST = 0.05                            # of 1 - h; a fit that follows each person's own value more closely is not used
 
 
@@ -283,4 +283,4 @@ def _heritability(related, trace, trace_square, total, freedom) -> np.ndarray:
     spread = np.maximum(trace_square - np.square(trace) / freedom, 1e-300)
     found = np.nan_to_num((related - trace * total / freedom) / spread, nan=LIMITS[0])
     error = np.sqrt(2.0 / spread)                                         # without heritability, for a trait of variance 1
-    return np.clip(found, LIMITS[0], np.clip(found - 2.0 * error, *LIMITS[1:]))
+    return np.clip(found, LIMITS[0], np.clip(np.minimum(found, 1.0) - 2.0 * error, *LIMITS[1:]))

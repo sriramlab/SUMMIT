@@ -212,11 +212,11 @@ def test_a_fit_that_repeats_the_people_is_not_used(cohort, monkeypatch):
 
 
 def test_high_heritability_is_used_as_far_as_it_is_certain():
-    people, traits = np.full(4, 1000.0), np.array([0.02, 0.5, 0.9, 0.9])
-    square = np.array([1e5, 1e5, 1e5, 20.0]) + people ** 2 / people         # tr(PKPK); the last has a standard error of 0.32
+    people, traits = np.full(5, 1000.0), np.array([0.02, 0.5, 0.9, 0.9, 1.6])
+    square = np.array([1e5, 1e5, 1e5, 20.0, 20.0]) + people ** 2 / people   # tr(PKPK); the last two have a standard error of 0.32
     related = people + traits * (square - people)
     found = loco_fit._heritability(related, people, square, people, people)
-    np.testing.assert_allclose(found, [0.02, 0.5, 0.9 - 2 * np.sqrt(2 / 1e5), 0.7], atol=1e-12)
+    np.testing.assert_allclose(found, [0.02, 0.5, 0.9 - 2 * np.sqrt(2 / 1e5), 0.7, 0.7], atol=1e-12)
 
 
 def test_priors_have_the_average_variance_and_equal_shares_by_size():
