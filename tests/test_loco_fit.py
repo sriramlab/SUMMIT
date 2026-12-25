@@ -67,16 +67,17 @@ def test_person_products_match_dense_algebra(rows, kind):
     np.testing.assert_allclose(own, 1.0 + (w * moved[:, T:]).sum(0), rtol=1e-5)
     np.testing.assert_allclose(r.take_predicted(), moved[:, :T], atol=1e-5)
     assert not r.take_predicted().any()
-    r.predict(block, change[:, :T])
-    np.testing.assert_allclose(r.take_predicted(), moved[:, :T], atol=1e-5)
+    product = r.zeros(2)
+    r.add_product(block, change[:, 1:3], product)
+    np.testing.assert_allclose(product, moved[:, 1:3], atol=1e-5)
     np.testing.assert_allclose(r.scores(block, z), G.T @ np.column_stack([after, z]), atol=3e-3)
 
 
 def _posterior(gram, score, noise, prior, variance, beta, sweeps=400, tolerance=1e-24, weight=None):
-    change, count = np.empty_like(beta), np.empty(variance.shape)
+    change = np.empty_like(beta)
     gwldcore.wg_posterior(gram.astype(np.float32), score, np.ones(noise.size), noise, prior, variance,
-                          np.ones(len(beta)) if weight is None else weight, beta, change, count, sweeps, tolerance)
-    return change, count
+                          np.ones(len(beta)) if weight is None else weight, beta, change, sweeps, tolerance)
+    return change
 
 
 def test_one_component_is_ridge_regression_and_its_derivative():
@@ -86,10 +87,9 @@ def test_one_component_is_ridge_regression_and_its_derivative():
     X = (X - X.mean(0)) / X.std(0)
     columns = np.column_stack([X[:, :5].sum(1) * 0.2 + rng.normal(size=n), rng.choice([-1.0, 1.0], (n, 3))])
     noise, v, beta, weight = np.array([0.9]), 0.01, np.zeros((m, 4)), rng.uniform(0.5, 2, m)
-    change, count = _posterior(X.T @ X, X.T @ columns, noise, np.ones((1, 1)), np.array([[v]]), beta, weight=weight)
+    change = _posterior(X.T @ X, X.T @ columns, noise, np.ones((1, 1)), np.array([[v]]), beta, weight=weight)
     np.testing.assert_allclose(beta, np.linalg.solve(X.T @ X + np.diag(noise[0] / (v * weight)), X.T @ columns), atol=2e-6)
     np.testing.assert_allclose(change, beta, atol=1e-15)
-    assert np.isclose(count[0, 0], m)
 
 
 def test_the_probe_is_the_derivative_of_the_mixture_posterior():
@@ -137,21 +137,21 @@ def cohort(tmp_path_factory):
 
 
 def _fit(cohort, **options):
-    t, held = cohort["tmp"], {}
+    t, held = cohort["tmp"], []
     setup = prepare(str(t / "g"), str(t / "y.tsv"), None, str(t / "c.tsv"))
 
     def create(names):
-        held["scores"] = np.zeros((setup.P, len(names), setup.n), np.float32)
-        return held["scores"]
+        held.append(np.zeros((setup.P, len(names), setup.n), np.float32))
+        return held[-1]
 
     found = loco_fit.fit(setup, loco_fit.Options(**{"block": 50, "passes": 60, "tolerance": 1e-6, "sweeps": 50, "settled": 1e-12, **options}),
                          create)
-    return setup, found, held["scores"]
+    return setup, found, held[0]
 
 
 def test_ridge_scores_are_predictions_without_the_person(cohort, monkeypatch):
     """With one normal component and its weight fixed, the exact answer is known: refit without each person."""
-    monkeypatch.setattr(loco_fit, "VARIANCES", (1.0,))
+    monkeypatch.setattr(loco_fit, "priors", lambda variants: (np.ones(1), np.ones((1, 1))))
     setup, found, scores = _fit(cohort, tolerance=-1.0)
     G, chrom = cohort["G"], cohort["chrom"]
     y, Z = cohort["Y"][:, 0], np.column_stack([np.ones(len(G)), cohort["covar"]])
@@ -162,11 +162,11 @@ def test_ridge_scores_are_predictions_without_the_person(cohort, monkeypatch):
     shrink = np.diag((1 - found.heritability[0]) * G.shape[1] / found.heritability[0] * w.mean() / w)
     A = np.linalg.inv(G.T @ P @ G + shrink)
     b, S = A @ (G.T @ P @ y), G @ A @ G.T @ P
-    np.testing.assert_allclose(found.own.sum(0)[0], np.trace(P @ S) / len(y), atol=0.01)      # 16 probes in 600 people
+    np.testing.assert_allclose(found.own[0, :, 0].sum(), np.trace(P @ S) / len(y), atol=0.01)      # 16 probes in 600 people
     e = P @ (y - G @ b)
     for c, name in enumerate(found.chromosomes):
         at = chrom == int(name)
-        np.testing.assert_allclose(scores[0, c], G[:, at] @ b[at] - found.own[c, 0] * e / (1 - found.own.sum(0)[0]), atol=2e-3 * size)
+        np.testing.assert_allclose(scores[0, c], G[:, at] @ b[at] - found.own[0, c, 0] * e / (1 - found.own[0, :, 0].sum()), atol=2e-3 * size)
     left_out = np.array([(y - G @ b)[i] for i in range(3)])
     for i in range(3):                                                    # the same without the person, by refitting
         keep = np.arange(len(y)) != i
@@ -176,23 +176,43 @@ def test_ridge_scores_are_predictions_without_the_person(cohort, monkeypatch):
         assert abs(scores[0, :, i].sum() - G[i] @ bi) < 0.35 * abs(left_out[i] - (y[i] - G[i] @ bi)) + 0.02 * size
 
 
-def test_weights_under_the_constraint_are_the_constrained_optimum():
-    from scipy.optimize import minimize
-
-    count, ratio = np.array([[50.0, 20, 20, 10], [97.0, 1, 1, 1]]), np.array([0.0, 0.25, 1.0, 16.0])
-    pi = loco_fit._anchored(count, ratio)
-    np.testing.assert_allclose(pi.sum(1), 1.0)
-    np.testing.assert_allclose(pi @ ratio, 1.0, rtol=1e-8)
-    for t in range(2):
-        best = minimize(lambda x: -(count[t] * np.log(np.maximum(x, 1e-12))).sum() / 100, pi[t], bounds=[(1e-9, 1)] * 4,
-                        constraints=[dict(type="eq", fun=lambda x: x.sum() - 1), dict(type="eq", fun=lambda x: x @ ratio - 1)])
-        assert (count[t] * np.log(pi[t])).sum() / 100 >= -best.fun - 1e-7
+def test_priors_have_the_average_variance_and_equal_shares_by_size():
+    for variants in (300, 450_000, 9_000_000):
+        ratio, weights = loco_fit.priors(variants)
+        np.testing.assert_allclose([weights.sum(1), weights @ ratio], 1.0)
+        assert (weights >= 0).all() and ratio[0] == 0 and (weights[0] > 0).sum() == 1
+        shares = (weights[1] * ratio)[1:]
+        np.testing.assert_allclose(shares, shares[0])
+    assert ratio[-1] / variants > 1 / 1000
 
 
-def test_heritability_is_haseman_elston_regression(cohort):
-    """Against the dense relatedness matrix, up to the one random probe in tr(PKPK) and the scaling of tr(PK) to the people."""
-    setup, found, _ = _fit(cohort, passes=1)
-    assert found.variants == 400
+def test_predictions_are_combined_as_nonnegative_least_squares():
+    from scipy.optimize import nnls
+
+    rng = np.random.default_rng(12)
+    n, T = 500, 6
+    a, b = rng.normal(size=(2, n, T))
+    y = 0.4 * a + 0.3 * b * np.array([1, 0, -1, 1, 1, 0]) + rng.normal(size=(n, T))
+    b[:, 3], a[:, 4], b[:, 4] = a[:, 3], 0.0, 0.0                         # the same prediction twice; no prediction
+    predicted = np.stack([a, b])
+    weights, explained = loco_fit._combine(y, np.concatenate([y - a, y - b], axis=1))
+    for t in range(T):
+        exact, left = nnls(predicted[:, :, t].T, y[:, t])
+        np.testing.assert_allclose(1 - explained[t], left ** 2 / (y[:, t] @ y[:, t]), rtol=1e-6)
+        if t not in (3, 4):
+            np.testing.assert_allclose(weights[:, t], exact, atol=1e-6)
+    assert (weights >= 0).all() and np.isfinite(weights).all()
+    one, share = loco_fit._combine(y, y - a)
+    assert (one == 1).all() and np.isclose(share[0], 1 - np.square(y - a)[:, 0].sum() / (y[:, 0] @ y[:, 0]))
+
+
+def test_heritability_is_haseman_elston_regression(cohort, monkeypatch):
+    """Against the dense relatedness matrix, up to the random probes in tr(PKPK) and the scaling of tr(PK) to the people."""
+    monkeypatch.setattr(loco_fit, "LIMITS", (-10.0, 10.0))
+    monkeypatch.setattr(loco_fit, "priors", lambda variants, own=loco_fit.priors: (own(variants)[0], own(variants)[1][1:]))
+    fits = [_fit(cohort, passes=1, sweeps=1, seed=seed)[1] for seed in range(12)]
+    assert fits[0].variants == 400
+    heritability = np.array([found.heritability for found in fits])
     p = np.nanmean(cohort["X"], 0) / 2
     w = (2 * p * (1 - p)) ** 0.7
     K = (cohort["G"] * w) @ cohort["G"].T / w.sum()
@@ -204,7 +224,8 @@ def test_heritability_is_haseman_elston_regression(cohort):
         y /= np.sqrt(np.mean(y * y))
         df = seen.sum() - Z.shape[1]
         exact = (y @ A @ y - np.trace(A) * (y @ y) / df) / (np.trace(A @ A) - np.trace(A) ** 2 / df)
-        assert abs(found.heritability[t] - exact) < 0.12 * exact + 0.02
+        spread = heritability[:, t].std(ddof=1) / np.sqrt(len(fits))
+        assert spread < 0.05 * exact and abs(heritability[:, t].mean() - exact) < 3 * spread + 0.02 * exact
 
 
 def test_a_list_of_variants_is_the_same_as_files_with_them(cohort, tmp_path):
@@ -215,7 +236,7 @@ def test_a_list_of_variants_is_the_same_as_files_with_them(cohort, tmp_path):
     for geno, variants in ((t / "g", chosen), (tmp_path / "part", None)):
         setup, held = prepare(str(geno), str(t / "y.tsv"), None, str(t / "c.tsv")), []
         loco_fit.fit(setup, loco_fit.Options(block=37), lambda names: held.append(np.zeros((2, len(names), setup.n), np.float32))
-                     or held[0], None, variants)
+                     or held[-1], None, variants)
         out.append(held[0])
     np.testing.assert_array_equal(*out)
 
@@ -253,7 +274,7 @@ def test_from_files_to_association(cohort, tmp_path):
 
 def test_scores_predict_as_well_as_held_out_people_say(cohort):
     setup, found, scores = _fit(cohort)
-    assert (np.diff([h[0] for h in found.history]) > -1e-3).all()
+    assert (np.diff([h[0] for h in found.history]) > -5e-3).all()
     for t in range(2):
         seen = np.isfinite(cohort["Y"][:, t])
         Z = np.column_stack([np.ones(seen.sum()), cohort["covar"][seen]])

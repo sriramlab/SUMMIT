@@ -47,9 +47,10 @@ the record of the fit (`manifest.json`), with the heritability used for each tra
 that the variants predict in people left out of the fit. These are participant-level data, and SUMMIT makes the
 directory readable by its owner only. `summit report PREFIX.loco` prints the aggregate figures.
 
-The fit is a Bayesian regression in which the effects of the variants come from a mixture of normal distributions,
-so it suits traits with many small effects and traits with a few large ones ([Methods](Methods.md#whole-genome-predictors)).
-All traits are fitted in the same passes. No cross-validation folds are needed, because the fit measures how
+The fit is a Bayesian regression on all variants ([Methods](Methods.md#whole-genome-predictors)). Every trait is fitted twice in the same
+passes, once with effects of similar size and once with effects of very different sizes, and the two predictions are combined with
+the weights that predict the trait best. This suits traits with many small effects and traits with a few large ones.
+No cross-validation folds are needed, because the fit measures how
 much each person's own trait value contributes to their prediction and takes that part out.
 
 ## The tests

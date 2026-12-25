@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Sequence
 
 import numpy as np
@@ -37,16 +38,19 @@ def run_loco(*, geno: str, pheno: str, out: str, traits: Sequence[str] | None = 
                               "or fewer traits at a time with --trait, or fewer variants with --variants")
         fid, iid = read_samples(setup.files)
         with core_io.staged_directory(final, overwrite=overwrite) as stage:
-            held = []
+            with TemporaryDirectory(dir=stage) as scratch:                # for the predictions with the other priors
+                held = []
 
-            def create(chromosomes):
-                held.append(create_scores(stage, setup.P, len(chromosomes), setup.n))
-                return held[0]
+                def create(chromosomes):
+                    held.append(create_scores(Path(scratch) if held else stage, setup.P, len(chromosomes), setup.n, len(held)))
+                    return held[-1]
 
-            found = fit(setup, options, create, log, chosen)
+                found = fit(setup, options, create, log, chosen)
+                del held[1:]
             finish_store(stage, held.pop(), [dict(name=d.name, people=int(d.n), explained=float(found.explained[t]),
-                                                  heritability=float(found.heritability[t]), own=float(found.own[:, t].sum()),
-                                                  weights=[round(float(p), 8) for p in found.weights[t]])
+                                                  heritability=float(found.heritability[t]),
+                                                  combined=[round(float(g), 6) for g in found.combined[:, t]],
+                                                  own=[round(float(h), 6) for h in found.own[:, :, t].sum(axis=1)])
                                              for t, d in enumerate(setup.designs)],
                          found.chromosomes, fid[found.people], iid[found.people], variants=found.variants, method=asdict(options),
                          passes=len(found.history), genotypes=genotype_entry(setup, len(setup.bim)), covariates=list(setup.cov_names))

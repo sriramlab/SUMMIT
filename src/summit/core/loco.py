@@ -29,9 +29,9 @@ def store_path(prefix: str | os.PathLike) -> Path:
     return Path(prefix if prefix.endswith(".loco") else prefix + ".loco")
 
 
-def create_scores(directory: Path, traits: int, chromosomes: int, people: int) -> np.ndarray:
-    """The array of a store being written, to be filled in place."""
-    return np.lib.format.open_memmap(directory / "scores.npy", mode="w+", dtype=np.float32,
+def create_scores(directory: Path, traits: int, chromosomes: int, people: int, number: int = 0) -> np.ndarray:
+    """The array of a store being written, to be filled in place. A `number` other than 0 is for scratch of the same shape."""
+    return np.lib.format.open_memmap(directory / (f"scratch{number}.npy" if number else "scores.npy"), mode="w+", dtype=np.float32,
                                      shape=(traits, chromosomes, people))
 
 

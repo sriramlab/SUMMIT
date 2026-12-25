@@ -1290,18 +1290,24 @@ covariates `Z`,
 y = Z a + X b + e,     e ~ N(0, σ²),     b_j ~ Σ_k π_k N(0, v_k w_j)
 ```
 
-where `X` has the `M` standardized genotypes, `w_j` is proportional to `[2 p_j (1 - p_j)]^0.7` for a variant of frequency `p_j`, with
-mean 1, and the variances `v_k` are 0 and `2^k h²/M` for k from -6 to 10. In this prior the variance of an
-effect per allele is proportional to `[2p(1-p)]^-0.3`.
+where `X` has the `M` standardized genotypes and `w_j` is proportional to `[2 p_j (1 - p_j)]^0.7` for a variant of frequency `p_j`, with
+mean 1, so that the variance of an effect per allele is proportional to `[2p(1-p)]^-0.3`.
+
+**Two priors.** Every trait is fitted with two sets of `π` and `v`. In the first, all effects come from one normal distribution with the average
+variance `h²/M`. In the second, the variances are 0 and `2^k h²/M` for k from -2 to at least 10 (up to about `h²/500` with many variants),
+and every size has the same share `π_k v_k` of the heritability. The first suits traits with very many small effects, and the second
+traits that also have large ones. The prediction of a trait is `g₁ŷ₁ + g₂ŷ₂`, with the weights `g ≥ 0` that bring it closest to the trait in least squares.
+The predictions in this regression leave out each person's own trait value (below), so the better prior gets the larger weight without a separate
+validation sample.
 
 **The fit.** The posterior is approximated by one in which the variants are independent (variational Bayes). Its means are updated
 one variant at a time within blocks of 1000 neighbours, from the products of the block with the current residuals and the LD of the block, and
 the residuals of all traits are updated after each block. The LD of a block is computed in about 50,000 people. It only steers the updates, since
 the products of the next pass use everyone. A trait is finished when a pass lowers its prediction error by less than 0.1%.
 
-**Variances.** The approximate posterior is too narrow to estimate σ², the variances of the effects and `π` together. The heritability
-is therefore estimated first, by Haseman-Elston regression in the pass that computes the LD. It fixes `σ² = 1 - h²` and
-`Σ_k π_k v_k = h²/M`, and `π` maximizes the bound on the likelihood under that constraint.
+**Variances.** The heritability is estimated first, by Haseman-Elston regression in the pass that computes the LD. It fixes `σ² = 1 - h²` and
+`Σ_k π_k v_k = h²/M`. `π` is not estimated. The approximate posterior is too narrow for that, and the estimates make very polygenic
+traits look sparse, which predicts them worse.
 
 **Predictions without the person's own value.** The fitted value `ŷ_i` contains `y_i`. With `h_i = ∂ŷ_i/∂y_i`, the prediction without it is
 `y_i - (y_i - ŷ_i)/(1 - h_i)`, as in the leave-one-out residuals of a linear smoother. Among many variants

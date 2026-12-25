@@ -246,26 +246,27 @@ static void gram(codes_t codes, reals_t mean, reals_t scale, int64_t n, int64_t 
 // Coordinate updates of a block for T traits, `sweeps` rounds at most, until no update moves a coefficient by more than
 // `tolerance` of its sampling variance (squared). The prior of variant j is a mixture of normals with weights prior[t, k] and
 // variances variance[t, k] weight[j]; noise[t] is the residual variance and share[t] the people of the trait over the people of
-// `gram`. In: score = X'e at the coefficients `beta` (variants x C: traits, then their probes). Out: the new coefficients, their
-// change and the expected number of variants in each component (count, T x J).
+// `gram`. In: score = X'e at the coefficients `beta` (variants x C: traits, then their probes). Out: the new coefficients and
+// their change.
 // A trait with noise 0 is left as it is.
 //
 // A probe's column holds the derivative of the coefficients by the trait in the direction of the probe: the posterior mean of
 // b_j given its gradient u changes by Var(b_j) / noise per unit of u, and the probe's coefficient is that times its gradient.
 static void posterior(matrix_t<const float> gram, matrix_t<const double> score, reals_t share, reals_t noise,
                       matrix_t<const double> prior, matrix_t<const double> variance, reals_t weight, matrix_t<double> beta,
-                      matrix_t<double> change, matrix_t<double> count, int64_t sweeps, double tolerance) {
+                      matrix_t<double> change, int64_t sweeps, double tolerance) {
     const int64_t B = (int64_t) gram.shape(0), T = (int64_t) noise.shape(0), J = (int64_t) variance.shape(1);
     const int64_t C = (int64_t) beta.shape(1), Q = T ? C / T - 1 : 0;           // Q probes of each trait
     const auto shaped = [&](size_t a, size_t b, int64_t x, int64_t y) { return (int64_t) a == x && (int64_t) b == y; };
-    need(T > 0 && C == (Q + 1) * T && (int64_t) gram.shape(1) == B && shaped(score.shape(0), score.shape(1), B, C) && (int64_t) share.shape(0) == T
+    need(T > 0 && C == (Q + 1) * T && (int64_t) gram.shape(1) == B && shaped(score.shape(0), score.shape(1), B, C)
+         && (int64_t) share.shape(0) == T
          && shaped(prior.shape(0), prior.shape(1), T, J) && (int64_t) variance.shape(0) == T && (int64_t) weight.shape(0) == B
          && shaped(beta.shape(0), beta.shape(1), B, C) && shaped(change.shape(0), change.shape(1), B, C)
-         && shaped(count.shape(0), count.shape(1), T, J) && J > 0, "posterior: shapes differ");
+         && J > 0, "posterior: shapes differ");
     const float* G = gram.data();
     const double *g = score.data(), *part = share.data(), *s2 = noise.data(), *pi = prior.data(), *v = variance.data(),
                  *w = weight.data();
-    double *b = beta.data(), *D = change.data(), *N = count.data();
+    double *b = beta.data(), *D = change.data();
     nb::gil_scoped_release nogil;
     #pragma omp parallel for schedule(dynamic)
     for (int64_t t = 0; t < T; ++t) {
@@ -278,11 +279,9 @@ static void posterior(matrix_t<const float> gram, matrix_t<const double> score, 
             }
         const double noise_t = s2[t], f = part[t], *v_t = v + t * J;
         if (!(noise_t > 0.0)) continue;
-        double* n_k = N + t * J;
-        for (int64_t k = 0; k < J; ++k) start[(size_t) k] = std::log(std::max(pi[t * J + k], 1e-300));
+        for (int64_t k = 0; k < J; ++k) start[(size_t) k] = std::log(pi[t * J + k]);      // -infinity when not in use
         for (int64_t round = 0; round < sweeps; ++round) {
             double largest = 0.0;
-            std::fill(n_k, n_k + J, 0.0);
             for (int64_t j = 0; j < B; ++j) {
                 const double d = (double) G[j * B + j] * f;
                 if (!(d > 0.0)) continue;
@@ -314,7 +313,6 @@ static void posterior(matrix_t<const float> gram, matrix_t<const double> score, 
                 }
                 for (int64_t k = 0; k < J; ++k) {
                     const double p = log_weight[(size_t) k] / total, c = mean[(size_t) k];
-                    n_k[k] += p;
                     m += p * c;
                     square += p * (c * c + second[(size_t) k]);
                 }
@@ -338,7 +336,7 @@ static void bind(nb::module_& m) {
     m.def("wg_gram", &gram, nb::arg("codes"), nb::arg("mean"), nb::arg("scale"), nb::arg("n"), nb::arg("skip"),
           nb::arg("out").noconvert());
     m.def("wg_posterior", &posterior, nb::arg("gram"), nb::arg("score"), nb::arg("share"), nb::arg("noise"), nb::arg("prior"),
-          nb::arg("variance"), nb::arg("weight"), nb::arg("beta").noconvert(), nb::arg("change").noconvert(), nb::arg("count").noconvert(),
+          nb::arg("variance"), nb::arg("weight"), nb::arg("beta").noconvert(), nb::arg("change").noconvert(),
           nb::arg("sweeps"), nb::arg("tolerance"));
 }
 

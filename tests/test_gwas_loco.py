@@ -184,7 +184,7 @@ def _firth(D, y, free, start):
 
 
 def test_devices_and_parts_give_the_same(data, runs, devices):  # noqa: F811
-    found = _run(data, f"device_{len(devices)}", binary=True, options=dict(precision="double", device="cuda"))
+    found = _run(data, f"device_{len(devices)}_{devices[0].replace(':', '')}", binary=True, options=dict(precision="double", device="cuda"))
     for ours, theirs, names in ((found[0], runs[0], LINEAR),
                                 (found[1], runs[1], (*LINEAR, "logistic_z", "logistic_p", "logistic_u", "logistic_info"))):
         for name in names:

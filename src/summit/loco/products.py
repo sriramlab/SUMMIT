@@ -42,9 +42,13 @@ class Residuals:
         columns = self.e if columns is None else xp.concatenate([self.e, xp.asarray(columns, dtype=xp.float32)], axis=1)
         return np.ascontiguousarray(p.to_host(next(p.transpose(block, p.columns(columns, digits=STANDARD)))[0]).T)
 
-    def predict(self, block: Block, coefficients: np.ndarray) -> None:
-        """Add X coefficients (variants x T) to `predicted` and leave the residuals alone."""
-        self.predicted += self.products.forward(block, coefficients.T).T.astype(self.predicted.dtype)
+    def zeros(self, columns: int):
+        """People x columns, for add_product."""
+        return self.products.xp.zeros((self.products.n, columns), dtype=np.float32)
+
+    def add_product(self, block: Block, coefficients: np.ndarray, out) -> None:
+        """Add X coefficients to `out` (from zeros), whatever the residuals are."""
+        out += self.products.forward(block, coefficients.T).T.astype(out.dtype)
 
     def advance(self, block: Block, change: np.ndarray, shift: np.ndarray, own: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Take X change + Z shift out of the residuals. Adds X change to `predicted` and w'X change_w to `own`, and returns
@@ -89,8 +93,8 @@ class HostResiduals(Residuals):
         gwldcore.wg_scores(*self._of(block), columns, out)
         return out
 
-    def predict(self, block: Block, coefficients: np.ndarray) -> None:
-        gwldcore.wg_forward(*self._of(block), np.ascontiguousarray(coefficients, dtype=np.float32), self.predicted)
+    def add_product(self, block: Block, coefficients: np.ndarray, out: np.ndarray) -> None:
+        gwldcore.wg_forward(*self._of(block), np.ascontiguousarray(coefficients, dtype=np.float32), out)
 
     def advance(self, block: Block, change: np.ndarray, shift: np.ndarray, own: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         cross, squares = np.empty((self.design.shape[1], self.C)), np.empty(self.T)
