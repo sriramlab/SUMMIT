@@ -75,3 +75,7 @@ or without predictors, because the predictors take out only a part of the resemb
 **What to expect.** The gain in power for a variant on chromosome c is about `1 / (1 - R²)` in its chi-square
 statistic, where R² is the share of the variance that the other chromosomes predict. `summit report PREFIX.loco.sumstats` prints
 the smallest and largest share among the traits, and `manifest.json` has that of every trait and chromosome.
+
+A trait measured in few people gains little, unless a few variants explain much of it. With some thousands of people and a polygenic trait,
+R² is below 0.02. With a few hundred, use the ordinary tests. The predictors then add almost nothing, and in simulations the mean
+chi-square of variants without an effect was up to 0.7% too high.
