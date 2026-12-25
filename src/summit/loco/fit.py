@@ -26,14 +26,16 @@ and the sum over the chromosomes other than c is the prediction of y_i from them
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import time
+from typing import Iterator
 
 import numpy as np
 from threadpoolctl import threadpool_limits
 
 from .. import gwldcore
-from ..core.genotype import GenotypeError, open_genotypes
+from ..core.genotype import GenotypeError, ParallelReader, open_genotypes
 from ..core.products import open_products
 from ..gwas.setup import Setup
 from .products import open_residuals
@@ -122,15 +124,15 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
     blocks, names = chromosome_blocks(chromosome[chosen], options.block)
     out = create(names)
     files = open_genotypes(setup.files, setup.n_fam, len(setup.bim))
-    read = lambda lo, hi: _read(files, chosen[lo:hi])
+    reader = ParallelReader(files)
     try:
         with threadpool_limits(limits=1, user_api="blas"):
             held, grams, weights = [], [], []
             square, along = np.zeros(T), 0.0                              # of X'y and of X' times the covariates' directions
             basis = np.linalg.qr(design)[0]
             began = time.perf_counter()
-            for _, lo, hi in blocks:
-                block = residuals.block(read(lo, hi))
+            for codes in _read_ahead(reader, chosen, blocks):
+                block = residuals.block(codes)
                 grams.append(residuals.gram(block))
                 toward, w = residuals.scores(block, basis), _weights(block, options.alpha)
                 square += w @ np.square(toward[:, :T])
@@ -161,8 +163,8 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
             result, before = Fit(names, setup.rows[order], share(), np.zeros(T), h2, prior, M), np.full(T, np.inf)
             for turn in range(1, options.passes + 1):
                 began = time.perf_counter()
-                for index, ((c, lo, hi), known, gram) in enumerate(zip(blocks, held, grams)):
-                    block = residuals.block(read(lo, hi), known)
+                for index, ((c, lo, hi), codes, known, gram) in enumerate(zip(blocks, _read_ahead(reader, chosen, blocks), held, grams)):
+                    block = residuals.block(codes, known)
                     prior = _anchored(count.sum(axis=0), ratio)
                     part, change = np.ascontiguousarray(beta[lo:hi]), np.empty((hi - lo, C))
                     gwldcore.wg_posterior(gram, residuals.scores(block), people / n, np.where(active, 1.0 - h2, 0.0), prior, variance,
@@ -187,6 +189,7 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
                 if log:
                     log.warn(f"the fit was still improving after {options.passes} passes; --passes allows more")
     finally:
+        reader.close()
         files.close()
     result.own = own = share()
     left = residuals.host() / (1.0 - own.sum(axis=0))
@@ -199,15 +202,21 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
     return result
 
 
-def _read(files, rows: np.ndarray) -> np.ndarray:
-    """The PLINK bytes of variants at ascending rows, a run of neighbours at a time."""
-    edges = np.r_[0, np.flatnonzero(np.diff(rows) != 1) + 1, rows.size]
-    if edges.size == 2:
-        return np.ascontiguousarray(files.variant_bytes(int(rows[0]), int(rows[-1]) + 1))
-    out = np.empty((rows.size, files.bytes_per_variant), np.uint8)
-    for a, b in zip(edges, edges[1:]):
-        files.read_into(out[a:b], int(rows[a]))
-    return out
+def _read_ahead(reader: ParallelReader, chosen: np.ndarray, blocks: list) -> Iterator[np.ndarray]:
+    """The PLINK bytes of each block in turn, read while the block before it is in use."""
+    def read(lo: int, hi: int) -> np.ndarray:
+        rows, out = chosen[lo:hi], np.empty((hi - lo, reader.bytes_per_variant), np.uint8)
+        edges = np.r_[0, np.flatnonzero(np.diff(rows) != 1) + 1, rows.size]                # runs of neighbours
+        for a, b in zip(edges, edges[1:]):
+            reader.read_into(out[a:b], int(rows[a]))
+        return out
+
+    with ThreadPoolExecutor(1, thread_name_prefix="summit-ahead") as thread:
+        coming = None
+        for (_, lo, hi), after in zip(blocks, [*blocks[1:], None]):
+            codes = read(lo, hi) if coming is None else coming.result()
+            coming = None if after is None else thread.submit(read, *after[1:])
+            yield codes
 
 
 def _solve(solve: np.ndarray, cross: np.ndarray) -> np.ndarray:
