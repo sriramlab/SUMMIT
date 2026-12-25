@@ -67,7 +67,7 @@ def _run(args, argv) -> int:
              keep=args.keep, variants=args.variants, overwrite=args.overwrite,
              options=Options(block=args.block, passes=args.passes, seed=args.seed, device=devices[0] if devices else "cpu"),
              missing=DEFAULT_MISSING if args.missing_values is None else tuple(args.missing_values.split(",")),
-             argv=argv[1:], quiet=args.quiet)
+             memory_gib=args.memory_gib, argv=argv[1:], quiet=args.quiet)
     return 0
 
 

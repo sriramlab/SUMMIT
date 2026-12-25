@@ -56,6 +56,9 @@ _APPROVED_VENDOR_ENTRIES = Counter(
             "syrk_col_major_upper",
             "cblas_dsyrk",
         ): 1,
+        # Tiles of the whole-genome predictor, on one BLAS thread each; no contextual kernel uses them.
+        ("src/native/whole_genome.inc", "multiply", "cblas_sgemm"): 1,
+        ("src/native/whole_genome.inc", "add_square", "cblas_ssyrk"): 1,
         ("src/native/gxeldcore.cpp", "dgemm_nn_raw", "cblas_dgemm"): 1,
         ("src/native/gxeldcore.cpp", "dgemm_tn_raw", "cblas_dgemm"): 1,
         # Generalized GxE FP32 target product; checksummed by its caller.

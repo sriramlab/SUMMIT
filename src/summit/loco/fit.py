@@ -68,6 +68,17 @@ class Fit:
     history: list = field(default_factory=list)      # `explained` after each pass
 
 
+def memory_needed(people: int, traits: int, variants: int, options: Options) -> int:
+    """About the bytes a fit uses: the person columns while they are made, the coefficients and the LD within blocks."""
+    columns = (1 + _draws(people, options)) * traits
+    return 8 * people * (2 * columns + 2 * traits) + 16 * variants * columns + 4 * variants * min(options.block, variants)
+
+
+def _draws(people: int, options: Options) -> int:
+    """Probes per trait."""
+    return int(np.clip(np.ceil(options.probe_people / people), 1, 16))
+
+
 def chromosome_blocks(chromosome: np.ndarray, size: int) -> tuple[list, list]:
     """Blocks of at most `size` neighbouring variants as (index of the chromosome, first, stop), and the chromosomes."""
     edges = np.r_[0, np.flatnonzero(chromosome[1:] != chromosome[:-1]) + 1, chromosome.size]
@@ -90,7 +101,7 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
     order = np.argsort(setup.rows)
     products = open_products(options.device, setup.n_fam, setup.rows[order], ddof=0)
     n, T = setup.n, setup.P
-    draws = int(np.clip(np.ceil(options.probe_people / n), 1, 16))
+    draws = _draws(n, options)
     C = (1 + draws) * T
     people = setup.n_trait.astype(np.float64)
     size = np.sqrt(setup.yPy / people)

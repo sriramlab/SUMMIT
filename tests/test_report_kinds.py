@@ -45,7 +45,7 @@ def test_registry_order_and_resolution(tmp_path):
     import summit.commands.kinds  # noqa: F401  (registers the kinds)
 
     names = [k.name for k in artifacts.KINDS]
-    assert names[:7] == ["sumstats", "genes", "gwas-parts", "run", "model", "units", "pgs"] and names[-1] == "participant"
+    assert names[:8] == ["sumstats", "genes", "loco", "gwas-parts", "run", "model", "units", "pgs"] and names[-1] == "participant"
     path = _model(tmp_path / "fit")
     kind, resolved = artifacts.find(tmp_path / "fit")
     assert kind.name == "model" and resolved == path

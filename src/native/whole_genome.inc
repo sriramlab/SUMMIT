@@ -47,6 +47,32 @@ static void decode_tile(const Counts& counts, const uint8_t* codes, size_t strid
     }
 }
 
+// out = keep out + A B, or A' B when `transposed`: rows x C, summed over `inner`. The only matrix product of these kernels.
+static void multiply(bool transposed, int64_t rows, int64_t C, int64_t inner, const float* a, int64_t lda, const float* b,
+                     float keep, float* out) {
+    cblas_sgemm(CblasRowMajor, transposed ? CblasTrans : CblasNoTrans, CblasNoTrans, (int) rows, (int) C, (int) inner, 1.0f, a,
+                (int) lda, b, (int) C, keep, out, (int) C);
+}
+
+// The upper triangle of out += X X', B x B, for the rows of a tile of kRun people.
+static void add_square(int64_t B, int64_t people, const float* x, float* out) {
+    cblas_ssyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int) B, (int) people, 1.0f, x, (int) kRun, 1.0f, out, (int) B);
+}
+
+// Called by every thread of a parallel region: runs `add` on one thread after the other, always in the same order, so that a run
+// with as many threads gives the same sums to the last bit.
+template <typename Add> static void in_turn(Add add) {
+    int threads = 1;
+#ifdef _OPENMP
+    threads = omp_get_num_threads();
+#endif
+    #pragma omp for ordered schedule(static, 1)
+    for (int k = 0; k < threads; ++k) {
+        #pragma omp ordered
+        add();
+    }
+}
+
 static void check_block(const codes_t& codes, const reals_t& mean, const reals_t& scale, size_t people) {
     need(mean.shape(0) == codes.shape(0) && scale.shape(0) == codes.shape(0) && 4 * codes.shape(1) >= people,
          "whole-genome kernels: the genotypes do not match");
@@ -76,13 +102,11 @@ static void scores(codes_t codes, reals_t mean, reals_t scale, matrix_t<const fl
             for (int64_t a = 0; a < B; a += kVariants) {
                 const int64_t rows = std::min(kVariants, B - a);
                 decode_tile(counts, G + (size_t) a * stride, stride, mu + a, sd + a, rows, first, people, x.data());
-                cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int) rows, (int) C, (int) people, 1.0f, x.data(),
-                            (int) kPeople, E + first * C, (int) C, 0.0f, part.data(), (int) C);
+                multiply(false, rows, C, people, x.data(), kPeople, E + first * C, 0.0f, part.data());
                 for (int64_t k = 0; k < rows * C; ++k) mine[(size_t) (a * C + k)] += part[(size_t) k];
             }
         }
-        #pragma omp critical(whole_genome_scores)
-        for (int64_t k = 0; k < B * C; ++k) sums[k] += mine[(size_t) k];
+        in_turn([&] { for (int64_t k = 0; k < B * C; ++k) sums[k] += mine[(size_t) k]; });
     }
 }
 
@@ -108,8 +132,7 @@ static void forward(codes_t codes, reals_t mean, reals_t scale, matrix_t<const f
             for (int64_t a = 0; a < B; a += kVariants) {
                 const int64_t rows = std::min(kVariants, B - a);
                 decode_tile(counts, G + (size_t) a * stride, stride, mu + a, sd + a, rows, first, people, x.data());
-                cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int) people, (int) C, (int) rows, 1.0f, x.data(),
-                            (int) kPeople, D + a * C, (int) C, 1.0f, F + first * C, (int) C);
+                multiply(true, people, C, rows, x.data(), kPeople, D + a * C, 1.0f, F + first * C);
             }
         }
     }
@@ -153,8 +176,7 @@ static void advance(codes_t codes, reals_t mean, reals_t scale, matrix_t<const f
             for (int64_t a = 0; a < B; a += kVariants) {
                 const int64_t rows = std::min(kVariants, B - a);
                 decode_tile(counts, G + (size_t) a * stride, stride, mu + a, sd + a, rows, first, people, x.data());
-                cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int) people, (int) C, (int) rows, 1.0f, x.data(),
-                            (int) kPeople, D + a * C, (int) C, a ? 1.0f : 0.0f, d.data(), (int) C);
+                multiply(true, people, C, rows, x.data(), kPeople, D + a * C, a ? 1.0f : 0.0f, d.data());
             }
             const float *w = W + first * Q, *zz = Z + first * K;
             float *f = F + first * T, *r = E + first * C;
@@ -163,8 +185,7 @@ static void advance(codes_t codes, reals_t mean, reals_t scale, matrix_t<const f
                 for (int64_t t = 0; t < T; ++t) f[i * T + t] += moved[t];
                 for (int64_t p = 0; p < Q; ++p) mine_own[p] += (double) w[i * Q + p] * moved[T + p];
             }
-            cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, (int) people, (int) C, (int) K, 1.0f, zz, (int) K, S, (int) C,
-                        1.0f, d.data(), (int) C);
+            multiply(false, people, C, K, zz, K, S, 1.0f, d.data());
             for (int64_t i = 0; i < people; ++i) {
                 const float* moved = d.data() + i * C;
                 float* left = r + i * C;
@@ -174,16 +195,14 @@ static void advance(codes_t codes, reals_t mean, reals_t scale, matrix_t<const f
                     mine_square[t] += (double) left[t] * left[t];
                 }
             }
-            cblas_sgemm(CblasRowMajor, CblasTrans, CblasNoTrans, (int) K, (int) C, (int) people, 1.0f, zz, (int) K, r, (int) C,
-                        0.0f, part.data(), (int) C);
+            multiply(true, K, C, people, zz, K, r, 0.0f, part.data());
             for (int64_t k = 0; k < K * C; ++k) mine[(size_t) k] += part[(size_t) k];
         }
-        #pragma omp critical(whole_genome_advance)
-        {
+        in_turn([&] {
             for (int64_t k = 0; k < K * C; ++k) cross_sum[k] += mine[(size_t) k];
             for (int64_t p = 0; p < Q; ++p) own_sum[p] += mine_own[p];
             for (int64_t t = 0; t < T; ++t) square_sum[t] += mine_square[t];
-        }
+        });
     }
 }
 
@@ -208,11 +227,9 @@ static void gram(codes_t codes, reals_t mean, reals_t scale, int64_t n, int64_t 
         for (int64_t first = 0; first < n; first += step) {
             const int64_t people = std::min(kRun, n - first);
             decode_tile(counts, G, stride, mu, sd, B, first, people, x.data(), kRun);
-            cblas_ssyrk(CblasRowMajor, CblasUpper, CblasNoTrans, (int) B, (int) people, 1.0f, x.data(), (int) kRun, 1.0f,
-                        mine.data(), (int) B);
+            add_square(B, people, x.data(), mine.data());
         }
-        #pragma omp critical(whole_genome_gram)
-        for (int64_t k = 0; k < B * B; ++k) sums[k] += mine[(size_t) k];
+        in_turn([&] { for (int64_t k = 0; k < B * B; ++k) sums[k] += mine[(size_t) k]; });
     }
     std::vector<float> size((size_t) B);
     for (int64_t j = 0; j < B; ++j) size[(size_t) j] = sums[j * B + j] > 0.0f ? std::sqrt((float) n / sums[j * B + j]) : 0.0f;

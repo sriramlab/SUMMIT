@@ -245,6 +245,7 @@ def test_from_files_to_association(cohort, tmp_path):
     record = store.manifest
     assert record["content"] == "participant-level" and record["variants"] == 400 and 0 < record["traits"][0]["explained"] < 1
     assert main(["pgs", "loco", *common, "--out", str(out)]) == 2          # exists
+    assert main(["pgs", "loco", *common, "--out", str(out) + "2", "--memory-gib", "0.0001"]) == 2 and not store.path.with_name("out2.loco").exists()
     assert main(["sumstats", *common, "--loco", str(out), "--out", str(tmp_path / "gwas")]) == 0
     assert (tmp_path / "gwas.sumstats").is_dir() and (tmp_path / "gwas.loco.sumstats").is_dir()
     assert main(["report", str(out) + ".loco"]) == 0

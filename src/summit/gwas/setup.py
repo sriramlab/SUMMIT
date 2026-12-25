@@ -77,10 +77,10 @@ class Setup:
 
 def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | None,
             covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
-            binary: bool | Sequence[str] = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
+            binary: bool | Sequence[str] | None = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
             anchor_min: int = 512, log=None, families: dict | None = None) -> Setup:
     """binary: False (linear model only), True (the logistic model too for every trait coded 0/1 or 1/2), or the
-    names of the traits that get it. families: {family name: trait names} for other registered score-test families
+    names of the traits that get it; None is False for a command without tests. families: {family name: trait names} for other registered score-test families
     (every trait keeps its linear model too)."""
     cohort = read_cohort(geno, pheno, traits, covar, covariates, categorical, keep, missing, log, "summit sumstats")
     files, bim, n_fam, trait_names, cov_names = (cohort.files, cohort.bim, cohort.n_fam, cohort.traits,
@@ -231,7 +231,7 @@ def select_binary(table: core_tables.ParticipantTable, binary: bool | Sequence[s
         if len(observed) == 2 and (observed <= {0.0, 1.0} or observed <= {1.0, 2.0}):
             coded.append(name)
     if not binary:
-        if coded and log:
+        if coded and log and binary is not None:
             log.info(f"{len(coded)} trait(s) coded as case/control ({', '.join(coded[:5])}"
                      f"{', ...' if len(coded) > 5 else ''}) get the linear-probability model only; add the keyword "
                      "binary for logistic tests")

@@ -37,6 +37,10 @@ used without it. Files with one chromosome each are given as `data/chr@`.
 | `--device NAME` | where the genotype products run ([GPUs](Installation.md#gpus)) |
 | `--passes N` | most passes over the genotypes (default 12). A fit stops earlier, when its prediction no longer improves |
 | `--block N` | variants updated together (default 1000) |
+| `--seed N` | of the random signs that measure each person's own contribution (default 1) |
+
+The memory grows with people times traits, and with the number of variants. The fit stops at the start when it would not fit in `--memory-gib`
+or in the free memory. Traits can then be fitted in groups with `--trait`, one output each, and tested in the same groups.
 
 `PREFIX.loco/` holds one value per person, trait and chromosome (`scores.npy`), the people (`people.tsv`) and
 the record of the fit (`manifest.json`), with the heritability used for each trait and the share of its variance

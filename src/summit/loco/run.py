@@ -12,22 +12,29 @@ from ..core import tables as core_tables
 from ..core.genotype import read_samples
 from ..core.log import RunLog
 from ..core.loco import create_scores, finish_store, store_path
+from ..core.runtime import memory_budget
 from ..gwas.run import genotype_entry
 from ..gwas.setup import prepare
-from .fit import Options, fit
+from .fit import Options, fit, memory_needed
 
 
 def run_loco(*, geno: str, pheno: str, out: str, traits: Sequence[str] | None = None, covar: str | None = None,
              covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
              variants: str | None = None, options: Options | None = None, overwrite: bool = False,
-             missing: Sequence[str] = core_tables.DEFAULT_MISSING, argv: Sequence[str] = (), quiet: bool = False) -> Path:
+             missing: Sequence[str] = core_tables.DEFAULT_MISSING, memory_gib: float | None = None, argv: Sequence[str] = (),
+             quiet: bool = False) -> Path:
     final, options = store_path(out), options or Options()
     if final.exists() and not overwrite:
         raise FileExistsError(f"{final} already exists; pass --overwrite to replace it")
     log = RunLog(str(final), command="pgs loco", argv=argv, quiet=quiet)
     try:
-        setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, False, missing, log=log)
+        setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, None, missing, log=log)
         chosen = None if variants is None else _listed(variants, setup.bim, log)
+        needed = memory_needed(setup.n, setup.P, len(setup.bim) if chosen is None else chosen.size, options)
+        free = memory_budget(memory_gib)
+        if needed > free:
+            raise MemoryError(f"the fit needs about {needed / 2 ** 30:.1f} GiB and may use {free / 2 ** 30:.1f}; give more memory, "
+                              "or fewer traits at a time with --trait, or fewer variants with --variants")
         fid, iid = read_samples(setup.files)
         with core_io.staged_directory(final, overwrite=overwrite) as stage:
             held = []
