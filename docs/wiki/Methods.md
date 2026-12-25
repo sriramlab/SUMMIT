@@ -1306,8 +1306,9 @@ the residuals of all traits are updated after each block. The updates of a block
 computed in about 50,000 people. It steers the updates, while the products of every pass use everyone. A fit is finished when a pass no longer
 lowers its prediction error by at least 0.1%.
 
-**Variances.** The heritability is estimated first, by Haseman-Elston regression in the pass that computes the LD, and kept within 0.001 and 0.95. It fixes
-`σ² = 1 - h²` and `Σ_k π_k v_k = h²/M`. `π` is not estimated. The approximate posterior is too narrow for that, and the estimates make very polygenic
+**Variances.** The heritability is estimated first, by Haseman-Elston regression in the pass that computes the LD, and kept within 0.001 and 0.95. An
+estimate above 0.7 is lowered by two standard errors, but not below 0.7, since a fit in few people with a high `h²` nearly repeats each
+person's own value. It fixes `σ² = 1 - h²` and `Σ_k π_k v_k = h²/M`. `π` is not estimated. The approximate posterior is too narrow for that, and the estimates make very polygenic
 traits look sparse, which predicts them worse.
 
 **Predictions without the person's own value.** The fitted value `ŷ_i` contains `y_i`. With `h_i = ∂ŷ_i/∂y_i`, the prediction without it is

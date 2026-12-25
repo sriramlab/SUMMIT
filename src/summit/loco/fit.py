@@ -46,8 +46,8 @@ from ..core.products import open_products
 from ..gwas.setup import Setup
 from .products import open_residuals
 
-LIMITS = 0.001, 0.95                    # of the heritability estimate
-LEAST = 0.02                            # of 1 - h; a fit that follows each person's own value more closely is not used
+LIMITS = 0.001, 0.7, 0.95               # of the heritability of a fit; above the second, no more than the estimate less 2 of its SE
+LEAST = 0.05                            # of 1 - h; a fit that follows each person's own value more closely is not used
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ class Fit:
     people: np.ndarray                  # .fam rows, ascending
     own: np.ndarray                     # priors x chromosomes x traits: h_c
     explained: np.ndarray               # share of each trait's variance that the combined predictions explain
-    heritability: np.ndarray            # of the first step, within LIMITS
+    heritability: np.ndarray            # that the fits use: the estimate within LIMITS
     combined: np.ndarray                # priors x traits: the weights of the predictions
     variants: int                       # with variation among the people
     history: list = field(default_factory=list)      # `explained` after each pass
@@ -277,6 +277,10 @@ def _weights(block, alpha: float) -> np.ndarray:
 
 def _heritability(related, trace, trace_square, total, freedom) -> np.ndarray:
     """Haseman-Elston regression of each trait: y'Ky and y'y (`total`) on their expectations h2 tr(PKPK) + e tr(PK) and
-    h2 tr(PK) + e tr(P), where P takes the covariates out."""
-    found = (related - trace * total / freedom) / (trace_square - np.square(trace) / freedom)
-    return np.clip(np.nan_to_num(found, nan=LIMITS[0]), *LIMITS)
+    h2 tr(PK) + e tr(P), where P takes the covariates out. With few people for the number of variants the estimate has a large
+    error, and a fit with a high value would nearly repeat each person's own value, from which no prediction without it can be
+    told. High values are therefore used only as far as they are certain (`LIMITS`)."""
+    spread = np.maximum(trace_square - np.square(trace) / freedom, 1e-300)
+    found = np.nan_to_num((related - trace * total / freedom) / spread, nan=LIMITS[0])
+    error = np.sqrt(2.0 / spread)                                         # without heritability, for a trait of variance 1
+    return np.clip(found, LIMITS[0], np.clip(found - 2.0 * error, *LIMITS[1:]))

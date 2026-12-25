@@ -38,7 +38,7 @@ def run_loco(*, geno: str, pheno: str, out: str, traits: Sequence[str] | None = 
                               "or fewer traits at a time with --trait, or fewer variants with --variants")
         fid, iid = read_samples(setup.files)
         with core_io.staged_directory(final, overwrite=overwrite) as stage:
-            with TemporaryDirectory(dir=stage) as scratch:                # for the predictions with the other priors
+            with TemporaryDirectory(dir=stage, ignore_cleanup_errors=True) as scratch:      # predictions with the other priors
                 held = []
 
                 def create(chromosomes):
