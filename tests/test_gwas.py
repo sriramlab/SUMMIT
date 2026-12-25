@@ -269,3 +269,32 @@ def test_separated_trait_is_refused(data, tmp_path):
     with pytest.raises(SeparationError, match="sex"):
         run_sumstats(geno=str(data["prefix"]), pheno=str(path), covar=str(data["tmp"] / "covar.tsv"),
                      traits=["b2"], binary=True, out=str(tmp_path / "sep"), quiet=True)
+
+
+def test_null_fit_with_few_cases_and_a_strong_covariate():
+    """A finite maximum that whole Newton steps from the intercept overshoot."""
+    from scipy.optimize import minimize
+    from summit.gwas.null import fit_logistic_null
+
+    failed = 0
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        y = np.r_[np.ones(20), np.zeros(700)]
+        x = rng.normal(size=720) + 1.8 * y
+        D = np.column_stack([np.ones(720), x, x * x - 1])
+        loss = lambda b: np.logaddexp(0, D @ b).sum() - y @ (D @ b)
+        best = minimize(loss, np.r_[-3.5, 0, 0], method="BFGS")
+        if np.abs(D @ best.x).max() > 25:                                 # reported as separation
+            continue
+        found = fit_logistic_null(D, y, ["1", "x", "x2"], trait="t")
+        assert loss(found.coefficients) <= best.fun + 1e-6
+        b = np.r_[np.log(20 / 700), 0, 0]
+        with np.errstate(all="ignore"):
+            for _ in range(60):
+                mu = 1 / (1 + np.exp(-D @ b))
+                try:
+                    b = b + np.linalg.solve((D * (mu * (1 - mu))[:, None]).T @ D, D.T @ (y - mu))
+                except np.linalg.LinAlgError:
+                    break
+            failed += not (loss(b) <= best.fun + 1e-6)
+    assert failed                                                         # whole steps alone do not always get there

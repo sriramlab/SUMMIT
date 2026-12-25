@@ -25,7 +25,7 @@ from scipy import linalg, stats
 
 from .. import gwascore
 from ..core import tables as core_tables
-from .null import fit_logistic_null
+from .null import SeparationError, fit_logistic_null
 
 Z_TRIGGER = float(stats.norm.isf(0.025))
 ARRAYS = ("z", "p", "u", "info")
@@ -224,7 +224,7 @@ def weighted_covariates(setup, models: "ScoreModels", j: int) -> np.ndarray:
 def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str], log=None,
                    predictor: np.ndarray | None = None) -> ScoreModels:
     """Null fits of the family's traits. `predictor` (people x traits of the family) enters the null model of each trait with
-    its own coefficient, which the tests then hold fixed; one that comes out negative is set to 0."""
+    its square, since the log odds of a rare trait are not linear in a strong predictor. The tests hold both terms fixed."""
     n, K = setup.Z.shape
     T = index.size
     mean = np.zeros((n, T))
@@ -240,15 +240,19 @@ def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str
         kept = np.flatnonzero(setup.colmask[t])
         Zt = setup.Z[np.ix_(s, kept)]
         y = setup.Y[s, t]
-        columns, null = [names[c] for c in kept], None
+        columns = [names[c] for c in kept]
+        null = None
         if predictor is not None and np.ptp(predictor[s, j]) > 0:
-            size = predictor[s, j].std()
-            null = family.fit_null(np.column_stack([Zt, predictor[s, j] / size]), y, columns + ["the predictor"],
-                                   trait=setup.traits[t])
-            if null.coefficients[-1] > 0:
-                offset[s, j] = predictor[s, j] * (null.coefficients[-1] / size)
-            else:
-                null = None
+            x = (predictor[s, j] - predictor[s, j].mean()) / predictor[s, j].std()
+            x = np.column_stack([x, x * x - 1.0])
+            for terms in (2, 1):
+                try:
+                    null = family.fit_null(np.column_stack([Zt, x[:, :terms]]), y, columns + ["the predictor", "its square"][:terms],
+                                           trait=setup.traits[t])
+                except SeparationError:                                   # too few cases for the term
+                    continue
+                offset[s, j] = x[:, :terms] @ null.coefficients[-terms:]
+                break
         if null is None:
             null = family.fit_null(Zt, y, columns, trait=setup.traits[t])
         m = null.mean

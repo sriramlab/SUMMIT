@@ -1,0 +1,66 @@
+"""`summit pgs loco`: read the inputs, fit the traits, write PREFIX.loco/."""
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import Path
+from typing import Sequence
+
+import numpy as np
+
+from ..core import io as core_io
+from ..core import tables as core_tables
+from ..core.genotype import read_samples
+from ..core.log import RunLog
+from ..core.loco import create_scores, finish_store, store_path
+from ..gwas.run import genotype_entry
+from ..gwas.setup import prepare
+from .fit import Options, fit
+
+
+def run_loco(*, geno: str, pheno: str, out: str, traits: Sequence[str] | None = None, covar: str | None = None,
+             covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
+             variants: str | None = None, options: Options | None = None, overwrite: bool = False,
+             missing: Sequence[str] = core_tables.DEFAULT_MISSING, argv: Sequence[str] = (), quiet: bool = False) -> Path:
+    final, options = store_path(out), options or Options()
+    if final.exists() and not overwrite:
+        raise FileExistsError(f"{final} already exists; pass --overwrite to replace it")
+    log = RunLog(str(final), command="pgs loco", argv=argv, quiet=quiet)
+    try:
+        setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, False, missing, log=log)
+        chosen = None if variants is None else _listed(variants, setup.bim, log)
+        fid, iid = read_samples(setup.files)
+        with core_io.staged_directory(final, overwrite=overwrite) as stage:
+            held = []
+
+            def create(chromosomes):
+                held.append(create_scores(stage, setup.P, len(chromosomes), setup.n))
+                return held[0]
+
+            found = fit(setup, options, create, log, chosen)
+            finish_store(stage, held.pop(), [dict(name=d.name, people=int(d.n), explained=float(found.explained[t]),
+                                                  heritability=float(found.heritability[t]), own=float(found.own[:, t].sum()),
+                                                  weights=[round(float(p), 8) for p in found.weights[t]])
+                                             for t, d in enumerate(setup.designs)],
+                         found.chromosomes, fid[found.people], iid[found.people], variants=found.variants, method=asdict(options),
+                         passes=len(found.history), genotypes=genotype_entry(setup, len(setup.bim)), covariates=list(setup.cov_names))
+        for t, design in enumerate(setup.designs[:20]):
+            log.info(f"{design.name}: n = {design.n}, heritability {found.heritability[t]:.3f}, "
+                     f"{100 * found.explained[t]:.2f}% of the variance predicted out of sample")
+        log.info(f"wrote {final} (one value per person, trait and chromosome: participant-level data)")
+        log.record.update({"output": str(final), "traits": setup.P, "people": setup.n, "variants": found.variants})
+        log.close("done")
+    except BaseException as error:
+        log.close("failed", error=f"{type(error).__name__}: {error}")
+        raise
+    return final
+
+
+def _listed(path: str, bim, log) -> np.ndarray:
+    """Rows of the variants whose IDs the file lists, one per line (first column)."""
+    with open(path, encoding="utf-8") as handle:
+        wanted = {line.split()[0] for line in handle if line.strip()}
+    rows = np.flatnonzero(bim["SNP"].isin(wanted).to_numpy())
+    if not rows.size:
+        raise core_tables.TableError(f"--variants {path}: none of its {len(wanted)} IDs is in the genotype files")
+    log.info(f"{rows.size} of {len(bim)} variants are listed in {path}")
+    return rows

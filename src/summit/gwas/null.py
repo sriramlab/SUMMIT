@@ -22,7 +22,8 @@ class LogisticNull:
 
 def fit_logistic_null(design: np.ndarray, y: np.ndarray, names: Sequence[str], *, trait: str,
                       max_iter: int = 60, tol: float = 1e-9) -> LogisticNull:
-    """Maximum-likelihood logistic fit of 0/1 ``y`` on ``design`` (first column the intercept)."""
+    """Maximum-likelihood logistic fit of 0/1 ``y`` on ``design`` (first column the intercept), by Newton steps that are halved
+    where a whole one would lower the likelihood (few cases and a strong covariate)."""
     design = np.asarray(design, dtype=np.float64)
     y = np.asarray(y, dtype=np.float64)
     n, k = design.shape
@@ -32,6 +33,8 @@ def fit_logistic_null(design: np.ndarray, y: np.ndarray, names: Sequence[str], *
     beta = np.zeros(k)
     beta[0] = np.log(cases / (n - cases))
     eta = design @ beta
+    likelihood = lambda eta: float(y @ eta - np.logaddexp(0.0, eta).sum())
+    reached = likelihood(eta)
     for iteration in range(1, max_iter + 1):
         mu = 1.0 / (1.0 + np.exp(-eta))
         w = mu * (1.0 - mu)
@@ -41,11 +44,17 @@ def fit_logistic_null(design: np.ndarray, y: np.ndarray, names: Sequence[str], *
             step = np.linalg.solve(hessian, gradient)
         except np.linalg.LinAlgError:
             raise SeparationError(_separation_message(trait, names, beta)) from None
-        beta = beta + step
-        eta = design @ beta
+        whole = True
+        for _ in range(40):
+            moved = design @ (beta + step)
+            now = likelihood(moved)
+            if now >= reached - 1e-10 * (1.0 + abs(reached)):             # False for NaN too
+                break
+            step, whole = 0.5 * step, False
+        beta, eta, reached = beta + step, moved, now
         # Newton steps shrink quadratically near a finite maximum; under separation they stay near 1 while the
         # deviance still falls geometrically, so convergence is judged on the step alone
-        if np.max(np.abs(step)) <= tol * (1.0 + np.max(np.abs(beta))):
+        if whole and np.max(np.abs(step)) <= tol * (1.0 + np.max(np.abs(beta))):
             break
     else:
         raise SeparationError(_separation_message(trait, names, beta))

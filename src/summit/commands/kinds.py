@@ -232,6 +232,37 @@ def _is_genes(path: Path) -> bool:
         return False
 
 
+def _is_loco(path: Path) -> bool:
+    from ..core.loco import KIND
+
+    try:
+        return path.is_dir() and json.loads((path / "manifest.json").read_text()).get("summit_file") == KIND
+    except (OSError, ValueError):
+        return False
+
+
+def _describe_loco(path: Path) -> dict:
+    from ..core.loco import LocoStore
+
+    m = LocoStore(path).manifest
+    return {"path": str(path), "kind": "predictors by chromosome", "header": {
+        k: m.get(k) for k in ("content", "summit_version", "command", "created")},
+        **{k: m.get(k) for k in ("people", "variants", "covariates", "chromosomes", "traits", "passes", "method")}}
+
+
+def _show_loco(d: dict, out) -> int:
+    h = d["header"]
+    print(f"{d['path']}: predictors by chromosome, {h['content']} (keep it with the data)", file=out)
+    print(f"made by summit {h['summit_version']}: summit {h['command']}, {h['created']}", file=out)
+    print(f"{d['people']} people, {d['variants']} variants of {len(d['chromosomes'])} chromosome(s), {d['passes']} pass(es)", file=out)
+    print(f"  {'trait':<24} {'people':>9} {'heritability':>13} {'predicted':>10}", file=out)
+    for t in d["traits"]:
+        print(f"  {t['name']:<24} {t['people']:>9} {t['heritability']:>13.3f} {100 * t['explained']:>9.2f}%", file=out)
+    print("  predicted: share of the trait's variance after its covariates that the variants predict without the person's own value",
+          file=out)
+    return 0
+
+
 _GENES_SHOWN = 10
 
 
@@ -796,6 +827,8 @@ def _register() -> None:
                   resolve=lambda p: Path(str(p) + ".sumstats")))
     register(Kind("genes", "summit sumstats genes output (PREFIX.genes)", _is_genes, _describe_genes, _show_genes,
                   content=_sumstats_content, counts=_genes_counts, rare=_genes_rare, resolve=lambda p: Path(str(p) + ".genes")))
+    register(Kind("loco", "predictors by chromosome (PREFIX.loco)", _is_loco, _describe_loco, _show_loco,
+                  content=_participant, resolve=lambda p: Path(str(p) + ".loco")))
     register(Kind("gwas-parts", "the PREFIX of a GWAS run in parts (summit sumstats --part K/N)", _is_gwas_parts,
                   _describe_gwas_parts, _show_gwas_parts))
     register(Kind("run", "run record (OUT.run.json)", lambda p: p.name.endswith(".run.json") and p.is_file(),

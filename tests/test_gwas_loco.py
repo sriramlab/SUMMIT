@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.optimize import minimize
 
 from summit.core import io as core_io
 from summit.core import loco as core_loco
@@ -42,8 +43,6 @@ def _predictors(prefix, d, people=None, traits=None):
     filled = np.where(np.isfinite(d["Y"]), d["Y"] - np.nanmean(d["Y"], 0), 0.0)
     scores = np.stack([[0.15 * filled[:, d["names"].index(name)] + rng.normal(0, 0.2, len(fid)) for _ in CHROMOSOMES]
                        for name in names]).astype(np.float32)
-    if "q3" in names:
-        scores[names.index("q3")] *= -1.0                                 # a slope below 0 is set to 0
     order = np.arange(len(fid))[::-1] if people is None else np.asarray(people)
     with core_io.staged_directory(core_loco.store_path(prefix)) as stage:
         out = core_loco.create_scores(stage, len(names), len(CHROMOSOMES), order.size)
@@ -67,27 +66,33 @@ def runs(data):
 
 
 def _designs(d, t):
-    """People of trait t, their standardized covariates and values, and the predictor for each chromosome."""
+    """People of trait t, their standardized covariates and values, and for each chromosome what the predictors explain of it (of
+    every trait, or of its own when it has few people), with the slope on its own."""
     use, Y = H.analysis_people(d)
     s = use & np.isfinite(Y[:, t])
     Z = np.column_stack([np.ones(s.sum()), d["covar"][s]])
     Z = (Z - Z.mean(0)) / np.where(Z.std(0) > 0, Z.std(0), 1)
     Z[:, 0] = 1
-    of = d["scores"][t].astype(float)
-    left = {c: of.sum(0) - (of[CHROMOSOMES.index(str(c))] if str(c) in CHROMOSOMES else 0.0) for c in (1, 2, 3)}
-    return s, Z, Y[s, t], {c: v[s] for c, v in left.items()}
+    y, of = Y[s, t], d["scores"].astype(float)[:, :, s]
+    several = s.sum() - np.unique(y, return_counts=True)[1].max() >= 100 * len(of)
+    left = {}
+    for c in (1, 2, 3):
+        every = (of.sum(1) - (of[:, CHROMOSOMES.index(str(c))] if str(c) in CHROMOSOMES else 0.0)).T
+        use = every if several else every[:, [t]]
+        slope = np.linalg.lstsq(np.column_stack([Z, use]), y, rcond=None)[0][Z.shape[1]:]
+        left[c] = use @ slope, slope[t if several else 0]
+    return s, Z, y, left, several
 
 
 def _less_predictor(d):
-    """The traits less slope x predictor for the tests on each chromosome, and the slopes."""
+    """The traits less what the predictors explain for the tests on each chromosome, and the slopes."""
     out, slopes = {}, {}
     for c in (1, 2, 3):
         Y = np.full_like(d["Y"], np.nan)
         for t in range(Y.shape[1]):
-            s, Z, y, left = _designs(d, t)
-            slope = np.linalg.lstsq(np.column_stack([Z, left[c]]), y, rcond=None)[0][-1]
-            slopes[c, t] = max(slope, 0.0)
-            Y[s, t] = y - slopes[c, t] * left[c]
+            s, _, y, left, _ = _designs(d, t)
+            slopes[c, t] = left[c][1]
+            Y[s, t] = y - left[c][0]
         out[c] = Y
     return out, slopes
 
@@ -99,7 +104,7 @@ def _close(found, expected, rtol):
 
 def test_linear_statistics_are_least_squares_on_the_residual(data, runs):
     traits, slopes = _less_predictor(data)
-    assert slopes[1, 2] == 0.0 and all(slopes[c, 0] > 0.3 for c in (1, 2, 3))
+    assert all(slopes[c, 0] > 0.3 for c in (1, 2, 3)) and {_designs(data, t)[-1] for t in range(6)} == {True, False}
     for c, Y in traits.items():
         beta, se, n = H.oracle_linear({**data, "Y": Y, "keep_rows": np.arange(len(Y))})
         at = data["chrom"] == c
@@ -109,7 +114,7 @@ def test_linear_statistics_are_least_squares_on_the_residual(data, runs):
     entry = runs[1].predictor["traits"]
     for t, name in enumerate(data["names"]):
         np.testing.assert_allclose(entry[name]["slope"][:2], [slopes[1, t], slopes[2, t]], rtol=1e-9, atol=1e-12)
-    assert min(entry["q1"]["variance_explained"]) > 0.1 and max(entry["q3"]["variance_explained"]) == 0.0
+    assert min(entry["q1"]["variance_explained"]) > 0.1 and runs[1].predictor["predictors"] == data["names"]
 
 
 def test_the_other_output_is_that_of_a_run_without_predictors(data, runs):
@@ -128,14 +133,14 @@ def test_logistic_statistics_have_the_predictor_in_the_null_model(data, runs):
     x = np.where(np.isfinite(X), X, mean)
     checked = 0
     for t, name in ((3, "b1"), (4, "b2"), (5, "b3")):
-        s, Z, y, left = _designs(data, t)
+        s, Z, y, left, _ = _designs(data, t)
         for c in (1, 2, 3):
-            D = np.column_stack([Z, left[c]])
-            b = np.zeros(D.shape[1])
-            for _ in range(50):
-                mu = 1 / (1 + np.exp(-D @ b))
-                b += np.linalg.solve((D * (mu * (1 - mu))[:, None]).T @ D, D.T @ (y - mu))
-            assert b[-1] > 0
+            part = (left[c][0] - left[c][0].mean()) / left[c][0].std()
+            D = np.column_stack([Z, part, part ** 2 - 1])
+            b = minimize(lambda b: np.logaddexp(0, D @ b).sum() - y @ (D @ b), np.zeros(D.shape[1]), method="trust-exact", tol=1e-9,
+                         jac=lambda b: D.T @ (1 / (1 + np.exp(-D @ b)) - y),
+                         hess=lambda b: (D / (2 + 2 * np.cosh(D @ b))[:, None]).T @ D).x
+            fixed = D[:, -2:] @ b[-2:]
             mu = 1 / (1 + np.exp(-D @ b))
             w = mu * (1 - mu)
             at = np.flatnonzero(data["chrom"] == c)
@@ -150,9 +155,9 @@ def test_logistic_statistics_have_the_predictor_in_the_null_model(data, runs):
             table = table[(table.TRAIT == name) & table.VARIANT_INDEX.isin(at) & (table.CONVERGED == 1)]
             for _, row in table.iterrows():
                 j = int(row.VARIANT_INDEX)
-                full = np.column_stack([Z, left[c] * b[-1], x[s, j]])
-                found = _firth(full, y, [True] * Z.shape[1] + [False, True], np.r_[b[:-1], 1.0, 0.0])
-                null = _firth(full, y, [True] * Z.shape[1] + [False, False], np.r_[b[:-1], 1.0, 0.0])
+                full = np.column_stack([Z, fixed, x[s, j]])
+                found = _firth(full, y, [True] * Z.shape[1] + [False, True], np.r_[b[:-2], 1.0, 0.0])
+                null = _firth(full, y, [True] * Z.shape[1] + [False, False], np.r_[b[:-2], 1.0, 0.0])
                 np.testing.assert_allclose(row.BETA, found[0][-1], rtol=1e-4)
                 np.testing.assert_allclose((row.BETA / row.SE) ** 2, 2 * (found[1] - null[1]), rtol=1e-3)
                 checked += 1
@@ -162,7 +167,6 @@ def test_logistic_statistics_have_the_predictor_in_the_null_model(data, runs):
 def _firth(D, y, free, start):
     """Largest penalized log-likelihood over the coefficients `free`, whose information is that of every column but the fixed
     predictor (the one before the last)."""
-    from scipy.optimize import minimize
     free, columns = np.array(free), np.r_[np.arange(D.shape[1] - 2), D.shape[1] - 1]
 
     def loss(part):

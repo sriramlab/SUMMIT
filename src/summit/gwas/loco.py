@@ -1,10 +1,11 @@
 """Association on the residual of a whole-genome predictor that leaves out the chromosome tested.
 
-For a trait y with covariates Z and the predictor L_c of the other chromosomes (summit.core.loco), a variant of chromosome
-c is tested in y - g_c L_c, where g_c is the least-squares slope of y on L_c given Z (0 when it is negative). The test is that
-of `summit sumstats` in every other way, so what the predictor explains leaves the residual variance and the effect keeps the
-trait's scale. A 0/1 trait gets the logistic score test with g_c L_c as a fixed term of the null model, g_c being its
-coefficient there.
+For a trait y with covariates Z, a variant of chromosome c is tested in y - L_c g_c, where L_c has what the other chromosomes
+predict of every trait of the store (summit.core.loco), and g_c are the least-squares slopes of y on L_c given Z. The
+predictor of a genetically correlated trait with more people or a higher heritability adds to that of the trait itself. The
+test is that of `summit sumstats` in every other way, so what the predictors explain leaves the residual variance and the
+effect keeps the trait's scale. A 0/1 trait gets the logistic score test with L_c g_c and its square as fixed terms of the
+null model.
 
 One pass over the genotypes gives these statistics and the least-squares ones. The traits enter the pass twice: as they are,
 and with the residuals of the chromosome at hand, on the same people and covariates, whose products they share.
@@ -24,6 +25,7 @@ from . import families as families_mod
 from .setup import Setup, missing_patterns
 
 MOST_RUNS = 200                         # runs of variants of one chromosome in the genotype files
+FEWEST = 100                            # people (cases of a 0/1 trait) for each predictor in use; a trait with fewer uses its own
 
 
 @dataclass
@@ -32,10 +34,11 @@ class LocoSetup:
     single: Setup
     store: LocoStore
     at: np.ndarray                      # the store's position of each person analysed (-1: absent)
-    index: np.ndarray                   # the store's trait of each trait
+    used: np.ndarray                    # the store's traits, those of the GWAS first and in its order
     double: Setup
-    total: np.ndarray                   # people x traits, the sum over chromosomes
-    slope: dict = field(default_factory=dict)      # chromosome -> slope of each trait
+    total: np.ndarray                   # people x used, the sum over chromosomes
+    varied: np.ndarray                  # people of each trait without its most common value
+    slope: dict = field(default_factory=dict)      # chromosome -> slope of each trait on its own predictor
     explained: dict = field(default_factory=dict)  # chromosome -> share of each trait's variance after covariates
 
     def runs(self, first: int, stop: int) -> Iterator[tuple[str, int, int]]:
@@ -48,38 +51,50 @@ class LocoSetup:
             yield str(labels[a]), first + int(a), first + int(b)
 
     def predictor(self, chromosome: str) -> np.ndarray:
-        """The sum over the other chromosomes, people x traits (0 for people without the trait)."""
+        """The sum over the other chromosomes, people x used."""
         out = self.total
         if chromosome in self.store.chromosomes:
-            out = out - _values(self.store, self.at, self.index, self.store.chromosomes.index(chromosome), self.single.obs)
+            out = out - _values(self.store, self.at, self.used, self.store.chromosomes.index(chromosome))
         return out
 
     def residuals(self, chromosome: str) -> tuple[np.ndarray, np.ndarray]:
-        """The traits less their predictors, after the covariates, and the predictors."""
+        """The traits less what the predictors explain, after the covariates, and that part of each trait before them."""
         single, values = self.single, self.predictor(chromosome)
-        out, slope = np.zeros_like(single.Ytilde), np.zeros(single.P)
+        out, part, slope = np.zeros_like(single.Ytilde), np.zeros_like(single.Ytilde), np.zeros(single.P)
+        whole = np.flatnonzero(np.isfinite(values).all(axis=0))           # a predictor of everyone can serve every trait
         first_of, pattern = missing_patterns(single.obs)
         for d, first in enumerate(first_of):
-            people, sharing = single.obs[:, first], np.flatnonzero(pattern == d)
-            kept, some = np.flatnonzero(single.colmask[first]), np.ix_(people, sharing)
-            y = single.Ytilde[some]
-            x = core_design.residuals(single.Z[np.ix_(people, kept)], values[some], single.H[first][np.ix_(kept, kept)])
-            size = np.einsum("ij,ij->j", x, x)
-            slope[sharing] = np.maximum(np.einsum("ij,ij->j", x, y), 0.0) / np.where(size > 0, size, 1.0)
-            out[some] = y - x * slope[sharing]
+            people, sharing = np.flatnonzero(single.obs[:, first]), np.flatnonzero(pattern == d)
+            kept = np.flatnonzero(single.colmask[first])
+            use = np.union1d(whole, sharing)
+            raw = values[np.ix_(people, use)]
+            x = core_design.residuals(single.Z[np.ix_(people, kept)], raw, single.H[first][np.ix_(kept, kept)])
+            y = single.Ytilde[np.ix_(people, sharing)]
+            size = np.sqrt(np.einsum("ij,ij->j", x, x))
+            size[size == 0] = 1.0
+            gram, toward = x.T @ x / np.outer(size, size), x.T @ y / size[:, None]
+            own, g = (np.searchsorted(use, sharing), np.arange(sharing.size)), np.zeros(toward.shape)
+            g[own] = toward[own]
+            many = self.varied[sharing] >= FEWEST * use.size
+            if many.any():
+                g[:, many] = np.linalg.pinv(gram, rcond=1e-6, hermitian=True) @ toward[:, many]
+            g /= size[:, None]
+            slope[sharing] = g[own]
+            out[np.ix_(people, sharing)] = y - x @ g
+            part[np.ix_(people, sharing)] = raw @ g
         self.slope[chromosome] = slope
         self.explained[chromosome] = 1.0 - np.einsum("ij,ij->j", out, out) / single.yPy
-        return out, values
+        return out, part
 
     def setup(self, chromosome: str, log=None) -> Setup:
         """The setup of the pass over a chromosome."""
         single, P = self.single, self.single.P
-        left, values = self.residuals(chromosome)
+        left, part = self.residuals(chromosome)
         score = []
         for models in single.score:                                       # without the predictor: only their traits are used
             score.append(families_mod.prepare_models(
                 self.double, models.family, models.index + P, ("intercept",) + single.cov_names, log,
-                predictor=values[:, models.index]))
+                predictor=part[:, models.index]))
         if log:
             log.info(f"chromosome {chromosome}: the predictors of the other chromosomes explain "
                      f"{100 * np.median(self.explained[chromosome]):.1f}% of a trait's variance after covariates (median of "
@@ -94,18 +109,17 @@ class LocoSetup:
                 self.residuals(chromosome)
         made = {key: self.store.manifest.get(key) for key in ("summit_version", "created", "scores_sha256", "variants", "method")}
         return {"directory": self.store.path.name, **{k: v for k, v in made.items() if v is not None},
-                "chromosomes": self.store.chromosomes,
+                "chromosomes": self.store.chromosomes, "predictors": [self.store.traits[t] for t in self.used],
                 "traits": {name: {"slope": [float(self.slope[c][t]) for c in self.store.chromosomes],
                                   "variance_explained": [float(self.explained[c][t]) for c in self.store.chromosomes]}
                            for t, name in enumerate(self.single.traits)}}
 
 
-def _values(store: LocoStore, at: np.ndarray, index: np.ndarray, chromosome: int, obs: np.ndarray) -> np.ndarray:
-    """The predictors of one chromosome, people x traits, 0 for people without the trait."""
-    out = np.zeros(obs.shape)
-    for t, trait in enumerate(index):
-        seen = obs[:, t]
-        out[seen, t] = store.scores[trait, chromosome][at[seen]]
+def _values(store: LocoStore, at: np.ndarray, used: np.ndarray, chromosome: int) -> np.ndarray:
+    """The predictors of one chromosome, people x used."""
+    out = np.empty((at.size, used.size))
+    for column, trait in enumerate(used):
+        out[:, column] = store.scores[trait, chromosome][at]
     return out
 
 
@@ -121,15 +135,17 @@ def prepare(setup: Setup, prefix: str, fid, iid) -> LocoSetup:
     if lost:
         raise TableError(f"{lost} of the {setup.n} people analysed are not in {store.path}; make the predictors with the same "
                          "genotype samples, --covar and --keep")
-    index = np.array([store.traits.index(name) for name in setup.traits])
-    total = np.zeros((setup.n, setup.P))
+    index = [store.traits.index(name) for name in setup.traits]
+    used = np.array(index + [t for t in range(len(store.traits)) if t not in index])
+    total = np.zeros((setup.n, used.size))
     for chromosome in range(len(store.chromosomes)):
-        total += _values(store, at, index, chromosome, setup.obs)
-    bad = [name for t, name in enumerate(setup.traits) if not np.isfinite(total[:, t]).all()]
+        total += _values(store, at, used, chromosome)
+    bad = [name for t, name in enumerate(setup.traits) if not np.isfinite(total[setup.obs[:, t], t]).all()]
     if bad:
         raise TableError(f"{store.path} lacks the predictors of some people with {bad[0]}; make them with the same --pheno, "
                          "--covar and --keep")
-    return LocoSetup(setup, store, at, index, _twice(setup), total)
+    varied = [seen.sum() - np.unique(values[seen], return_counts=True)[1].max() for seen, values in zip(setup.obs.T, setup.Y.T)]
+    return LocoSetup(setup, store, at, used, _twice(setup), total, np.array(varied))
 
 
 def _twice(setup: Setup) -> Setup:

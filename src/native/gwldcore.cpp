@@ -3469,6 +3469,33 @@ static void pack_calls(nb::ndarray<const int8_t, nb::shape<-1, -1>, nb::c_contig
     }
 }
 
+// Missing, heterozygous and two-allele people of each variant (variants x 3). The unused codes of a last byte must be 3.
+static void count_codes(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> codes,
+                        nb::ndarray<int64_t, nb::shape<-1, 3>, nb::c_contig, nb::device::cpu> out)
+{
+    const int64_t variants = (int64_t) codes.shape(0), stride = (int64_t) codes.shape(1);
+    if ((int64_t) out.shape(0) != variants) throw std::runtime_error("count_codes: shapes differ");
+    const uint8_t* in = codes.data();
+    int64_t* found = out.data();
+    nb::gil_scoped_release nogil;
+    #pragma omp parallel for schedule(static)
+    for (int64_t j = 0; j < variants; ++j) {
+        const uint8_t* row = in + j * stride;
+        int64_t missing = 0, heterozygous = 0, homozygous = 0;
+        for (int64_t b = 0; b < stride; b += 8) {
+            uint64_t w = ~0ULL;
+            std::memcpy(&w, row + b, (size_t) std::min<int64_t>(8, stride - b));
+            const uint64_t low = w & 0x5555555555555555ULL, high = w >> 1 & 0x5555555555555555ULL;
+            missing += __builtin_popcountll(low & ~high);
+            heterozygous += __builtin_popcountll(high & ~low);
+            homozygous += __builtin_popcountll(~(low | high) & 0x5555555555555555ULL);
+        }
+        found[3 * j] = missing;
+        found[3 * j + 1] = heterozygous;
+        found[3 * j + 2] = homozygous;
+    }
+}
+
 // The two-bit codes of chosen people of the variants order[0], order[1], ...: `runs` lists the people, in order, as runs
 // of neighbours in the file (first, count). The unused codes of a row's last byte are 3 (no column-5 allele).
 static void select_codes(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c_contig, nb::device::cpu> packed,
@@ -3769,6 +3796,8 @@ static void carrier_products(nb::ndarray<const uint8_t, nb::shape<-1, -1>, nb::c
     }
 }
 
+#include "whole_genome.inc"
+
 NB_MODULE(gwldcore, m) {
     summit_require_lp64_blas_runtime();
     m.doc() = "C++ core for SUMMIT GW LD score (bed parser + BLAS-safe GEMMs + Mailman)";
@@ -3785,6 +3814,7 @@ NB_MODULE(gwldcore, m) {
           nb::arg("Geno"), nb::arg("ddof") = 1, nb::arg("missing_value") = -9.0,
           nb::arg("num_threads") = 0);
     m.def("pack_calls", &pack_calls, nb::arg("calls"), nb::arg("out").noconvert());
+    m.def("count_codes", &count_codes, nb::arg("codes"), nb::arg("out").noconvert());
     m.def("select_codes", &select_codes, nb::arg("packed"), nb::arg("order"), nb::arg("runs"), nb::arg("out").noconvert());
     m.def("fixed_words", &fixed_words<float>, nb::arg("left"), nb::arg("right"), nb::arg("first"), nb::arg("scale"),
           nb::arg("out").noconvert(), nb::arg("offset"), nb::arg("finer") = 0.0);
@@ -3799,6 +3829,7 @@ NB_MODULE(gwldcore, m) {
           nb::arg("rand_dist"), nb::arg("seed"), nb::arg("v_run") = 0);
     m.def("random_vectors", &random_vectors_impl<double>, nb::arg("Z"), nb::arg("blk_start"), nb::arg("v_start"),
           nb::arg("rand_dist"), nb::arg("seed"), nb::arg("v_run") = 0);
+    whole_genome::bind(m);
     m.def("_bed_mapping_cache_info", &bed_mapping_cache_info_py);
     m.def("_clear_bed_mapping_cache", &clear_bed_mapping_cache);
 

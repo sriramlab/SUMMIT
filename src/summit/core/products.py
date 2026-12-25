@@ -39,7 +39,6 @@ from .design import inverse_factors
 STANDARD, FINE = 3, 5
 PERSON_CHUNK = 65536                    # people per matrix product (a multiple of 16)
 RARE = 0.1                              # share of people below which a row of genotypes counts as rare
-_LOW = 0x55                             # the low bit of each two-bit code
 _ALLELE = np.array([2.0, 0.0, 1.0, 0.0])    # column-5 alleles of each two-bit code
 _ABSENT = np.array([0.0, 1.0, 0.0, 0.0])    # whether it is a missing call
 
@@ -156,6 +155,10 @@ class Products:
         observed = self.n - missing
         mean, inverse = standardization(self.n, self.ddof, observed, heterozygous, homozygous)
         return Block(codes, observed, mean, inverse, heterozygous, homozygous)
+
+    def codes(self, packed: np.ndarray):
+        """The codes of the retained people at every variant of `packed`, as Block.packed holds them."""
+        return self._load(np.ascontiguousarray(packed), np.arange(len(packed)))
 
     def columns(self, left, right=None, *, digits: int = FINE, parts: int = 1) -> Columns:
         """Place person columns: `left` (people x F), or every column of `left` times every column of `right`
@@ -434,10 +437,10 @@ class Products:
 
     def _count(self, packed):
         """Missing, heterozygous and two-allele people of each variant."""
-        low, high = packed & _LOW, packed >> 1 & _LOW
-        count = lambda bits: np.bitwise_count(bits).sum(axis=1, dtype=np.int64) if hasattr(np, "bitwise_count") \
-            else np.unpackbits(bits, axis=1).sum(axis=1, dtype=np.int64)
-        return count(low & ~high), count(high & ~low), count(~(low | high) & _LOW)
+        from .. import gwldcore
+        out = np.empty((len(packed), 3), np.int64)
+        gwldcore.count_codes(np.ascontiguousarray(packed), out)
+        return tuple(out.T)
 
     def _held(self, name: str, *shape: int) -> np.ndarray:
         """Float64 working memory that the next call with this name reuses (fresh pages cost more than the products)."""
