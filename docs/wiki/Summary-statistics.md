@@ -42,6 +42,7 @@ correlation needs. On a synthetic benchmark it ran faster than plink2 and regeni
 | `--out PREFIX` | output prefix; the statistics go to `PREFIX.sumstats/` |
 | `--threads`, `--memory-gib` | threads and memory budget (default every CPU the process may use and 90% of the available memory) |
 | `--device NAME` | where the genotype products run, `cpu` (default), `cuda`, `cuda:0,1` or `auto` ([GPUs](Installation.md#gpus)) |
+| `--loco PREFIX` | the predictors of `summit pgs loco`: also test each variant on the traits less what the other chromosomes predict, for more power, and write `OUT.loco.sumstats/` ([Whole-genome predictors](Whole-genome-predictors.md)) |
 | `--part K/N`, `--merge` | split the variants into N parts run separately, then join them ([below](#splitting-a-run-into-parts)) |
 
 In the phenotype and covariate tables, `NA`, `N/A`, `na`, `nan`, `NaN`, `-9` and

@@ -1281,6 +1281,45 @@ If the effects of all genes have a mean other than zero, and some people have mo
 others by more than chance, the estimate also takes up a part of the square of that mean. The covariates should therefore
 include the ancestry components and the sequencing batches.
 
+## Whole-genome predictors
+
+`summit pgs loco` ([Whole-genome predictors](Whole-genome-predictors.md)) fits, for every trait `y` scaled to variance 1 after its
+covariates `Z`,
+
+```text
+y = Z a + X b + e,     e ~ N(0, σ²),     b_j ~ Σ_k π_k N(0, v_k w_j)
+```
+
+where `X` has the `M` standardized genotypes, `w_j` is proportional to `[2 p_j (1 - p_j)]^0.7` for a variant of frequency `p_j`, with
+mean 1, and the variances `v_k` are 0 and `2^k h²/M` for k from -6 to 10. In this prior the variance of an
+effect per allele is proportional to `[2p(1-p)]^-0.3`.
+
+**The fit.** The posterior is approximated by one in which the variants are independent (variational Bayes). Its means are updated
+one variant at a time within blocks of 1000 neighbours, from the products of the block with the current residuals and the LD of the block, and
+the residuals of all traits are updated after each block. The LD of a block is computed in about 50,000 people. It only steers the updates, since
+the products of the next pass use everyone. A trait is finished when a pass lowers its prediction error by less than 0.1%.
+
+**Variances.** The approximate posterior is too narrow to estimate σ², the variances of the effects and `π` together. The heritability
+is therefore estimated first, by Haseman-Elston regression in the pass that computes the LD. It fixes `σ² = 1 - h²` and
+`Σ_k π_k v_k = h²/M`, and `π` maximizes the bound on the likelihood under that constraint.
+
+**Predictions without the person's own value.** The fitted value `ŷ_i` contains `y_i`. With `h_i = ∂ŷ_i/∂y_i`, the prediction without it is
+`y_i - (y_i - ŷ_i)/(1 - h_i)`, as in the leave-one-out residuals of a linear smoother. Among many variants
+`h_i` is nearly the same for everyone and is replaced by its mean, `tr(∂ŷ/∂y)/n`. A vector `u` of random signs goes through the derivative of the same
+updates, and `u'(∂ŷ/∂y)u` has the trace as its expectation. The products of `u` with single chromosomes give the part `h_c` of each one. Because the
+derivative is that of the updates as they were run, it holds for a fit stopped at any pass. The prediction of chromosome c for
+person i is
+
+```text
+x_ic' b_c - h_c (y_i - ŷ_i)/(1 - h),     h = Σ_c h_c
+```
+
+**The tests.** For a variant of chromosome c let `L_c` have the sums of these predictions over the other chromosomes, one column per
+trait of the output. The trait tested is `r_c = y - L_c g_c`, with the least-squares slopes `g_c` of `y` on `L_c` given the covariates, and its statistics are
+those of `summit sumstats` with `r_c` in the place of `y`. The slopes are close to 1 for the trait's own predictor, and the predictors of the other traits
+add what their genetic correlations with the trait imply. The variants of chromosome c take no part in
+`L_c`, so their effects stay in `r_c`.
+
 ## PGS posterior mean
 
 For each SNP j, let `b_j ~ N(0, Λ/M)`, where `b_j` holds the SNP's Q effects

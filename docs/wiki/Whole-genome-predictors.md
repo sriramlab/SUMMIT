@@ -1,0 +1,67 @@
+# Whole-genome predictors
+
+`summit pgs loco` predicts every trait from all variants at once and keeps the prediction of
+each chromosome apart. `summit sumstats --loco` then tests the variants of a chromosome on
+the trait less what the other chromosomes predict. The variance that the predictors explain leaves the noise of the tests,
+so the same people give more power (leave one chromosome out, LOCO). The status is experimental.
+
+## Example
+
+```bash
+summit pgs loco --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out pred/traits
+summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv \
+  --loco pred/traits --out gwas/traits
+```
+
+The second command writes two outputs in one pass over the genotypes.
+
+| Output | Contents | Use |
+|---|---|---|
+| `gwas/traits.loco.sumstats/` | tests on the traits less the predictors, and the score tests of 0/1 traits | associations, clumping, fine-mapping |
+| `gwas/traits.sumstats/` | the ordinary least-squares statistics | h² and rg with `summit fit` |
+
+Fit h² and rg from the second one. SUMMIT's estimators describe the least-squares statistics, and
+`summit fit` refuses the first.
+
+## The predictors
+
+Give both commands the same people, traits and covariates. The genotypes can differ. A few hundred thousand
+common variants, such as those of an array, are enough for the predictors, which can then serve the tests of
+imputed or sequenced variants. `--variants FILE` takes a list of IDs, one per line. All variants of `--geno` are
+used without it. Files with one chromosome each are given as `data/chr@`.
+
+| Option | Meaning |
+|---|---|
+| `--geno`, `--pheno`, `--trait`, `--covar`, `--covariates`, `--categorical`, `--keep` | as in [`summit sumstats`](Summary-statistics.md#options) |
+| `--variants FILE` | IDs of the variants to use |
+| `--device NAME` | where the genotype products run ([GPUs](Installation.md#gpus)) |
+| `--passes N` | most passes over the genotypes (default 12). A fit stops earlier, when its prediction no longer improves |
+| `--block N` | variants updated together (default 1000) |
+
+`PREFIX.loco/` holds one value per person, trait and chromosome (`scores.npy`), the people (`people.tsv`) and
+the record of the fit (`manifest.json`), with the heritability used for each trait and the share of its variance
+that the variants predict in people left out of the fit. These are participant-level data, and SUMMIT makes the
+directory readable by its owner only. `summit report PREFIX.loco` prints the aggregate figures.
+
+The fit is a Bayesian regression in which the effects of the variants come from a mixture of normal distributions,
+so it suits traits with many small effects and traits with a few large ones ([Methods](Methods.md#whole-genome-predictors)).
+All traits are fitted in the same passes. No cross-validation folds are needed, because the fit measures how
+much each person's own trait value contributes to their prediction and takes that part out.
+
+## The tests
+
+**Quantitative traits.** The tests of chromosome c regress the trait on the predictions of every trait in `PREFIX.loco` from
+the other chromosomes, along with the covariates. A trait that is genetically correlated with the one tested, and
+is measured in more people or is more heritable, thus adds to the power. Give `summit pgs loco` all such traits. A trait
+with fewer than 100 people per predictor uses only its own. `BETA` keeps the scale of the trait.
+
+**0/1 traits.** With the keyword `binary`, the logistic model of the
+[score test](Summary-statistics.md#binary-traits) has the predictor and its square as further covariates. The number of
+cases takes the place of the number of people in the rule above. The predictors themselves are fitted to the 0/1 values.
+
+**Related people.** The tests assume unrelated people. With close relatives in the sample the P values are too small, with
+or without predictors, because the predictors take out only a part of the resemblance of relatives.
+
+**What to expect.** The gain in power for a variant on chromosome c is about `1 / (1 - R²)` in its chi-square
+statistic, where R² is the share of the variance that the other chromosomes predict. `summit report PREFIX.loco.sumstats` prints
+the smallest and largest share among the traits, and `manifest.json` has that of every trait and chromosome.

@@ -4,6 +4,9 @@
 person's context, such as age, sex or a treatment, and scores new people with
 them.
 
+With the keyword `loco` it makes something else, what the variants of each chromosome predict of a trait, for a
+GWAS with more power ([Whole-genome predictors](Whole-genome-predictors.md)).
+
 ## The model
 
 Person i has a vector φ_i of Q context values whose first entry is 1, the

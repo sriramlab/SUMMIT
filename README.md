@@ -36,6 +36,7 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 | `quantile` | genetic covariance across the quantiles of a trait |
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, from repeated readings |
 | `genes` | tests of rare variants gene by gene, and the variance they explain |
+| `loco` | whole-genome predictors of traits by chromosome, which give the GWAS more power |
 | `binary` | logistic GWAS and liability-scale heritability of 0/1 traits |
 | `relatives` | GWAS samples that include related people |
 | `direct` | direct genetic effects estimated from siblings |
