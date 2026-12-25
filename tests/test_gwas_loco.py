@@ -2,6 +2,8 @@
 with NumPy here (set SUMMIT_TEST_DEVICE=cuda to run it on a GPU as well)."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -115,6 +117,26 @@ def test_linear_statistics_are_least_squares_on_the_residual(data, runs):
     for t, name in enumerate(data["names"]):
         np.testing.assert_allclose(entry[name]["slope"][:2], [slopes[1, t], slopes[2, t]], rtol=1e-9, atol=1e-12)
     assert min(entry["q1"]["variance_explained"]) > 0.1 and runs[1].predictor["predictors"] == data["names"]
+
+
+def test_x_is_left_out_under_each_of_its_names(data, tmp_path):
+    """The predictors say 23 and 25 (PLINK 1), the tested files X (PLINK 2): X is tested less the autosome's predictions only."""
+    d = {**data, "tmp": tmp_path, "prefix": tmp_path / "g", "chrom": np.where(data["chrom"] == 1, "1", "X")}
+    H.write_bed(d["prefix"], d["X"], chrom=d["chrom"])
+    for name in ("pheno.tsv", "covar.tsv"):
+        (tmp_path / name).symlink_to(data["tmp"] / name)
+    fid, iid = read_fam(d["prefix"].with_suffix(".fam"))
+    scores = np.concatenate([data["scores"], data["scores"][:, :1] * 0.5], axis=1)
+    for prefix, kept, names in (("coded", [0, 1, 2], ["1", "23", "25"]), ("autosome", [0], ["1"])):
+        with core_io.staged_directory(core_loco.store_path(tmp_path / prefix)) as stage:
+            out = core_loco.create_scores(stage, len(d["names"]), len(kept), len(fid))
+            out[:] = scores[:, kept]
+            core_loco.finish_store(stage, out, [{"name": name} for name in d["names"]], names, fid, iid)
+    x = d["chrom"] == "X"
+    coded, autosome = (_run(d, name, name)[1] for name in ("coded", "autosome"))
+    np.testing.assert_allclose(np.asarray(coded.array("beta"))[:, x], np.asarray(autosome.array("beta"))[:, x], rtol=1e-5, equal_nan=True)
+    said = [[w for w in json.loads((tmp_path / f"{name}.run.json").read_text())["warnings"] if "is not in" in w] for name in ("coded", "autosome")]
+    assert not said[0] and len(said[1]) == 1 and said[1][0].startswith("chromosome X is not in autosome.loco")
 
 
 def test_the_other_output_is_that_of_a_run_without_predictors(data, runs):

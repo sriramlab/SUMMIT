@@ -26,6 +26,7 @@ from .setup import Setup, missing_patterns
 
 MOST_RUNS = 200                         # runs of variants of one chromosome in the genotype files
 FEWEST = 100                            # people (cases of a 0/1 trait) for each predictor in use; a trait with fewer uses its own
+SEX = {"23": "X", "25": "X", "XY": "X", "PAR1": "X", "PAR2": "X", "24": "Y", "26": "MT", "M": "MT"}      # PLINK's other names
 
 
 @dataclass
@@ -50,11 +51,17 @@ class LocoSetup:
         for a, b in zip(edges, edges[1:]):
             yield str(labels[a]), first + int(a), first + int(b)
 
+    def left_out(self, chromosome: str) -> list[int]:
+        """The store's chromosomes that a test of `chromosome` leaves out: that one, whichever name PLINK gave it, and for X also
+        the regions it shares with Y."""
+        group = SEX.get(chromosome, chromosome)
+        return [c for c, name in enumerate(self.store.chromosomes) if SEX.get(name, name) == group]
+
     def predictor(self, chromosome: str) -> np.ndarray:
         """The sum over the other chromosomes, people x used."""
         out = self.total
-        if chromosome in self.store.chromosomes:
-            out = out - _values(self.store, self.at, self.used, self.store.chromosomes.index(chromosome))
+        for c in self.left_out(chromosome):
+            out = out - _values(self.store, self.at, self.used, c)
         return out
 
     def residuals(self, chromosome: str) -> tuple[np.ndarray, np.ndarray]:
@@ -96,6 +103,9 @@ class LocoSetup:
                 self.double, models.family, models.index + P, ("intercept",) + single.cov_names, log,
                 predictor=part[:, models.index]))
         if log:
+            if not self.left_out(chromosome):
+                log.warn(f"chromosome {chromosome} is not in {self.store.path.name}: its variants are tested less the predictions of "
+                         "every chromosome there. If one of them is this chromosome under another name, its signal is lost")
             log.info(f"chromosome {chromosome}: the predictors of the other chromosomes explain "
                      f"{100 * np.median(self.explained[chromosome]):.1f}% of a trait's variance after covariates (median of "
                      f"{P} trait(s))")

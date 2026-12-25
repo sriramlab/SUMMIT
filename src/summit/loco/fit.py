@@ -19,15 +19,15 @@ estimated from the data: the approximate posterior takes the effects of a very p
 then predicts it worse.
 
 Out-of-sample values. The fitted value of a person contains their own trait value. The part of it, h_i = d fitted_i / d y_i,
-gives the value without that person, y_i - e_i / (1 - h_i), as in the leave-one-out residual of a linear smoother. h is
-nearly the same for everyone and is taken as its mean, the trace of d fitted / d y over n. A probe vector w of random signs
-measures it: carried through the same updates, linearized, it gives w' (d fitted / d y) w, whose expectation is the trace, for
-the genome and for every chromosome c apart (h_c). Small cohorts take the mean over several probes. The score of chromosome c
-for person i is then
+gives the residual without that person, e_i / (1 - h_i), as in a linear smoother. h is nearly the same for everyone and is taken
+as its mean, the trace of d fitted / d y over n. The covariates give K / n of it, K of them. A probe vector w of random signs
+measures the rest: carried through the same updates, linearized, it gives w' (d (X b) / d y) w, whose expectation is the trace,
+for every chromosome c apart (h_c). Small cohorts take the mean over several probes. The score of chromosome c for person i is
 
-    x_ic' b_c - h_c e_i / (1 - h),
+    x_ic' b_c - h_c e_i / (1 - h),     h = sum_c h_c + K / n,
 
-and the sum over the chromosomes other than c is the prediction of y_i from them by the fit without person i.
+and the sum over the chromosomes other than c is the prediction of y_i from them by the fit without person i. This is exact for
+a linear smoother at convergence and close to it for the fits here, which stop when a pass changes little.
 """
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ from ..gwas.setup import Setup
 from .products import open_residuals
 
 LIMITS = 0.001, 0.95                    # of the heritability estimate
+LEAST = 0.02                            # of 1 - h; a fit that follows each person's own value more closely is not used
 
 
 @dataclass(frozen=True)
@@ -172,6 +173,7 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
             ratio, prior = priors(M)
             prior = np.repeat(prior, T, axis=0)
             each_people, noise, variance = np.tile(people, K), np.tile(1.0 - h2, K), np.tile(np.outer(h2 / M, ratio), (K, 1))
+            fixed = np.tile(setup.colmask.sum(axis=1) / people, K)        # the covariates' part of h
             each, beta = np.zeros((len(names), C - F)), np.zeros((chosen.size, C))
             share = lambda: each.reshape(len(names), draws, F).mean(axis=1) / each_people              # h_c
             shift, active, before = np.zeros((design.shape[1], C)), np.ones(F, bool), np.full(F, np.inf)
@@ -190,14 +192,18 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
                     if index + 1 == len(blocks) or blocks[index + 1][0] != c:
                         for k, moved in enumerate(np.split(residuals.take_predicted(), K, axis=1)):
                             out[k][:, c] += moved.T
-                left = residuals.host() / (1.0 - share().sum(axis=0))    # y less what is predicted without the person
-                combined, explained = _combine(y, left)
+                rest = 1.0 - fixed - share().sum(axis=0)
+                usable = rest > LEAST
+                rest = np.maximum(rest, LEAST)
+                left = residuals.host() - np.where(np.tile(observed, K), design @ shift[:, :F], 0.0)
+                left /= rest                                              # the residuals without the person
+                combined, explained = _combine(y, np.where(usable, np.tile(y, K) - (1.0 - fixed) * left, 0.0))
                 history.append(explained)
                 if log:
                     log.info(f"pass {turn}: {time.perf_counter() - began:.0f} s; out of sample the variants explain "
                              f"{100 * np.median(explained):.2f}% of a trait's variance (median; highest "
                              f"{100 * explained.max():.2f}%)")
-                error = squares / each_people / np.square(1.0 - share().sum(axis=0))
+                error = squares / each_people / np.square(rest)
                 active &= before - error > options.tolerance * error
                 before = error
                 if not active.any():
@@ -205,6 +211,9 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
             else:
                 if log:
                     log.warn(f"the fit was still improving after {options.passes} passes; --passes allows more")
+            if log and not usable.all():
+                log.warn(f"{int((~usable).reshape(K, T).any(axis=0).sum())} trait(s) have too few people for the number of variants: "
+                         "a fit that repeats each person's own value was left out of their predictions")
     finally:
         reader.close()
         files.close()
@@ -220,15 +229,15 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
     return Fit(names, setup.rows[order], own, explained, h2, combined, M, history)
 
 
-def _combine(y: np.ndarray, left: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The weights of at least 0 (priors x traits) with which the predictions of a trait, y - left (people x fits), come closest to
-    y, and the share of its variance that they explain together. A single prediction keeps the weight 1."""
+def _combine(y: np.ndarray, predicted: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The weights of at least 0 (priors x traits) with which the predictions of a trait (people x fits) come closest to y, and
+    the share of its variance that they explain together. A single prediction keeps the weight 1."""
     T = y.shape[1]
-    K = left.shape[1] // T
+    K = predicted.shape[1] // T
     weights, explained = np.ones((K, T)), np.empty(T)
     for t in range(T):
-        predicted = y[:, t, None] - left[:, t::T]
-        gram, toward, total = predicted.T @ predicted, predicted.T @ y[:, t], y[:, t] @ y[:, t]
+        some = predicted[:, t::T]
+        gram, toward, total = some.T @ some, some.T @ y[:, t], y[:, t] @ y[:, t]
         if K > 1:
             values, vectors = np.linalg.eigh(gram)
             root = np.sqrt(np.maximum(values, 1e-12 * max(values.max(), 1e-300)))

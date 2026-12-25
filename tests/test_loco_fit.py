@@ -166,7 +166,8 @@ def test_ridge_scores_are_predictions_without_the_person(cohort, monkeypatch):
     e = P @ (y - G @ b)
     for c, name in enumerate(found.chromosomes):
         at = chrom == int(name)
-        np.testing.assert_allclose(scores[0, c], G[:, at] @ b[at] - found.own[0, c, 0] * e / (1 - found.own[0, :, 0].sum()), atol=2e-3 * size)
+        rest = 1 - found.own[0, :, 0].sum() - Z.shape[1] / len(y)
+        np.testing.assert_allclose(scores[0, c], G[:, at] @ b[at] - found.own[0, c, 0] * e / rest, atol=2e-3 * size)
     left_out = np.array([(y - G @ b)[i] for i in range(3)])
     for i in range(3):                                                    # the same without the person, by refitting
         keep = np.arange(len(y)) != i
@@ -174,6 +175,40 @@ def test_ridge_scores_are_predictions_without_the_person(cohort, monkeypatch):
         Q = np.eye(keep.sum()) - Zi @ np.linalg.solve(Zi.T @ Zi, Zi.T)
         bi = np.linalg.solve(Gi.T @ Q @ Gi + shrink, Gi.T @ Q @ y[keep])
         assert abs(scores[0, :, i].sum() - G[i] @ bi) < 0.35 * abs(left_out[i] - (y[i] - G[i] @ bi)) + 0.02 * size
+
+
+def test_many_covariates_leave_no_part_of_the_person(tmp_path, monkeypatch):
+    """With 60 covariates in 600 people, against the predictions of refits without each person (closed form)."""
+    monkeypatch.setattr(loco_fit, "priors", lambda variants: (np.ones(1), np.ones((1, 1))))
+    rng = np.random.default_rng(21)
+    n, m, T, K = 600, 300, 12, 60
+    X = rng.binomial(2, 0.4, (n, m)).astype(float)
+    G, covar = _standardized(X), rng.normal(size=(n, K))
+    Y = G @ rng.normal(0, np.sqrt(0.5 / m), (m, T)) + covar @ rng.normal(0, 0.1, (K, T)) + rng.normal(0, 0.7, (n, T))
+    H.write_bed(tmp_path / "g", X, chrom=np.repeat([1, 2], m // 2))
+    for name, table in (("y", Y), ("c", covar)):
+        with open(tmp_path / f"{name}.tsv", "w") as handle:
+            handle.write("FID IID " + " ".join(f"{name}{k}" for k in range(table.shape[1])) + "\n")
+            handle.writelines(f"fp{i} p{i} " + " ".join(map(repr, map(float, row))) + "\n" for i, row in enumerate(table))
+    _, found, scores = _fit(dict(tmp=tmp_path), tolerance=-1.0, probe_people=10 ** 9)
+    p, part = X.mean(0) / 2, []
+    w = (2 * p * (1 - p)) ** 0.7
+    W = np.column_stack([np.ones(n), covar, G])
+    for t in range(T):
+        h2 = found.heritability[t]
+        A = np.linalg.inv(W.T @ W + np.diag(np.r_[np.zeros(K + 1), (1 - h2) * m / h2 * w.mean() / w]))
+        b = A @ (W.T @ Y[:, t])
+        without = (Y[:, t] - W @ b) / (1 - np.einsum("ij,jk,ik->i", W, A, W))                      # the residuals of the refits
+        fitted = G @ b[K + 1:] - np.einsum("ij,jk,ik->i", G, A[K + 1:], W) * without
+        extra = scores[t].sum(0) - fitted
+        part.append((extra @ without) / (found.own[0, :, t].sum() * without @ without))
+    assert abs(np.mean(part)) < 0.02                                      # 0.1 when h leaves out the covariates
+
+
+def test_a_fit_that_repeats_the_people_is_not_used(cohort, monkeypatch):
+    monkeypatch.setattr(loco_fit, "LEAST", 2.0)
+    _, found, scores = _fit(cohort, passes=2)
+    assert not found.combined.any() and not found.explained.any() and not scores.any()
 
 
 def test_priors_have_the_average_variance_and_equal_shares_by_size():
@@ -195,14 +230,14 @@ def test_predictions_are_combined_as_nonnegative_least_squares():
     y = 0.4 * a + 0.3 * b * np.array([1, 0, -1, 1, 1, 0]) + rng.normal(size=(n, T))
     b[:, 3], a[:, 4], b[:, 4] = a[:, 3], 0.0, 0.0                         # the same prediction twice; no prediction
     predicted = np.stack([a, b])
-    weights, explained = loco_fit._combine(y, np.concatenate([y - a, y - b], axis=1))
+    weights, explained = loco_fit._combine(y, np.concatenate([a, b], axis=1))
     for t in range(T):
         exact, left = nnls(predicted[:, :, t].T, y[:, t])
         np.testing.assert_allclose(1 - explained[t], left ** 2 / (y[:, t] @ y[:, t]), rtol=1e-6)
         if t not in (3, 4):
             np.testing.assert_allclose(weights[:, t], exact, atol=1e-6)
     assert (weights >= 0).all() and np.isfinite(weights).all()
-    one, share = loco_fit._combine(y, y - a)
+    one, share = loco_fit._combine(y, a)
     assert (one == 1).all() and np.isclose(share[0], 1 - np.square(y - a)[:, 0].sum() / (y[:, 0] @ y[:, 0]))
 
 
