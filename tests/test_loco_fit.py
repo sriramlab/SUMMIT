@@ -1,5 +1,8 @@
-"""The whole-genome predictor (summit.loco) against dense algebra and refits without a person. Synthetic data only."""
+"""The whole-genome predictor (summit.loco) against dense algebra and refits without a person. The part that a GPU runs is run
+with NumPy here; set SUMMIT_TEST_DEVICE=cuda to run it on a GPU as well. Synthetic data only."""
 from __future__ import annotations
+
+import os
 
 import numpy as np
 import pytest
@@ -11,6 +14,8 @@ from summit.loco import fit as loco_fit
 from summit.loco.products import HostResiduals, Residuals
 
 import gwas_helpers as H
+
+DEVICES = ["cpu"] + [d for d in os.environ.get("SUMMIT_TEST_DEVICE", "").replace("+", ",").split(",") if d]
 
 
 def _codes(X):
@@ -213,6 +218,17 @@ def test_a_list_of_variants_is_the_same_as_files_with_them(cohort, tmp_path):
                      or held[0], None, variants)
         out.append(held[0])
     np.testing.assert_array_equal(*out)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_fit_with_the_products_of_a_gpu_is_that_of_the_cpu(cohort, monkeypatch, device):
+    setup, found, scores = _fit(cohort, passes=6, tolerance=0.0)
+    monkeypatch.setattr(loco_fit, "open_residuals",
+                        lambda products, start, probes, design, gram_people: Residuals(products, start, probes, design, 1))
+    _, other, same = _fit(cohort, passes=6, tolerance=0.0, device=device)
+    np.testing.assert_allclose(other.heritability, found.heritability, rtol=1e-4)
+    np.testing.assert_allclose(other.own, found.own, atol=1e-4)
+    np.testing.assert_allclose(same, scores, atol=2e-3 * np.nanstd(cohort["Y"]))
 
 
 def test_from_files_to_association(cohort, tmp_path):
