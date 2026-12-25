@@ -30,7 +30,8 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.4.0, which adds the analysis of [rare variants](Rare-variants.md) gene by gene.
+These pages describe version 1.5.0, which adds [whole-genome predictors](Whole-genome-predictors.md) for association tests.
+Version 1.4.0 added the analysis of [rare variants](Rare-variants.md) gene by gene.
 Version 1.3.0 runs GWAS and the statistics of the one-context G×E model on
 [GPUs](#gpus), computes one-context G×E references with compiled code by default
 ([G×E models](GxE-models.md#compiled-code-and-numpy)), and corrects the covariance of the readings in
