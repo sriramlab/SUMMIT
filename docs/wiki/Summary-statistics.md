@@ -20,7 +20,7 @@ correlation needs. On a synthetic benchmark it ran faster than plink2 and regeni
 | `quantile` | GWAS of 11 phenotypes derived from the ranks of one trait ([Quantile genetics](Quantile-genetics.md)) | validated |
 | `longitudinal` | GWAS of the level of a trait and of its change within people, from a table of repeated readings ([Longitudinal traits](Longitudinal-traits.md)) | experimental |
 | `genes` | tests of rare variants gene by gene, also after `binary` ([Rare variants](Rare-variants.md)) | experimental |
-| `relatives` | the related pairs' part of each trait's statistics ([Related individuals](Related-individuals.md)) | validated |
+| `relatives` | the related pairs' part of the statistics of a GWAS made with another program ([Related individuals](Related-individuals.md#summary-statistics-from-other-programs)) | validated |
 | `ancestry` | effects estimated separately for the alleles inherited from each source population of an admixed sample ([Local ancestry](Local-ancestry.md)) | experimental |
 
 `summit sumstats ancestry` reads phased PGEN files with local-ancestry calls. It and
@@ -43,6 +43,7 @@ correlation needs. On a synthetic benchmark it ran faster than plink2 and regeni
 | `--threads`, `--memory-gib` | threads and memory budget (default every CPU the process may use and 90% of the available memory) |
 | `--device NAME` | where the genotype products run, `cpu` (default), `cuda`, `cuda:0,1` or `auto` ([GPUs](Installation.md#gpus)) |
 | `--loco PREFIX` | the predictors of `summit pgs loco`: also test each variant on the traits less what the other chromosomes predict, for more power, and write `OUT.loco.sumstats/` ([Whole-genome predictors](Whole-genome-predictors.md)) |
+| `--pairs FILE`, `--pairs auto` | related pairs in the sample, listed in a table or found from the genotypes: the standard errors and P values allow for them, and `summit fit` leaves them out ([Related individuals](Related-individuals.md)) |
 | `--part K/N`, `--merge` | split the variants into N parts run separately, then join them ([below](#splitting-a-run-into-parts)) |
 
 In the phenotype and covariate tables, `NA`, `N/A`, `na`, `nan`, `NaN`, `-9` and
@@ -95,7 +96,8 @@ summit sumstats --merge --out gwas/diseases
 The joined output holds the same numbers, to the last bit, as one run over every
 variant, provided the parts use the same block size, number of threads and device. Each
 part also fits the null models of the binary traits, which takes little time next
-to the variants. `--merge` takes no data options, and it stops with the reason when
+to the variants. With related people, make their table first (`summit relatives find`) and give it to every part, since `--pairs auto` would
+repeat the search in each. `--merge` takes no data options, and it stops with the reason when
 a part is missing, failed, or was made from other inputs.
 
 ## Running on GPUs
@@ -149,6 +151,7 @@ under the null at low case fractions has not been checked by simulation.
 | `variants.tsv` | `CHR POS SNP A1 A2`, one row per variant in `.bim` order; A1, the fifth `.bim` column, is the effect allele |
 | `beta.npy`, `se.npy`, `af.npy`, `n.npy` | linear-regression estimates, standard errors, A1 frequencies and sample sizes (traits × variants) |
 | `overlap_c.npy`, `overlap_n.npy` | the overlapping covariance of every pair of traits and the number of people with both (traits × traits) |
+| `related_c.npy` | with `--pairs`, the related pairs' part of the products of every pair of traits, which `summit fit` leaves out (traits × traits) |
 | `logistic_z.npy`, `logistic_p.npy`, `logistic_u.npy`, `logistic_info.npy` | with `binary`, the score test (binary traits × variants) |
 | `firth.tsv` | with `binary`, the Firth estimates |
 | `text/TRAIT.tsv.zst` | with `--text`, one table per trait (`.tsv.gz` when the Python package zstandard is missing) |
@@ -168,7 +171,8 @@ odds-ratio scale, Z the score statistic, P its calibrated P value, and FIRTH and
 P_FIRTH for the Firth fits. Where no Firth fit was made, BETA is the one-step
 estimate U/I with standard error 1/√I, where U is the score and I its variance.
 These logistic estimates are on the log odds scale. For h² and rg, fit the linear
-estimates stored in the directory.
+estimates stored in the directory. Do the same after a run with `--pairs`, since the text
+tables do not have the related pairs' part of h² and rg.
 
 ## The stored overlapping covariance
 

@@ -63,8 +63,9 @@ h² of every trait. Results go to `OUT.results.tsv`, with h², per-class h²,
 enrichment and their standard errors, and to the log `OUT.log`.
 
 A GWAS that includes related individuals can be fitted without pruning to an
-unrelated set. Its summary statistics then need a `REL_M` column, and
-[Related individuals](Related-individuals.md) says which fit and LD scores to use.
+unrelated set. Make the summary statistics with `summit sumstats --pairs`, and the fit leaves the related pairs out
+without any option. Statistics from another program need a `REL_M` column first.
+[Related individuals](Related-individuals.md) describes both and says which LD scores to use.
 
 LD scores from `summit ldscore --covar` have a `V` column, and `summit fit` then
 fits the model that
@@ -186,7 +187,7 @@ same covariates (`OUT.ld.*`), then `summit sumstats` (`OUT.gwas.sumstats`), then
 of each trait (`OUT.results.tsv`). This form accepts `--covar`, `--trait`, `--annot`,
 `--matrix` for genetic correlations, `--njack`, `--seed`, `--threads`,
 `--memory-gib`, `--overwrite`, `--quiet` and the other
-[running options](Commands-and-options.md#running-options). It refuses `--keep`,
+[running options](Commands-and-options.md#running-options). With `--pairs FILE` or `--pairs auto` it leaves related pairs out ([Related individuals](Related-individuals.md)). It refuses `--keep`,
 because the LD scores use everyone in `--geno`. It also refuses the options that
 other forms pass to their steps, such as `--overlap-covariance-rg`
 ([Options of the previous form](Commands-and-options.md#options-of-the-previous-form)).

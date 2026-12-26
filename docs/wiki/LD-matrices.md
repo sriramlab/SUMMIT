@@ -22,7 +22,9 @@ out, and a missing call counts as the mean of the called genotypes. `--pheno` al
 writes the association statistics under the same rules, so that matrix and
 statistics agree. Traits given together share one matrix, and the people are those
 who have all of the traits and covariates. Run traits measured in different people
-separately.
+separately. With related people in the sample, `--pairs FILE` or `--pairs auto` corrects the
+statistics for them, as in `summit sumstats` ([Related individuals](Related-individuals.md)). The
+matrix does not depend on it.
 
 | File | Content |
 |---|---|

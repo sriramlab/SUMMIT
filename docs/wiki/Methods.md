@@ -247,6 +247,71 @@ of the phenotype and the covariates. Each sample keeps its own covariate
 basis, mean imputation, projection, `N_eff` and `V` weights, and the values
 therefore equal those from the per-SNP column.
 
+`summit sumstats --pairs` forms the same values in the pass of the GWAS, one for
+every two traits, and `summit fit` reads them from its output. It sums over the
+listed pairs alone, and over all variants of the GWAS.
+
+### Tests with related people
+
+Let `r` be the residuals of a trait after its k covariates Z among n people, P the
+projection off the covariates, and S the matrix with the relatedness (twice the
+kinship) of the listed pairs and zeros elsewhere. The genotypes `x` of a variant
+without an effect are random given the family tree, with the covariance
+`s_x² (I + S)`. The trait is held fixed. Then
+
+```text
+E[r'x] = 0,     Var(r'x) = s_x² r'(I + S) r.
+```
+
+The usual test takes the variance to be `s_x² r'r` and estimates `s_x²` by
+`x'Px / (n - k)`, whose expectation is `s_x² tr(P(I + S)) / (n - k)`. Its squared
+statistic is therefore too large by
+
+```text
+κ = [r'(I + S) r / r'r] · (n - k) / tr(P(I + S)),
+```
+
+one number per trait, which takes one sum over the listed pairs. SUMMIT multiplies
+the standard errors by `√κ`. Nothing is assumed about why relatives are alike or about the
+distribution of the trait. κ is close to `1 + Σ S_ij r_i r_j / Σ r_i²`, the sum over
+ordered pairs, and is 1 when relatives are not alike in the trait.
+
+The score tests of 0/1 traits and of rare variants use the saddlepoint approximation.
+The cumulant generating function of what one allele adds to the score gains a term
+from the relatives of its carrier ([Rare variants](#rare-variants)). For common variants the
+result is again division by κ.
+
+### Kinship from the genotypes
+
+`summit relatives find` and `--pairs auto` compare all pairs of people on m
+common variants, one from each of 32,768 equal stretches of the genome. Let `x_ij` be the genotype
+of person i at variant j less 1, and `e_ij` its expectation given the ancestry of the person, a
+linear function of the principal components of ancestry. The kinship is that of
+[PC-Relate](https://doi.org/10.1016/j.ajhg.2015.11.022),
+
+```text
+φ_ik = Σ_j (x_ij - e_ij)(x_kj - e_kj) / (w_i w_k),     w_i² = Σ_j (1 - e_ij²),
+```
+
+with sums over the variants. Its denominator has the root of the product of two sums
+where that of PC-Relate has the sum of the roots, and the two agree when the
+expected genotypes of both people are similar. The components are those of up to 2,000 people without close
+relatives among them. Only components with an eigenvalue above that of genotypes without structure are used, and they
+are extended to everyone by the loadings of the variants.
+
+For two unrelated people the standard deviation of φ is `1 / (2 √M_e)`, where
+`M_e = (Σ h_j)² / (ℓ Σ h_j²)`, `h_j` is the heterozygosity of variant j and `ℓ` the mean LD score of
+the variants among themselves. Two uses follow. The smallest kinship listed is the larger of 0.0442 and the value that
+one pair in ten samples of unrelated people would reach by chance. A pair is also left as soon as the variants compared so far put
+it three standard deviations below the smallest kinship listed, which most pairs of unrelated people are after the first
+2,048 variants. A pair at that limit is lost in this way with a probability of about 0.001 at each of up to four such looks, and one
+well above it practically never.
+
+A pair must also have a KING-robust kinship not far below the limit, at least half of
+it, or four standard deviations of that estimator below it when this is less. KING-robust uses the genotypes of the two people alone. It
+overstates the kinship of people whose parents differ in ancestry, so it does not define the pairs, but it does not take two people
+of the same uncommon ancestry for relatives, as φ does when the components do not contain that ancestry.
+
 ## LD-score Monte Carlo variance
 
 SUMMIT estimates each LD score `L_jk` from `n_v` independent random vectors.
@@ -1091,6 +1156,35 @@ reported variance over the empirical variance was 0.97 to 1.03 for π = 1,
 1.10 to 1.27 for π = 0.2 (excess kurtosis 12), and 1.20 to 1.90 for π = 0.05
 (excess kurtosis 57).
 
+### Listed pairs of related people
+
+Relatives share more than the variants analysed, and a shared environment can act through
+a context that they share. With `--pairs` (or `pairs=` in the several-context
+workflow), the listed pairs are left out of the moments. For the kernels `K_t` of the
+genetic components, and `P D_h P` of the residual functions, where `D_h` is the
+diagonal matrix of residual function h,
+
+```text
+y'K_t y      becomes   y'K_t y - Σ K_t(a, b) y_a y_b,
+tr(K_t K_u)  becomes   tr(K_t K_u) - Σ K_t(a, b) K_u(a, b),
+```
+
+with sums over the listed pairs in both orders. This holds for every two kernels, the residual ones included, because the
+projection P makes `P D_h P` slightly different from zero between two people. Nothing is assumed about the
+products `y_a y_b` that are left out. `K_t(a, b)` comes from the genotypes in the pass over them. It is averaged over all
+variants and serves every annotation, because relatives share the same part of the genome in all of them.
+
+The [person-level](#person-level-variance) sums take each
+person's contributions to be independent of those of others. With pairs, each sum also has the products of the contributions of the two
+people of a pair, as in a sandwich estimator with families as clusters. The
+sums over people in the [between-block](#between-block-signal-covariance) term gain the products over
+pairs weighted by the squared relatedness, the correlation of the squared genetic values of two relatives.
+
+A trait measured in the reference's own people brings all of this in its own pass. When the
+trait was measured in other people, or in some of them, the products `tr(K_t K_u)` of the fit
+come from the reference, and the related pairs among the reference's people have to leave it.
+`summit ldscore gxe --pairs` and `run_reference(pairs=...)` record their part in one more pass over the genotypes.
+
 ### Random-vector variance
 
 The reference estimates its Gram with B random vectors, and every jackknife
@@ -1224,7 +1318,19 @@ K(z) = Σ_c n_c log( mean_i exp(c z r_i) )
 The saddlepoint approximation of Barndorff-Nielsen gives the P value of the score from it, as the probability of a score
 of at least this size in either direction. It is used where the score is more than 1.5 standard deviations from
 zero. The score, `U_j` or the sum of the burden test, is then replaced by the value that has the same P value under a
-normal distribution.
+normal distribution. The probability of a score of at least u on one side is never taken to be above `exp(K(z) - z u)`, a bound that holds at
+every z ≥ 0. Few carriers of a 0/1 trait cannot reach every score in the direction of the more common value, and the approximation alone
+gives such a tail a probability that is far too large.
+
+**Strata.** The variance of a trait can depend on the covariates. That of a 0/1 trait does wherever they predict it. When
+allele frequencies depend on the same covariates, as with ancestry, carriers are not a random draw of all people. The people of each trait are therefore
+divided into strata in which the covariates predict nearly the same variance, within a factor of 1.25, by a regression of `r_i²` on the
+covariates. Carriers are a random draw within each stratum, `K(z)` is the sum over the strata, each with its own numbers of carriers, and
+the residuals enter less their mean in the stratum. A stratum has at least 200 people.
+
+**Related people.** With `--pairs`, a relative k of a carrier i has a copy of the same allele with probability `S_ik`, the relatedness. To first order
+in S, `mean_i exp(z r_i)` then gains `(1/n) Σ S_ik (exp(z r_i) - 1)(exp(z r_k) - 1)`, the sum over the listed pairs in both
+orders. The second derivative of the cumulants at 0 is `r'(I + S) r / n`, the variance of [the tests above](#tests-with-related-people).
 
 Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
 one standard deviation above its mean, its P value is
@@ -1250,7 +1356,8 @@ m̂² = Σ b_i b_k (r_i r_k - s² P_ik) / C,     C = Σ b_i (Pb)_i b_k (Pb)_k
 ```
 
 The sum has no term from one person, so the variance of the trait among carriers does not enter. It has no term from
-two people with the same variant, who also share the haplotype around it and are more often distant relatives.
+two people with the same variant, who also share the haplotype around it and are more often distant relatives. With `--pairs`
+the listed pairs are left out of all three sums as well.
 When the effects of the variants differ, `m²` is the mean product of the effects of two different variants, weighted
 by their pairs of carriers.
 
@@ -1330,6 +1437,43 @@ trait of the output. The trait tested is `r_c = y - L_c g_c`, with the least-squ
 those of `summit sumstats` with `r_c` in the place of `y`. The slopes are close to 1 for the trait's own predictor, and the predictors of the other traits
 add what their genetic correlations with the trait imply. The variants of chromosome c take no part in
 `L_c`, so their effects stay in `r_c`.
+
+**Related people.** The fitted value of person i contains the trait values of the person's relatives k with weights `H_ik` that are larger than those of
+other people. If k stays in the prediction, `y_k` carries the effect of the variants of chromosome c, which i and k share, into the test. With
+`--pairs` the predictions leave the family out. For the pairs of one degree d of relatedness, `H_ik` is taken as `η_d S_ik`, with one number `η_d` for
+all of them, as one `h` serves everyone. The vector `u` that gives `h` gives it too, from
+
+```text
+E[u'S_d H_c u] = tr(S_d H_c) = η_cd |S_d|²,
+```
+
+where `S_d` is S for the pairs of degree d alone. The prediction of chromosome c for person i is then
+
+```text
+x_ic' b_c - h_c v_i - Σ_d η_cd (S_d v)_i,     [(1 - h) I - Σ_d η_d S_d] v = y - ŷ,     η_d = Σ_c η_cd,
+```
+
+which is the exact update of a linear smoother when the family is left out, given these values of `H`. The heritability that the fit uses is
+estimated without the listed pairs.
+
+What relatives still share after the predictors is noise that their trait values can take out of each other. The linear test uses `a = P W⁻¹ r_c` in place of `r_c`, with
+
+```text
+W = I + q Σ_d τ_d S_d,     τ_d = r_c'S_d r_c / (|S_d|² r_c'r_c / n).
+```
+
+The weights are a function of the trait. The argument of [Tests with related people](#tests-with-related-people) therefore holds for `a` whatever
+W is, with κ computed from `a`, and wrong weights cost power but not validity. The slope of `a` on the genotypes estimates g times the effect,
+`g = tr(W⁻¹(I + S)) / n`, and is divided by g. The power is that of `g² (r_c'r_c) / (κ a'a)` times as many people without weights, and SUMMIT uses the q
+among 1, 1/2, 1/4, 1/8 and 0 for which this is largest.
+
+**h² and rg after the predictors.** For unrelated people the squared correlation `ρ_j²` of a variant with `r_c`, times the share `v_c` of the trait's variance that `r_c`
+has, has the expectation `v_c / n + ℓ_j h² / M` with the LD score `ℓ_j` and the `h²` of the whole trait. `summit fit` subtracts `v_c / n` in the place of `1/n`
+when it is given the statistics after the predictors, and for rg the corresponding part of the overlapping covariance. The estimates have less noise by the
+share that the predictors explain. The predictors of the other chromosomes also take out what these chromosomes predict of the genetic values of chromosome c. The estimate
+is then that of effects within chromosomes, and it differs from the one of the least-squares statistics when genetic values of different
+chromosomes are correlated, as with assortative mating or population structure. With `--pairs` the weights change the LD scores that the statistics follow, and `summit fit` takes
+the least-squares statistics alone.
 
 ## PGS posterior mean
 

@@ -61,6 +61,13 @@ trait must be measured in all of them. [A different study
 cohort](#a-different-study-cohort) covers traits measured in fewer people or
 in another cohort.
 
+With related people in the sample, give `summit sumstats gxe` the option `--pairs`, as a table of the related pairs or as
+`auto` to find them from the genotypes. The fit then leaves these pairs out ([Related
+individuals](Related-individuals.md)). This matters for G×E more than for h². Relatives share contexts, and a shared
+environment that acts through a shared context looks like G×E. Give `summit ldscore gxe` the same
+table when the reference serves traits measured in some of its people or in another cohort. The reference then records its own related pairs,
+which takes one more pass over the genotypes.
+
 ### Worked example
 
 The commands below run from the root of a SUMMIT checkout and use the

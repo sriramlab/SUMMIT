@@ -55,7 +55,10 @@ and `--group`. `covar.tsv` holds `FID`, `IID` and the GWAS covariates.
 plan and the 66 fits read the participant-level phenotype files
 `gwas/ldl.phenotypes.*` for the sample-overlap correction. Run them on the
 machine that holds the data. `collect` and `report` read only the fits and
-the matrix, which hold aggregate statistics. [LD scores](LD-scores.md)
+the matrix, which hold aggregate statistics. With related people in the
+sample, give `summit sumstats quantile` the option `--pairs`, and the plan carries
+the related pairs' terms to every fit ([Related
+individuals](Related-individuals.md)). [LD scores](LD-scores.md)
 describes the reference LD scores, and `--annot` passes an annotation of them
 to every fit.
 

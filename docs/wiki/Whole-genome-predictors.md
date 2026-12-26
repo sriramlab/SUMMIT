@@ -20,8 +20,11 @@ The second command writes two outputs in one pass over the genotypes.
 | `gwas/traits.loco.sumstats/` | tests on the traits less the predictors, and the score tests of 0/1 traits | associations, clumping, fine-mapping |
 | `gwas/traits.sumstats/` | the ordinary least-squares statistics | h² and rg with `summit fit` |
 
-Fit h² and rg from the second one. SUMMIT's estimators describe the least-squares statistics, and
-`summit fit` refuses the first.
+`summit fit` also reads the first one, for a sample without related pairs. It allows for the variance that the predictors took out, and its
+estimates have smaller standard errors. They describe the effects of each chromosome apart from what the other chromosomes
+predict, so the two sets of estimates differ when the genetic values of different chromosomes are correlated, as with assortative mating
+or population structure ([Methods](Methods.md#whole-genome-predictors)). Report the second one unless this difference is the question.
+G×E and PCGC models do not read the first.
 
 ## The predictors
 
@@ -34,6 +37,7 @@ used without it. Files with one chromosome each are given as `data/chr@`.
 |---|---|
 | `--geno`, `--pheno`, `--trait`, `--covar`, `--covariates`, `--categorical`, `--keep` | as in [`summit sumstats`](Summary-statistics.md#options) |
 | `--variants FILE` | IDs of the variants to use |
+| `--pairs FILE`, `--pairs auto` | related people ([below](#the-tests)) |
 | `--device NAME` | where the genotype products run ([GPUs](Installation.md#gpus)) |
 | `--passes N` | most passes over the genotypes (default 12). A fit stops earlier, when its prediction no longer improves |
 | `--block N` | variants updated together (default 1000) |
@@ -69,8 +73,17 @@ cases, or of controls when they are fewer, takes the place of the number of peop
 tests on X also leave out the regions that X shares with Y (25, XY, PAR1 and PAR2). A warning names a tested chromosome that is not in `PREFIX.loco`. Its
 variants are tested less the predictions of all chromosomes there.
 
-**Related people.** The tests assume unrelated people. With close relatives in the sample the P values are too small, with
-or without predictors, because the predictors take out only a part of the resemblance of relatives.
+**Related people.** With relatives in the sample, give `summit pgs loco` the option `--pairs`, as a table of the related pairs or as `auto`
+to find them from the genotypes ([Related individuals](Related-individuals.md)). The prediction of a person then leaves out the trait values of
+the person's relatives, and `summit sumstats --loco` corrects its tests for the same pairs and weights relatives for more power. Without `--pairs`
+the P values are too small, more so than in a GWAS without predictors, because a relative's trait value carries the effect of the tested variant into the
+prediction. In simulated families of two parents and two children, the mean chi-square of variants without an effect was 1.47 without `--pairs` and
+1.00 with it. Leave relatives out or repeat such an analysis if it was made with version 1.5.0, which had no `--pairs`.
+
+```bash
+summit pgs loco --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --pairs auto --out pred/traits
+summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --loco pred/traits --out gwas/traits
+```
 
 **What to expect.** The gain in power for a variant on chromosome c is about `1 / (1 - R²)` in its chi-square
 statistic, where R² is the share of the variance that the other chromosomes predict. `summit report PREFIX.loco.sumstats` prints

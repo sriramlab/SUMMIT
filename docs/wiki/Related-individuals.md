@@ -1,19 +1,141 @@
 # Related individuals
 
-SUMMIT estimates SNP heritability (h²) and genetic correlation (rg) from GWAS summary statistics and LD scores, and
-these estimators assume that the people in the GWAS are unrelated. Close relatives share genetic variants that the SNPs
-do not tag, and often their environment. Their phenotypes are therefore more alike than their SNP genotypes predict,
-and including them inflates the estimates. Pruning to an unrelated set avoids this but discards people. The loss
-matters most in small or admixed cohorts.
+Relatives share genes and often a household, so their traits are more alike than those of other people. A GWAS that takes
+them for unrelated gives P values that are too small, and estimates of heritability (h²), genetic correlation (rg) and
+gene-by-environment interaction take in what relatives share beyond the SNPs. Leaving relatives out avoids this but
+discards people. The loss matters most in small or admixed cohorts.
 
-The keyword `relatives` keeps every person and removes the related pairs from the estimating equations instead. The
-GWAS runs on everyone as usual. SUMMIT then computes, from the genotypes and phenotypes, each trait's related-pair
-moment `REL_M`. It is the part of the SNPs' squared association statistics that comes from products of related
-people's genotypes and phenotypes. By default it is one number per trait. It is added to the summary statistics as a
-constant column, and the fit subtracts it. The estimate stays unbiased for any phenotypic covariance between relatives.
-The keyword `direct` uses siblings to estimate the heritability of direct genetic effects
-([Direct genetic effects](#direct-genetic-effects)). [Methods](Methods.md#related-individuals) gives the estimating
-equations. The keyword does not combine with `binary`, and h² on the liability scale
+With `--pairs`, SUMMIT keeps everyone and allows for the related pairs.
+
+```bash
+summit sumstats --geno study --pheno phenotypes.tsv --covar covariates.tsv --pairs auto --out gwas/study
+summit fit --sumstats gwas/study.sumstats --ldscores ld/reference --matrix --out fit/study
+```
+
+`--pairs auto` finds the related pairs from the genotypes, writes them to `gwas/study.relatives.tsv` and uses them. Give
+this table to later commands on the same people (`--pairs gwas/study.relatives.tsv`), so that the search runs once.
+`summit fit` needs no option. The summary statistics record what the related pairs contribute to each trait and to each
+pair of traits, and the fit leaves it out.
+
+| Command | With `--pairs FILE` or `--pairs auto` |
+|---|---|
+| `summit sumstats`, also with `binary`, `quantile` or `longitudinal` | the standard errors and P values allow for the related pairs, and the fits leave these pairs out |
+| `summit sumstats genes` | the same for the gene tests; the pairs also leave the variance that `summit fit genes` estimates |
+| `summit pgs loco` | no one's prediction uses the trait values of the person's relatives; `summit sumstats --loco` then takes the pairs from the predictors |
+| `summit ldscore` | the LD scores also have the related pairs' share, for LD scores computed in the people of the GWAS ([below](#ld-scores)) |
+| `summit ldscore gxe`, `summit sumstats gxe` | `summit fit gxe` leaves the related pairs out, and its standard errors allow for them |
+| `summit ldmatrix` | the statistics written beside the matrix allow for the related pairs; `summit finemap` needs no option |
+| `summit fit --geno --pheno` | all steps of the run use the pairs |
+
+For G×E models with several contexts, `run_reference` and `run_trait_batch` take a table as `pairs="FILE"`
+([Multiple environments](Multiple-environments.md)).
+
+Without `--pairs`, the commands that test variants compare up to 1,000 of the people with everyone, and warn when more than one in 200 of
+them has a relative of the third degree or closer in the sample. The analysis goes on and takes everyone for unrelated. This takes about a
+minute in a large cohort.
+
+## The table of related pairs
+
+`summit relatives find` makes the table without an analysis.
+
+```bash
+summit relatives find --geno study --out study       # writes study.relatives.tsv
+```
+
+The table has one row per pair with the columns `FID1 IID1 FID2 IID2 KINSHIP`. It names people, and SUMMIT makes it readable by its
+owner only. `--keep FILE` limits the search to some of the people, and `--least K` sets the smallest kinship listed
+(default 0.0442, the limit between relatives of the third and fourth degree).
+
+`--pairs` also takes tables made by other programs, such as those of KING and of `plink2 --make-king-table`. A table
+needs a header, the columns `IID1 IID2` (or `ID1 ID2`), and a column of kinship (`KINSHIP`, `Kinship` or `kin`) or of
+relatedness, which is twice the kinship (`RELATEDNESS` or `PI_HAT`). It needs `FID1 FID2` when the genotype files repeat an IID. Pairs with a kinship
+below 0.0221 and pairs with a person who is not in the genotype files are left out.
+
+**The search.** SUMMIT divides the genome into 32,768 equal stretches and takes one variant with a minor-allele frequency of 0.1 or more
+from each. It compares every pair of people on them. The kinship is that of
+[PC-Relate](https://doi.org/10.1016/j.ajhg.2015.11.022), the correlation of what is left of the two people's genotypes after
+those that their ancestry predicts. Ancestry is described by principal components, which SUMMIT computes in people without close relatives.
+Differences in ancestry are thus not taken for relatedness, and neither is a common ancestry. A pair must also have
+some kinship by the KING-robust estimator, which compares two people without reference to the others. This protects
+against a few people whose ancestry the components do not describe. These variants serve only to find the pairs, and
+every analysis keeps all variants of its files.
+
+Two unrelated people can look related by chance. The log gives the smallest kinship that chance does not reach
+among all pairs of the sample, and pairs below it are not listed. With dense genotypes of the whole genome it is lower than 0.0442. With the
+files of one chromosome it is much higher, and SUMMIT warns. In that case, find the pairs from all chromosomes first and give every command the table.
+
+The search takes time in proportion to the square of the number of people, about 1.3 core-hours for 340,000 people on a
+processor of 2017, in addition to reading the variants. The kinship has an error of about 0.004 (standard deviation) with genotypes of the whole
+genome, so tables of different programs differ in the pairs near the smallest kinship listed.
+
+**Distant relatives.** Pairs that are not listed count as unrelated. If everyone had one relative of the fourth degree, who
+shares 1/16 of the genome, the squared statistics of a trait with a heritability of 0.5 would be 0.2% too large. A cohort in which
+everyone has many distant relatives, as in a small founder population, needs a lower limit. `--least` lowers it as far as chance
+allows, and `--pairs` takes tables with more distant relatives made by other programs.
+
+## What `--pairs` does
+
+**Tests of variants.** A variant without an effect has genotypes that are random given the family tree, whatever makes
+relatives alike in the trait. The variance of its statistic is therefore known from the kinship of the listed pairs and the trait
+values, without a model of the trait. The usual squared statistic is too large by one factor per trait, which
+`summit report` prints, and SUMMIT corrects the standard errors by it ([Methods](Methods.md#tests-with-related-people)). This holds for
+quantitative, skewed and 0/1 traits and for a shared environment. The saddlepoint P values of the score tests, of rare variants
+and of genes allow for the relatives too.
+
+**Tests after whole-genome predictors.** The prediction of a person must not use the trait values of the person's relatives.
+Their genotypes on the chromosome tested are alike, so the relative's trait would carry the effect of the tested
+variant into the prediction. Without `--pairs` in `summit pgs loco`, the tests of `summit sumstats --loco` have P values that are too small when relatives
+are in the sample. In simulated families of parents and two children, the mean chi-square of variants without an effect was
+1.47, and 1.00 with `--pairs`. With `--pairs` the tests also use the resemblance of relatives to reduce noise.
+
+**h², rg and G×E.** These estimates come from products over pairs of people. The listed pairs are left out of all of them, so nothing
+that relatives share enters the estimates. For G×E this includes a shared environment that acts through a context that relatives
+share, such as a diet or a neighbourhood. In simulated sibships with such an effect and no G×E, `summit fit gxe` estimated a G×E variance of 0.144
+on average without `--pairs` and 0.003 with it, in units of the trait's variance.
+
+Give `summit fit` the output of `summit sumstats` itself, as `gwas/study.sumstats:height`. The tables of `--text` have the corrected
+standard errors for use in association analyses, but they do not have the related pairs' part of h² and rg.
+
+## LD scores
+
+| LD scores | Use when | How |
+|---|---|---|
+| A matched reference, or the study's unrelated subset | the LD-score sample has the ancestry composition of the full GWAS sample | `summit ldscore` on that sample, without `--pairs` |
+| In-sample, on all GWAS people | admixed or structured cohorts | `summit ldscore --geno study --covar covariates.tsv --pairs gwas/study.relatives.tsv` |
+
+In recently admixed cohorts, an unrelated subset chosen by kinship pruning can have a different ancestry composition
+from the full cohort, and therefore different admixture LD. Its LD scores then misstate the LD of the full sample. In a
+UK Biobank admixed cohort this lowered h² by about 9%, and in-sample LD scores removed the bias.
+
+An in-sample LD score is computed from products of genotypes over all pairs of people in the sample, and the related
+pairs contribute to it. With `--pairs`, the LD scores have one `LD_REL_<column>` column per LD-score column, the part of that LD score
+that comes from the related pairs. When the related pairs are left out of the association statistics, the fit subtracts `LD_REL` from the LD
+scores too. Otherwise it uses the LD scores unchanged, and the
+log says which. LD scores without `LD_REL` columns are taken to come from unrelated people.
+
+The LD-score step uses every person with complete covariates, regardless of missing phenotypes.
+When a trait is missing for part of an admixed or structured cohort, compute its LD scores in its own people with
+`--keep`, as the [simulations](#simulations) did. `LD_REL` is computed with the same people, covariates, annotation and
+`V` weights as the LD scores. `--pairs` works with genome-wide LD scores of any annotation, partitioned or not. It does
+not work with [windowed](LD-scores.md#windowed-ld-scores) LD scores.
+
+LD scores that SUMMIT-MIX composes for an admixed sample without its genotypes
+([Admixed samples](Admixed-cohorts-without-in-sample-LD.md)) hold the LD of all pairs of people, relatives included,
+and have no `LD_REL` columns. The correction for related pairs has not been checked with them. A GWAS fitted with composed LD
+scores should leave out relatives above relatedness 0.0442
+([Things to check](Admixed-cohorts-without-in-sample-LD.md#things-to-check)).
+
+## Summary statistics from other programs
+
+A GWAS made with another program, such as PLINK 2 `--glm`, has no record of the related pairs. The keyword `relatives` adds it. SUMMIT
+computes, from the genotypes and phenotypes, each trait's related-pair moment `REL_M`. It is the part of the SNPs' squared
+association statistics that comes from products of related people's genotypes and phenotypes. By default it is one number per trait. It
+is added to the summary statistics as a constant column, and the fit subtracts it. The estimate stays unbiased for any phenotypic
+covariance between relatives. These commands leave the P values of the GWAS as they are.
+
+The rest of this page describes these commands, standard errors with long-range LD, and the estimation of direct genetic effects
+from siblings (keyword `direct`, [below](#direct-genetic-effects)). [Methods](Methods.md#related-individuals) gives the estimating
+equations. The keyword `relatives` does not combine with `binary`, and h² on the liability scale
 ([PCGC](Binary-traits-and-PCGC.md)) is outside the scope of this page. A 0/1 trait with a least-squares GWAS works as
 described here and gives h² on the observed scale.
 
@@ -38,7 +160,7 @@ variance weight, the share of its variance that the GWAS covariates leave
 `bash example/related_individuals.sh` runs the whole workflow on synthetic sibling pairs, and
 `bash example/direct_effects.sh` runs the direct-effects analysis on synthetic sibships.
 
-## Inputs
+### Inputs
 
 - Genotypes of the GWAS as PLINK 1 files (`.bed`, `.bim`, `.fam`). `summit ldscore relatives` also reads PGEN, and the
   other steps of this page read PLINK 1 files only ([Input files](Input-files.md#genotypes)).
@@ -70,19 +192,17 @@ overstates kinship for people of intermediate ancestry and should not define pai
 PCs on unrelated people and project the relatives onto them (PC-AiR). Families then do not form principal components of
 their own.
 
-## Heritability
+### Heritability
 
-The first command runs the GWAS on everyone. The related-pair step computes `REL_M` for every trait, `append` adds the
-trait's value to its summary statistics, and `summit ldscore relatives` computes in-sample LD scores with the related
-pairs' share. `summit fit relatives` then estimates h².
+Here `gwas/height.tsv` and `gwas/bmi.tsv` are the results of a GWAS of everyone. The related-pair step computes `REL_M` for every
+trait, `append` adds the trait's value to its summary statistics, and `summit ldscore relatives` computes in-sample LD scores with the
+related pairs' share. `summit fit relatives` then estimates h².
 
 ```bash
-summit sumstats --geno study --pheno phenotypes.tsv --covar covariates.tsv --out gwas/study
-
 summit sumstats relatives --geno study --pheno phenotypes.tsv --covar covariates.tsv \
   --pairs pairs.tsv --kinship-col RELATEDNESS --kinship-min 0.0442 --cross --out rel/study
 
-summit sumstats relatives --step append --sumstats gwas/study.sumstats:height \
+summit sumstats relatives --step append --sumstats gwas/height.tsv \
   --rel rel/study.rel_m.tsv --trait height --out gwas/height.rel.tsv
 
 summit ldscore relatives --geno study --covar covariates.tsv \
@@ -92,8 +212,8 @@ summit fit relatives --sumstats gwas/height.rel.tsv --ldscores ld/study --out fi
 ```
 
 `--cross` also writes the values for genetic correlation ([Genetic correlation](#genetic-correlation)), and h² alone
-does not need it. `append` reads one trait of the `summit sumstats` output, named as `gwas/study.sumstats:height`, or
-any text table of summary statistics. Its `--trait` names the trait's row of the `REL_M` table. `append` writes the text
+does not need it. `append` reads a text table of summary statistics
+([Input files](Input-files.md#gwas-summary-statistics)). Its `--trait` names the trait's row of the `REL_M` table. `append` writes the text
 table named by `--out`, here `gwas/height.rel.tsv`. `summit fit relatives` reports h² in `fit/height.results.tsv` and
 `fit/height.log`.
 
@@ -135,45 +255,7 @@ A study that releases summary statistics can add the constant `REL_M` column its
 ([Input files](Input-files.md#gwas-summary-statistics)). Users then fit them with the related pairs excluded and need
 nothing else, unless they compute LD scores in the same sample.
 
-## LD scores
-
-| LD scores | Use when | Fit with |
-|---|---|---|
-| A matched reference, or the study's unrelated subset | The LD-score sample has the ancestry composition of the full GWAS sample | `summit fit` |
-| In-sample, on all GWAS people (`summit ldscore relatives`) | Admixed or structured cohorts | `summit fit relatives` |
-
-In recently admixed cohorts, an unrelated subset chosen by kinship pruning can have a different ancestry composition
-from the full cohort, and therefore different admixture LD. Its LD scores then misstate the LD of the full sample. In a
-UK Biobank admixed cohort this lowered h² by about 9%, and in-sample LD scores removed the bias.
-
-An in-sample LD score is computed from products of genotypes over all pairs of people in the sample, and the related
-pairs contribute to it. `summit ldscore relatives` takes the same pairs and options as the related-pair step and writes
-`ld/study.gw.ldscore.gz` with one `LD_REL_<column>` column per LD-score column. `LD_REL` is the part of that LD score
-that comes from the related pairs. For summary statistics with `REL_M`, the fit subtracts `LD_REL` from the LD scores,
-as `REL_M` removes the pairs' part of the association statistics. Otherwise it uses the LD scores unchanged, and the
-log says which.
-
-`summit fit relatives` runs the same fit as `summit fit` and also stops when the LD scores have no `LD_REL` columns.
-Use it with in-sample LD scores. With LD scores from a matched reference, fit the same summary statistics with
-`summit fit` and no keyword. It takes LD scores without `LD_REL` columns to come from unrelated people.
-
-```bash
-summit fit --sumstats gwas/height.rel.tsv --ldscores reference --out fit/height_reference
-```
-
-The LD-score step uses every person with complete covariates, regardless of missing phenotypes ([Inputs](#inputs)).
-When a trait is missing for part of an admixed or structured cohort, compute its LD scores in its own people with
-`--keep`, as the [simulations](#simulations) did. `LD_REL` is computed with the same people, covariates, annotation and
-`V` weights as the LD scores. `--pairs` works with genome-wide LD scores of any annotation, partitioned or not. It does
-not work with [windowed](LD-scores.md#windowed-ld-scores) or G×E LD scores.
-
-LD scores that SUMMIT-MIX composes for an admixed sample without its genotypes
-([Admixed samples](Admixed-cohorts-without-in-sample-LD.md)) hold the LD of all pairs of people, relatives included,
-and have no `LD_REL` columns. The `REL_M` correction has not been checked with them. A GWAS fitted with composed LD
-scores should leave out relatives above relatedness 0.0442
-([Things to check](Admixed-cohorts-without-in-sample-LD.md#things-to-check)).
-
-## Genetic correlation
+### Genetic correlation
 
 Pair exclusion must cover both h² denominators and the cross-trait moment. After the related-pair step with `--cross`,
 add `REL_M` to both traits' summary statistics, extract the pair's `REL_M12` and fit. The fit also reads each trait's
@@ -189,7 +271,7 @@ for trait in ["height", "bmi"]:
 ```
 
 ```bash
-summit sumstats relatives --step append --sumstats gwas/study.sumstats:bmi \
+summit sumstats relatives --step append --sumstats gwas/bmi.tsv \
   --rel rel/study.rel_m.tsv --trait bmi --out gwas/bmi.rel.tsv
 summit sumstats relatives --step cross-m12 --rel rel/study.rel_m12.tsv \
   --trait height,bmi --out rel/height_bmi.rel_m12.tsv
@@ -208,9 +290,7 @@ others. With in-sample LD scores that carry `LD_REL`, the same LD-score file ser
 The fit also needs the overlapping covariance of the two traits in HE scale, the covariance of each person's own two
 phenotypes. It needs no change for relatives. `--pheno-rg` gives one phenotype file per trait, each with `FID IID` and
 the trait in the last column. `--pheno-rg-cov` gives the covariate file of each
-GWAS. `--overlap-covariance-rg` gives the value directly instead. `summit sumstats` also stores this covariance, but
-`summit fit` uses the stored value only when both inputs are traits of that output. The appended tables of this
-example are separate text files.
+GWAS. `--overlap-covariance-rg` gives the value directly instead.
 
 Two phenotypes measured in different complete-case samples are each projected and normalized in their own sample, as
 in their GWAS. `REL_M12` then sums over related pairs with one member in each sample, with weights `sqrt(V_a V_b)`,
@@ -223,7 +303,7 @@ For many pairs, give `summit fit relatives` an rg manifest
 columns `phen1 phen2 sumstats1 sumstats2` and an optional `rel_m12` column holding each pair's `--rel-m12` file or
 value.
 
-## Inbreeding (optional)
+### Inbreeding (optional)
 
 Each person is also paired with themselves in the h² estimating equation, with the weight `K_ii`, the diagonal of the
 GRM `K`. Inbred people have a larger `K_ii`. When their residual variance is also larger, for example because the
@@ -294,7 +374,10 @@ summit fit relatives --sumstats gwas/height.rel.tsv --ldscores ld/study \
   --long-range-se ld/study_longrange --out fit/height_longrange
 ```
 
-In a sample without relatives, leave out `--pairs` and fit with `summit fit`.
+The statistics of `summit sumstats --pairs` leave out the listed pairs alone, so give this step the same table with
+`--kinship-col KINSHIP --kinship-min 0.0221 --no-closure`, and fit with `summit fit --sumstats gwas/study.sumstats:height`.
+
+In a sample without relatives, leave out `--pairs`.
 
 ```bash
 summit ldscore --geno study --covar covariates.tsv --out ld/all

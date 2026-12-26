@@ -44,7 +44,7 @@ in every command. A few options of single steps differ, and
 | `genes` | rare variants, gene by gene | [Rare variants](Rare-variants.md) |
 | `loco` | after `summit pgs`: what the variants of each chromosome predict of a trait, for GWAS with more power | [Whole-genome predictors](Whole-genome-predictors.md) |
 | `binary` | 0/1 traits, with logistic GWAS and liability-scale models of one trait or a pair | [Binary traits](Binary-traits-and-PCGC.md) |
-| `relatives` | GWAS samples that include related people | [Related individuals](Related-individuals.md) |
+| `relatives` | GWAS samples that include related people, for summary statistics from other programs; SUMMIT's own GWAS has the option `--pairs` | [Related individuals](Related-individuals.md) |
 | `direct` | direct genetic effects estimated from siblings | [Related individuals](Related-individuals.md) |
 | `ancestry` | local ancestry in admixed samples | [Local ancestry](Local-ancestry.md) |
 | `admixed` | LD scores of an admixed GWAS sample, built from reference panels when its genotypes are not available | [Admixed samples](Admixed-cohorts-without-in-sample-LD.md) |

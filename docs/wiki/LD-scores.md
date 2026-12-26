@@ -102,19 +102,18 @@ Windowed LD scores have no V column.
 
 ## Related individuals in the LD sample
 
-When in-sample LD scores include relatives,
-`summit ldscore relatives --pairs pairs.tsv` adds one `LD_REL_<column>` column per
-LD-score column, after the LD scores. The pairs file lists related pairs
-([Commands and options](Commands-and-options.md#data-options)). Each new column
-holds the related pairs' share of that LD score, computed with the same samples,
-covariates, annotation and V weights. `--kinship-col` and `--kinship-min` select the
-listed pairs by a kinship column. By default the listed pairs are joined into
-families, and every pair within a family counts as related. `--no-closure` uses
-only the listed pairs. `summit sumstats relatives` needs the same pairs and options
-([Related individuals](Related-individuals.md)). `summit fit` subtracts LD_REL only
-for summary statistics with a `REL_M` column
-([Input files](Input-files.md#gwas-summary-statistics)) and uses the LD scores
-unchanged otherwise.
+LD scores computed in the people of a GWAS include the products of related pairs. With
+`--pairs`, the table given to `summit sumstats --pairs` or `auto`, `summit ldscore` adds one `LD_REL_<column>` column per
+LD-score column, after the LD scores. Each holds the related pairs' share of that LD
+score, computed with the same people, covariates, annotation and V weights. `summit fit`
+subtracts it for summary statistics that leave the related pairs out, and uses the LD
+scores unchanged otherwise. LD scores from unrelated people need no `--pairs`
+([Related individuals](Related-individuals.md#ld-scores)).
+
+`summit ldscore relatives` is the form for summary statistics from other programs, whose related pairs are chosen with the
+options of `summit sumstats relatives`. `--kinship-col` and `--kinship-min` select the listed pairs by a kinship column. By default
+the listed pairs are joined into families, and every pair within a family counts as related. `--no-closure` uses only the listed
+pairs. Both commands need the same pairs and options.
 
 ## Long-range LD and jackknife standard errors
 

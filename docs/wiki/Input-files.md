@@ -36,6 +36,7 @@ The table lists the formats that each command reads.
 | Command | PLINK 1 | PGEN |
 |---|---|---|
 | `summit ldscore` with no keyword, `gxe`, or `relatives` (its default step) | yes | yes |
+| `summit relatives find` | yes | yes, as hard calls |
 | `summit ldscore relatives --step traces` or `--step longrange` | yes | no |
 | `summit ldscore ancestry --step merge`, `summit fit ancestry --step test`, `summit fit direct` | yes | no |
 | `summit ldscore admixed`, `summit ldmatrix admixed` | yes | yes |
@@ -96,7 +97,8 @@ no genetic effect and in the regression weights. For rg, see the sample-overlap 
 Optional `REL_M` gives, for each SNP, the part of its squared association
 statistic that comes from products of related pairs' phenotypes, for a GWAS that
 includes relatives. `summit fit` subtracts it when
-estimating h². `summit sumstats relatives` computes it from individual-level data.
+estimating h². The output of `summit sumstats --pairs` holds it already. For a GWAS made with
+another program, `summit sumstats relatives` computes it from individual-level data.
 rg also needs `--rel-m12`, the related pairs' share of the cross-trait moment,
 which `summit sumstats relatives --step cross-m12` writes
 ([Related individuals](Related-individuals.md)).

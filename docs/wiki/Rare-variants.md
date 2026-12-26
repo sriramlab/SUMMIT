@@ -70,6 +70,19 @@ dominate the estimates of effects and variances. With `binary`, `P` is that of t
 saddlepoint P values and Firth estimates as in
 [`summit sumstats binary`](Summary-statistics.md#binary-traits).
 
+The variance of a trait can differ between groups of people whose allele frequencies differ too, for example when a disease is more common in
+one ancestry. The tests allow for this. They divide the people of a trait by the variance that the covariates predict, and take carriers for a random draw
+within each group, so the covariates should include the ancestry components.
+
+In versions 1.4.0 and 1.5.0, `P_BURDEN`, `P_SKAT`, `P_ACATV` and `P_GENE` had two faults. They could be several times too small when both the
+prevalence of a 0/1 trait and the allele frequencies differed between ancestries. For 0/1 traits without covariates they were 1 for the genes whose carriers have the
+disease more than twice as often as others, and with a few categorical covariates alone they did not go below a limit, 4 × 10⁻⁹ in one
+example. Continuous covariates such as age or principal components prevented the second fault. Repeat gene tests of 0/1 traits made with
+these versions. The estimates (`BETA`, `H2` and others) and `P` were not affected.
+
+**Related people.** With `--pairs FILE` or `--pairs auto` the tests allow for relatives, and the sums over pairs of people leave the listed pairs out, so that
+`summit fit genes` does not count what relatives share for other reasons ([Related individuals](Related-individuals.md)).
+
 **One variant or several.** A burden can be significant because one variant of the
 gene, or a common variant on the same haplotype, has an effect. `BETA2_PAIRS` uses only pairs of
 people who have no variant of the gene in common. When several variants share the effect,
@@ -108,7 +121,7 @@ two masks.
 
 A mask of synonymous variants is a useful control. Its variance should be near zero, and a larger
 value shows that rare variants carry information on ancestry, relatives or common
-variants that the covariates do not remove. Common variants with strong effects near a gene can be
+variants that the covariates and `--pairs` do not remove. Common variants with strong effects near a gene can be
 added to the covariates.
 
 ## Large files

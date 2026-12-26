@@ -25,6 +25,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | [`summit propagate`](Propagate.md) | the genetic covariance of derived phenotypes | the target sample's phenotypes in `--step loadings` |
 | [`summit report`](Reports.md) | descriptions of SUMMIT outputs and cross-quantile tests | none |
 | [`summit pgs`](Polygenic-scores.md) | polygenic-score weights and scores | genotypes; the scores are participant-level |
+| [`summit relatives find`](Related-individuals.md#the-table-of-related-pairs) | the table of the related pairs of a sample, for `--pairs` | genotypes; the table names people |
 | [`summit epistasis`](Epistasis.md) | gene-by-gene interaction analyses | in its preparation steps; `--step make-inputs`, `prepare` and `train-direction` write files with one row per person |
 
 ## Data options
@@ -45,7 +46,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--annot FILE` | SNP annotation with one column per SNP class; `@` stands for the chromosome number |
 | `--ldscores PATH` | LD scores from `summit ldscore`, as a file name or, for genome-wide LD scores, as the `--out` prefix |
 | `--sumstats FILE ...` | summary statistics, as text tables or as `PREFIX.sumstats:TRAIT` |
-| `--pairs FILE` | related pairs, `IID1 IID2` with optional `FID1 FID2` and kinship columns |
+| `--pairs FILE`, `--pairs auto` | related pairs in the sample, `IID1 IID2` with a column of kinship or relatedness and optional `FID1 FID2`; `auto` finds them from the genotypes and writes `OUT.relatives.tsv` ([Related individuals](Related-individuals.md)) |
 | `--config FILE` | JSON file listing the inputs of a step (`summit ldscore binary`, `summit pgs`) |
 | `--weights DIR` | polygenic-score weights from `summit pgs` |
 

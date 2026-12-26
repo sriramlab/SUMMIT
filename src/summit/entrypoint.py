@@ -11,6 +11,7 @@ def overview() -> str:
     lines = ["usage: summit COMMAND [KEYWORD ...] [options]", "", "commands:"]
     lines += [f"  {c.name:<11} {c.summary}" for c in registry.commands().values()]
     lines += ["", f"keywords (after the command): {', '.join(registry.keywords())}", "",
+              "summit relatives find lists the related people of a sample, for the option --pairs of these commands.",
               "summit COMMAND --help lists the keywords, steps and options of a command; summit --version prints the "
               "version.",
               "summit --help-flags lists the options of the previous, flag-based form (summit --h2, summit --rg, ...), "

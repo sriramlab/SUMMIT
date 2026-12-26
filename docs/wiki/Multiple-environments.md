@@ -198,6 +198,11 @@ Phenotypes must be finite in every selected person.
 [Traits measured in some people](#transferring-the-reference-to-the-traits-people)
 covers the other case.
 
+With related people in the sample, pass a table of the related pairs, `pairs="FILE"`, to `run_trait_batch`, and the fit
+leaves these pairs out ([Related individuals](Related-individuals.md)). `summit relatives find --geno geno/cohort --out FILE` makes the table
+`FILE.relatives.tsv`. Pass the same table to `run_reference` when the reference serves traits measured in some of its people or in other
+people.
+
 ## Reference and trait files
 
 The two steps write their outputs to separate files, here

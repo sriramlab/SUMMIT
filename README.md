@@ -38,10 +38,14 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 | `genes` | tests of rare variants gene by gene, and the variance they explain |
 | `loco` | whole-genome predictors of traits by chromosome, which give the GWAS more power |
 | `binary` | logistic GWAS and liability-scale heritability of 0/1 traits |
-| `relatives` | GWAS samples that include related people |
+| `relatives` | GWAS samples that include related people, for summary statistics from other programs |
 | `direct` | direct genetic effects estimated from siblings |
 | `ancestry` | local ancestry in admixed samples |
 | `admixed` | LD scores of an admixed GWAS sample built from reference panels when its genotypes are not available |
+
+Samples with related people need one option, `--pairs auto` or `--pairs FILE`, which finds
+or reads the related pairs and allows for them
+([Related individuals](docs/wiki/Related-individuals.md)).
 
 Each combination of command and keywords is either validated, experimental or
 refused, and `summit COMMAND KEYWORD --help` says which. `--dry-run` prints the

@@ -119,8 +119,10 @@ covariances between the levels and changes of different traits.
   `genetic_variance_change_beyond_level` was zero in that case. When the change did have
   a genetic part, it was right or up to 40% too small, depending on how people were
   selected.
-- The people are unrelated and of one ancestry group. Relatives often have similar
-  schedules of readings, which inflates the variance of the change and, more strongly, of the start.
+- The people are of one ancestry group, and they are unrelated or the analysis has `--pairs`. Relatives often have similar
+  schedules of readings, which inflates the variance of the change and, more strongly, of the start. With
+  `summit sumstats longitudinal --pairs FILE` or `--pairs auto` the fit leaves related pairs out
+  ([Related individuals](Related-individuals.md)).
   The amount of data per person should not depend on ancestry.
 - Readings after the start of a treatment that changes the trait should be left out of
   the table. They measure the treatment as well as the person.

@@ -56,6 +56,10 @@ others of the same people, such as a `summit sumstats` output. The command stops
 the sample sizes differ by more than 1%, or when the statistics disagree with those of
 the matrix's own people.
 
+Statistics made with `summit sumstats --pairs` or `--loco` work with the same matrix. They record how much the relatives raised the noise and
+how much of the trait's variance the predictors took out, and the command allows for both. The predictors of `--loco` leave out the
+chromosome of the region, so its signals stay, and the smaller noise gives smaller credible sets.
+
 `--reference-ld` declares a matrix from other people, for example a reference panel or
 the output of `summit ldmatrix admixed --error-variance`. The region is then fitted
 twice. The second fit raises the residual variance by the amount that errors in the
