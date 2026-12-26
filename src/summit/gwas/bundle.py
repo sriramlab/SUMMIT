@@ -13,7 +13,8 @@ Contents:
   manifest entries name the family as their model;
 - with --loco the run writes PREFIX.loco.sumstats/ too: the same layout for the traits less the whole-genome predictors of the
   other chromosomes (summit.gwas.loco), whose manifest has the entry `predictor`. The score tests are then in that one. It has
-  overlap_left.npy (chromosomes and one more x traits x traits), what the predictors leave of the overlapping covariances;
+  overlap_left.npy (chromosomes and one more x traits x traits), what the predictors leave of the overlapping covariances, with
+  the products of related people;
 - firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
 - with --pairs, related_c.npy: traits x traits, what the listed pairs of related people add to the mean products of the statistics
   (summit.gwas.related), which the fits take out; the standard errors, and the scores and their variances, are corrected for them;
@@ -314,15 +315,14 @@ def frame_for_fit(path: Path, trait: str | None, after_predictor: bool = False) 
     trait these are the linear-probability estimates.
 
     `after_predictor`: the reader subtracts the column REL_M from the moment 1 + N r^2 - N / n of each variant and can take statistics
-    after a whole-genome predictor. For unrelated people the squared correlation r^2 of a variant with what the predictors of the
-    other chromosomes leave, times the share v of the variance that is left, has the mean v / n + l h2 / M, with the h2 and l of the
-    whole trait. The table gives the standard errors with which r^2 becomes v r^2, and REL_M = (v - 1) N / n."""
+    after a whole-genome predictor. The squared correlation r^2 of a variant with what the predictors of the other chromosomes leave,
+    times the share v of the variance that is left, has the mean f v / n + l h2 / M, with the h2 and l of the whole trait and the
+    factor f for related people (1 without them; Methods.md). The table gives the standard errors with which r^2 becomes v r^2, and
+    REL_M = (f v - 1) N / n."""
     b = Bundle(path)
-    if b.predictor and (b.relatives or not after_predictor):
-        why = ("for people with relatives in the sample, whose weights the LD scores do not have" if after_predictor else
-               "which no longer show the heritability")
-        raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the traits, {why}; use "
-                         f"the least-squares statistics of the same run, {str(path).replace('.loco.', '.')}")
+    if b.predictor and not after_predictor:
+        raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the traits, which no "
+                         f"longer show the heritability; use the least-squares statistics of the same run, {str(path).replace('.loco.', '.')}")
     if trait is None:
         if len(b.traits) != 1:
             raise ValueError(f"{path} holds {len(b.traits)} traits; name one as {path}:TRAIT "
@@ -332,14 +332,24 @@ def frame_for_fit(path: Path, trait: str | None, after_predictor: bool = False) 
         raise ValueError(f"{path} has no trait {trait!r}; it has {', '.join(b.traits[:10])}"
                          f"{' ...' if len(b.traits) > 10 else ''}")
     frame = b.linear_frame(trait)
-    if b.relatives:                              # the fits leave the related pairs out themselves, by the column REL_M
-        root = np.sqrt(b.relatives["inflation"][trait])
-        frame["SE"], frame["Z"], frame["REL_M"] = frame["SE"] / root, frame["Z"] * root, b.related_term(trait, trait)
-    if b.predictor:
-        left, n = b.scale(trait, frame["CHR"].to_numpy())[1], frame["N"] - frame["COV_RANK"] - 1.0
-        more = np.sqrt((1.0 + frame["Z"] ** 2 * (1.0 - left) / (n - 1.0)) / left)
-        frame["SE"], frame["Z"], frame["REL_M"] = frame["SE"] * more, frame["Z"] / more, (left - 1.0) * n.max() / n
+    factor, frame["REL_M"] = _undo(b, trait, frame)
+    if factor is None:
+        return frame.drop(columns="REL_M")
+    root = np.sqrt(factor)
+    frame["SE"], frame["Z"] = frame["SE"] / root, frame["Z"] * root
     return frame
+
+
+def _undo(b: Bundle, trait: str, frame: pd.DataFrame) -> tuple:
+    """For the linear statistics `frame` of a trait: the factor of the squared statistics that a fit takes back, and the part of the
+    moments that it subtracts (REL_M), the one of related pairs or of a predictor (None and 0 without either)."""
+    if b.predictor:
+        noise, left, _ = b.scale(trait, frame["CHR"].to_numpy())
+        n = frame["N"] - frame["COV_RANK"] - 1.0
+        return left * noise / (1.0 + noise * frame["Z"] ** 2 * (1.0 - left) / (n - 1.0)), (left * noise - 1.0) * n.max() / n
+    if b.relatives:                              # the fits leave the related pairs out themselves
+        return b.relatives["inflation"][trait], b.related_term(trait, trait)
+    return None, 0.0
 
 
 def read_like_csv(spec, after_predictor: bool = False, **kwargs) -> pd.DataFrame | None:
@@ -360,12 +370,14 @@ def read_like_csv(spec, after_predictor: bool = False, **kwargs) -> pd.DataFrame
 
 
 def write_text(bundle: Bundle, trait: str, directory: Path) -> Path:
-    """The table of a trait. The columns after those of `frame` are for a fit that reads it. With --pairs, REL_F is the factor by which
-    the squared statistics were divided and REL_M the related people's part (`related_term`); after a predictor, LOCO is Y."""
+    """The table of a trait. The columns after those of `frame` are for a fit that reads it: with --pairs or after a predictor, REL_F is
+    the factor of the squared statistics that a fit takes back and REL_M the part that it subtracts; after a predictor, LOCO is Y."""
     directory.mkdir(parents=True, exist_ok=True)
     frame, family = bundle.frame(trait), bundle.family_of(trait)
     if bundle.predictor:
         frame["LOCO"] = "Y"
+        if family is None:
+            frame["REL_F"], frame["REL_M"] = _undo(bundle, trait, frame)
     elif bundle.relatives:
         frame["REL_M"] = bundle.related_term(trait, trait)
         frame["REL_F"] = (bundle.relatives["inflation"] if family is None else bundle.relatives["score_inflation"][family])[trait]

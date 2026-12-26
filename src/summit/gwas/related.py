@@ -134,6 +134,15 @@ def inflation(setup: Setup, relatives: Relatives, residuals: np.ndarray) -> np.n
     return _positive(out, setup.traits)
 
 
+def noise(relatives: Relatives, residuals: np.ndarray, factor: np.ndarray) -> np.ndarray:
+    """a_s'(I + S) a_t for each two columns of residuals, with the factors `factor` of `inflation` on the diagonal after a division by
+    a_t'a_t."""
+    products = residuals.T @ residuals
+    square, out = np.diag(products), products + relatives.cross(residuals)
+    root = np.sqrt(factor * square / np.diag(out))                       # what the covariates take out of the genotypes
+    return out * np.outer(root, root)
+
+
 def _designs(setup: Setup):
     """The traits that share their people and covariates, with those covariates (0 for other people) and (Z'Z)^-1."""
     first_of, pattern = missing_patterns(setup.obs)

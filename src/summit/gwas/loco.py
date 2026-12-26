@@ -46,7 +46,7 @@ class LocoSetup:
     varied: np.ndarray                  # people of each trait without its most common value
     slope: dict = field(default_factory=dict)      # chromosome -> slope of each trait on its own predictor
     explained: dict = field(default_factory=dict)  # chromosome -> share of each trait's variance after covariates
-    cross: dict = field(default_factory=dict)      # chromosome -> products of what is left of the traits, for traits of variance 1
+    cross: dict = field(default_factory=dict)      # chromosome -> noise in the products of the statistics of the traits, for traits of variance 1
     relatives: Relatives | None = None             # pairs of the people analysed, if there are any
     weights: related_mod.FamilyWeights | None = None
     related: dict = field(default_factory=dict)    # chromosome -> what the weights change (FamilyWeights) and `left`, by trait
@@ -130,11 +130,15 @@ class LocoSetup:
             part[np.ix_(people, sharing)] = raw @ g
         self.slope[chromosome] = slope
         self.explained[chromosome] = 1.0 - np.einsum("ij,ij->j", out, out) / single.yPy
-        self.cross[chromosome] = out.T @ out / np.sqrt(np.outer(single.yPy, single.yPy))
+        size = np.sqrt(single.yPy)
         if self.weights:
             out, found = self.weights(out)
-            found["left"] = np.einsum("ij,ij->j", out, out) / single.yPy / np.square(found["slope"])
+            size = size * found["slope"]
+            found["left"] = np.einsum("ij,ij->j", out, out) / np.square(size)
             self.related[chromosome] = found
+            self.cross[chromosome] = related_mod.noise(self.relatives, out, found["inflation"]) / np.outer(size, size)
+        else:
+            self.cross[chromosome] = out.T @ out / np.outer(size, size)
         return out, part
 
     def setup(self, chromosome: str, log=None) -> Setup:
@@ -183,7 +187,8 @@ class LocoSetup:
                            for t, name in enumerate(self.single.traits)}}
 
     def overlaps(self) -> np.ndarray:
-        """The products of what the predictors leave of each two traits, by chromosome and last for ALL. Call `entry` first."""
+        """What the products of the statistics of each two traits have without any genetic effect, by chromosome and last for ALL: the
+        products of what the predictors leave of the traits, over the same people and over related ones. Call `entry` first."""
         return np.stack([self.cross[c] for c in (*self.store.chromosomes, ALL)])
 
     def _weighted(self, chromosome: str, t: int) -> dict:

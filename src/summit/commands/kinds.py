@@ -121,9 +121,7 @@ def _print_sumstats(d: dict, out) -> None:
         factors = (list(r["inflation"].values()) if "inflation" in r else
                    [part["inflation"] for t in d["predictor"]["traits"].values() for part in t.get("related", {}).values()])
         print(f"related people: {r['pairs']} pair(s) among {r['people']} people; the statistics are corrected for them"
-              + (f" (the squares divided by {min(factors):.3f} to {max(factors):.3f})" if factors else "")
-              + (". Heritability and genetic correlation need the least-squares statistics of the same run" if d.get("predictor") else ""),
-              file=out)
+              + (f" (the squares divided by {min(factors):.3f} to {max(factors):.3f})" if factors else ""), file=out)
     print("traits:", file=out)
     header = f"  {'name':<20} {'model':<9} {'N':>9} {'cases':>8} {'controls':>9} {'variants':>9}  covariates left out"
     print(header, file=out)

@@ -155,14 +155,70 @@ def test_genetic_correlation_after_a_predictor(unrelated):
     np.testing.assert_allclose(_results(t / "single")[column].iloc[0], after[0], rtol=1e-6)
 
 
+@pytest.fixture(scope="module")
+def families(tmp_path_factory):
+    """900 pairs of sibs and 1,200 other people, with the traits of `unrelated`. Sibs share 0.2 of each trait's variance besides their
+    genes, and that part of the traits of the two groups is correlated."""
+    t, rng = tmp_path_factory.mktemp("fit_loco_families"), np.random.default_rng(23)
+    pairs, alone, m, k = 900, 1200, 1500, 5
+    n, freq = 2 * pairs + alone, rng.uniform(0.1, 0.5, m)
+    parents = rng.binomial(1, freq, (pairs, 4, m))
+    pick = lambda a: np.where(rng.random((pairs, m)) < 0.5, parents[:, a], parents[:, a + 1])
+    X = np.concatenate([np.stack([pick(0) + pick(2), pick(0) + pick(2)], axis=1).reshape(2 * pairs, m),
+                        rng.binomial(2, freq, (alone, m))]).astype(float)
+    G = (X - X.mean(0)) / X.std(0)
+    home = np.concatenate([np.repeat(np.arange(pairs), 2), pairs + np.arange(alone)])
+    b = rng.normal(0, np.sqrt(0.5 / m), (m, k))
+    other = 0.5 * b + np.sqrt(0.75) * rng.normal(0, np.sqrt(0.5 / m), (m, k))
+    noise = lambda: np.sqrt(0.2) * rng.normal(size=(n, k))[home] + np.sqrt(0.3) * rng.normal(size=(n, k))
+    e = noise()
+    Y = np.column_stack([G @ b + e, G @ other + 0.6 * e + 0.8 * noise()])
+    H.write_bed(t / "g", X, chrom=np.sort(np.resize(np.arange(1, 11), m)))
+    with open(t / "y.tsv", "w") as handle:
+        handle.write("FID IID " + " ".join(f"{a}{j}" for a in "ab" for j in range(k)) + "\n")
+        handle.writelines(f"fp{i} p{i} " + " ".join(map(repr, map(float, row))) + "\n" for i, row in enumerate(Y))
+    (t / "pairs.txt").write_text("FID1 IID1 FID2 IID2 KINSHIP\n" + "".join(
+        f"fp{2 * i} p{2 * i} fp{2 * i + 1} p{2 * i + 1} 0.25\n" for i in range(pairs)))
+    common = ["--geno", t / "g", "--pheno", t / "y.tsv", "--quiet", "--pairs", t / "pairs.txt"]
+    _ok("pgs", "loco", *common, "--out", t / "pred")
+    _ok("sumstats", *common, "--loco", t / "pred", "--text", "--out", t / "gwas")
+    _ok("ldscore", "--geno", t / "g", "--nvecs", "200", "--quiet", "--pairs", t / "pairs.txt", "--out", t / "ld")
+    return t
+
+
+def test_heritability_and_correlation_after_a_predictor_with_relatives(families):
+    t, found = families, {}
+    for name in ("gwas", "gwas.loco"):
+        h2 = _fit_h2(t, t / f"{name}.sumstats", "h2_" + name.replace(".", "_"))
+        rows = [f"a{j}\tb{j}\t{t / name}.sumstats:a{j}\t{t / name}.sumstats:b{j}" for j in range(5)]
+        (t / f"{name}.pairs.tsv").write_text("\n".join(["phen1\tphen2\tsumstats1\tsumstats2", *rows]) + "\n")
+        _ok("fit", "--sumstats", t / f"{name}.pairs.tsv", "--ldscores", t / "ld", "--out", t / f"{name}.rg", "--quiet")
+        rg = pd.read_csv(t / f"{name}.rg" / "manifest.results.tsv", sep="\t")
+        found[name] = np.array(list(h2.values())), rg[next(c for c in rg if c in ("rg", "rg_total", "total_rg"))].to_numpy()
+    (h2, rg), (h2_after, rg_after) = found["gwas"], found["gwas.loco"]
+    assert abs(h2_after.mean() - 0.5) < 0.04 and abs((h2_after - h2).mean()) < 0.025, (h2, h2_after)
+    assert abs(rg_after.mean() - 0.5) < 0.06 and abs((rg_after - rg).mean()) < 0.04, (rg, rg_after)
+    # The noise is the variance that is left times the factor of the relatives, and without either the estimates are off
+    b, frame = Bundle(t / "gwas.loco.sumstats"), frame_for_fit(t / "gwas.loco.sumstats", "a0", True)
+    of, raw = b.predictor["traits"]["a0"]["related"], b.linear_frame("a0")
+    noise, left = (np.array([of[c][key] for c in raw.CHR]) for key in ("inflation", "variance_left"))
+    n = raw.N - raw.COV_RANK - 1.0
+    r2 = noise * raw.Z ** 2 / (noise * raw.Z ** 2 + n - 1.0)
+    given = frame.BETA ** 2 / frame.SE ** 2 / (frame.BETA ** 2 / frame.SE ** 2 + n - 1.0)
+    np.testing.assert_allclose(given, left * r2, rtol=1e-6)
+    np.testing.assert_allclose(frame.REL_M, noise * left - 1.0, rtol=1e-6)
+    held = np.load(b.path / "overlap_left.npy")
+    np.testing.assert_allclose(held[0, 0, 0], of["1"]["inflation"] * of["1"]["variance_left"], rtol=1e-9)
+    assert np.abs(noise - 1.0).max() > 0.02
+    # a table has what a fit needs
+    text = next((t / "gwas.loco.sumstats" / "text").glob("a0.tsv*"))
+    one = _fit_h2(t, text, "text")
+    np.testing.assert_allclose(next(iter(one.values())), h2_after[0], rtol=1e-4)
+
+
 def test_readers_that_cannot_take_such_statistics_say_so(unrelated, related):
     with pytest.raises(ValueError, match="no longer show the heritability"):
         frame_for_fit(unrelated / "gwas.loco.sumstats", "a0")
     t, geno = related["tmp"], related["prefix"]
-    common = ["--geno", geno, "--pheno", t / "pheno.tsv", "--covar", t / "covar.tsv", "--trait", "q1", "--quiet"]
-    _ok("pgs", "loco", *common, "--pairs", t / "pairs.txt", "--out", t / "pred")
-    _ok("sumstats", *common, "--loco", t / "pred", "--out", t / "after")
-    with pytest.raises(ValueError, match="relatives in the sample.*least-squares statistics"):
-        frame_for_fit(t / "after.loco.sumstats", "q1", True)
     assert main([str(a) for a in ("ldscore", "--geno", geno, "--pairs", t / "pairs.txt", "--ld-wind-kb", "100", "--out", t / "no",
                                   "--quiet")]) != 0

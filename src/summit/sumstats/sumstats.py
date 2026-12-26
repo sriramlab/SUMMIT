@@ -419,7 +419,7 @@ class Sumstats:
 
         covrankcol = _maybe_find_column(cols, ["COV_RANK", "cov_rank", "P_EFF", "p_eff"])
         relcol, factorcol = (_maybe_find_column(cols, [column]) for column in ("REL_M", "REL_F"))
-        if "LOCO" in cols:
+        if "LOCO" in cols and (relcol is None or factorcol is None or not after_predictor):
             raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the trait, which no "
                              "longer show the heritability; use the least-squares statistics of the same run")
         diagcols = [c for c in cols if c in ("REL_S", "REL_LAMBDA", "REL_DIAG") or str(c).startswith("REL_DIAG_")]

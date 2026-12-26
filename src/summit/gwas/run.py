@@ -160,8 +160,9 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 entry = loco.entry()
                 np.save(stage_loco / "overlap_left.npy", loco.overlaps())
                 overlap = {"arrays": [*overlap["arrays"], "overlap_left"], "definition": overlap["definition"] + " overlap_left has, for "
-                           "each chromosome of the predictor and then for a chromosome that it lacks, <l_s, l_t> / sqrt(<r_s, r_s> "
-                           "<r_t, r_t>), where l is what the predictors of the other chromosomes leave of r."}
+                           "each chromosome of the predictor and then for a chromosome that it lacks, <l_s, (I + S) l_t> / sqrt(<r_s, r_s> "
+                           "<r_t, r_t>), where l is what the predictors of the other chromosomes leave of r and S the relatedness of "
+                           "the pairs of --pairs (0 without them)."}
                 write(stage_loco, setup, outputs_loco, predictor=entry, overlap=overlap,
                       **({} if related is None else {"relatives": related.entry(None, least_squares=False)}))
         for name, seconds in summary["timing"].items():
