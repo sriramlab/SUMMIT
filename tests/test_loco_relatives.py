@@ -1,6 +1,8 @@
 """The whole-genome predictor and the tests after it with related people. Synthetic data only."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -11,7 +13,7 @@ from summit.gwas import related as related_mod
 from summit.gwas.bundle import Bundle
 from summit.gwas.run import run_sumstats
 from summit.gwas.setup import prepare
-from summit.loco import fit as loco_fit
+from summit.loco import family as family_mod, fit as loco_fit
 from summit.loco.products import Residuals
 from summit.loco.run import run_loco
 
@@ -82,6 +84,27 @@ def test_scores_are_those_of_fits_without_the_family(tmp_path, monkeypatch, sibs
             assert np.corrcoef(goal, mine)[0, 1] > 0.98
             assert np.polyfit(mine, goal, 1)[0] == pytest.approx(1.0, abs=0.05)
             assert np.std(mine - goal) < 0.12 * np.std(whole - goal)
+
+
+def test_the_spectrum_of_the_relatedness(monkeypatch):
+    """Traits seen in different people: the function that places r and g needs mean 1 / (1 + r k) and mean k / (1 + r k) over the
+    eigenvalues k of S among the people who have the trait."""
+    rng, S = np.random.default_rng(2), np.zeros((900, 900))
+    for start, size, value in [(4 * i, 2, 0.5) for i in range(100)] + [(400 + 10 * i, 6, 0.5) for i in range(30)] + [(700 + 4 * i, 3, 0.25) for i in range(50)]:
+        S[start: start + size, start: start + size] = value * (1 - np.eye(size))
+    observed = rng.random((900, 3)) < np.array([1.0, 0.8, 0.3])
+    monkeypatch.setattr(family_mod, "SIGNS", 3000)                        # of which traits of fewer people would take more draws
+    held = SimpleNamespace(probes=lambda people: np.zeros((len(people), 3)))
+    found = family_mod.Families(_relatives(S), observed, np.zeros((900, 3)), np.ones((900, 1)), 1, held)
+    for t in range(3):
+        o = observed[:, t]
+        k = np.linalg.eigvalsh(S[np.ix_(o, o)])
+        assert found.square[t] == pytest.approx(np.square(k).sum())
+        for r in (0.3, 0.9):
+            alone = o.sum() - found.weights[:, t].sum()
+            assert (found.weights[:, t] / (1 + r * found.values[:, t])).sum() + alone == pytest.approx((1 / (1 + r * k)).sum(), rel=0.005)
+            assert (found.weights[:, t] * found.values[:, t] / (1 + r * found.values[:, t])).sum() == pytest.approx(
+                (k / (1 + r * k)).sum(), rel=0.03)
 
 
 def test_a_fit_without_pairs_does_not_change_and_devices_agree(cohort, monkeypatch):

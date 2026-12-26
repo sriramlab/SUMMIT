@@ -40,7 +40,8 @@ class Families:
         both = observed[relatives.first] & observed[relatives.second]
         self.square = 2.0 * np.square(relatives.relatedness) @ both               # the sum of squares of S, by trait
         patterns, of = np.unique(observed[self.people], axis=1, return_inverse=True)
-        found = [self._spectrum(patterns[:, k].astype(np.float64)) for k in range(patterns.shape[1])]
+        draws = int(np.clip(np.ceil(SIGNS / max(self.people.size, 1)), 1, 16))
+        found = [self._spectrum(patterns[:, k].astype(np.float64), draws) for k in range(patterns.shape[1])]
         self.values, self.weights = (np.tile(np.array([found[k][part] for k in of.ravel()]).T, priors) for part in (0, 1))
         w = probes[self.people]
         self.toward = np.where(w != 0, relatives.matrix @ w, 0.0).astype(np.float32)          # S w
@@ -51,10 +52,9 @@ class Families:
     def _with(self, columns: np.ndarray) -> np.ndarray:
         return np.einsum("ij,ij->j", self.toward, columns, dtype=np.float64)
 
-    def _spectrum(self, seen: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _spectrum(self, seen: np.ndarray, draws: int) -> tuple[np.ndarray, np.ndarray]:
         """Eigenvalues of S among those of `people` that are seen, with how many people each stands for (Gauss quadrature by the Lanczos
-        iteration from random signs)."""
-        draws = int(np.clip(np.ceil(SIGNS / max(seen.sum(), 1.0)), 1, 16))
+        iteration from random signs). The numbers are adjusted to the sums of the eigenvalues, 0, and of their squares, which are known."""
         rng, values, weights = np.random.default_rng(1), np.zeros((draws, STEPS)), np.zeros((draws, STEPS))
         for q in range(draws if seen.any() else 0):
             v = rng.choice(np.array([-1.0, 1.0]), seen.size) * seen / np.sqrt(seen.sum())
@@ -72,7 +72,13 @@ class Families:
                 basis.append(v)
             k, vectors = np.linalg.eigh(np.diag(main) + np.diag(off, 1) + np.diag(off, -1))
             values[q, :k.size], weights[q, :k.size] = np.maximum(k, -1.0), np.square(vectors[0]) * seen.sum() / draws
-        return values.ravel(), weights.ravel()
+        values, weights = values.ravel(), weights.ravel()
+        powers = np.vander(values, 5, increasing=True).T @ weights
+        i, j, s = self.relatives.first, self.relatives.second, self.relatives.relatedness
+        at = np.searchsorted(self.people, np.stack([i, j]))
+        known = np.array([powers[0], 0.0, 2.0 * np.square(s) @ (seen[at[0]] * seen[at[1]])])
+        change = np.linalg.lstsq(powers[np.add.outer(range(3), range(3))], known - powers[:3], rcond=1e-10)[0]
+        return values, np.maximum(weights * (1.0 + np.vander(values, 3, increasing=True) @ change), 0.0)
 
     def shifted(self, shift: np.ndarray) -> None:
         """Z shift has been taken out of the residuals of the probes, besides what the variants predict."""
