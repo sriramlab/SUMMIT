@@ -84,38 +84,23 @@ class Relatives:
         return sparse.csgraph.connected_components(self._matrix(self.relatedness >= DEGREES[-1]), directed=False)[1]
 
     @cached_property
-    def sharing(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Who has copies of an allele of each of `people`, for a rare allele that came into the family once: the cases of a person
-        (first), the weight of each case, its relatives (ptr, and their positions in `people`), and the chance that a relative has a copy.
-
-        Without further knowledge there is one case, with the relatedness S_ij as the chance. Where both parents j and k of a person are
-        listed, the allele comes from either with equal weight, and the chance of another relative r is that of a copy given an allele of
-        that parent, S_jr. If the parents are related, the other parent has the allele as well with the chance S_jk, which splits each of
-        the two cases. Then the person may have a second copy, and a sibling may have a copy from each parent. The same holds for an
-        allele of someone who has children with a relative. Descendants of the person get a copy whatever the parents have."""
+    def sharing(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Of each of `people`, the relatives (ptr, and their positions in `people`), the chance that a relative has a given allele of
+        the person, S_ij, and its side: 0 when that does not depend on the parent the allele came from, else 1 or 2 for that parent.
+        The parents are two first-degree relatives who are not related to each other. A relative of one of them alone is on that side."""
         s = self.matrix.sorted_indices()
+        side = np.zeros(s.nnz, np.uint8)
         near = s.data >= DEGREES[1]
         close = np.add.reduceat(np.r_[near, False].astype(np.int64), s.indptr[:-1]) if s.nnz else np.zeros(0, np.int64)
-        first, weight, relative, chance = [0], [], [], []
-        for i in range(self.people.size):
+        related = lambda i: s.indices[s.indptr[i]: s.indptr[i + 1]]
+        for i in np.flatnonzero(close >= 2):
             of = slice(s.indptr[i], s.indptr[i + 1])
-            several = close[i] >= 2 or close[i] == 1 < of.stop - of.start
-            cases = _cases(s, i, s.indices[of], s.data[of], near[of]) if several else None
-            for part, who, odds in cases or [(1.0, s.indices[of], s.data[of])]:
-                weight.append(part); relative.append(who); chance.append(odds)
-            first.append(len(weight))
-        joined = lambda parts, kind: np.concatenate(parts).astype(kind) if parts else np.zeros(0, kind)
-        return (np.array(first, np.int64), np.array(weight, np.float64), np.r_[0, np.cumsum([len(who) for who in relative], dtype=np.int64)],
-                joined(relative, np.int32), np.clip(joined(chance, np.float64), 0.0, 1.0))
-
-    @cached_property
-    def inbreeding(self) -> np.ndarray:
-        """Of each of `people`, the chance that the two alleles are copies of one, where both parents are listed and related."""
-        first, weight, ptr, relative, chance = self.sharing
-        case = np.repeat(np.arange(weight.size), np.diff(ptr))
-        owner = np.repeat(np.arange(self.people.size), np.diff(first))[case]
-        own = relative == owner
-        return np.bincount(owner[own], (weight[case] * chance)[own], self.people.size)
+            others, first = s.indices[of], s.indices[of][near[of]]
+            parents = next(((j, k) for j in first for k in first if j < k and k not in related(j)), None)
+            if parents is not None:
+                one, two = (np.isin(others, np.r_[j, related(j)]) for j in parents)
+                side[of] = np.where(one & ~two, 1, np.where(two & ~one, 2, 0))
+        return s.indptr.astype(np.int64), s.indices.astype(np.int32), np.clip(s.data, 0.0, 1.0), side
 
     def products(self, a: np.ndarray, b: np.ndarray | None = None) -> np.ndarray:
         """a'S b, column by column. Rows are people, with 0 for those who do not take part."""
@@ -138,52 +123,6 @@ class Relatives:
             free = seen.sum() - np.einsum("kl,lk->", inverse, design.T @ design)
             ratio *= free / (free - np.einsum("kl,lk->", inverse, self.cross(design)))
         return ratio
-
-
-def _cases(s: sparse.csr_matrix, i: int, others: np.ndarray, r: np.ndarray, near: np.ndarray) -> list[tuple] | None:
-    """The cases of person i (Relatives.sharing) as (weight, relatives, chances), from the relatedness r of `others`. None: only one."""
-    def to(k: int) -> np.ndarray:                                          # the relatedness of others[k] with the others, 1 with itself
-        of = slice(s.indptr[others[k]], s.indptr[others[k] + 1])
-        at = np.minimum(np.searchsorted(others, s.indices[of]), others.size - 1)
-        here, found = others[at] == s.indices[of], np.zeros(others.size)
-        found[at[here]] = s.data[of][here]
-        found[k] = 1.0
-        return found
-
-    # Both parents j and k have S_ij + S_ik = 1 + S_jk. Of two other first-degree relatives, who are related, the sum is 1.
-    first = np.flatnonzero(near)
-    rows = {k: to(k) for k in first} if first.size > 1 else {}
-    shared, j, k = min(((rows[j][k], j, k) for j in rows for k in rows if j < k and
-                        (rows[j][k] < DEGREES[2] or rows[j][k] < DEGREES[1] and r[j] + r[k] > 1.0 + 0.5 * rows[j][k])), default=(0.0, -1, -1))
-    if j >= 0:
-        a, b = rows[j], rows[k]
-        mean = 0.5 * (a + b)
-        descends = r > 1.5 * mean                                          # or a twin: more than the parents' relatedness gives
-        twice, origins = near & ~descends, ((j, k, a, b), (k, j, b, a))    # siblings can have a copy from each parent
-    else:                                                                  # a relative with whom i has a child
-        for k in np.flatnonzero(~near):
-            b = to(k)
-            twice = near & (b >= DEGREES[1]) & (r + b > 1.0 + 0.5 * r[k])
-            if twice.any():
-                break
-        else:
-            return None
-        shared, mean, descends, origins = r[k], r, np.zeros(others.size, bool), ((-1, k, r, b),)
-    fit, cases = r / np.where(mean > 0, mean, 1.0), []
-    for own, other, x, z in origins:
-        # the chance of a copy through the one parent and through the other, given that each has the allele
-        one, two = (np.where(descends, given, (u - shared * v) / (1.0 - shared ** 2) * fit) for u, v, given in ((x, z, r), (z, x, 0.0)))
-        rest = np.ones(others.size, bool)
-        rest[[p for p in (own, other) if p >= 0]] = False
-        single, both = rest & ~twice, rest & twice
-        base = (others[[own]], np.ones(1)) if own >= 0 else (others[:0], np.zeros(0))
-        part = 1.0 / len(origins)
-        cases.append((part * (1.0 - shared), base, (others[rest], one[rest])))
-        if shared > 0:
-            cases.append((part * shared, base, (others[[other]], np.ones(1)), (others[both], one[both]), (others[both], two[both]),
-                          (others[single], 1.0 - (1.0 - one[single]) * (1.0 - two[single])),
-                          (np.full(int(own >= 0), i), np.full(int(own >= 0), 0.5))))        # the second copy of i, who is a child of both
-    return [(part, *(np.concatenate(v) for v in zip(*pieces))) for part, *pieces in cases]
 
 
 class Combination:
