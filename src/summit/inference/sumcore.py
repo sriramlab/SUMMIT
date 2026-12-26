@@ -491,12 +491,13 @@ class Sumcore:
         )
 
         rel_m12, rel_s12 = self._related_pair_cross_moment(matched1, matched2, tv.ldscores_rel is not None)
+        pairs_out = rel_m12 is not None and not all(getattr(a.sumstats, "after_predictor", None) == "Y" for a in (aligned1, aligned2))
         diag1, diag2 = self._diagonal_inputs(aligned1, aligned2, main_mask, rel_s12)
-        if rel_m12 is not None and tv.ldscores_rel is not None:
+        if pairs_out and tv.ldscores_rel is not None:
             tv = tv.pair_excluded()
             if self.log is not None:
                 self.log._log("[relatives] subtracting the LD_REL columns from the LD scores (related pairs excluded).")
-        elif rel_m12 is not None and self.log is not None:
+        elif pairs_out and self.log is not None:
             self.log._log("[relatives] the LD-score file has no LD_REL columns: the LD scores are taken to come from "
                           "unrelated individuals.")
         elif tv.ldscores_rel is not None and self.log is not None:

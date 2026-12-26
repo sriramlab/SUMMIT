@@ -173,7 +173,7 @@ estimate U/I with standard error 1/√I, where U is the score and I its variance
 These logistic estimates are on the log odds scale. For h² and rg, fit the linear
 estimates stored in the directory. After a run with `--pairs` the tables also have the columns `REL_M` and `REL_F`, by which `summit fit`
 leaves the related pairs out of h². An rg needs the directory. The tables of statistics made after a whole-genome predictor have these two columns and
-`LOCO`, the share of the trait's variance that the predictors took out for the chromosome, and `summit fit` allows for it.
+`LOCO`, which is `PAIRS` when related people are allowed for and `Y` when they are not. `summit fit` allows for both.
 
 ## The stored overlapping covariance
 

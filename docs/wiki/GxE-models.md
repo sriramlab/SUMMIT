@@ -189,9 +189,9 @@ different quantity, and the fit rejects such files.
 `--loco PREFIX` takes the predictors of [`summit pgs loco`](Whole-genome-predictors.md), made with the same people, traits and covariates. Each trait then
 gets a second set of files, `SCORES.loco.TRAIT.*`, whose scores leave out what the other chromosomes predict of the trait. The example continues the one above.
 `summit fit gxe --sumstats SCORES.loco.TRAIT` fits them in the same way. The additive effects of the other
-chromosomes are noise for G×E, so its standard errors fall by about the share of the trait's variance that the predictors explain. G and G×E are then
-the variances of effects within chromosomes, as for [h²](Whole-genome-predictors.md#example). They are smaller than those without predictors when the
-genetic values of different chromosomes are correlated, as with assortative mating, and their ratio stays the same if effects grow with the
+chromosomes are noise for G×E, so its standard errors fall by up to the share of the trait's variance that the predictors explain, and by less when the variance of
+the trait changes with the context. When the genetic values of different chromosomes are correlated, as with assortative mating, G and G×E are smaller than
+without predictors, as for [h²](Whole-genome-predictors.md#example). Their ratio stays the same if effects grow with the
 context in proportion ([Methods](Methods.md#whole-genome-predictors)).
 
 ```bash

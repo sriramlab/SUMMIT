@@ -150,7 +150,7 @@ since the variance or the number of people is then wrong.
 The scaling is for GWAS of unrelated people. With relatives in the sample the noise of the statistics also depends on the kinship and on what relatives
 share, which the file does not show. Use `summit pgs loco --pairs` and `summit sumstats --loco` for them
 ([Whole-genome predictors](Whole-genome-predictors.md)). Estimates of odds ratios cannot be used.
-The h² is that of effects within chromosomes, as [explained there](Whole-genome-predictors.md#example).
+The h² can be lower than that of least-squares statistics, as [explained there](Whole-genome-predictors.md#example).
 
 For rg with another trait, leave out `--pheno-rg` and `--overlap-covariance-rg` when the two GWAS have people in common. `summit fit` then estimates the overlapping covariance
 from the statistics, which is right after a predictor too. For GWAS without common people give `--overlap-covariance-rg 0`.

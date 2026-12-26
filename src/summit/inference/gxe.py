@@ -2353,7 +2353,7 @@ def _fit_prepared_trait(
     if predictor is not None:
         low, high = (f"{100 * value:.0f}" for value in (min(predictor["variance_explained"]), max(predictor["variance_explained"])))
         notes.append(f"the scores leave out what the other chromosomes predict ({predictor['directory']}), {low} to {high}% of the trait's "
-                     "variance; G is then the variance of the effects within chromosomes")
+                     "variance; G and G×E then lack part of what correlated genetic values of different chromosomes add")
     record = _person_level.record(requested_person_level, status, diagnostics)
     between_record = {"requested": requested_crossblock, "status": crossblock_status,
                       "method": _crossblock.METHOD if crossblock_status == "applied" else None}

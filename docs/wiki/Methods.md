@@ -1496,16 +1496,19 @@ among 1, 1/2, 1/4, 1/8 and 0 for which this is largest.
 **h² and rg after the predictors.** The squared correlation `ρ_j²` of a variant with `r_c`, times the share `v_c` of the trait's variance that `r_c`
 has, has for unrelated people the expectation `v_c / n + ℓ_j h² / M` with the LD score `ℓ_j` and the `h²` of the whole trait. `summit fit` subtracts `v_c / n` in the place of `1/n`
 when it is given the statistics after the predictors, and for rg the corresponding part of the overlapping covariance. The estimates have less noise by the
-share that the predictors explain. The predictors of the other chromosomes also take out what these chromosomes predict of the genetic values of chromosome c. The estimate
-is then that of effects within chromosomes, and it differs from the one of the least-squares statistics when genetic values of different
-chromosomes are correlated, as with assortative mating or population structure.
+share that the predictors explain. The predictors of the other chromosomes also take out what these chromosomes predict of the genetic values of chromosome c.
+When genetic values of different chromosomes are correlated, as with assortative mating or population structure, the estimate from least-squares statistics
+includes what the correlation adds. Predictors that explain the share R² of the trait's variance take about the share `R²/h²` of it out, so
+the estimate lies between that of the effects alone and the least-squares one, and moves towards the former with the size of the sample.
 
 With `--pairs` the statistics come from `a = P W⁻¹ r_c / g`. Let `K_c` be the relatedness matrix of the variants of the chromosome and `D` its deviation from
 the pedigree, `K_c = I + S + D`. The deviations of different pairs have the covariance of the sampling of genotypes in the pedigree,
 `Cov(D_il, D_km) ∝ (I + S)_ik (I + S)_lm + (I + S)_im (I + S)_lk`. The part of `a'K_c a` that grows with the LD scores is then proportional to
 `tr(W⁻¹(I + S))² / g² = n²`, as without weights, up to a term of the relative size 1/n. The rest is `a'(I + S)a`, a function of the
 trait and the pairs. One number per trait and chromosome is therefore enough, and `summit fit` subtracts `a'(I + S)a / n²` in the place of `v_c / n`. For rg of
-the traits s and t it is `a_s'(I + S)a_t / n_s n_t`.
+the traits s and t it is `a_s'(I + S)a_t / n_s n_t`. Two things are left out. Siblings share long segments, so that a variant is correlated with more of its chromosome among
+them than in the population, which adds about 1% to h² in a sample of 5,000 sib pairs and nothing visible in a biobank. The weights also count the
+differences between siblings more than those between families, so the estimate moves towards the effects within families where these differ.
 
 **Statistics of other programs.** The effect `b_j` that BOLT-LMM or REGENIE gives for unrelated people is on the scale of the trait, and its standard error is that of
 a trait with the variance of `r_c`. With the genotype variance `2 p_j (1 - p_j)` and the trait's variance V, `summit sumstats mixed` takes `v_c` to be the median of
@@ -1525,7 +1528,7 @@ the column `REL_M` of the tables. The equations, N×E and the residual moments a
 pairs in the scores of chromosome c, `Σ K_c(a, b) r_ca r_cb / R`. The [person-level](#person-level-variance) sums `y_fc` take the scores of the
 weighted phenotypes times those of `r_c`, brought to the same diagonal.
 
-The estimates of G and G×E are those of effects within chromosomes, as for h². When the genetic values of the chromosomes are correlated and all effects grow with E in
+When the genetic values of the chromosomes are correlated and all effects grow with E in
 the same proportion, the predictors take the same share out of both, and G×E / G stays the same. With slopes that do not depend on E they would take it
 out of G alone. G×E effects that are independent of the additive ones are not in the predictors, and the expectation of their variance
 does not change. The [between-block](#between-block-signal-covariance) term is computed as without predictors, which is an upper bound here.

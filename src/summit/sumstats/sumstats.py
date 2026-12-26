@@ -308,7 +308,10 @@ class Sumstats:
         read_top=None,
         rel_m=None,
         rel_diag=None,
+        after_predictor=None,
     ):
+        # statistics after a whole-genome predictor: "PAIRS" when REL_M also has the part of related people, "Y" when it does not
+        self.after_predictor = after_predictor
         self.snps = np.asarray(snps, dtype=str)
         # Optional per-SNP related-pair HE moment (REL_M column; see summit.relatives).
         # It is invariant to allele orientation, so no flipping is needed on alignment.
@@ -434,6 +437,7 @@ class Sumstats:
             usecols.append(covrankcol)
         usecols.extend(column for column in (relcol, factorcol) if column is not None)
         usecols.extend(diagcols)
+        usecols.extend(["LOCO"] if "LOCO" in cols else [])
         usecols = list(dict.fromkeys(usecols))
 
         df = utils._read_csv_maybe_chr_split(
@@ -459,6 +463,7 @@ class Sumstats:
             rename_map[relcol] = "REL_M"
 
         df = df.rename(columns=rename_map)
+        mark = str(df.pop("LOCO").iloc[0]) if "LOCO" in df and len(df) else None
         df["SNP"] = df["SNP"].astype(str)
         df["A1"] = df["A1"].astype(str).str.upper()
         df["A2"] = df["A2"].astype(str).str.upper()
@@ -516,6 +521,10 @@ class Sumstats:
         if relcol is not None:
             bad_rel = ~np.isfinite(df["REL_M"].to_numpy(dtype=np.float64, copy=False))
             if log is not None:
+                if mark is not None:
+                    log._log(f"[loco] [{name or path}] the statistics are for what predictors of the other chromosomes leave of the trait. "
+                             "h2 and genetic covariances then lack part of what correlated genetic values of different chromosomes add "
+                             "(assortative mating, population structure), the more the better the predictor is.")
                 nval = int(np.unique(df["REL_M"].to_numpy(dtype=np.float64, copy=False)[~bad_rel]).size)
                 log._log(
                     f"[relatives] [{name or path}] REL_M present ({nval} distinct value(s)"
@@ -629,6 +638,7 @@ class Sumstats:
             read_top=read_top,
             rel_m=(df["REL_M"].to_numpy(dtype=np.float64, copy=False) if relcol is not None else None),
             rel_diag=({c: df[c].to_numpy(dtype=np.float64, copy=False) for c in diagcols} if diagcols else None),
+            after_predictor=mark,
         )
 
     def align_to_trace(self, trace) -> AlignedSumstats:

@@ -122,6 +122,8 @@ def test_heritability_after_a_predictor(unrelated):
     for group, true in (("a", 0.6), ("b", 0.3)):
         x, y = (np.array([found[f"{group}{j}"] for j in range(5)]) for found in (plain, after))
         assert abs(y.mean() - true) < 0.045 and abs((y - x).mean()) < 0.03, (group, x, y)
+    log = (t / "gwas_loco_sumstats.log").read_text()
+    assert "[loco] [a0]" in log and "leave related pairs out" not in log and "[loco]" not in (t / "gwas_sumstats.log").read_text()
     # the moments: those of dense algebra, for one trait
     b, frame = Bundle(t / "gwas.loco.sumstats"), frame_for_fit(t / "gwas.loco.sumstats", "a0", True)
     left = 1.0 - np.array(b.predictor["traits"]["a0"]["variance_explained"])[frame.CHR.astype(int) - 1]
@@ -255,6 +257,7 @@ def test_heritability_and_correlation_after_a_predictor_with_relatives(families)
     # a table has what a fit needs
     text = next((t / "gwas.loco.sumstats" / "text").glob("a0.tsv*"))
     one = _fit_h2(t, text, "text")
+    assert "subtracting the LD_REL columns" in (t / "text.log").read_text() and set(pd.read_csv(text, sep="\t").LOCO) == {"PAIRS"}
     np.testing.assert_allclose(next(iter(one.values())), h2_after[0], rtol=1e-4)
 
 

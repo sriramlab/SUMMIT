@@ -318,7 +318,7 @@ def frame_for_fit(path: Path, trait: str | None, after_predictor: bool = False) 
     after a whole-genome predictor. The squared correlation r^2 of a variant with what the predictors of the other chromosomes leave,
     times the share v of the variance that is left, has the mean f v / n + l h2 / M, with the h2 and l of the whole trait and the
     factor f for related people (1 without them; Methods.md). The table gives the standard errors with which r^2 becomes v r^2, and
-    REL_M = (f v - 1) N / n."""
+    REL_M = (f v - 1) N / n. The column LOCO marks such statistics, with PAIRS if related people are accounted for and Y if not."""
     b = Bundle(path)
     if b.predictor and not after_predictor:
         raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the traits, which no "
@@ -335,9 +335,15 @@ def frame_for_fit(path: Path, trait: str | None, after_predictor: bool = False) 
     factor, frame["REL_M"] = _undo(b, trait, frame)
     if factor is None:
         return frame.drop(columns="REL_M")
+    if b.predictor:
+        frame["LOCO"], frame["REL_F"] = _mark(b, trait), 1.0            # the factor is in the standard errors below
     root = np.sqrt(factor)
     frame["SE"], frame["Z"] = frame["SE"] / root, frame["Z"] * root
     return frame
+
+
+def _mark(b: Bundle, trait: str) -> str:
+    return "PAIRS" if b.predictor["traits"][trait].get("related") else "Y"
 
 
 def _undo(b: Bundle, trait: str, frame: pd.DataFrame) -> tuple:
@@ -371,11 +377,11 @@ def read_like_csv(spec, after_predictor: bool = False, **kwargs) -> pd.DataFrame
 
 def write_text(bundle: Bundle, trait: str, directory: Path) -> Path:
     """The table of a trait. The columns after those of `frame` are for a fit that reads it: with --pairs or after a predictor, REL_F is
-    the factor of the squared statistics that a fit takes back and REL_M the part that it subtracts; after a predictor, LOCO is Y."""
+    the factor of the squared statistics that a fit takes back and REL_M the part that it subtracts; after a predictor, LOCO is Y, or PAIRS with related people."""
     directory.mkdir(parents=True, exist_ok=True)
     frame, family = bundle.frame(trait), bundle.family_of(trait)
     if bundle.predictor:
-        frame["LOCO"] = "Y"
+        frame["LOCO"] = _mark(bundle, trait)
         if family is None:
             frame["REL_F"], frame["REL_M"] = _undo(bundle, trait, frame)
     elif bundle.relatives:

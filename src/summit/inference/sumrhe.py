@@ -293,7 +293,7 @@ class Sumrhe:
 
     def _exclude_related_pairs(self, ss) -> bool:
         """Subtract LD_REL for sumstats with REL_M; LD scores without LD_REL are taken to be from unrelated samples."""
-        has_rel_m = getattr(ss, "rel_m", None) is not None
+        has_rel_m = getattr(ss, "rel_m", None) is not None and getattr(ss, "after_predictor", None) != "Y"
         has_ld_rel = self.trace.ldscores_rel is not None
         note = None
         if has_rel_m and has_ld_rel:
