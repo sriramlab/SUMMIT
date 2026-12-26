@@ -172,14 +172,15 @@ def varied(values: np.ndarray) -> int:
 
 
 def slopes(x: np.ndarray, y: np.ndarray, own: np.ndarray, people: np.ndarray) -> np.ndarray:
-    """The least-squares slopes (predictors x traits) of the traits y on the predictors x, both after the covariates. Column own[t] of x
-    is the predictor of trait t itself, the only one in use when the trait has fewer than FEWEST `people` for each of them."""
+    """The least-squares slopes (predictors x traits) of the traits y on the predictors x, both after the covariates. The columns own[t]
+    (one or an array of them) of x belong to trait t itself, and are the only ones in use when it has fewer than FEWEST `people` for each of them."""
     size = np.sqrt(np.einsum("ij,ij->j", x, x))
     size[size == 0] = 1.0
     gram, toward, g = x.T @ x / np.outer(size, size), x.T @ y / size[:, None], np.zeros((x.shape[1], y.shape[1]))
-    one_each = own, np.arange(own.size)
-    g[one_each] = toward[one_each]
     many = people >= FEWEST * x.shape[1]
+    for t in np.flatnonzero(~many):
+        of = np.atleast_1d(own[t])
+        g[of, t] = np.linalg.pinv(gram[np.ix_(of, of)], rcond=1e-6, hermitian=True) @ toward[of, t]
     if many.any():
         g[:, many] = np.linalg.pinv(gram, rcond=1e-6, hermitian=True) @ toward[:, many]
     return g / size[:, None]

@@ -59,9 +59,10 @@ def _left(d, after, chromosome):
     e = (d["E"] - d["E"].mean()) / d["E"].std(ddof=1)
     Z = np.column_stack([np.ones(len(e)), e, d["covar"]])
     others = after["predictors"][:, [c != chromosome for c in after["chromosomes"]]].sum(axis=1).T
+    others = np.column_stack([others, e[:, None] * others])
     x = others - Z @ np.linalg.lstsq(Z, others, rcond=None)[0]
     y = _dense(d)[2]
-    used = lambda t: x if len(e) >= 2 * core_loco.FEWEST else x[:, [t]]
+    used = lambda t: x if len(e) - 1 >= 4 * core_loco.FEWEST else x[:, [t, 2 + t]]
     return np.column_stack([y[:, t] - used(t) @ np.linalg.lstsq(used(t), y[:, t], rcond=None)[0] for t in range(2)])
 
 

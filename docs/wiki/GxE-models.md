@@ -184,6 +184,26 @@ The fit needs the marginal interaction score of each SNP. A conditional
 interaction statistic, such as the `ADDxE` coefficient of PLINK, measures a
 different quantity, and the fit rejects such files.
 
+#### After whole-genome predictors
+
+`--loco PREFIX` takes the predictors of [`summit pgs loco`](Whole-genome-predictors.md), made with the same people, traits and covariates. Each trait then
+gets a second set of files, `SCORES.loco.TRAIT.*`, whose scores leave out what the other chromosomes predict of the trait. The example continues the one above.
+`summit fit gxe --sumstats SCORES.loco.TRAIT` fits them in the same way. The additive effects of the other
+chromosomes are noise for G×E, so its standard errors fall by about the share of the trait's variance that the predictors explain. G and G×E are then
+the variances of effects within chromosomes, as for [h²](Whole-genome-predictors.md#example). They are smaller than those without predictors when the
+genetic values of different chromosomes are correlated, as with assortative mating, and their ratio stays the same if effects grow with the
+context in proportion ([Methods](Methods.md#whole-genome-predictors)).
+
+```bash
+summit pgs loco --geno data/small --pheno data/traits.tsv --covar data/small.cov --seed 1 --out pred/traits
+summit sumstats gxe --ldscores gxe/ref --geno data/small --contexts data/small.env \
+  --covar data/small.cov --pheno data/traits.tsv --loco pred/traits --out gxe/after
+summit fit gxe --ldscores gxe/ref --sumstats gxe/after.loco.trait_a --njack 20 --out gxe/trait_a_after
+```
+
+With relatives in the sample, give `--pairs` to `summit pgs loco`. This step then takes the pairs from the predictors. The option needs the default
+scaling, and it is not available for a different study cohort.
+
 ### The fit: `summit fit gxe`
 
 `--sumstats` takes one trait's prefix `SCORES.TRAIT`, where SCORES is the

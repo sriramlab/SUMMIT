@@ -1334,9 +1334,11 @@ second degree or closer are in one stratum, that of their mean variance, since a
 
 **Related people.** With `--pairs`, people who have copies of an allele from one ancestor form a cluster C, and the clusters of a rare variant are a
 Poisson process given the number of alleles seen. A relative k of a carrier i is in the cluster of an allele of i with probability `S_ik`, the
-relatedness. Relatives join independently of each other, as siblings do when i is their parent or one of them. Where both parents of i are
-among the people, an allele of i comes from one of them, and the relatives on that parent's side join with probability `2 S_ik` and those on the other side
-do not. Every cluster is met from each of its members, so with `E_i` the expectation over the cluster of an allele of person i
+relatedness. Relatives join independently of each other, as siblings do when i is their parent or one of them. Where both parents j and j' of i are
+among the people, an allele of i comes from one of them, say j, and another relative k joins with the probability `S_jk`, or `S_ik` when k descends from i.
+If the parents are related, j' has a copy of the same allele with the probability `S_jj'`. Then i has a second copy with probability 1/2, and a
+sibling of i can have a copy from each parent. The same holds for an allele of j, whose children can have copies from both parents. The product in
+the equations below counts a person once for each copy. Every cluster is met from each of its members, so with `E_i` the expectation over the cluster of an allele of person i
 
 ```text
 K(z) = (1/n) Σ_i { E_i[ Π_C x exp(z r_k) / |C| ] - E_i[ 1 / |C| ] } - log x,     (1/n) Σ_i E_i[ Π_C x exp(z r_k) ] = 1,
@@ -1348,11 +1350,12 @@ relatives within a stratum. The variance `Σ_i r_i (r_i + Σ_k S_ik r_k) / n` ca
 many relatives have other residuals than the rest, and `z²/2` times the difference is added to K. The P value of a common variant is then
 that of its statistic divided by κ.
 
-The clusters are exact for sibships and for parents with their children, and without relatives K is `log mean_i exp(z r_i)`. They are approximate for a twin
-with other relatives, for three generations and for children of related parents. In simulated families, P values below 10⁻⁴ of
+The clusters are exact for sibships and for parents with their children, also when the parents are related, and without relatives K is
+`log mean_i exp(z r_i)`. They are approximate for a twin with other relatives and for three generations. Children of related parents who are not both
+among the people are taken for children of unrelated ones, because the pairs do not show that they can have two copies. In simulated families, P values below 10⁻⁴ of
 skewed and 0/1 traits were less than three times as frequent as they should be, also with a trait frequency of 0.5% and with parents and children whose
 traits have different variances. P values below 10⁻⁵ were up to four times as frequent for
-skewed traits and fewer than five alleles, and three to five times with children of cousins at any number of alleles.
+skewed traits and fewer than five alleles, and three to five times with children of cousins whose parents were not in the sample.
 
 Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
 one standard deviation above its mean, its P value is
@@ -1492,13 +1495,37 @@ W is, with κ computed from `a`, and wrong weights cost power but not validity. 
 `g = tr(W⁻¹(I + S)) / n`, and is divided by g. The power is that of `g² (r_c'r_c) / (κ a'a)` times as many people without weights, and SUMMIT uses the q
 among 1, 1/2, 1/4, 1/8 and 0 for which this is largest.
 
-**h² and rg after the predictors.** For unrelated people the squared correlation `ρ_j²` of a variant with `r_c`, times the share `v_c` of the trait's variance that `r_c`
-has, has the expectation `v_c / n + ℓ_j h² / M` with the LD score `ℓ_j` and the `h²` of the whole trait. `summit fit` subtracts `v_c / n` in the place of `1/n`
+**h² and rg after the predictors.** The squared correlation `ρ_j²` of a variant with `r_c`, times the share `v_c` of the trait's variance that `r_c`
+has, has for unrelated people the expectation `v_c / n + ℓ_j h² / M` with the LD score `ℓ_j` and the `h²` of the whole trait. `summit fit` subtracts `v_c / n` in the place of `1/n`
 when it is given the statistics after the predictors, and for rg the corresponding part of the overlapping covariance. The estimates have less noise by the
 share that the predictors explain. The predictors of the other chromosomes also take out what these chromosomes predict of the genetic values of chromosome c. The estimate
 is then that of effects within chromosomes, and it differs from the one of the least-squares statistics when genetic values of different
-chromosomes are correlated, as with assortative mating or population structure. With `--pairs` the weights change the LD scores that the statistics follow, and `summit fit` takes
-the least-squares statistics alone.
+chromosomes are correlated, as with assortative mating or population structure.
+
+With `--pairs` the statistics come from `a = P W⁻¹ r_c / g`. Let `K_c` be the relatedness matrix of the variants of the chromosome and `D` its deviation from
+the pedigree, `K_c = I + S + D`. The deviations of different pairs have the covariance of the sampling of genotypes in the pedigree,
+`Cov(D_il, D_km) ∝ (I + S)_ik (I + S)_lm + (I + S)_im (I + S)_lk`. The part of `a'K_c a` that grows with the LD scores is then proportional to
+`tr(W⁻¹(I + S))² / g² = n²`, as without weights, up to a term of the relative size 1/n. The rest is `a'(I + S)a`, a function of the
+trait and the pairs. One number per trait and chromosome is therefore enough, and `summit fit` subtracts `a'(I + S)a / n²` in the place of `v_c / n`. For rg of
+the traits s and t it is `a_s'(I + S)a_t / n_s n_t`.
+
+**G×E after the predictors.** `summit sumstats gxe --loco` multiplies the variants of chromosome c, and their products with the context E, with
+`r_c = y - L_c g_c - E L_c g'_c`. The slopes on the predictors may thus depend on E. Products of different people keep the additive and G×E effects of chromosome c, on the scale of the trait, and lose the noise of what the predictors explain.
+The products of each person with themselves are noise in the moments of G and G×E, and the fit needs those of the trait y itself, on which N×E and
+the residual variance are estimated. With `y'y` equal to the residual rank R, it subtracts from the squared scores of the two kinds of features
+
+```text
+G:     (r_c'r_c - y'y) / R,        G×E:   Σ_i E_i² (r_ci² - y_i²) / Σ_i E_i²,
+```
+
+the column `REL_M` of the tables. The equations, N×E and the residual moments are otherwise unchanged. With `--pairs` the column also has the products of the listed
+pairs in the scores of chromosome c, `Σ K_c(a, b) r_ca r_cb / R`. The [person-level](#person-level-variance) sums `y_fc` take the scores of the
+weighted phenotypes times those of `r_c`, brought to the same diagonal.
+
+The estimates of G and G×E are those of effects within chromosomes, as for h². When the genetic values of the chromosomes are correlated and all effects grow with E in
+the same proportion, the predictors take the same share out of both, and G×E / G stays the same. With slopes that do not depend on E they would take it
+out of G alone. G×E effects that are independent of the additive ones are not in the predictors, and the expectation of their variance
+does not change. The [between-block](#between-block-signal-covariance) term is computed as without predictors, which is an upper bound here.
 
 ## PGS posterior mean
 

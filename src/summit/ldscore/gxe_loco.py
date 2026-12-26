@@ -1,7 +1,9 @@
 """Scores of G and G×E on the traits less what the other chromosomes predict (summit sumstats gxe --loco).
 
 For a trait y after its fixed effects and a variant of chromosome c, the features X and W = E * X are multiplied with r_c = y - L_c g_c,
-where L_c has the predictors of the other chromosomes (summit.core.loco) and g_c their least-squares slopes. The products of
+where L_c has the predictors of the other chromosomes (summit.core.loco) and their products with E, and g_c their least-squares slopes.
+With one slope for everyone, effects that grow with E in proportion would keep the part of the correlation between chromosomes that is
+in E L_c, and G the smaller part, which makes G×E too large next to G. The products of
 different people keep the effects of chromosome c, on the scale of y, and lose the noise of what L_c explains. The products of each person with
 themselves belong to the noise. They have the sums of squares of r_c, and a fit needs those of y, on which N×E and the residual variance are
 estimated. The fit subtracts from each squared score, both for y'y = the residual rank,
@@ -35,8 +37,9 @@ class OneContextPredictors:
         if lost:
             raise TableError(f"{self.scores.store.path} lacks the predictors of some people with {lost[0]}; make them with the same "
                              "--pheno, --covar and --keep")
-        self.y, self.fixed, self.square = phenotype, fixed, np.square(np.asarray(environment, dtype=np.float64))
-        self.own = np.searchsorted(self.scores.whole, np.arange(len(traits)))
+        self.y, self.fixed, self.environment = phenotype, fixed, np.asarray(environment, dtype=np.float64)
+        self.square = np.square(self.environment)
+        self.own = np.searchsorted(self.scores.whole, np.arange(len(traits)))[:, None] + [0, self.scores.whole.size]
         self.people = np.array([varied(values) for values in phenotype.T])
         self.runs: list[tuple[str, int, int]] = []
         self.explained, self.noise = [], []                                # by run: traits; the features x traits
@@ -45,6 +48,7 @@ class OneContextPredictors:
 
     def left(self, chromosome: str) -> np.ndarray:
         raw = self.scores.others(chromosome)[:, self.scores.whole]
+        raw = np.concatenate([raw, self.environment[:, None] * raw], axis=1)
         x = raw - self.fixed @ (self.fixed.T @ raw)
         return self.y - x @ slopes(x, self.y, self.own, self.people)
 

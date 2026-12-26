@@ -80,8 +80,9 @@ relatives alike in the trait. The variance of its statistic is therefore known f
 values, without a model of the trait. The usual squared statistic is too large by one factor per trait, which
 `summit report` prints, and SUMMIT corrects the standard errors by it ([Methods](Methods.md#tests-with-related-people)). This holds for
 quantitative, skewed and 0/1 traits and for a shared environment. The saddlepoint P values of the score tests, of rare variants
-and of genes allow for the relatives too. Those of rare variants are too small when many people in the sample are children of related parents:
-P values of 10⁻⁵ were then three to five times as frequent as they should be.
+and of genes allow for the relatives too. For children of related parents they do so when both parents are in the sample. Without the parents the P values
+of rare variants are too small if many people have related parents: P values of 10⁻⁵ were three to five times as frequent as they should be among
+children of cousins.
 
 **Tests after whole-genome predictors.** The prediction of a person must not use the trait values of the person's relatives.
 Their genotypes on the chromosome tested are alike, so the relative's trait would carry the effect of the tested

@@ -20,11 +20,14 @@ The second command writes two outputs in one pass over the genotypes.
 | `gwas/traits.loco.sumstats/` | tests on the traits less the predictors, and the score tests of 0/1 traits | associations, clumping, fine-mapping |
 | `gwas/traits.sumstats/` | the ordinary least-squares statistics | h² and rg with `summit fit` |
 
-`summit fit` also reads the first one, for a sample without related pairs. It allows for the variance that the predictors took out, and its
+`summit fit` also reads the first one. It allows for the variance that the predictors took out and for the related pairs of `--pairs`, and its
 estimates have smaller standard errors. They describe the effects of each chromosome apart from what the other chromosomes
 predict, so the two sets of estimates differ when the genetic values of different chromosomes are correlated, as with assortative mating
 or population structure ([Methods](Methods.md#whole-genome-predictors)). Report the second one unless this difference is the question.
-G×E and PCGC models do not read the first.
+PCGC models do not read the first.
+
+`summit sumstats gxe` takes the same predictors for [G×E models](GxE-models.md#after-whole-genome-predictors). The standard errors of
+G×E then fall by about the share of the trait's variance that the predictors explain.
 
 ## The predictors
 
