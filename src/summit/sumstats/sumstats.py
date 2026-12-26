@@ -369,7 +369,9 @@ class Sumstats:
         cov_rank_source=None,
         compute_diagnostics: bool = True,
         require_alleles: bool = False,
+        after_predictor: bool = True,
     ) -> "Sumstats":
+        """`after_predictor`: the caller subtracts `rel_m` and so can take the statistics of summit sumstats --loco."""
         if log is not None and utils._is_chr_split_spec(path):
             paths = utils._resolve_chr_split_paths(path, require=True)
             log._log(
@@ -378,7 +380,7 @@ class Sumstats:
             )
 
         hdr = utils._read_csv_maybe_chr_split(
-            path, sep=r"\s+", compression="infer", nrows=0
+            path, after_predictor, sep=r"\s+", compression="infer", nrows=0
         )
         cols = list(hdr.columns)
 
@@ -434,6 +436,7 @@ class Sumstats:
 
         df = utils._read_csv_maybe_chr_split(
             path,
+            after_predictor,
             sep=r"\s+",
             compression="infer",
             usecols=usecols,
@@ -512,7 +515,7 @@ class Sumstats:
                 nval = int(np.unique(df["REL_M"].to_numpy(dtype=np.float64, copy=False)[~bad_rel]).size)
                 log._log(
                     f"[relatives] [{name or path}] REL_M present ({nval} distinct value(s)"
-                    f"{': one per trait or annotation class' if nval <= 64 else ''}); dropping "
+                    f"{': one per trait, annotation class or chromosome' if nval <= 64 else ''}); dropping "
                     f"{int(np.sum(bad_rel & ~bad))} SNPs with missing REL_M."
                 )
             bad = bad | bad_rel

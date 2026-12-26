@@ -518,8 +518,8 @@ class Sumrhe:
             rel_info = {"c_rel": float(np.nanmean(rel_used)), "sum_rel_m": float(np.nansum(rel_used))}
             if self.log is not None:
                 self.log._log(
-                    f"[relatives] [{ss.name}] subtracting related-pair HE moments: "
-                    f"relative-pair covariance in HE scale c_rel={rel_info['c_rel']:.6g}."
+                    f"[relatives] [{ss.name}] subtracting REL_M from the moments, the part of related pairs (or, below 0, what a "
+                    f"whole-genome predictor explains): mean {rel_info['c_rel']:.6g} in HE scale."
                 )
         y_used[~np.isfinite(y_used)] = np.nan
 

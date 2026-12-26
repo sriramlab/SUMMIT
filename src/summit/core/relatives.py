@@ -125,15 +125,19 @@ class Combination:
         """x with diagonal x + sum_d c_d S_d x = right, column by column (conjugate gradients). `diagonal` has one value per column and
         `coefficient` is degrees x columns. The coefficients of a column whose matrix is not positive definite are halved until it
         is. Returns x and the share of its coefficients that each column kept."""
-        diagonal = np.broadcast_to(np.asarray(diagonal, float), right.shape[1:]).copy()
+        diagonal = np.broadcast_to(np.asarray(diagonal, float), right.shape[1:])
         out, kept = right / diagonal, np.ones(right.shape[1])
-        if not self.people.size:
-            return out, kept
-        todo = np.arange(right.shape[1])
+        if self.people.size:
+            out[self.people], kept = self.solve_related(diagonal, coefficient, right[self.people], tolerance)
+        return out, kept
+
+    def solve_related(self, diagonal: np.ndarray, coefficient: np.ndarray, right: np.ndarray,
+                      tolerance: float = 1e-9) -> tuple[np.ndarray, np.ndarray]:
+        """`solve` for the rows of `people` alone, on which those of others do not depend."""
+        out, kept, todo = right / diagonal, np.ones(right.shape[1]), np.arange(right.shape[1])
         for _ in range(12):
-            x, good = self._gradients(diagonal[todo], coefficient[:, todo] * kept[todo], right[np.ix_(self.people, todo)],
-                                      self.seen[:, todo], tolerance)
-            out[np.ix_(self.people, todo[good])] = x[:, good]
+            x, good = self._gradients(diagonal[todo], coefficient[:, todo] * kept[todo], right[:, todo], self.seen[:, todo], tolerance)
+            out[:, todo[good]] = x[:, good]
             todo = todo[~good]
             if not todo.size:
                 return out, kept

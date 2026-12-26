@@ -858,6 +858,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help=("Related pairs of the LD sample (IID1 IID2 [FID1 FID2] [kinship]); genome-wide LD scores "
                           "then also carry LD_REL_<column>, the pairs' share of each LD score, which h2/rg subtract "
                           "for sumstats with REL_M. Use the same pairs and options as `summit relatives moments`."))
+    ld.add_argument("--pairs", default=None, type=str,
+                    help=("Related people, as in summit sumstats --pairs: the LD scores then also carry LD_REL_<column>, the "
+                          "share of the listed pairs, which h2/rg take out for the statistics of summit sumstats --pairs."))
     ld.add_argument("--kinship-col", default=None, type=str,
                     help="Kinship column of --relative-pairs used with --kinship-min.")
     ld.add_argument("--kinship-min", default=None, type=float,
@@ -1953,10 +1956,12 @@ def _dispatch_gxe_multi_reference(args, log, verbose_on, low_level):
 
 
 def _dispatch_ldscore(args, log, verbose_on, low_level):
-    relative_pairs = getattr(args, "relative_pairs", None)
+    relative_pairs, pairs = getattr(args, "relative_pairs", None), getattr(args, "pairs", None)
+    if relative_pairs is not None and pairs is not None:
+        raise ValueError("--pairs and --relative-pairs are two ways to list the related people; give one")
     snp_var_weights_off = bool(getattr(args, "snp_var_weights_off", False))
-    if relative_pairs is not None and (args.env is not None or args.ld_wind_kb is not None):
-        raise ValueError("--relative-pairs is available for genome-wide additive LD scores only.")
+    if (relative_pairs or pairs) is not None and (args.env is not None or args.ld_wind_kb is not None):
+        raise ValueError(f"{'--pairs' if pairs else '--relative-pairs'} is available for genome-wide additive LD scores only.")
     if args.env is not None:
         _gxe_vectors(args)
         if args.write_ld_mc_var or args.skip_ld_mc:
@@ -2077,6 +2082,7 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
         ddof=args.ddof,
         snp_var_weights=not snp_var_weights_off,
         relative_pairs=relative_pairs,
+        pairs=pairs,
         kinship_col=getattr(args, "kinship_col", None),
         kinship_min=getattr(args, "kinship_min", None),
         pair_closure=not getattr(args, "no_closure", False),
@@ -2700,6 +2706,24 @@ def _read_rg_manifest(path: str) -> pd.DataFrame:
     return df
 
 
+def _stored_rel_m12(sumstats1, sumstats2) -> float | None:
+    """The related-pair term that one `summit sumstats` output holds for two of its traits; the mean of one that differs by variant,
+    which the fit of the pair reads again (_rel_m12_of)."""
+    from .gwas.bundle import stored_related
+    found = stored_related(sumstats1, sumstats2)
+    return float(found.mean()) if isinstance(found, pd.Series) else found
+
+
+def _rel_m12_of(row):
+    """The related-pair term of a manifest row for its fit: a value, a file, or values by variant from a summit sumstats output."""
+    if row.rel_m12 is None or (isinstance(row.rel_m12, float) and np.isnan(row.rel_m12)):
+        return None
+    if row.rel_stored:
+        from .gwas.bundle import stored_related
+        return stored_related(row.sumstats1, row.sumstats2)
+    return row.rel_m12
+
+
 def _coerce_optional_rel_m12(val, *, row_label: str):
     """Optional per-pair --rel-m12 of an rg manifest row: a `summit relatives cross-m12` file or one finite value."""
     if pd.isna(val) or str(val).strip() == "":
@@ -2817,9 +2841,9 @@ def _normalize_rg_manifest(path: str, log=None, *, require_intercept: bool = Tru
         cov_rank1 = _coerce_optional_cov_rank(row[opt_cov1], row_label=str(row_id), col_name="cov_rank1") if opt_cov1 is not None else None
         cov_rank2 = _coerce_optional_cov_rank(row[opt_cov2], row_label=str(row_id), col_name="cov_rank2") if opt_cov2 is not None else None
         rel_m12 = _coerce_optional_rel_m12(row[opt_rel], row_label=str(row_id)) if opt_rel is not None else None
-        if rel_m12 is None:                                               # two traits of one `summit sumstats --pairs` output
-            from .gwas.bundle import stored_related
-            rel_m12 = stored_related(sumstats1, sumstats2)
+        rel_stored = rel_m12 is None
+        if rel_stored:
+            rel_m12 = _stored_rel_m12(sumstats1, sumstats2)
 
         rows.append({
             "row_id": row_id,
@@ -2832,6 +2856,7 @@ def _normalize_rg_manifest(path: str, log=None, *, require_intercept: bool = Tru
             "cov_rank1": cov_rank1,
             "cov_rank2": cov_rank2,
             "rel_m12": rel_m12,
+            "rel_stored": rel_stored,
             "out_stem": utils._pair_output_stem(phen1, phen2),
         })
 
@@ -2997,7 +3022,8 @@ def _add_pairs_with_themselves(manifest_df: pd.DataFrame) -> pd.DataFrame:
     last = int(manifest_df["row_id"].max())
     rows = [{**dict.fromkeys(manifest_df.columns), "row_id": last + k, "phen1": phen, "phen2": phen, "sumstats1": spath,
              "sumstats2": spath, "intercept_rg": 1.0, "overlap_source": "itself", "cov_rank1": cov_rank,
-             "cov_rank2": cov_rank, "out_stem": utils._pair_output_stem(phen, phen), "with_itself": True}
+             "cov_rank2": cov_rank, "rel_m12": _stored_rel_m12(spath, spath), "rel_stored": True,
+             "out_stem": utils._pair_output_stem(phen, phen), "with_itself": True}
             for k, (spath, (phen, cov_rank)) in enumerate(((s, t) for s, t in traits.items() if s not in have), start=1)]
     return pd.concat([manifest_df, pd.DataFrame(rows, columns=manifest_df.columns)], ignore_index=True) if rows \
         else manifest_df
@@ -3213,8 +3239,7 @@ def _dispatch_rg_manifest(args, log):
             intercept_weight_mode=args.intercept_weight_mode,
             intercept_rg=row_intercept,
             intercept_rg_source=getattr(row, "overlap_source", "manifest"),
-            rel_m12=(None if row.rel_m12 is None or (isinstance(row.rel_m12, float) and np.isnan(row.rel_m12))
-                     else row.rel_m12),
+            rel_m12=_rel_m12_of(row),
             long_range=long_range,
             chisq_action=args.chisq_action,
             report_tau=True,

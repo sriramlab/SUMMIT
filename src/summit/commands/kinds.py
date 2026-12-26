@@ -29,6 +29,10 @@ def describe_sumstats(path: Path) -> dict:
         expected.update({f"{family}_{role}": (len(members), n_variants) for role in ("z", "p", "u", "info")})
     if manifest.get("overlap"):
         expected.update({name: (P, P) for name in manifest["overlap"]["arrays"]})
+    if "overlap_left" in expected:
+        expected["overlap_left"] = (len(manifest["predictor"]["chromosomes"]) + 1, P, P)
+    if manifest.get("relatives") and not manifest.get("predictor"):
+        expected["related_c"] = (P, P)
     for name, shape in expected.items():
         file = path / f"{name}.npy"
         if not file.exists():
@@ -72,6 +76,7 @@ def describe_sumstats(path: Path) -> dict:
         "traits": traits,
         "made_by": manifest.get("made_by"),
         "predictor": bundle.predictor,
+        "relatives": bundle.relatives,
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
         "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
@@ -110,8 +115,15 @@ def _print_sumstats(d: dict, out) -> None:
     if d.get("predictor"):
         shares = [np.mean(entry["variance_explained"]) for entry in d["predictor"]["traits"].values()]
         print(f"whole-genome predictor {d['predictor']['directory']}: each chromosome is tested on the traits less what the "
-              f"others predict, {100 * min(shares):.1f}% to {100 * max(shares):.1f}% of a trait's variance after covariates. "
-              "Heritability and genetic correlation need the least-squares statistics of the same run", file=out)
+              f"others predict, {100 * min(shares):.1f}% to {100 * max(shares):.1f}% of a trait's variance after covariates", file=out)
+    if d.get("relatives"):
+        r = d["relatives"]
+        factors = (list(r["inflation"].values()) if "inflation" in r else
+                   [part["inflation"] for t in d["predictor"]["traits"].values() for part in t.get("related", {}).values()])
+        print(f"related people: {r['pairs']} pair(s) among {r['people']} people; the statistics are corrected for them"
+              + (f" (the squares divided by {min(factors):.3f} to {max(factors):.3f})" if factors else "")
+              + (". Heritability and genetic correlation need the least-squares statistics of the same run" if d.get("predictor") else ""),
+              file=out)
     print("traits:", file=out)
     header = f"  {'name':<20} {'model':<9} {'N':>9} {'cases':>8} {'controls':>9} {'variants':>9}  covariates left out"
     print(header, file=out)
@@ -247,7 +259,7 @@ def _describe_loco(path: Path) -> dict:
     m = LocoStore(path).manifest
     return {"path": str(path), "kind": "predictors by chromosome", "header": {
         k: m.get(k) for k in ("content", "summit_version", "command", "created")},
-        **{k: m.get(k) for k in ("people", "variants", "covariates", "chromosomes", "traits", "passes", "method")}}
+        **{k: m.get(k) for k in ("people", "variants", "covariates", "chromosomes", "traits", "passes", "method", "relatives")}}
 
 
 def _show_loco(d: dict, out) -> int:
@@ -255,6 +267,9 @@ def _show_loco(d: dict, out) -> int:
     print(f"{d['path']}: predictors by chromosome, {h['content']} (keep it with the data)", file=out)
     print(f"made by summit {h['summit_version']}: summit {h['command']}, {h['created']}", file=out)
     print(f"{d['people']} people, {d['variants']} variants of {len(d['chromosomes'])} chromosome(s), {d['passes']} pass(es)", file=out)
+    if d.get("relatives"):
+        print(f"no one's values use the traits of the person's relatives: {d['relatives']['pairs']} pair(s) among "
+              f"{d['relatives']['people']} people", file=out)
     print(f"  {'trait':<24} {'people':>9} {'heritability':>13} {'predicted':>10}", file=out)
     for t in d["traits"]:
         print(f"  {t['name']:<24} {t['people']:>9} {t['heritability']:>13.3f} {100 * t['explained']:>9.2f}%", file=out)

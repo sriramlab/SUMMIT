@@ -13,6 +13,18 @@ them. For the residuals r_s and r_t of two traits this takes
     c_st = sum over the listed pairs, both ways round, of K_ij r_si r_tj / sqrt(<r_s, r_s> <r_t, r_t>),
 
 where K is the relatedness that the genotypes of the GWAS show after its covariates. K is formed in the pass over the genotypes.
+
+After a whole-genome predictor that leaves families out (summit.loco), what relatives still share is noise that their trait values
+can take out of each other. The linear model then tests a = M W^-1 r in place of the residuals r (`FamilyWeights`), with M the
+projection off the covariates and
+
+    W = I + q sum_d tau_d S_d,     tau_d = sum over the pairs of degree d of S_ij r_i r_j / (|S_d|^2 r'r / n).
+
+The weights are a function of the trait, so the test is as valid as without them whatever W is, given the factor f of a. An effect b
+of a variant gives E[x'a] = b s2 tr(M W^-1 M (I + S)), which for x'x is n s2: the slope of a on x is an estimate of g b with
+g = tr(W^-1 (I + S)) / n, and is divided by g. The test then has the power of g^2 n s2 / (f a'a / n) unrelated people and unit
+effects, which is known before any variant is tested. q is the one of 1, 1/2, 1/4, 1/8 and 0 (no weights) with the most power. It is
+less than 1 where W is wrong, as in families whose parents share what they are not related by.
 """
 from __future__ import annotations
 
@@ -22,7 +34,7 @@ import numpy as np
 from scipy import stats
 
 from .. import gwascore
-from ..core.relatives import Relatives
+from ..core.relatives import Combination, Relatives
 from . import draws
 from .setup import Setup, missing_patterns
 
@@ -69,8 +81,8 @@ class Related:
     """The related people of a GWAS: the factors of its traits, and K."""
 
     def __init__(self, setup: Setup, relatives: Relatives, threads: int = 1, log=None) -> None:
-        self.setup, self.digest = setup, digest(relatives)
-        self.relatives = relatives.among(setup.rows)
+        self.setup, self.relatives = setup, relatives.among(setup.rows)
+        self.digest = digest(self.relatives)
         self.products = PairProducts(setup, self.relatives, threads) if self.relatives.pairs else None
         self.linear = inflation(setup, self.relatives, setup.Ytilde)
         self.scores = {models.family.name: ScoreCorrection(setup, models, self.relatives, threads) for models in setup.score}
@@ -93,8 +105,9 @@ class Related:
         size = np.sqrt(np.where(self.setup.yPy > 0, self.setup.yPy, np.nan))
         return self.products.kinship().cross(residuals) / np.outer(size, size)
 
-    def entry(self, log=None) -> dict:
-        """What the output says about the related people."""
+    def entry(self, log=None, least_squares: bool = True) -> dict:
+        """What an output says about the related people: that of the least-squares statistics with their factors, that of the statistics
+        after a predictor without them, since it has its own by chromosome."""
         listed, found = self.relatives.relatedness, None
         if listed.size and self.products.weight > 0:
             found = float(listed @ self.products.kinship().relatedness / (listed @ listed))
@@ -103,21 +116,28 @@ class Related:
                 if not 0.8 < found < 1.25:
                     log.warn("the genotypes do not show the relatedness that --pairs lists; check that its column holds what its name "
                              "says and that its people are those of the genotype files")
-        return {"pairs": self.relatives.pairs, "people": int(self.relatives.people.size), "pairs_sha256": self.digest,
-                "weight": 0.0 if self.products is None else self.products.weight, "genotype_relatedness": found,
-                "inflation": {name: float(f) for name, f in zip(self.setup.traits, self.linear)},
-                "score_inflation": {name: scores.entry(self.setup.traits) for name, scores in self.scores.items()}}
+        out = {"pairs": self.relatives.pairs, "people": int(self.relatives.people.size), "pairs_sha256": self.digest,
+               "weight": 0.0 if self.products is None else self.products.weight, "genotype_relatedness": found}
+        if least_squares:
+            out.update({"inflation": {name: float(f) for name, f in zip(self.setup.traits, self.linear)},
+                        "score_inflation": {name: scores.entry(self.setup.traits) for name, scores in self.scores.items()}})
+        return out
 
 
 def inflation(setup: Setup, relatives: Relatives, residuals: np.ndarray) -> np.ndarray:
     """The factor of each trait's squared statistics, for residuals (people x traits of `setup`) after the covariates."""
     out = np.empty(residuals.shape[1])
+    for sharing, design, inverse in _designs(setup):
+        out[sharing] = relatives.inflation(residuals[:, sharing], design, inverse)
+    return _positive(out, setup.traits)
+
+
+def _designs(setup: Setup):
+    """The traits that share their people and covariates, with those covariates (0 for other people) and (Z'Z)^-1."""
     first_of, pattern = missing_patterns(setup.obs)
     for d, first in enumerate(first_of):
-        sharing, kept = np.flatnonzero(pattern == d), setup.colmask[first].astype(float)
-        design = setup.Z * kept * setup.obs[:, first, None]
-        out[sharing] = relatives.inflation(residuals[:, sharing], design, setup.Hinv[first] * np.outer(kept, kept))
-    return _positive(out, setup.traits)
+        kept = setup.colmask[first].astype(float)
+        yield np.flatnonzero(pattern == d), setup.Z * kept * setup.obs[:, first, None], setup.Hinv[first] * np.outer(kept, kept)
 
 
 def _positive(values: np.ndarray, names) -> np.ndarray:
@@ -127,16 +147,21 @@ def _positive(values: np.ndarray, names) -> np.ndarray:
 
 
 def digest(relatives: Relatives) -> str:
-    """Identifies a set of pairs and their relatedness among the people of the genotype files, without naming anyone."""
+    """Identifies a set of pairs and their relatedness among the people analysed, without naming anyone."""
     value = hashlib.sha256()
     for part in (relatives.first.astype("<i8"), relatives.second.astype("<i8"), np.round(relatives.relatedness, 6).astype("<f8")):
         value.update(part.tobytes())
     return value.hexdigest()
 
 
-def scale_linear(outputs, factor: np.ndarray, columns: slice = slice(None)) -> None:
-    """Multiply the standard errors of the variants `columns` by the root of each trait's factor."""
-    _in_chunks(outputs.se, np.sqrt(factor), columns)
+def scale_linear(outputs, factor: np.ndarray, columns: slice = slice(None), slope: np.ndarray | None = None) -> None:
+    """Multiply the standard errors of the variants `columns` by the root of each trait's factor, and divide the effects and their
+    standard errors by `slope`."""
+    root = np.sqrt(factor)
+    if slope is not None:
+        root = root / slope
+        _in_chunks(outputs.beta, 1.0 / slope, columns)
+    _in_chunks(outputs.se, root, columns)
 
 
 def _in_chunks(array: np.ndarray, by: np.ndarray, columns: slice) -> None:
@@ -144,6 +169,61 @@ def _in_chunks(array: np.ndarray, by: np.ndarray, columns: slice) -> None:
     for a in range(start, stop, CHUNK):
         part = np.s_[:, a: min(a + CHUNK, stop)]
         array[part] = array[part] * by[:, None]
+
+
+class FamilyWeights:
+    """Weights for the relatives in the residuals of the traits of `setup`, by trait and for any residuals."""
+
+    def __init__(self, setup: Setup, relatives: Relatives) -> None:
+        self.setup, self.relatives = setup, relatives
+        self.fits = Combination(relatives, setup.obs)
+        self.square, n = self.fits.squares(), relatives.people.size
+        draws = int(np.clip(np.ceil(100_000 / n), 1, 16))
+        self.signs = np.random.default_rng(1).choice(np.array([-1.0, 1.0]), size=(n, draws))
+
+    def __call__(self, residuals: np.ndarray) -> tuple[np.ndarray, dict]:
+        """a for the residuals (people x traits, after the covariates), and by trait: `tau` (q tau_d, degrees x traits), `slope` g,
+        `inflation` f, and `deviation`: a bound on the standard deviation, over pairs of variants, of the difference between
+        x_j'M W^-1 M x_k / g and x_j'x_k, as a share of n s_j s_k. The latter gives the means of statistics with the LD of the people."""
+        size = np.einsum("ij,ij->j", residuals, residuals) / self.setup.n_trait
+        tau = self.fits.quadratic(residuals, residuals) / np.where(self.square > 0, self.square * size, np.inf)
+        out, best = residuals, self._weighted(residuals, 0.0 * tau)[1]
+        for q in (1.0, 0.5, 0.25, 0.125):
+            weighted, found = self._weighted(residuals, q * tau)
+            better = found["power"] > best["power"]
+            out = np.where(better, weighted, out)
+            best = {name: np.where(better, found[name], best[name]) for name in best}
+            if q < 1.0 and not better.any():
+                break
+        return out, best
+
+    def _weighted(self, residuals: np.ndarray, tau: np.ndarray) -> tuple[np.ndarray, dict]:
+        """a for the coefficients `tau`, or for a share of them with which W is positive definite, and what follows from them."""
+        out, kept = self.fits.solve(1.0, tau, residuals)
+        for sharing, design, inverse in _designs(self.setup):
+            part = out[:, sharing]
+            out[:, sharing] = part - design @ (inverse @ (design.T @ part))
+        slope, deviation = self._means(tau * kept)
+        found = {"tau": tau * kept, "slope": slope, "deviation": deviation, "inflation": inflation(self.setup, self.relatives, out)}
+        return out, {**found, "power": np.square(slope) / (found["inflation"] * np.einsum("ij,ij->j", out, out))}
+
+    def _means(self, tau: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """g and the deviation. With T = W - I and B = I + S - W, W^-1 (I + S) = I + W^-1 B and
+        tr(W^-1 B) = -tr(T B) + tr(T T W^-1 B), of which random signs measure only the last term."""
+        matrices, seen, n = self.relatives.degrees, self.fits.seen, self.setup.n_trait
+        trace, square = np.zeros(tau.shape[1]), np.zeros(tau.shape[1])
+        times = lambda c, v: seen * sum((s @ v) * by for s, by in zip(matrices, c))
+        known, held = -(tau * (1.0 - tau) * self.square).sum(axis=0), []
+        for sign in self.signs.T:
+            w = sign[:, None] * seen
+            v = self.fits.solve_related(np.ones(tau.shape[1]), tau, times(1.0 - tau, w))[0]
+            trace += np.einsum("ij,ij->j", times(tau, times(tau, w)), v)
+            held.append((w + v, w + times(np.ones_like(tau), w)))
+        slope = 1.0 + (known + trace / len(held)) / n
+        for inverse, plain in held:
+            square += np.square(inverse / slope - plain).sum(axis=0)
+        alone = n - seen.sum(axis=0)
+        return slope, np.sqrt(square / len(held) + alone * np.square(1.0 / slope - 1.0)) / n
 
 
 class ScoreCorrection:

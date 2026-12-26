@@ -344,11 +344,12 @@ def _path_spec_exists(path_spec) -> bool:
         return False
 
 
-def _read_csv_maybe_chr_split(path_spec, **kwargs):
+def _read_csv_maybe_chr_split(path_spec, after_predictor=False, **kwargs):
+    """A table, or the statistics of a trait given as PREFIX.sumstats:TRAIT (after_predictor: see summit.gwas.bundle.frame_for_fit)."""
     if not _is_chr_split_spec(path_spec) and (":" in str(path_spec) or str(path_spec).endswith(".sumstats")
                                               or os.path.isdir(str(path_spec) + ".sumstats")):
         from .gwas.bundle import read_like_csv
-        frame = read_like_csv(path_spec, **kwargs)
+        frame = read_like_csv(path_spec, after_predictor, **kwargs)
         if frame is not None:
             return frame
     paths = _resolve_chr_split_paths(path_spec, require=True)

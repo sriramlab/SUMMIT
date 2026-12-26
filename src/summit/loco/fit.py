@@ -28,6 +28,10 @@ for every chromosome c apart (h_c). Small cohorts take the mean over several pro
 
 and the sum over the chromosomes other than c is the prediction of y_i from them by the fit without person i. This is exact for
 a linear smoother at convergence and close to it for the fits here, which stop when a pass changes little.
+
+Relatives. When a table of related people is given, the scores of a person leave out the trait values of the whole family
+(`family`), and the heritability is estimated without the listed pairs, which may share more than genes. Without this a test on
+the residuals of a predictor is not valid among relatives: a relative's trait value holds the effect of the tested chromosome.
 """
 from __future__ import annotations
 
@@ -43,7 +47,9 @@ from threadpoolctl import threadpool_limits
 from .. import gwldcore
 from ..core.genotype import GenotypeError, ParallelReader, open_genotypes
 from ..core.products import open_products
+from ..core.relatives import Relatives
 from ..gwas.setup import Setup
+from .family import Families
 from .products import open_residuals
 
 LIMITS = 0.001, 0.7, 0.95               # of the heritability of a fit; above the second, at most the estimate less 2 of its SE
@@ -84,11 +90,13 @@ def priors(variants: int) -> tuple[np.ndarray, np.ndarray]:
     return np.r_[0.0, size], np.array([np.r_[0.0, np.where(size == 1.0, 1.0, 0.0)], np.r_[1.0 - wide.sum(), wide]])
 
 
-def memory_needed(people: int, traits: int, variants: int, options: Options) -> int:
-    """About the bytes a fit uses: the person columns while they are made, the coefficients and the LD within blocks."""
+def memory_needed(people: int, traits: int, variants: int, options: Options, related: int = 0) -> int:
+    """About the bytes a fit uses: the person columns while they are made, the coefficients, the LD within blocks and the columns of
+    the people with listed relatives."""
     fits = traits * len(priors(variants)[1])
     columns = (1 + _draws(people, options)) * fits
-    return 8 * people * (2 * columns + 2 * fits) + 16 * variants * columns + 4 * variants * min(options.block, variants)
+    return (8 * people * (2 * columns + 2 * fits) + 16 * variants * columns + 4 * variants * min(options.block, variants)
+            + 8 * related * (4 * columns + 8 * fits))
 
 
 def _draws(people: int, options: Options) -> int:
@@ -111,11 +119,12 @@ def chromosome_blocks(chromosome: np.ndarray, size: int) -> tuple[list, list]:
     return blocks, names
 
 
-def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray | None = None) -> Fit:
+def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray | None = None,
+        relatives: Relatives | None = None) -> Fit:
     """Fit every trait of `setup` (summit.gwas.setup.prepare, linear model). `create`(chromosomes) gives an array to fill with
     scores, traits x chromosomes x people, in the order of Fit.people and on the scale of the traits. It is called once for each
     prior; the first array becomes the result and the others are not needed afterwards. `variants`: ascending rows of the variant
-    table to use (default: all)."""
+    table to use (default: all). `relatives`: pairs of related people of the genotype files."""
     chromosome = setup.bim["CHR"].to_numpy().astype(str)
     chosen = np.arange(chromosome.size) if variants is None else np.asarray(variants)
     blocks, names = chromosome_blocks(chromosome[chosen], options.block)
@@ -136,6 +145,8 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
     start = probes - np.where(probes != 0, design @ _solve(solve[F:], design.T @ probes), 0.0)
     residuals = open_residuals(products, np.concatenate([y] * K + [start], axis=1), probes, design, options.gram_people)
     del start
+    near = None if relatives is None else relatives.among(setup.rows[order])
+    family = Families(near, observed, probes, design, K, len(names), residuals) if near is not None and near.pairs else None
     out = [create(names) for _ in range(K)]
     files = open_genotypes(setup.files, setup.n_fam, len(setup.bim))
     reader = ParallelReader(files)
@@ -164,7 +175,10 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
             related = np.where(probes != 0, products.to_host(related) / whole, 0.0)
             related -= np.where(probes != 0, design @ _solve(solve[F:], design.T @ related), 0.0)
             trace_square = np.square(related, dtype=np.float64).sum(axis=0).reshape(K * draws, T).mean(axis=0)
-            h2 = _heritability(square / whole, people - people / n * along / whole, trace_square, people,
+            square /= whole
+            if family:                                                    # the regression without the listed pairs
+                square, trace_square = square - near.products(y), trace_square - family.square[:, :T].sum(axis=0)
+            h2 = _heritability(square, people - people / n * along / whole, trace_square, people,
                                people - setup.colmask.sum(axis=1))
             del related
             if log:
@@ -188,22 +202,29 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
                                           variance, weight[lo:hi], part, change, options.sweeps, options.settled)
                     beta[lo:hi] = part
                     cross, squares = residuals.advance(block, change, shift, each[c])
+                    if family:
+                        family.shifted(shift[:, F:])
                     shift = _solve(solve, cross)
                     if index + 1 == len(blocks) or blocks[index + 1][0] != c:
+                        if family:
+                            family.end(c)
                         for k, moved in enumerate(np.split(residuals.take_predicted(), K, axis=1)):
                             out[k][:, c] += moved.T
                 rest = 1.0 - fixed - share().sum(axis=0)
                 usable = rest > LEAST
                 rest = np.maximum(rest, LEAST)
                 left = residuals.host() - np.where(np.tile(observed, K), design @ shift[:, :F], 0.0)
-                left /= rest                                              # the residuals without the person
+                if family:                                                # the residuals without the person
+                    left, eta = family.without(left, rest, family.shares(share()))
+                else:
+                    left /= rest
                 combined, explained = _combine(y, np.where(usable, np.tile(y, K) - (1.0 - fixed) * left, 0.0))
                 history.append(explained)
                 if log:
                     log.info(f"pass {turn}: {time.perf_counter() - began:.0f} s; out of sample the variants explain "
                              f"{100 * np.median(explained):.2f}% of a trait's variance (median; highest "
                              f"{100 * explained.max():.2f}%)")
-                error = squares / each_people / np.square(rest)
+                error = np.square(left).sum(axis=0) / each_people if family else squares / each_people / np.square(rest)
                 active &= before - error > options.tolerance * error
                 before = error
                 if not active.any():
@@ -218,6 +239,7 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
         reader.close()
         files.close()
     own = share().reshape(len(names), K, T).transpose(1, 0, 2)
+    shared = family.parts(left, eta) if family else None
     for t in range(T):
         seen = observed[:, t]
         for c in range(len(names)):
@@ -225,6 +247,8 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
             for k in range(K):
                 values += combined[k, t] * out[k][t, c]
                 values[seen] -= combined[k, t] * own[k, c, t] * left[seen, k * T + t]
+                if family:
+                    values[family.people] -= combined[k, t] * shared(c, k * T + t)
             out[0][t, c] = values * size[t]
     return Fit(names, setup.rows[order], own, explained, h2, combined, M, history)
 

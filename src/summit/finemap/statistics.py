@@ -60,7 +60,8 @@ def align_statistics(path: str, variants: pd.DataFrame, *, keep_ambiguous: bool 
     """The statistics in `path` of the variants (columns SNP, COUNTED, OTHER), for the counted allele: matched by name and
     alleles, the sign turned where the GWAS counts the other allele. Returns a table with ROW (of `variants`), BETA, SE,
     Z = BETA / SE and N in the order of `variants`, and the counts of the matching. The statistics of a summit sumstats output
-    are those that it reports, with two more columns (see NOISE and SHARE in summit.finemap.run.finemap_trait)."""
+    are those that it reports, with the columns of summit.gwas.bundle.Bundle.scale: NOISE, SHARE (see
+    summit.finemap.run.finemap_trait) and DEVIATION."""
     from ..gwas.bundle import Bundle, parse_trait_spec
     from ..sumstats.sumstats import Sumstats
     spec, more = parse_trait_spec(path), {}
@@ -70,8 +71,7 @@ def align_statistics(path: str, variants: pd.DataFrame, *, keep_ambiguous: bool 
         frame = frame[np.isfinite(frame.BETA) & np.isfinite(frame.SE)]
         stats = SimpleNamespace(snps=frame.SNP.to_numpy(), a1=frame.A1.to_numpy(), a2=frame.A2.to_numpy(), beta=frame.BETA.to_numpy(),
                                 se=frame.SE.to_numpy(), n=frame.N.to_numpy(float))
-        noise, left = b.scale(spec[1], frame.CHR.to_numpy())
-        more = dict(NOISE=noise, SHARE=left)
+        more = dict(zip(("NOISE", "SHARE", "DEVIATION"), b.scale(spec[1], frame.CHR.to_numpy())))
     else:
         stats = Sumstats.from_file(path, name=str(path), compute_diagnostics=False)
     axis = dict(CHR="0", BP=0)
@@ -128,6 +128,10 @@ def trait_tables(region: Region, sumstats: str | None = None, traits=None, *, re
                      f"({counts['n_turned']} on the other allele, {counts['n_allele_mismatch']} with other alleles left out)")
         if in_sample:
             _same_people(region, name, table, own.get(name), log)
+        error = float((np.abs(table.Z) * table.DEVIATION).max()) if "DEVIATION" in table else 0.0
+        if error > 0.2 and log:
+            log.warn(f"{name}: the weights for relatives in these statistics move them by up to {error:.1f} standard errors from what "
+                     "the LD gives; the least-squares statistics of the same run have no such error")
         tables[name] = table
     return tables, in_sample
 
@@ -152,7 +156,7 @@ def _same_people(region: Region, name: str, table: pd.DataFrame, own: pd.DataFra
     if abs(largest / region.people - 1.0) > 0.01:
         raise RegionError(f"{name}: the statistics have N = {largest:.0f} and the LD matrix {region.people} people; make the "
                           "matrix from the people of the GWAS, or say --reference-ld if they are other people")
-    if own is not None and not ("SHARE" in table and (table.SHARE < 1.0).any()):       # not after a whole-genome predictor
+    if own is not None and not ("SHARE" in table and (table.SHARE != 1.0).any()):       # not after a whole-genome predictor
         both = (own.Z * np.sqrt(own.NOISE)).set_axis(own.ROW).reindex(table.ROW).to_numpy()
         given = (table.Z * np.sqrt(table.NOISE) if "NOISE" in table else table.Z).to_numpy()
         slope = float(both @ given) / float(both @ both)

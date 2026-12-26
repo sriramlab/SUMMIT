@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Mapping
 from pathlib import Path
 import time
+from types import SimpleNamespace
 try:
     from .. import gwldcore
 except Exception:
@@ -1237,6 +1238,7 @@ class GenomewideLDScore:
                 impute_method: str = 'mean',
                 snp_var_weights: bool = True,
                 relative_pairs: str | None = None,
+                pairs: str | None = None,
                 kinship_col: str | None = None,
                 kinship_min: float | None = None,
                 pair_closure: bool = True):
@@ -1487,7 +1489,17 @@ class GenomewideLDScore:
         # Related pairs of the LD sample, whose share of each LD score is written as LD_REL_<column>.
         self.ld_rel = None
         self._rel_pairs = None
-        if relative_pairs is not None:
+        if pairs is not None:                    # those that summit sumstats --pairs uses
+            from ..core.relatives import read_relatives
+            log_lines = SimpleNamespace(info=self.log._log)
+            near = read_relatives(pairs, *(self.sample_ids[c].astype(str).to_numpy() for c in ("FID", "IID")), log=log_lines)
+            near = near.among(self.row_sel if self.row_sel is not None else np.arange(self.raw_nsamp))
+            if not near.pairs:
+                raise ValueError(f"None of the related pairs in {pairs} is in the LD sample.")
+            self._rel_pairs = (near.first, near.second)
+            self.log._log(f"[relatives] {near.pairs} pairs have both people in the LD sample. Their share of each LD score is written "
+                          "as LD_REL_<column>.")
+        elif relative_pairs is not None:
             from ..relatives.moments import pairs_within_sample, read_relative_pairs
             rp = read_relative_pairs(relative_pairs, self.sample_ids, kinship_col=kinship_col,
                                      kinship_min=kinship_min, closure=pair_closure)

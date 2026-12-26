@@ -66,6 +66,10 @@ class Residuals:
         self.predicted[...] = 0.0
         return out
 
+    def probes(self, people: np.ndarray) -> np.ndarray:
+        """The residuals of the probes, for some of the people."""
+        return np.array(self.products.to_host(self.e[self.products.xp.asarray(people)][:, self.T:]))
+
     def host(self) -> np.ndarray:
         """The residuals of the traits."""
         return np.array(self.products.to_host(self.e[:, : self.T]))

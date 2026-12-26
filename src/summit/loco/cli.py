@@ -10,6 +10,9 @@ that chromosome predict, without the person's own trait value. Then
 tests the variants of each chromosome on the traits less what the other chromosomes predict, which gives more power. The
 genotypes here can be fewer than those tested, such as the variants of an array for tests of imputed or sequenced ones.
 PREFIX.loco/ holds values for individual people.
+
+With --pairs FILE, a table of the related people, no one's prediction uses the trait values of the person's relatives. The tests
+need this when relatives are analysed together. summit sumstats --loco PREFIX then takes the pairs from PREFIX.loco/.
 """
 from __future__ import annotations
 
@@ -25,6 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="summit pgs loco", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     core_cli.add_cohort_options(parser)
     parser.add_argument("--variants", metavar="FILE", help="IDs of the variants to use, one per line (default: every variant)")
+    parser.add_argument("--pairs", metavar="FILE", help="related people, as KING or plink2 --make-king-table write them (columns IID1, "
+                                                        "IID2 and KINSHIP, or RELATEDNESS): leave them out of each other's predictions")
     tuning = parser.add_argument_group("tuning")
     tuning.add_argument("--device", type=device_name, default="cpu", help=DEVICE_HELP)
     tuning.add_argument("--passes", type=int, default=12, help="most passes over the genotypes (default 12; fits stop earlier "
@@ -64,7 +69,7 @@ def _run(args, argv) -> int:
     core_cli.output_parent_ok(args.out)
     run_loco(geno=args.geno, pheno=args.pheno, out=args.out, traits=core_cli.split_list(args.trait), covar=args.covar,
              covariates=core_cli.split_list(args.covariates), categorical=core_cli.split_list(args.categorical) or (),
-             keep=args.keep, variants=args.variants, overwrite=args.overwrite,
+             keep=args.keep, variants=args.variants, pairs=args.pairs, overwrite=args.overwrite,
              options=Options(block=args.block, passes=args.passes, seed=args.seed, device=devices[0] if devices else "cpu"),
              missing=DEFAULT_MISSING if args.missing_values is None else tuple(args.missing_values.split(",")),
              memory_gib=args.memory_gib, argv=argv[1:], quiet=args.quiet)

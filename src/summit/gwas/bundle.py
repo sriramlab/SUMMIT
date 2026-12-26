@@ -12,7 +12,8 @@ Contents:
   score-test family (summit.gwas.families) writes FAMILY_z, FAMILY_p, FAMILY_u and FAMILY_info for its traits, whose
   manifest entries name the family as their model;
 - with --loco the run writes PREFIX.loco.sumstats/ too: the same layout for the traits less the whole-genome predictors of the
-  other chromosomes (summit.gwas.loco), whose manifest has the entry `predictor`. The score tests are then in that one;
+  other chromosomes (summit.gwas.loco), whose manifest has the entry `predictor`. The score tests are then in that one. It has
+  overlap_left.npy (chromosomes and one more x traits x traits), what the predictors leave of the overlapping covariances;
 - firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
 - with --pairs, related_c.npy: traits x traits, what the listed pairs of related people add to the mean products of the statistics
   (summit.gwas.related), which the fits take out; the standard errors, and the scores and their variances, are corrected for them;
@@ -135,6 +136,23 @@ class Bundle:
         n = int(np.load(self.path / "overlap_n.npy", mmap_mode="r")[i, j])
         return c, n
 
+    def _by_chromosome(self, value) -> np.ndarray:
+        """value(position in overlap_left) for the chromosome of each variant."""
+        chromosome, names = self.variants["CHR"].to_numpy(), [chromosome_group(c) for c in self.predictor["chromosomes"]]
+        out = np.empty(len(chromosome))
+        for name in np.unique(chromosome):
+            group = chromosome_group(canonical_chromosome([name])[0])
+            out[chromosome == name] = value(names.index(group) if group in names else len(names))
+        return out
+
+    def left_term(self, trait1: str, trait2: str) -> pd.Series:
+        """What the predictors add to the overlapping covariance of the statistics of two traits, by variant ID (less than 0 when
+        they explain what the traits share)."""
+        i, j, left = self.traits.index(trait1), self.traits.index(trait2), np.load(self.path / "overlap_left.npy", mmap_mode="r")
+        whole = self.overlap(trait1, trait2)[0]
+        out = pd.Series(self._by_chromosome(lambda c: float(left[c, i, j]) - whole), index=self.variants["SNP"].to_numpy())
+        return out[~out.index.duplicated()]
+
     def related_term(self, trait1: str, trait2: str) -> float | None:
         """What the listed pairs of related people add to the mean product of the statistics of two traits (or of one, given twice),
         on the scale of the overlapping covariance; None without --pairs."""
@@ -142,22 +160,33 @@ class Bundle:
             return None
         return float(np.load(self.path / "related_c.npy", mmap_mode="r")[self.traits.index(trait1), self.traits.index(trait2)])
 
-    def scale(self, trait: str, chromosome: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def scale(self, trait: str, chromosome: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """What the linear statistics of a trait are divided by and what is left of the trait, for variants of these chromosomes: the
         factor of the squared statistics for related people, and the share of the variance after the covariates that the predictors
-        of the other chromosomes do not explain."""
-        noise, left = np.ones(len(chromosome)), np.ones(len(chromosome))
-        if self.relatives:
-            noise[:] = self.relatives["inflation"][trait]
-        if self.predictor:
-            of, names = self.predictor["traits"][trait], [chromosome_group(c) for c in self.predictor["chromosomes"]]
-            for name in np.unique(chromosome):
-                group = chromosome_group(canonical_chromosome([name])[0])
-                explained = of["variance_explained"][names.index(group)] if group in names else of.get("variance_explained_by_all")
-                if explained is None:
-                    raise ValueError(f"{self.path} does not say how much the predictors explain of a trait for chromosome {name}")
-                left[chromosome == name] = 1.0 - explained
-        return noise, left
+        of the other chromosomes and the weights for relatives do not take out. The third is how far the weights take the mean of a
+        statistic from that of least squares, as a share of the largest one nearby (summit.gwas.related.FamilyWeights)."""
+        noise, left, deviation = np.ones(len(chromosome)), np.ones(len(chromosome)), np.zeros(len(chromosome))
+        if not self.predictor:
+            if self.relatives:
+                noise[:] = self.relatives["inflation"][trait]
+            return noise, left, deviation
+        for name in np.unique(chromosome):
+            at, (explained, related) = chromosome == name, self.after_predictor(trait, name)
+            if explained is None:
+                raise ValueError(f"{self.path} does not say how much the predictors explain of a trait for chromosome {name}")
+            left[at] = 1.0 - explained
+            if related:
+                noise[at], left[at], deviation[at] = related["inflation"], related["variance_left"], related["deviation"]
+        return noise, left, deviation
+
+    def after_predictor(self, trait: str, chromosome: str) -> tuple[float | None, dict | None]:
+        """The share of a trait's variance that the predictors explain for the variants of a chromosome, and what the weights for
+        related people did to their linear statistics (None: no weights)."""
+        of, group = self.predictor["traits"][trait], chromosome_group(canonical_chromosome([chromosome])[0])
+        at = [k for k, name in enumerate(self.predictor["chromosomes"]) if chromosome_group(name) == group]
+        if not at:
+            return of.get("variance_explained_by_all"), of.get("related", {}).get("all")
+        return of["variance_explained"][at[0]], of.get("related", {}).get(self.predictor["chromosomes"][at[0]])
 
     def linear_frame(self, trait: str) -> pd.DataFrame:
         """The linear-regression statistics of a trait, in SUMMIT's text summary-statistics columns."""
@@ -270,20 +299,30 @@ def stored_overlap(spec1, spec2) -> tuple[float, int, str] | None:
     return None if value is None or not np.isfinite(value[0]) else (value[0], value[1], str(found[0]))
 
 
-def stored_related(spec1, spec2) -> float | None:
-    """What the related people listed with --pairs add to the products of two traits of one output (Bundle.related_term)."""
+def stored_related(spec1, spec2) -> float | pd.Series | None:
+    """What has to be taken out of the products of two traits of one output besides their overlapping covariance: the part of the
+    related people listed with --pairs (Bundle.related_term), or that of the predictors, by variant ID (Bundle.left_term)."""
     found = _one_output(spec1, spec2)
-    return None if found is None else Bundle(found[0]).related_term(*found[1:])
+    if found is None:
+        return None
+    b = Bundle(found[0])
+    return b.left_term(*found[1:]) if b.predictor else b.related_term(*found[1:])
 
 
-def frame_for_fit(path: Path, trait: str | None) -> pd.DataFrame:
+def frame_for_fit(path: Path, trait: str | None, after_predictor: bool = False) -> pd.DataFrame:
     """The linear-regression table of one trait, for SUMMIT's heritability and genetic-correlation fits. For a binary
-    trait these are the linear-probability estimates."""
+    trait these are the linear-probability estimates.
+
+    `after_predictor`: the reader subtracts the column REL_M from the moment 1 + N r^2 - N / n of each variant and can take statistics
+    after a whole-genome predictor. For unrelated people the squared correlation r^2 of a variant with what the predictors of the
+    other chromosomes leave, times the share v of the variance that is left, has the mean v / n + l h2 / M, with the h2 and l of the
+    whole trait. The table gives the standard errors with which r^2 becomes v r^2, and REL_M = (v - 1) N / n."""
     b = Bundle(path)
-    if b.predictor:
-        raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the traits, which "
-                         "no longer show the heritability; use the least-squares statistics of the same run, "
-                         f"{str(path).replace('.loco.', '.')}")
+    if b.predictor and (b.relatives or not after_predictor):
+        why = ("for people with relatives in the sample, whose weights the LD scores do not have" if after_predictor else
+               "which no longer show the heritability")
+        raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the traits, {why}; use "
+                         f"the least-squares statistics of the same run, {str(path).replace('.loco.', '.')}")
     if trait is None:
         if len(b.traits) != 1:
             raise ValueError(f"{path} holds {len(b.traits)} traits; name one as {path}:TRAIT "
@@ -296,15 +335,19 @@ def frame_for_fit(path: Path, trait: str | None) -> pd.DataFrame:
     if b.relatives:                              # the fits leave the related pairs out themselves, by the column REL_M
         root = np.sqrt(b.relatives["inflation"][trait])
         frame["SE"], frame["Z"], frame["REL_M"] = frame["SE"] / root, frame["Z"] * root, b.related_term(trait, trait)
+    if b.predictor:
+        left, n = b.scale(trait, frame["CHR"].to_numpy())[1], frame["N"] - frame["COV_RANK"] - 1.0
+        more = np.sqrt((1.0 + frame["Z"] ** 2 * (1.0 - left) / (n - 1.0)) / left)
+        frame["SE"], frame["Z"], frame["REL_M"] = frame["SE"] * more, frame["Z"] / more, (left - 1.0) * n.max() / n
     return frame
 
 
-def read_like_csv(spec, **kwargs) -> pd.DataFrame | None:
+def read_like_csv(spec, after_predictor: bool = False, **kwargs) -> pd.DataFrame | None:
     """For readers of text summary statistics: the frame of a trait spec, honouring nrows, usecols and dtype."""
     parsed = parse_trait_spec(spec)
     if parsed is None:
         return None
-    frame = frame_for_fit(*parsed)
+    frame = frame_for_fit(*parsed, after_predictor)
     usecols = kwargs.get("usecols")
     if usecols is not None:
         frame = frame[[c for c in frame.columns if c in set(usecols)]]

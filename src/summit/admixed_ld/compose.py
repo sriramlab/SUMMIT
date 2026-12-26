@@ -1135,7 +1135,7 @@ def compose_ldscores(ref_path, sumstats, annot, out, *, sources=None, snps=None,
     for f in files:
         try:
             ss = Sumstats.from_file(f, name=f.rsplit(":", 1)[-1] if ":" in f else os.path.basename(f),
-                                    compute_diagnostics=False)
+                                    compute_diagnostics=False, after_predictor=False)
         except Exception as e:
             raise ValueError(f"Could not read the summary statistics {f}: {e}") from e
         ix = ss.index.get_indexer(snp_ids)

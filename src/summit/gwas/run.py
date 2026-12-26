@@ -41,6 +41,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
     go to OUT.loco.sumstats/, with the score tests (see summit.gwas.loco), and OUT.sumstats/ has the least-squares ones.
 
     ``pairs``: a table of the related people (see summit.core.relatives.read_relatives), for whom the statistics are then corrected.
+    Predictors made with such a table bring it along.
 
     ``part`` = (K, N): only the K-th of N contiguous ranges of the variants, written to OUT.part-K-of-N.sumstats/ with its
     log and run record beside it (see summit.gwas.parts)."""
@@ -76,14 +77,17 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 log.info(f"{models.T} trait(s) with the {models.family.name} model")
         if part is not None:
             log.info(f"part {part[0]} of {part[1]}: variants {first + 1} to {stop} of {M_all} in .bim order")
-        related = None
+        related = loco = relatives = None
         if pairs is not None:
-            related = related_mod.Related(setup, read_relatives(pairs, *core_genotype.read_samples(setup.files), log=log),
-                                          opts.threads, log)
-        loco = None
+            relatives = read_relatives(pairs, *core_genotype.read_samples(setup.files), log=log)
         if predictors is not None:
-            loco = loco_mod.prepare(setup, predictors, *core_genotype.read_samples(setup.files))
+            loco = loco_mod.prepare(setup, predictors, *core_genotype.read_samples(setup.files), opts.threads)
             log.info(f"predictors of {loco.store.path}: {len(loco.store.chromosomes)} chromosome(s), {P} trait(s)")
+            relatives = loco.relatives_of(relatives)
+        if relatives is not None:
+            related = related_mod.Related(setup, relatives, opts.threads, log)
+            if loco is not None:
+                loco.allow_for(related.relatives)
         if devices:
             from . import device as device_pass
             if loco is None:
@@ -136,19 +140,27 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 ))
 
             overlap_c, overlap_n = overlap_covariance(setup)
-            np.save(stage / "overlap_c.npy", overlap_c)
-            np.save(stage / "overlap_n.npy", overlap_n)
+            for directory in [stage] if loco is None else [stage, stage_loco]:
+                np.save(directory / "overlap_c.npy", overlap_c)
+                np.save(directory / "overlap_n.npy", overlap_n)
+            overlap = {"arrays": ["overlap_c", "overlap_n"],
+                       "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "
+                                     "phenotype residual after the trait's covariates within its own people (zero "
+                                     "elsewhere); the overlapping covariance in HE scale that genetic correlation "
+                                     "needs. overlap_n counts the people with both traits."}
             if related is not None:
                 np.save(stage / "related_c.npy", related.cross_terms())
             write(stage, plain, outputs,
-                  overlap={"arrays": ["overlap_c", "overlap_n"],
-                           "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "
-                                         "phenotype residual after the trait's covariates within its own people (zero "
-                                         "elsewhere); the overlapping covariance in HE scale that genetic correlation "
-                                         "needs. overlap_n counts the people with both traits."},
+                  overlap=overlap,
                   **({} if related is None else {"relatives": related.entry(log)}))
             if loco is not None:
-                write(stage_loco, setup, outputs_loco, predictor=loco.entry())
+                entry = loco.entry()
+                np.save(stage_loco / "overlap_left.npy", loco.overlaps())
+                overlap = {"arrays": [*overlap["arrays"], "overlap_left"], "definition": overlap["definition"] + " overlap_left has, for "
+                           "each chromosome of the predictor and then for a chromosome that it lacks, <l_s, l_t> / sqrt(<r_s, r_s> "
+                           "<r_t, r_t>), where l is what the predictors of the other chromosomes leave of r."}
+                write(stage_loco, setup, outputs_loco, predictor=entry, overlap=overlap,
+                      **({} if related is None else {"relatives": related.entry(None, least_squares=False)}))
         for name, seconds in summary["timing"].items():
             log.time(name, seconds)
         how = (f"{summary['variants']} variants in blocks of {opts.block}" if devices else
@@ -196,6 +208,7 @@ def _run_loco(loco, opts: Options, devices, outputs: Outputs, outputs_loco: Outp
             summary = device_pass.run(inputs, split, devices, log=log, variants=(a, b), pairs=pairs)
         else:
             summary = run_pass(setup, opts, split, log=log, variants=(a, b), pairs=pairs)
+        loco.correct(outputs_loco, setup, chromosome, slice(a - first, b - first))
         if total is None:
             total = summary
             continue

@@ -4,7 +4,9 @@ Contents:
 - manifest.json: the file header, the traits with the people they were fitted in, the chromosomes, and how it was made;
 - people.tsv: FID IID, one row per person;
 - scores.npy: traits x chromosomes x people (float32), the part of each trait that the variants of each chromosome predict,
-  on the scale of the trait. Every person's values come from fits that did not see that person's own trait value.
+  on the scale of the trait. Every person's values come from fits that did not see that person's own trait value;
+- relatives.npz, from a run with --pairs: the pairs of related people as rows of people.tsv (from 0) and their relatedness. The
+  values of each person then come from fits that did not see the trait values of the person's relatives either.
 
 The predictor of a trait for the tests on a chromosome is the sum over the other chromosomes. A chromosome without
 variants in the predictor (X, say) is tested against the sum over all.
@@ -19,6 +21,7 @@ import numpy as np
 
 from . import io as core_io
 from . import tables as core_tables
+from .relatives import Relatives
 
 KIND = "loco"
 SCHEMA = 1
@@ -36,14 +39,18 @@ def create_scores(directory: Path, traits: int, chromosomes: int, people: int, n
 
 
 def finish_store(directory: Path, scores: np.ndarray, traits: Sequence[dict], chromosomes: Sequence[str], fid, iid,
-                 **fields) -> None:
-    """Write what describes `scores` (from create_scores). Each entry of `traits` has at least a name."""
+                 relatives: Relatives | None = None, **fields) -> None:
+    """Write what describes `scores` (from create_scores). Each entry of `traits` has at least a name. `relatives` are pairs of the
+    people of the scores."""
     if scores.shape != (len(traits), len(chromosomes), len(iid)):
         raise ValueError("scores are traits x chromosomes x people")
     scores.flush()
     with open(directory / "people.tsv", "w", encoding="utf-8") as handle:
         handle.write("FID\tIID\n")
         handle.writelines(f"{f}\t{i}\n" for f, i in zip(fid, iid))
+    if relatives is not None:
+        np.savez(directory / "relatives.npz", first=relatives.first, second=relatives.second, relatedness=relatives.relatedness)
+        fields["relatives"] = {"pairs": relatives.pairs, "people": int(relatives.people.size)}
     core_io.write_json(directory / "manifest.json", core_io.make_header(
         KIND, SCHEMA, command="pgs loco", content=core_io.PARTICIPANT_LEVEL, people=len(iid), chromosomes=list(chromosomes),
         traits=list(traits), scores_sha256=core_io.sha256_file(directory / "scores.npy"), **fields))
@@ -65,6 +72,14 @@ class LocoStore:
         self.scores = np.load(self.path / "scores.npy", mmap_mode="r")
         if self.scores.shape != (len(self.traits), len(self.chromosomes), int(self.manifest["people"])):
             raise core_tables.TableError(f"{self.path}: scores.npy does not have the shape its manifest gives")
+
+    @property
+    def relatives(self) -> Relatives | None:
+        """The pairs whose trait values the scores leave out, by position in the store (None: made without --pairs)."""
+        if "relatives" not in self.manifest:
+            return None
+        with np.load(self.path / "relatives.npz") as held:
+            return Relatives(self.scores.shape[2], held["first"], held["second"], held["relatedness"])
 
     def find(self, fid, iid) -> np.ndarray:
         """The position in the store of each given person, -1 when absent."""

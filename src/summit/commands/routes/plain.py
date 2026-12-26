@@ -19,7 +19,7 @@ def _fit_sumstats(ctx: Context) -> list[Call]:
         return _fit_from_genotypes(ctx)
     if not a.sumstats or not a.ldscores:
         raise core_cli.CommandError("summit fit needs --sumstats and --ldscores (or --geno and --pheno to make them)")
-    stray = [f"--{n}" for n in ("covar", "keep") + (() if a.matrix else ("trait",)) if getattr(a, n)]
+    stray = [f"--{n}" for n in ("covar", "keep", "pairs") + (() if a.matrix else ("trait",)) if getattr(a, n)]
     if stray:
         raise core_cli.CommandError(f"{', '.join(stray)} are used only when summit fit starts from --geno and --pheno")
     if a.matrix:
@@ -114,11 +114,11 @@ def _fit_from_genotypes(ctx: Context) -> list[Call]:
                                     "one by one instead")
     out = a.out
     ld = ["--geno", a.geno, "--out", out + ".ld"] + tokens_for(
-        ctx, ["covar", "annot", "seed", "device", "threads", "memory_gib", "quiet"],
-        dict(FLAG, covar="--covar", annot="--annot"))
+        ctx, ["covar", "annot", "pairs", "seed", "device", "threads", "memory_gib", "quiet"],
+        dict(FLAG, covar="--covar", annot="--annot", pairs="--pairs"))
     gw = ["sumstats", "--geno", a.geno, "--pheno", a.pheno, "--out", out + ".gwas", "--quiet"]
-    gw += tokens_for(ctx, ["covar", "keep", "device", "threads", "memory_gib"],
-                      dict(covar="--covar", keep="--keep", device="--device", threads="--threads", memory_gib="--memory-gib"))
+    gw += tokens_for(ctx, ["covar", "keep", "pairs", "device", "threads", "memory_gib"],
+                      dict(covar="--covar", keep="--keep", pairs="--pairs", device="--device", threads="--threads", memory_gib="--memory-gib"))
     if a.trait:
         gw += ["--trait", ",".join(core_cli.split_list(a.trait))]
     if a.overwrite:
@@ -154,13 +154,13 @@ command("report", "a readable description and check of a SUMMIT output", rank=8,
 FIT_PLAIN = Step((), "heritability (one input) or genetic correlation (two inputs, or an rg manifest); with --geno "
                      "and --pheno, the LD scores and summary statistics first (kept as OUT.ld.* and OUT.gwas.sumstats)",
                  {n: None for n in ("sumstats", "ldscores", "annot", "njack", "seed", "geno", "pheno", "trait",
-                                    "covar", "keep", "matrix", "write_model", "device", "threads", "memory_gib", "quiet",
+                                    "covar", "keep", "pairs", "matrix", "write_model", "device", "threads", "memory_gib", "quiet",
                                     "overwrite")},
                  build=_fit_sumstats, older="--h2, --rg", results=("{out}.results.tsv",))
 
 route("ldscore", "", {
     "": Step((), "LD scores of every SNP (OUT.gw.ldscore.gz), one column per SNP class of --annot",
-             dict(FLAG, geno="--geno", annot="--annot", covar="--covar"), ("geno", "out"), older="--geno")},
+             dict(FLAG, geno="--geno", annot="--annot", covar="--covar", pairs="--pairs"), ("geno", "out"), older="--geno")},
       status=VALIDATED, note="randomized LD scores, genome-wide or by SNP class")
 route("sumstats", "", status=VALIDATED, note="least squares per trait, the same estimates as plink2 --glm")
 route("ldmatrix", "", status=VALIDATED, note="exact correlations of the genotypes with the covariates taken out")

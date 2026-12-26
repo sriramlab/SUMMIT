@@ -7,6 +7,9 @@ test is that of `summit sumstats` in every other way, so what the predictors exp
 effect keeps the trait's scale. A 0/1 trait gets the logistic score test with L_c g_c and its square as fixed terms of the
 null model.
 
+With related people (summit.gwas.related) the predictor has to be one that leaves families out (summit pgs loco --pairs). The linear
+model then weights the relatives, and every statistic is corrected for them, both with numbers of its chromosome.
+
 One pass over the genotypes gives these statistics and the least-squares ones. The traits enter the pass twice: as they are,
 and with the residuals of the chromosome at hand, on the same people and covariates, whose products they share.
 """
@@ -20,8 +23,10 @@ import numpy as np
 from ..core import design as core_design
 from ..core.genotype import canonical_chromosome, chromosome_group
 from ..core.loco import LocoStore
+from ..core.relatives import Relatives
 from ..core.tables import TableError
 from . import families as families_mod
+from . import related as related_mod
 from .setup import Setup, missing_patterns
 
 MOST_RUNS = 200                         # runs of variants of one chromosome in the genotype files
@@ -41,6 +46,37 @@ class LocoSetup:
     varied: np.ndarray                  # people of each trait without its most common value
     slope: dict = field(default_factory=dict)      # chromosome -> slope of each trait on its own predictor
     explained: dict = field(default_factory=dict)  # chromosome -> share of each trait's variance after covariates
+    cross: dict = field(default_factory=dict)      # chromosome -> products of what is left of the traits, for traits of variance 1
+    relatives: Relatives | None = None             # pairs of the people analysed, if there are any
+    weights: related_mod.FamilyWeights | None = None
+    related: dict = field(default_factory=dict)    # chromosome -> what the weights change (FamilyWeights) and `left`, by trait
+    threads: int = 1
+
+    def allow_for(self, relatives: Relatives) -> None:
+        """Correct the statistics for these pairs of the people analysed."""
+        if relatives.pairs:
+            self.relatives, self.weights = relatives, related_mod.FamilyWeights(self.single, relatives)
+
+    def relatives_of(self, listed: Relatives | None) -> Relatives | None:
+        """The related people of the genotype files: those that the predictors leave out of each other's scores. `listed` are those of
+        --pairs, which have to be the same."""
+        setup, held = self.single, self.store.relatives
+        if held is None:
+            if listed is not None:
+                raise TableError(f"{self.store.path} was made without --pairs, so that the scores of relatives hold each other's "
+                                 "traits; run summit pgs loco with the same --pairs first")
+            return None
+        near = held.among(self.at)
+        first, second = np.sort(setup.rows[np.stack([near.first, near.second])], axis=0)
+        order = np.lexsort((second, first))
+        held = Relatives(setup.n_fam, first[order], second[order], near.relatedness[order])
+        if listed is not None:
+            ours = listed.among(setup.rows)
+            same = {(int(a), int(b)) for a, b in np.sort(setup.rows[np.stack([ours.first, ours.second])], axis=0).T}
+            if same != {(int(a), int(b)) for a, b in zip(held.first, held.second)}:
+                raise TableError(f"--pairs lists other related people than those of {self.store.path}; leave --pairs out to use "
+                                 "those, or make the predictors with this table")
+        return held
 
     def runs(self, first: int, stop: int) -> Iterator[tuple[str, int, int]]:
         """The runs of variants of one chromosome from `first` to `stop` - 1, as (chromosome, first, stop)."""
@@ -65,7 +101,8 @@ class LocoSetup:
         return out
 
     def residuals(self, chromosome: str) -> tuple[np.ndarray, np.ndarray]:
-        """The traits less what the predictors explain, after the covariates, and that part of each trait before them."""
+        """The traits less what the predictors explain, after the covariates (and with weights for relatives), and that part of each
+        trait before them."""
         single, values = self.single, self.predictor(chromosome)
         out, part, slope = np.zeros_like(single.Ytilde), np.zeros_like(single.Ytilde), np.zeros(single.P)
         whole = np.flatnonzero(np.isfinite(values).all(axis=0))           # a predictor of everyone can serve every trait
@@ -91,6 +128,11 @@ class LocoSetup:
             part[np.ix_(people, sharing)] = raw @ g
         self.slope[chromosome] = slope
         self.explained[chromosome] = 1.0 - np.einsum("ij,ij->j", out, out) / single.yPy
+        self.cross[chromosome] = out.T @ out / np.sqrt(np.outer(single.yPy, single.yPy))
+        if self.weights:
+            out, found = self.weights(out)
+            found["left"] = np.einsum("ij,ij->j", out, out) / single.yPy / np.square(found["slope"])
+            self.related[chromosome] = found
         return out, part
 
     def setup(self, chromosome: str, log=None) -> Setup:
@@ -108,13 +150,25 @@ class LocoSetup:
                          "every chromosome there. If one of them is this chromosome under another name, its signal is lost")
             log.info(f"chromosome {chromosome}: the predictors in use explain "
                      f"{100 * np.median(self.explained[chromosome]):.1f}% of a trait's variance after covariates (median of "
-                     f"{P} trait(s))")
+                     f"{P} trait(s))" + ("" if not self.weights else
+                                         f"; the squared statistics are divided by {np.median(self.related[chromosome]['inflation']):.4f} "
+                                         "for related people"))
         return replace(self.double, Ytilde=np.concatenate([single.Ytilde, left], axis=1), score=score,
                        yPy=np.r_[single.yPy, np.einsum("ij,ij->j", left, left)])
 
+    def correct(self, outputs, setup: Setup, chromosome: str, columns: slice) -> None:
+        """Correct the statistics on the residuals for related people, after the pass of `setup` over the variants `columns`."""
+        if not self.weights:
+            return
+        found = self.related[chromosome]
+        related_mod.scale_linear(outputs, found["inflation"], columns, found["slope"])
+        for models in setup.score:
+            related_mod.ScoreCorrection(setup, models, self.relatives, self.threads).apply(outputs, columns)
+
     def entry(self) -> dict:
         """What the output says about the predictors."""
-        for chromosome in [*self.store.chromosomes, ALL]:
+        chromosomes = [*self.store.chromosomes, ALL]
+        for chromosome in chromosomes:
             if chromosome not in self.explained:
                 self.residuals(chromosome)
         made = {key: self.store.manifest.get(key) for key in ("summit_version", "created", "scores_sha256", "variants", "method")}
@@ -122,8 +176,19 @@ class LocoSetup:
                 "chromosomes": self.store.chromosomes, "predictors": [self.store.traits[t] for t in self.used],
                 "traits": {name: {"slope": [float(self.slope[c][t]) for c in self.store.chromosomes],
                                   "variance_explained": [float(self.explained[c][t]) for c in self.store.chromosomes],
-                                  "variance_explained_by_all": float(self.explained[ALL][t])}
+                                  "variance_explained_by_all": float(self.explained[ALL][t]),
+                                  **({"related": {c: self._weighted(c, t) for c in chromosomes}} if self.weights else {})}
                            for t, name in enumerate(self.single.traits)}}
+
+    def overlaps(self) -> np.ndarray:
+        """The products of what the predictors leave of each two traits, by chromosome and last for ALL. Call `entry` first."""
+        return np.stack([self.cross[c] for c in (*self.store.chromosomes, ALL)])
+
+    def _weighted(self, chromosome: str, t: int) -> dict:
+        found = self.related[chromosome]
+        return {"correlation": [float(v) for v in found["tau"][:, t]],
+                **{name: float(found[key][t]) for name, key in (("effect_scale", "slope"), ("inflation", "inflation"),
+                                                                ("variance_left", "left"), ("deviation", "deviation"))}}
 
 
 def _values(store: LocoStore, at: np.ndarray, used: np.ndarray, chromosome: int) -> np.ndarray:
@@ -134,7 +199,7 @@ def _values(store: LocoStore, at: np.ndarray, used: np.ndarray, chromosome: int)
     return out
 
 
-def prepare(setup: Setup, prefix: str, fid, iid) -> LocoSetup:
+def prepare(setup: Setup, prefix: str, fid, iid, threads: int = 1) -> LocoSetup:
     """Align the predictors PREFIX.loco to the people of `setup`. `fid` and `iid` are those of the genotype files."""
     store = LocoStore(prefix)
     absent = [name for name in setup.traits if name not in store.traits]
@@ -156,7 +221,7 @@ def prepare(setup: Setup, prefix: str, fid, iid) -> LocoSetup:
         raise TableError(f"{store.path} lacks the predictors of some people with {bad[0]}; make them with the same --pheno, "
                          "--covar and --keep")
     varied = [seen.sum() - np.unique(values[seen], return_counts=True)[1].max() for seen, values in zip(setup.obs.T, setup.Y.T)]
-    return LocoSetup(setup, store, at, used, _twice(setup), total, np.array(varied))
+    return LocoSetup(setup, store, at, used, _twice(setup), total, np.array(varied), threads=threads)
 
 
 def _twice(setup: Setup) -> Setup:

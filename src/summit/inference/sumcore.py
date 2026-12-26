@@ -326,9 +326,12 @@ class Sumcore:
         self.intercept_rg_source = str(intercept_rg_source).strip() or "cli"
         self.pheno_rg_paths = None if pheno_rg is None else utils._parse_rg_pair(pheno_rg)
         self.pheno_rg_cov_paths = None if pheno_rg_cov is None else utils._parse_rg_pair(pheno_rg_cov)
-        if rel_m12 is None and None not in self.phen_paths:               # two traits of one `summit sumstats --pairs` output
+        if rel_m12 is None and None not in self.phen_paths:               # two traits of one `summit sumstats` output
             from ..gwas.bundle import stored_related
             rel_m12 = stored_related(*self.phen_paths)
+        self.rel_m12_by_variant = None
+        if isinstance(rel_m12, pd.Series):                                # after a predictor: a value for each chromosome
+            self.rel_m12_by_variant, rel_m12 = rel_m12, float(rel_m12.mean())
         self.rel_m12_path = rel_m12
         self.long_range = None
         self.long_range_info = None
@@ -579,8 +582,8 @@ class Sumcore:
             summary_y_info = {**summary_y_info, "related_pairs": {"c_rel12": float(np.nanmean(rel_m12))}}
             if self.log is not None:
                 self.log._log(
-                    "[relatives] subtracting cross-trait related-pair HE moments: relative-pair covariance "
-                    f"in HE scale c_rel12={float(np.nanmean(rel_m12)):.6g}."
+                    "[relatives] subtracting the cross-trait part of related pairs or of a whole-genome predictor from the "
+                    f"moments: mean {float(np.nanmean(rel_m12)):.6g} in HE scale."
                 )
 
         rg_prepared = prepare_rg(
@@ -1130,11 +1133,14 @@ class Sumcore:
             return None, None
         if not (has1 and has2 and self.rel_m12_path is not None):
             raise ValueError(
-                "Leaving related pairs out of rg needs the term of both traits (REL_M) and that of the pair. One run of "
-                "`summit sumstats --pairs` with both traits stores them all; for other statistics give --rel-m12 "
+                "Leaving related pairs or a whole-genome predictor out of rg needs the term of both traits (REL_M) and that of the "
+                "pair. One run of `summit sumstats --pairs` or `--loco` with both traits stores them all; for other statistics give "
+                "--rel-m12 "
                 f"(REL_M: trait 1 {'yes' if has1 else 'no'}, trait 2 {'yes' if has2 else 'no'}; "
                 f"--rel-m12: {'yes' if self.rel_m12_path is not None else 'no'})."
             )
+        if self.rel_m12_by_variant is not None:
+            return self.rel_m12_by_variant.reindex(np.asarray(matched1.snps).astype(str)).to_numpy(float), None
         src = str(self.rel_m12_path)
         if not os.path.exists(src):
             try:
