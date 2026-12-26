@@ -30,7 +30,8 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.5.0, which adds [whole-genome predictors](Whole-genome-predictors.md) for association tests.
+These pages describe version 1.6.0, which keeps [related individuals](Related-individuals.md) in every analysis with one option,
+`--pairs`. Version 1.5.0 added [whole-genome predictors](Whole-genome-predictors.md) for association tests.
 Version 1.4.0 added the analysis of [rare variants](Rare-variants.md) gene by gene.
 Version 1.3.0 runs GWAS and the statistics of the one-context G×E model on
 [GPUs](#gpus), computes one-context G×E references with compiled code by default
