@@ -859,8 +859,10 @@ def build_parser() -> argparse.ArgumentParser:
                           "then also carry LD_REL_<column>, the pairs' share of each LD score, which h2/rg subtract "
                           "for sumstats with REL_M. Use the same pairs and options as `summit relatives moments`."))
     ld.add_argument("--pairs", default=None, type=str,
-                    help=("Related people, as in summit sumstats --pairs: the LD scores then also carry LD_REL_<column>, the "
-                          "share of the listed pairs, which h2/rg take out for the statistics of summit sumstats --pairs."))
+                    help=("Related people, as in summit sumstats --pairs. The LD scores then also carry LD_REL_<column>, the share of "
+                          "the listed pairs, which h2/rg take out for the statistics of summit sumstats --pairs. A GxE reference, "
+                          "and the statistics of --gxe-score-reference, carry the sums over these pairs, which the GxE fit takes "
+                          "out."))
     ld.add_argument("--kinship-col", default=None, type=str,
                     help="Kinship column of --relative-pairs used with --kinship-min.")
     ld.add_argument("--kinship-min", default=None, type=float,
@@ -1058,6 +1060,7 @@ def _make_gxe_generator(args, log, verbose_on, low_level, *, env_col=None, out_p
         native_backend=args.gxe_native_backend if native_backend is None else native_backend,
         native_workspace_gib=args.gxe_native_workspace_gib,
         env_col=env_col,
+        pairs=args.pairs,
     )
 
 
@@ -1102,6 +1105,7 @@ def _dispatch_gxe_score(args, log):
         num_threads=args.num_threads,
         person_level=getattr(args, "gxe_nxe_se", "auto") != "off",
         device=args.device,
+        pairs=args.pairs,
         log=log._log,
     )
     if args.gxe_population_reference:
@@ -1960,8 +1964,9 @@ def _dispatch_ldscore(args, log, verbose_on, low_level):
     if relative_pairs is not None and pairs is not None:
         raise ValueError("--pairs and --relative-pairs are two ways to list the related people; give one")
     snp_var_weights_off = bool(getattr(args, "snp_var_weights_off", False))
-    if (relative_pairs or pairs) is not None and (args.env is not None or args.ld_wind_kb is not None):
-        raise ValueError(f"{'--pairs' if pairs else '--relative-pairs'} is available for genome-wide additive LD scores only.")
+    if pairs is not None and args.ld_wind_kb is not None or relative_pairs is not None and (args.env, args.ld_wind_kb) != (None, None):
+        raise ValueError("--pairs is available for genome-wide LD scores only." if pairs else
+                         "--relative-pairs is available for genome-wide additive LD scores only.")
     if args.env is not None:
         _gxe_vectors(args)
         if args.write_ld_mc_var or args.skip_ld_mc:

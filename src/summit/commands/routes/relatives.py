@@ -21,8 +21,8 @@ SIM = "checked in simulations only"
 
 keyword("relatives", "related people kept in the analysis", rank=5)
 keyword("direct", "direct genetic effects, from sibships", rank=6)
-refuse("gxe relatives", "the G×E model does not include related pairs; drop related people, or fit relatives without "
-                        "gxe", commands=("fit",))
+refuse("gxe relatives", "give --pairs to summit sumstats gxe, and to summit ldscore gxe when the LD scores serve traits measured in "
+                        "other people; summit fit gxe then leaves the listed pairs of related people out")
 
 route("ldscore", "relatives", {
     "": Step((), "LD scores that also carry the related pairs' share of each score (columns LD_REL_*)",

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
+import hashlib
 import os
 
 import numpy as np
@@ -225,3 +226,11 @@ def read_relatives(path: str | os.PathLike, fid, iid, least: float = LEAST_KINSH
     if not len(table):
         raise TableError(f"{source}: none of the {listed} pairs listed is a pair of related people in the genotype files")
     return Relatives(len(people), table.a.to_numpy(np.int64), table.b.to_numpy(np.int64), np.minimum(table.r.to_numpy(float), 1.0))
+
+
+def digest(relatives: Relatives) -> str:
+    """Identifies a set of pairs and their relatedness among the people analysed, without naming anyone."""
+    value = hashlib.sha256()
+    for part in (relatives.first.astype("<i8"), relatives.second.astype("<i8"), np.round(relatives.relatedness, 6).astype("<f8")):
+        value.update(part.tobytes())
+    return value.hexdigest()

@@ -34,8 +34,9 @@ def test_keywords_that_need_another_and_refusals_with_their_reason():
     for command in ("sumstats", "fit", "ldscore", "report"):
         state, note = registry.status(command, ("quantile", "binary"))
         assert state == core_cli.REFUSED and "ranks of a 0/1 trait" in note
-    assert "related pairs" in registry.status("fit", ("relatives", "gxe"))[1]
-    assert registry.status("ldscore", ("relatives", "gxe")) == (core_cli.REFUSED, registry.NOT_AVAILABLE)
+    assert "summit sumstats gxe" in registry.status("fit", ("relatives", "gxe"))[1]
+    assert registry.status("ldscore", ("relatives", "gxe"))[0] == core_cli.REFUSED
+    assert registry.status("ldscore", ("longitudinal", "gxe")) == (core_cli.REFUSED, registry.NOT_AVAILABLE)
     text = registry.unavailable("fit", ("gxe", "quantile"))
     assert "is not available" in text and "with fewer keywords: gxe; quantile" in text
 

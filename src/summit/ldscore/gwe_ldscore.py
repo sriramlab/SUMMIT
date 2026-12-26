@@ -14,6 +14,7 @@ import weakref
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Sequence
 
@@ -30,6 +31,7 @@ from .. import utils
 from ..core.devices import choose_devices, free_device_memory
 from ..core.genotype import BedFile, PgenFile, pgen_has_dosages
 from ..core.products import FINE, STANDARD
+from ..core.relatives import read_relatives
 from .genotype_source import (
     PgenBlockReader,
     read_fam_sample_ids,
@@ -40,6 +42,7 @@ from .genotype_source import (
 )
 from .gw_ldscore_device import ld_score_sums
 from .gwe_ldscore_device import ContextInputs, feature_scales, largest_share, together
+from .gxe_related import reference_entry
 
 
 def _canonical_bfile_prefix(x: str) -> str:
@@ -973,6 +976,7 @@ class GenomewideEnvLDScore:
         native_workspace_gib: float = 16.0,
         native_target_panel_columns: int = 64,
         env_col: str | None = None,
+        pairs: str | os.PathLike | None = None,
     ):
         self.eps_var = float(eps_var)
         if not np.isfinite(self.eps_var) or self.eps_var <= 0.0:
@@ -1464,6 +1468,13 @@ class GenomewideEnvLDScore:
             f"[env] Using environment '{self.env_name}' with {self.nsamp} samples; "
             f"effective covariate rank={self.p_eff}; correlation df={self.df_corr}."
         )
+        self.relatives = None                   # listed pairs of related people, by position among the people analysed
+        if pairs is not None:
+            if pheno_path is not None:
+                raise ValueError("--pairs with LD scores and a trait in one run is not supported; make the statistics of the trait "
+                                 "with summit sumstats gxe --pairs")
+            people = (self.sample_ids[name].astype(str).to_numpy() for name in ("FID", "IID"))
+            self.relatives = read_relatives(pairs, *people).among(self.row_sel)
         if self.genotype_format == "pgen" and not self.devices:
             self._pgen_reader = PgenBlockReader(
                 pgen_path=self.pgen_path,
@@ -3062,6 +3073,8 @@ class GenomewideEnvLDScore:
                     self.env, residual_rank=int(self.df_corr)
                 ),
             }
+        if self.relatives is not None:
+            payload["relatives"] = self._related_entry()
         with self._performance_phase("output_serialization_staging"):
             self._atomic_json(payload, manifest_path)
         self.log._log(f"Saving GxE reference manifest into: {manifest_path}")
@@ -3758,6 +3771,23 @@ class GenomewideEnvLDScore:
         scores = {name: value / float(self.nvecs) for name, value in accum.items()}
         return self._finalize_ldscore_outputs(scores)
 
+    def _related_entry(self) -> dict:
+        """The products of the listed pairs of related people in the kernels, from one more pass over the genotypes."""
+        inputs = replace(self._device_inputs(), annotations=np.empty((self.nsnps, 0)), vectors=0, digits=FINE, phenotype=None,
+                         pairs=True)
+        with self._performance_phase("related_pairs"), self._genotypes() as genotypes:
+            return reference_entry(self.relatives, inputs, genotypes, self.devices, self.num_threads, self.log._log)
+
+    @contextmanager
+    def _genotypes(self):
+        """The genotype file of the run, for the engines that read PLINK bytes."""
+        kind, path = (BedFile, ".bed") if self.genotype_format == "bed" else (PgenFile, ".pgen")
+        genotypes = kind(self._stable_genotype_paths[path], self.nsamp_total, self.nsnps)
+        try:
+            yield genotypes
+        finally:
+            genotypes.close()
+
     def _device_inputs(self) -> ContextInputs:
         """What the GPUs need of this environment."""
         return ContextInputs(
@@ -3910,19 +3940,14 @@ def device_scores(estimators: Sequence[GenomewideEnvLDScore]) -> list[dict[str, 
         return np.concatenate(list(drawers.map(
             lambda s: first._generate_random_block(min(step, stop - s), first.nvecs, s, 0), range(start, stop, step))))
 
-    path = first._stable_genotype_paths[".bed" if first.genotype_format == "bed" else ".pgen"]
-    genotypes = (BedFile if first.genotype_format == "bed" else PgenFile)(path, first.nsamp_total, first.nsnps)
-    try:
-        with ThreadPoolExecutor(threads) as drawers, tqdm(
-                total=100, desc="GxE-LD progress", unit="%", disable=not first.verbose,
-                bar_format="{l_bar}{bar}| {elapsed}<{remaining}") as bar:
-            sums = ld_score_sums(
-                first.devices, genotypes, [estimator._device_inputs() for estimator in estimators], draw, step=step,
-                free_bytes=free_device_memory(first.devices), reader_threads=threads,
-                progress=lambda share: bar.update(min(100 * share, 100 - bar.n)),
-                log=lambda text: first.log._log(f"[device] {text}"))
-    finally:
-        genotypes.close()
+    with first._genotypes() as genotypes, ThreadPoolExecutor(threads) as drawers, tqdm(
+            total=100, desc="GxE-LD progress", unit="%", disable=not first.verbose,
+            bar_format="{l_bar}{bar}| {elapsed}<{remaining}") as bar:
+        sums = ld_score_sums(
+            first.devices, genotypes, [estimator._device_inputs() for estimator in estimators], draw, step=step,
+            free_bytes=free_device_memory(first.devices), reader_threads=threads,
+            progress=lambda share: bar.update(min(100 * share, 100 - bar.n)),
+            log=lambda text: first.log._log(f"[device] {text}"))
     return [estimator._take_device_sums(result) for estimator, result in zip(estimators, sums)]
 
 

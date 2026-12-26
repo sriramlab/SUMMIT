@@ -45,10 +45,10 @@ def _ldscore_gxe(ctx: Context) -> list[Call]:
                                     f"(its columns are {', '.join(columns)})")
     if not chosen and len(columns) > 1:
         chosen = columns
-    names = ["geno", "contexts", "covar", "annot", "device", "threads", "memory_gib", "seed", "block_size", "out",
+    names = ["geno", "contexts", "covar", "annot", "pairs", "device", "threads", "memory_gib", "seed", "block_size", "out",
              "quiet", "overwrite"]
     tokens = tokens_for(ctx, sorted(names, key=order), dict(FLAG, geno="--geno", contexts="--env", covar="--covar",
-                                                               annot="--annot", overwrite="--gxe-overwrite"))
+                                                               annot="--annot", pairs="--pairs", overwrite="--gxe-overwrite"))
     if chosen and not (len(chosen) == 1 and columns == chosen):
         tokens += ["--gxe-env-cols", ",".join(chosen)]
     return [Call(tokens + ctx.extra)]
@@ -75,8 +75,8 @@ def _sumstats_gxe(ctx: Context) -> list[Call]:
     population = "--gxe-population-reference" in ctx.extra
     if population and len(traits) > 1:
         raise core_cli.CommandError("--gxe-population-reference scores one trait per run; give one --trait")
-    names = ["geno", "contexts", "covar", "pheno", "trait", "nxe_se", "device", "threads", "memory_gib", "quiet"]
-    mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno",
+    names = ["geno", "contexts", "covar", "pheno", "trait", "pairs", "nxe_se", "device", "threads", "memory_gib", "quiet"]
+    mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno", pairs="--pairs",
                    trait="--gxe-pheno-col" if population else "--gxe-pheno-cols", nxe_se="--gxe-nxe-se")
     calls = []
     for context in contexts:
@@ -96,7 +96,7 @@ keyword("nxe", "context-dependent noise; always part of gxe", rank=2, requires="
 route("ldscore", "gxe", {
     "": Step((), "LD scores of the genotype-by-context features, one model per context column "
                  "(OUT.gxe.ref.json lists the files)",
-             {n: None for n in ("geno", "contexts", "context", "covar", "annot", "device", "threads", "memory_gib",
+             {n: None for n in ("geno", "contexts", "context", "covar", "annot", "pairs", "device", "threads", "memory_gib",
                                 "seed", "block_size", "quiet", "overwrite")},
              ("geno", "contexts", "out"), build=_ldscore_gxe, older="--geno --env")},
       status=VALIDATED, note="one context per model, one model per context column; models with several contexts at "
@@ -104,7 +104,7 @@ route("ldscore", "gxe", {
 route("sumstats", "gxe", {
     "": Step((), "additive and interaction statistics of each trait and context, and the moments the fit needs "
                  "(OUT.TRAIT.gxe.gwas.tsv.gz, .gxe.gwis.tsv.gz, .gxe.moments.json)",
-             {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "nxe_se",
+             {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "pairs", "nxe_se",
                                 "device", "threads", "memory_gib", "quiet")},
              ("ldscores", "geno", "contexts", "pheno", "out"), build=_sumstats_gxe, older="--gxe-score-reference",
              replaces=False)},

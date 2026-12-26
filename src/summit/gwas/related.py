@@ -28,13 +28,11 @@ less than 1 where W is wrong, as in families whose parents share what they are n
 """
 from __future__ import annotations
 
-import hashlib
-
 import numpy as np
 from scipy import stats
 
 from .. import gwascore
-from ..core.relatives import Combination, Relatives
+from ..core.relatives import Combination, Relatives, digest
 from . import draws
 from .setup import Setup, missing_patterns
 
@@ -144,14 +142,6 @@ def _positive(values: np.ndarray, names) -> np.ndarray:
     if not (values > 0).all():
         raise ValueError("the listed relatedness gives a negative variance for a trait; check the kinship column of --pairs")
     return values
-
-
-def digest(relatives: Relatives) -> str:
-    """Identifies a set of pairs and their relatedness among the people analysed, without naming anyone."""
-    value = hashlib.sha256()
-    for part in (relatives.first.astype("<i8"), relatives.second.astype("<i8"), np.round(relatives.relatedness, 6).astype("<f8")):
-        value.update(part.tobytes())
-    return value.hexdigest()
 
 
 def scale_linear(outputs, factor: np.ndarray, columns: slice = slice(None), slope: np.ndarray | None = None) -> None:

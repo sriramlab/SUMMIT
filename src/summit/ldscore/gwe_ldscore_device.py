@@ -1,4 +1,4 @@
-"""One-context genotype-by-environment LD scores on one or more GPUs.
+"""One-context genotype-by-environment LD scores on one or more GPUs, and the features of one context on any processor.
 
 `gw_ldscore_device` with two families of features per variant: X = P g_j and W = P (e * g_j), for a context e and the
 projection P off the intercept, e and the covariates. What a reference stores about each feature (its norm, the
@@ -25,6 +25,7 @@ from ..core.products import PERSON_CHUNK, open_products
 from .gw_ldscore_device import WIDEST_BLOCK, LDScoreInputs, StudySums
 
 MOMENT_VALUES = 1 << 23                 # squares of the X_skv formed at once
+CPU_BLOCK = 2048                        # variants
 
 
 def feature_scales(variance_x: np.ndarray, variance_w: np.ndarray, smallest: float, unit_variance: bool) -> np.ndarray:
@@ -51,6 +52,7 @@ class ContextInputs(LDScoreInputs):
     phenotype: np.ndarray | None        # people x traits, residualized, or none
     hwe: bool                           # scale genotypes by the binomial standard deviation, not the sample's
     unit_variance: bool                 # rescale the projected features to variance 1
+    pairs: bool = False                 # return what the products of related people take (summit.context.related)
 
     families: ClassVar[int] = 2
 
@@ -132,6 +134,8 @@ class ContextSums(StudySums):
                  "correlation": scale[0] * scale[1] * cross, "missing": self.p.n - block.observed}
         if self.scores:
             facts["scores"] = scale[:, None] * self.p.to_host(next(products)) / np.sqrt(df)
+        if inputs.pairs:
+            facts["pairs"] = block.mean, scale * block.inverse_sd, scale[:, None, None] * self.p.to_host(a[:2])[:, None]
         return facts
 
     def observe(self) -> None:
@@ -173,17 +177,19 @@ class _FeatureWorker:
         self.sums = inputs.on(self.p)
 
     def features(self, packed: np.ndarray) -> dict[str, np.ndarray]:
-        return self.sums.features(self.p.block(packed))
+        return {**self.sums.features(self.p.block(packed)), "packed": packed}
 
 
 def feature_pass(devices: Sequence[str], genotypes, inputs: ContextInputs, keep: Callable[[int, int, dict], None], *,
                  free_bytes: int, reader_threads: int = 4) -> dict:
     """`ContextSums.features` of every variant in one pass over `genotypes` (a `summit.core.genotype` file): `keep` gets
-    start, stop and the facts of each block in the order of the file. Returns the evidence of the run."""
+    start, stop and the facts of each block, with its genotypes as "packed", in the order of the file. `free_bytes` is the memory
+    of each GPU, 0 for the CPU. Returns the evidence of the run."""
     n, n_total, columns = inputs.n, genotypes.n_samples, 2 * (4 * inputs.fixed + 6) + 2 * inputs.traits
-    width = block_width(free_bytes, fixed=16 * n * (inputs.fixed + inputs.person_columns) + (3 << 30),
-                        each=(n_total + 4 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 50 * columns, widest=WIDEST_BLOCK,
-                        what=f"scoring {n:,} people and {inputs.traits} phenotype columns", less="Give fewer traits at a time")
+    width = CPU_BLOCK if not free_bytes else block_width(
+        free_bytes, fixed=16 * n * (inputs.fixed + inputs.person_columns) + (3 << 30),
+        each=(n_total + 4 * n) // 4 + 3 * min(n, PERSON_CHUNK) + 50 * columns, widest=WIDEST_BLOCK,
+        what=f"scoring {n:,} people and {inputs.traits} phenotype columns", less="Give fewer traits at a time")
     pipeline = BlockPipeline(devices, lambda index: _FeatureWorker(inputs, devices[index], n_total), genotypes,
                              reader_threads=reader_threads)
     try:

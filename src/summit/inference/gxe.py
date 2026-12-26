@@ -102,6 +102,7 @@ class GxEFitResult:
     # coefficients then the proportions (2p x 2p); None when not applied. ``crossblock`` records how it was formed.
     crossblock_covariance: np.ndarray | None = None
     crossblock: dict[str, Any] | None = None
+    relatives: dict[str, Any] | None = None         # the related people whose pairs the fit leaves out
     notes: tuple[str, ...] = ()
 
     def to_frame(self) -> pd.DataFrame:
@@ -1389,6 +1390,40 @@ def _prepare_reference_sufficient_statistics(
     )
 
 
+def _related_entry(owner: Mapping[str, Any], label: str, traits: bool) -> Mapping[str, Any] | None:
+    """The entry on related people of a reference or of a trait's moments (summit.context.related), checked."""
+    entry = owner.get("relatives")
+    if entry is None:
+        return None
+    shapes = {"gram": (2, 2), **({"moments": (2,), "fourth_moments": (3, 3)} if traits else {})}
+    for name, shape in shapes.items():
+        _require_shape(f"{label} relatives {name}", _as_float_array(f"{label} relatives {name}", entry.get(name)), shape)
+    return entry
+
+
+def _reference_without_pairs(prepared: _PreparedGxEReference, gram: np.ndarray) -> _PreparedGxEReference:
+    """The reference with the listed pairs of related people left out of the products of its genetic kernels. ``gram`` has the sums
+    over these pairs for the additive and the G×E kernel, which are the same for every annotation."""
+    k = prepared.annotation_masses.size
+    pairs = np.kron(np.asarray(gram, dtype=np.float64), np.ones((k, k)))
+
+    def without(matrices: np.ndarray | None) -> np.ndarray | None:
+        if matrices is None:
+            return None
+        out = np.array(matrices, copy=True)
+        out[..., : 2 * k, : 2 * k] -= pairs
+        return out
+
+    scalars = prepared.population_ld_scalars
+    if scalars is not None:
+        # One number per pair of different people, from sums over the SNPs of each block, not divided by the masses.
+        shares = prepared.block_masses[:, :, None] * prepared.annotation_masses
+        n = float(prepared.payload["n_samples"])
+        scalars = scalars - gram[0][0] * 0.5 * (shares + np.swapaxes(shares, 1, 2)) / (n * (n - 1.0))
+    return replace(prepared, normal_matrix=without(prepared.normal_matrix), deleted_matrices=without(prepared.deleted_matrices),
+                   population_ld_scalars=scalars)
+
+
 def _equations_from_prepared_scores(
     prepared: _PreparedGxEReference,
     score_x: np.ndarray,
@@ -1404,8 +1439,10 @@ def _equations_from_prepared_scores(
     trace_nxe: float | None = None,
     trace_nxe_sq: float | None = None,
     study_environment_moments: Mapping[str, Any] | None = None,
+    related_moments: np.ndarray | None = None,
 ) -> tuple[GxENormalEquations, tuple[GxENormalEquations, ...]]:
-    """Insert phenotype score moments into prepared reference templates.
+    """Insert phenotype score moments into prepared reference templates, less the part of the additive and the G×E moment in the
+    listed pairs of related people (``related_moments``).
 
     In population mode the study's same-individual products and the
     different-individual composition correction are formed from the
@@ -1475,9 +1512,11 @@ def _equations_from_prepared_scores(
                 validate_blocks=False,
             )
 
+    in_pairs = np.zeros(2 * k) if related_moments is None else np.repeat(np.asarray(related_moments, dtype=np.float64), k)
     rhs = np.zeros(2 * k + 2, dtype=np.float64)
     rhs[:k] = r * score_full["x"] / prepared.annotation_masses
     rhs[k : 2 * k] = r * score_full["w"] / prepared.annotation_masses
+    rhs[: 2 * k] -= in_pairs
     rhs[2 * k] = q_nxe
     rhs[2 * k + 1] = q_residual
     plan: dict[str, Any] = {}
@@ -1556,6 +1595,7 @@ def _equations_from_prepared_scores(
                 * (score_full["w"] - score_block["w"][block_id])
                 / remain[block_id]
             )
+            deleted_rhs[: 2 * k] -= in_pairs
             deleted_rhs[2 * k] = q_nxe
             deleted_rhs[2 * k + 1] = q_residual
             deleted_reference = GxENormalEquations(
@@ -1977,6 +2017,7 @@ def _classic_crossblock_covariance(
     coefficients: np.ndarray,
     environment_moments: Mapping[str, Any] | None,
     study_n: int,
+    related_fourth: np.ndarray | None = None,
 ) -> tuple[np.ndarray | None, dict[str, Any] | str]:
     """Between-block signal covariance of the classic coefficients (summit.context.crossblock_signal).
 
@@ -1984,7 +2025,8 @@ def _classic_crossblock_covariance(
     annotation. With the standardized projected features the G×E kernel is ``D_e K D_e / m2`` (``m2 = sum e^2 / n``),
     so ``Omega_a = diag(sigma_G:a, sigma_GxE:a / m2)`` and the classic G×E moment is the generalized (1, 1) moment
     divided by ``m2``. ``sum e^3`` enters only multiplied by the mean of e, which is zero for the centered
-    environment, and is set to zero. Returns the covariance (2K+2 square, None when not formed) and diagnostics or the
+    environment, and is set to zero. ``related_fourth`` is what related people add to these sums over people
+    (summit.context.related). Returns the covariance (2K+2 square, None when not formed) and diagnostics or the
     reason it was not formed.
     """
     if prepared.population_ld_scalars is None:
@@ -2005,6 +2047,8 @@ def _classic_crossblock_covariance(
     second = np.array([[n, s1], [s1, s2]])
     # saved products u = (1, e^2, 2e) of the pairs (0,0), (1,1), (0,1)
     fourth = np.array([[n, s2, 2.0 * s1], [s2, s4, 0.0], [2.0 * s1, 0.0, 4.0 * s2]])
+    if related_fourth is not None:
+        fourth = fourth + related_fourth
     inputs = _crossblock.CrossBlockSignalInputs(
         block_traces=traces, study_n=int(study_n), study_second_moments=second, study_fourth_moments=fourth)
     from ..context.spec import ContextComponentIndex, ContextPairIndex
@@ -2086,6 +2130,17 @@ def _fit_prepared_trait(
         if prepared.population_same_individual_products is None:
             raise ValueError("Reference lacks population trace-transfer moments.")
 
+    related, listed = _related_entry(moments, "Phenotype", True), _related_entry(prepared.payload, "Reference", False)
+    if listed is not None and related is None and not population_transfer:
+        raise ValueError("The LD scores leave out the related people of --pairs, and the statistics of the trait were made without "
+                         "--pairs. Make them again with the same --pairs.")
+    if listed is not None and related is not None and not population_transfer and listed["pairs_sha256"] != related["pairs_sha256"]:
+        raise ValueError("The LD scores and the statistics of the trait were made with different --pairs.")
+    if listed is None and not population_transfer:
+        listed = related                                    # the same people, whose products the pass for the trait forms too
+    if listed is not None and listed["pairs"]:
+        prepared = _reference_without_pairs(prepared, np.asarray(listed["gram"], dtype=np.float64))
+
     files = moments.get("files")
     if not isinstance(files, Mapping) or set(files) != {"gwas", "gwis"}:
         raise ValueError("Phenotype moments files must contain exactly gwas and gwis.")
@@ -2161,6 +2216,7 @@ def _fit_prepared_trait(
             if population_transfer
             else None
         ),
+        related_moments=None if related is None else np.asarray(related["moments"], dtype=np.float64),
     )
     environment_moments = (
         _environment_moments_block(moments.get("population_design"), label="Study")
@@ -2243,7 +2299,8 @@ def _fit_prepared_trait(
         crossblock_status = "not_available_rank_deficient"
     else:
         between, reason = _classic_crossblock_covariance(
-            prepared, equations, fit.coefficients, environment_moments, study_n)
+            prepared, equations, fit.coefficients, environment_moments, study_n,
+            None if related is None else np.asarray(related["fourth_moments"], dtype=np.float64))
         if between is None:
             if requested_crossblock == "on":
                 raise ValueError(f"--gxe-crossblock-se on cannot form the between-block term ({reason}); rebuild "
@@ -2300,6 +2357,8 @@ def _fit_prepared_trait(
         person_level=record,
         crossblock_covariance=between,
         crossblock=between_record,
+        relatives=None if related is None else {name: related[name] for name in
+                                                ("pairs", "people", "pairs_sha256", "genotype_relatedness", "moments")},
         notes=tuple(notes),
     )
     return fit, equations
@@ -2587,6 +2646,8 @@ def write_fit(
         payload["crossblock"] = fit.crossblock
     if fit.crossblock_covariance is not None:
         payload["crossblock_covariance"] = np.asarray(fit.crossblock_covariance).tolist()
+    if fit.relatives is not None:
+        payload["relatives"] = fit.relatives
     if fit.notes:
         payload["notes"] = list(fit.notes)
     if fit.coefficient_standard_errors is not None:
