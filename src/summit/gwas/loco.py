@@ -18,15 +18,15 @@ from typing import Iterator
 import numpy as np
 
 from ..core import design as core_design
-from ..core.genotype import canonical_chromosome
+from ..core.genotype import canonical_chromosome, chromosome_group
 from ..core.loco import LocoStore
 from ..core.tables import TableError
 from . import families as families_mod
 from .setup import Setup, missing_patterns
 
 MOST_RUNS = 200                         # runs of variants of one chromosome in the genotype files
+ALL = "all"                             # no chromosome's name: nothing is left out
 FEWEST = 100                            # people (cases of a 0/1 trait) for each predictor in use; a trait with fewer uses its own
-SEX = {"23": "X", "25": "X", "XY": "X", "PAR1": "X", "PAR2": "X", "24": "Y", "26": "MT", "M": "MT"}      # PLINK's other names
 
 
 @dataclass
@@ -54,8 +54,8 @@ class LocoSetup:
     def left_out(self, chromosome: str) -> list[int]:
         """The store's chromosomes that a test of `chromosome` leaves out: that one, whichever name PLINK gave it, and for X also
         the regions it shares with Y."""
-        group = SEX.get(chromosome, chromosome)
-        return [c for c, name in enumerate(self.store.chromosomes) if SEX.get(name, name) == group]
+        group = chromosome_group(chromosome)
+        return [c for c, name in enumerate(self.store.chromosomes) if chromosome_group(name) == group]
 
     def predictor(self, chromosome: str) -> np.ndarray:
         """The sum over the other chromosomes, people x used."""
@@ -114,14 +114,15 @@ class LocoSetup:
 
     def entry(self) -> dict:
         """What the output says about the predictors."""
-        for chromosome in self.store.chromosomes:
+        for chromosome in [*self.store.chromosomes, ALL]:
             if chromosome not in self.explained:
                 self.residuals(chromosome)
         made = {key: self.store.manifest.get(key) for key in ("summit_version", "created", "scores_sha256", "variants", "method")}
         return {"directory": self.store.path.name, **{k: v for k, v in made.items() if v is not None},
                 "chromosomes": self.store.chromosomes, "predictors": [self.store.traits[t] for t in self.used],
                 "traits": {name: {"slope": [float(self.slope[c][t]) for c in self.store.chromosomes],
-                                  "variance_explained": [float(self.explained[c][t]) for c in self.store.chromosomes]}
+                                  "variance_explained": [float(self.explained[c][t]) for c in self.store.chromosomes],
+                                  "variance_explained_by_all": float(self.explained[ALL][t])}
                            for t, name in enumerate(self.single.traits)}}
 
 

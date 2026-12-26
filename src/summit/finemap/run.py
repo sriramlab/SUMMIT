@@ -169,7 +169,12 @@ def _lift(R: np.ndarray) -> tuple[np.ndarray, float]:
 def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample: bool, prior: VariantPrior | None = None,
                   options: Options = Options(), xp=np, log=None) -> Result:
     """Fine-map one trait. `table` holds ROW (of region.variants), Z (t statistics) and N, with BETA and SE when they are
-    known; `in_sample` says that the matrix comes from the people of these statistics."""
+    known; `in_sample` says that the matrix comes from the people of these statistics.
+
+    Two more columns say what a GWAS did to them. NOISE: the squared statistics were divided by this factor for related people. The
+    statistics then have the noise and the effects of N / NOISE unrelated people. SHARE: the share of the trait's variance that a
+    whole-genome predictor of the other chromosomes left. An effect gives the statistic that it has in N / SHARE people without the
+    predictor. Neither changes the LD."""
     say = log.info if log else (lambda text: None)
     warn = log.warn if log else (lambda text: None)
     record = dict(trait=trait, in_sample=in_sample)
@@ -196,11 +201,14 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
     if cases:
         copies, where = mac * min(cases, region.people - cases) / region.people, " expected in the smaller group"
     rows = table.ROW.to_numpy(np.int64)
-    p, n = len(rows), largest - c
+    factor, share = (float(np.median(table[name])) if name in table else 1.0 for name in ("NOISE", "SHARE"))
+    p, n = len(rows), (largest - c) / factor         # n: unrelated people with the same noise, and `power` with the same effects
+    power = n / share
+    record.update({name: value for name, value in (("noise_factor", factor), ("variance_left", share)) if value != 1.0})
     whole = p == len(variants) and np.array_equal(rows, np.arange(p))
     R = region.R if whole else region.R[np.ix_(rows, rows)]
     t = table.Z.to_numpy(np.float64)
-    z = correlation_scale(t, table.N.to_numpy(np.float64) - c)
+    z = correlation_scale(t, (table.N.to_numpy(np.float64) - c) / factor)
     top = float(np.abs(t).max())
     record.update(variants=p, people=int(largest), largest_z=top)
 
@@ -211,7 +219,7 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
         part = np.ones(p)                            # of a variant's variance that the called genotypes and covariates leave
         if "LEFT" in variants:
             part = (variants.LEFT * variants.CALLED / region.people).to_numpy(np.float64)[rows]
-        shape = n * prior.mean_variance * prior.background[rows] * part
+        shape = power * prior.mean_variance * prior.background[rows] * part
         record["prior"] = dict(h2=prior.h2, spread=prior.spread, blocks_left_out=prior.blocks, unknown=prior.unknown)
 
     wrong, size = contradictions(R, z)
@@ -275,14 +283,14 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
         if copies[found.members[0]] < FEW_COPIES:
             warn(f"{trait}: the strongest variant of credible set {number} has {copies[found.members[0]]:.0f} minor "
                  f"alleles{where}; a statistic from so few carriers can be far from normal, so confirm it with another test")
-    return Result(*_tables(region, table, trait, rows, n, mac, weights, result, other, sets, warn), record)
+    return Result(*_tables(region, table, trait, rows, power, factor, share, mac, weights, result, other, sets, warn), record)
 
 
 def _unfiltered(result, R, options):
     return single.credible_sets(result, R, coverage=options.coverage, purity=0.0)
 
 
-def _tables(region, table, trait, rows, n, mac, weights, result, other, sets, warn):
+def _tables(region, table, trait, rows, n, factor, share, mac, weights, result, other, sets, warn):
     here = region.variants.iloc[rows].reset_index(drop=True)
     pip = single._numbers(result.inclusion())
     mean = single._numbers(result.effects.sum(axis=0)) / np.sqrt(n)
@@ -292,8 +300,8 @@ def _tables(region, table, trait, rows, n, mac, weights, result, other, sets, wa
         PIP_FLAT=pip if other is None else single._numbers(other.inclusion()), SET=0, EFFECT=mean, EFFECT_SD=sd,
         BETA=np.nan, BETA_SD=np.nan)
     if "SE" in table:                                # from standardized genotypes to copies of the counted allele
-        t, own = table.Z.to_numpy(), table.N.to_numpy() - float(region.info.get("covariate_columns", 1))
-        copies = table.SE.to_numpy() * np.sqrt(t * t + own - 1.0)
+        t, own = table.Z.to_numpy(), (table.N.to_numpy() - float(region.info.get("covariate_columns", 1))) / factor
+        copies = table.SE.to_numpy() * np.sqrt((t * t + own - 1.0) / share)
         frame["BETA"], frame["BETA_SD"] = mean * copies, sd * copies
     listed = []
     for number, found in enumerate(sets, start=1):

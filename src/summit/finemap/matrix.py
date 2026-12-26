@@ -8,6 +8,9 @@ covariates are projected out. For variants j and k with projected genotypes x_j 
 and each trait gets the estimates of the regression of its residuals on x_j. The LD matrix and the statistics then share
 the people, the covariates, the rule for missing calls and the counted alleles, which is what fine-mapping needs.
 
+With relatives, the matrix is that of everyone, and the statistics allow for the pairs listed as those of summit sumstats
+--pairs do.
+
 The products come from exact genotype counts (summit.core.products), on the CPU or on a GPU. Every variant that varies
 once the covariates are taken out is kept. The rows of a variant with a few carriers can describe those people, which the
 release check (summit report --release-check) looks for before the files are shared.
@@ -39,6 +42,7 @@ class RegionLD:
     covariate_columns: int       # with the intercept
     left_out: dict               # {why: variants}
     cases: dict                  # {trait: people in the higher group} of the traits coded 0/1 or 1/2
+    relatives: dict | None = None        # the pairs listed, and the factor of each trait's squared statistics
 
 
 def parse_region(text: str) -> tuple[str, int, int]:
@@ -58,9 +62,10 @@ def _packed(genotypes, positions: np.ndarray, width: int):
 
 
 def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min_mac: int = 1, width: int | None = None,
-              log=None) -> RegionLD:
+              relatives=None, log=None) -> RegionLD:
     """LD of the variants at `positions` (rows of the .bim, ascending) among the people cohort.rows, and the statistics of
-    every trait of the cohort, which all of these people must have. Variants without variation have no correlation and are
+    every trait of the cohort, which all of these people must have, corrected for the pairs in `relatives`
+    (summit.core.relatives, by row of the .fam). Variants without variation have no correlation and are
     left out; `min_mac` leaves out more."""
     rows, Y = cohort.rows, cohort.Y[cohort.rows]
     design = covariate_design(cohort.C[rows], cohort.covariates)
@@ -74,6 +79,11 @@ def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min
     flat = [name for name, value, y in zip(cohort.traits, squares, Y.T) if value <= 1e-10 * max(float(y @ y), 1e-300)]
     if flat:
         raise GenotypeError(f"trait(s) {', '.join(flat)} do not vary once the covariates are taken out")
+    factor, listed = np.ones(len(cohort.traits)), None
+    if relatives is not None:
+        listed = relatives.among(rows)
+        factor = listed.inflation(residual, design.basis, np.eye(c))
+        listed = {"pairs": listed.pairs, "inflation": dict(zip(cohort.traits, factor.tolist()))}
     genotypes = open_genotypes(cohort.files, cohort.n_fam, len(cohort.bim))
     p = open_products(device, cohort.n_fam, rows)
     width = width or (4096 if device == "cpu" else 8192)
@@ -139,14 +149,14 @@ def region_ld(cohort: Cohort, positions: np.ndarray, *, device: str = "cpu", min
         "OTHER": variants.A2, "FREQ": frequency, "MAC": np.minimum(counted[kept], 2 * called[kept] - counted[kept]),
         "CALLED": called[kept], "LEFT": left})
     frames = []
-    for name, products_y, total in zip(cohort.traits, S, squares):
+    for name, products_y, total, f in zip(cohort.traits, S, squares, np.sqrt(factor)):
         r = products_y / norm                                        # partial correlation
         t = r * np.sqrt((n - c - 1) / np.maximum(1.0 - r * r, 1e-300))
         beta = r * np.sqrt(total) * inverse / norm                   # per copy of the counted allele
         frames.append(variants[["SNP", "CHR", "BP", "COUNTED", "OTHER"]].assign(
-            TRAIT=name, BETA=beta, SE=np.sqrt(total * (1.0 - r * r) / (n - c - 1)) * inverse / norm, Z=t, N=n)[STATISTICS])
+            TRAIT=name, BETA=beta, SE=f * np.sqrt(total * (1.0 - r * r) / (n - c - 1)) * inverse / norm, Z=t / f, N=n)[STATISTICS])
     statistics = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=STATISTICS)
-    return RegionLD(variants, R, statistics, n, c, left_out, _cases(cohort.traits, Y))
+    return RegionLD(variants, R, statistics, n, c, left_out, _cases(cohort.traits, Y), listed)
 
 
 def _cases(traits, Y) -> dict:
@@ -171,5 +181,6 @@ def write_region(out: str, ld: RegionLD, *, header: dict) -> list[str]:
     core_io.write_json(names[-1], dict(
         header, format=FORMAT, version=1, in_sample=True, n_snps=len(ld.variants), chrom=str(ld.variants.CHR.iloc[0]),
         people=ld.people, covariate_columns=ld.covariate_columns, variants_left_out=ld.left_out,
-        traits=list(dict.fromkeys(ld.statistics.TRAIT)), cases=ld.cases, missing_calls="mean of the called genotypes"))
+        traits=list(dict.fromkeys(ld.statistics.TRAIT)), cases=ld.cases, missing_calls="mean of the called genotypes",
+        **({} if ld.relatives is None else {"relatives": ld.relatives})))
     return names

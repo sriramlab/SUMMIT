@@ -32,6 +32,7 @@ import pandas as pd
 from scipy import stats
 
 from ..core import io as core_io
+from ..core.genotype import canonical_chromosome, chromosome_group
 
 KIND = "sumstats"
 SCHEMA = 1
@@ -140,6 +141,23 @@ class Bundle:
         if not self.relatives:
             return None
         return float(np.load(self.path / "related_c.npy", mmap_mode="r")[self.traits.index(trait1), self.traits.index(trait2)])
+
+    def scale(self, trait: str, chromosome: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """What the linear statistics of a trait are divided by and what is left of the trait, for variants of these chromosomes: the
+        factor of the squared statistics for related people, and the share of the variance after the covariates that the predictors
+        of the other chromosomes do not explain."""
+        noise, left = np.ones(len(chromosome)), np.ones(len(chromosome))
+        if self.relatives:
+            noise[:] = self.relatives["inflation"][trait]
+        if self.predictor:
+            of, names = self.predictor["traits"][trait], [chromosome_group(c) for c in self.predictor["chromosomes"]]
+            for name in np.unique(chromosome):
+                group = chromosome_group(canonical_chromosome([name])[0])
+                explained = of["variance_explained"][names.index(group)] if group in names else of.get("variance_explained_by_all")
+                if explained is None:
+                    raise ValueError(f"{self.path} does not say how much the predictors explain of a trait for chromosome {name}")
+                left[chromosome == name] = 1.0 - explained
+        return noise, left
 
     def linear_frame(self, trait: str) -> pd.DataFrame:
         """The linear-regression statistics of a trait, in SUMMIT's text summary-statistics columns."""

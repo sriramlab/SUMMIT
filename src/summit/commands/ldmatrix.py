@@ -48,6 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
     region.add_argument("--region", metavar="CHR:START-END", help="base pairs, both ends included")
     region.add_argument("--min-mac", type=int, default=1, metavar="N",
                         help="leave out variants with a minor-allele count below N (default: keep every variant that varies)")
+    region.add_argument("--pairs", metavar="FILE", help="table of related people, as in summit sumstats: allow for them in the "
+                                                        "statistics of --pheno")
     region.add_argument("--device", type=device_name, default="cpu", help=DEVICE_HELP)
     core_cli.add_run_options(parser)
     return parser
@@ -84,8 +86,9 @@ def _run(args, argv) -> int:
     from ..core import io as core_io
     from ..core.cohort import read_cohort, use_people_with_every_trait
     from ..core.devices import resolve_devices
-    from ..core.genotype import read_variants, resolve_genotypes
+    from ..core.genotype import read_samples, read_variants, resolve_genotypes
     from ..core.log import RunLog
+    from ..core.relatives import read_relatives
     from ..core.tables import DEFAULT_MISSING
     from ..finemap import matrix
 
@@ -109,6 +112,8 @@ def _run(args, argv) -> int:
     if os.path.exists(args.out + ".ld.npz") and not args.overwrite:
         raise FileExistsError(f"{args.out}.ld.npz already exists; pass --overwrite to replace it")
     core_cli.output_parent_ok(args.out)
+    if args.pairs and not args.pheno:
+        raise core_cli.CommandError("--pairs is for the statistics of --pheno; the matrix does not depend on it")
     devices = resolve_devices(args.device)
     with RunLog(args.out, command="ldmatrix", argv=["ldmatrix", *argv], quiet=args.quiet) as log:
         cohort = read_cohort(args.geno, args.pheno, core_cli.split_list(args.trait), args.covar,
@@ -116,7 +121,9 @@ def _run(args, argv) -> int:
                              DEFAULT_MISSING if args.missing_values is None else tuple(args.missing_values.split(",")),
                              log, "summit ldmatrix")
         use_people_with_every_trait(cohort, log)
-        ld = matrix.region_ld(cohort, here, device=devices[0] if devices else "cpu", min_mac=args.min_mac, log=log)
+        relatives = read_relatives(args.pairs, *read_samples(cohort.files), log=log) if args.pairs else None
+        ld = matrix.region_ld(cohort, here, device=devices[0] if devices else "cpu", min_mac=args.min_mac, relatives=relatives,
+                              log=log)
         for why, count in ld.left_out.items():
             log.info(f"{count} variant(s) left out: {why}")
         few = int((ld.variants.MAC < DEFAULT_MIN_COUNT).sum())

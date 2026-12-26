@@ -179,6 +179,14 @@ def canonical_chromosome(values) -> np.ndarray:
     return out.astype(str)
 
 
+SEX = {"23": "X", "25": "X", "XY": "X", "PAR1": "X", "PAR2": "X", "24": "Y", "26": "MT", "M": "MT"}      # PLINK's other names
+
+
+def chromosome_group(label: str) -> str:
+    """One name for the names that PLINK gives a chromosome. The regions that X shares with Y count as X."""
+    return SEX.get(str(label), str(label))
+
+
 def read_bim(path: str | os.PathLike) -> pd.DataFrame:
     """Columns CHR, SNP, CM, POS, A1 (column 5) and A2 (column 6), in file order."""
     table = pd.read_csv(path, sep=r"\s+", header=None, dtype=str, keep_default_na=False, na_filter=False)

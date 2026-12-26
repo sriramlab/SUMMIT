@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -58,9 +59,21 @@ def read_region(prefix: str) -> Region:
 def align_statistics(path: str, variants: pd.DataFrame, *, keep_ambiguous: bool = True) -> tuple[pd.DataFrame, dict]:
     """The statistics in `path` of the variants (columns SNP, COUNTED, OTHER), for the counted allele: matched by name and
     alleles, the sign turned where the GWAS counts the other allele. Returns a table with ROW (of `variants`), BETA, SE,
-    Z = BETA / SE and N in the order of `variants`, and the counts of the matching."""
+    Z = BETA / SE and N in the order of `variants`, and the counts of the matching. The statistics of a summit sumstats output
+    are those that it reports, with two more columns (see NOISE and SHARE in summit.finemap.run.finemap_trait)."""
+    from ..gwas.bundle import Bundle, parse_trait_spec
     from ..sumstats.sumstats import Sumstats
-    stats = Sumstats.from_file(path, name=str(path), compute_diagnostics=False)
+    spec, more = parse_trait_spec(path), {}
+    if spec is not None and spec[1] is not None:
+        b = Bundle(spec[0])
+        frame = b.linear_frame(spec[1])
+        frame = frame[np.isfinite(frame.BETA) & np.isfinite(frame.SE)]
+        stats = SimpleNamespace(snps=frame.SNP.to_numpy(), a1=frame.A1.to_numpy(), a2=frame.A2.to_numpy(), beta=frame.BETA.to_numpy(),
+                                se=frame.SE.to_numpy(), n=frame.N.to_numpy(float))
+        noise, left = b.scale(spec[1], frame.CHR.to_numpy())
+        more = dict(NOISE=noise, SHARE=left)
+    else:
+        stats = Sumstats.from_file(path, name=str(path), compute_diagnostics=False)
     axis = dict(CHR="0", BP=0)
     theirs = pd.DataFrame({"SNP": stats.snps, "COUNTED": pd.Series(stats.a1).str.upper().to_numpy(),
                            "OTHER": pd.Series(stats.a2).str.upper().to_numpy(), **axis})
@@ -73,7 +86,8 @@ def align_statistics(path: str, variants: pd.DataFrame, *, keep_ambiguous: bool 
     report["n_turned"] = int(flip.sum())
     sign = np.where(flip, -1.0, 1.0)
     beta, se = sign * stats.beta[found], stats.se[found]
-    return pd.DataFrame({"ROW": rows, "BETA": beta, "SE": se, "Z": beta / se, "N": stats.n[found]}), report
+    return pd.DataFrame({"ROW": rows, "BETA": beta, "SE": se, "Z": beta / se, "N": stats.n[found],
+                         **{name: values[found] for name, values in more.items()}}), report
 
 
 def trait_tables(region: Region, sumstats: str | None = None, traits=None, *, reference: bool = False,
@@ -128,6 +142,7 @@ def _own_statistics(region: Region) -> dict:
     table["ROW"] = pd.Index(region.variants.SNP).get_indexer(table.SNP)
     if (table.ROW < 0).any() or not region.variants.SNP.is_unique:
         raise RegionError(f"{path} and {region.prefix}.snps.tsv do not list the same variants")
+    table["NOISE"] = table.TRAIT.map((region.info.get("relatives") or {}).get("inflation", {})).fillna(1.0)
     return {name: part.reset_index(drop=True) for name, part in table.groupby("TRAIT", sort=False)}
 
 
@@ -137,10 +152,11 @@ def _same_people(region: Region, name: str, table: pd.DataFrame, own: pd.DataFra
     if abs(largest / region.people - 1.0) > 0.01:
         raise RegionError(f"{name}: the statistics have N = {largest:.0f} and the LD matrix {region.people} people; make the "
                           "matrix from the people of the GWAS, or say --reference-ld if they are other people")
-    if own is not None:
-        both = own.set_index("ROW").Z.reindex(table.ROW).to_numpy()
-        slope = float(both @ table.Z) / float(both @ both)
-        if np.corrcoef(both, table.Z)[0, 1] < 0.999 or abs(slope - 1.0) > 0.01:
+    if own is not None and not ("SHARE" in table and (table.SHARE < 1.0).any()):       # not after a whole-genome predictor
+        both = (own.Z * np.sqrt(own.NOISE)).set_axis(own.ROW).reindex(table.ROW).to_numpy()
+        given = (table.Z * np.sqrt(table.NOISE) if "NOISE" in table else table.Z).to_numpy()
+        slope = float(both @ given) / float(both @ both)
+        if np.corrcoef(both, given)[0, 1] < 0.999 or abs(slope - 1.0) > 0.01:
             raise RegionError(f"{name}: the statistics given differ from those of the matrix's own people (slope "
                               f"{slope:.3f}); the people, the covariates or the scale of the trait are not the same")
     if "CALLED" in region.variants and log:
