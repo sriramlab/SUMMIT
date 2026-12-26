@@ -71,7 +71,7 @@ genome, so tables of different programs differ in the pairs near the smallest ki
 **Distant relatives.** Pairs that are not listed count as unrelated. If everyone had one relative of the fourth degree, who
 shares 1/16 of the genome, the squared statistics of a trait with a heritability of 0.5 would be 0.2% too large. A cohort in which
 everyone has many distant relatives, as in a small founder population, needs a lower limit. `--least` lowers it as far as chance
-allows, and `--pairs` takes tables with more distant relatives made by other programs.
+allows, and `--pairs` also takes tables made by other programs. Pairs with a kinship below 0.0221, between the fourth and the fifth degree, are not used.
 
 ## What `--pairs` does
 
@@ -94,7 +94,9 @@ share, such as a diet or a neighbourhood. In simulated sibships with such an eff
 on average without `--pairs` and 0.003 with it, in units of the trait's variance.
 
 Give `summit fit` the output of `summit sumstats` itself, as `gwas/study.sumstats:height`. The tables of `--text` have the corrected
-standard errors for use in association analyses, but they do not have the related pairs' part of h² and rg.
+standard errors for use in association analyses. Their columns `REL_F` (the factor that the squared statistics were divided by) and
+`REL_M` (the related pairs' part) let `summit fit` estimate h² from them too. An rg also needs the pairs' part of the two traits
+together, which only the output itself has.
 
 ## LD scores
 

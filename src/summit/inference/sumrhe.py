@@ -299,8 +299,9 @@ class Sumrhe:
         if has_rel_m and has_ld_rel:
             note = "[relatives] subtracting the LD_REL columns from the LD scores for sumstats with REL_M."
         elif has_rel_m and not has_ld_rel:
-            note = ("[relatives] sumstats have REL_M but the LD-score file has no LD_REL columns: the LD scores are "
-                    "taken to come from unrelated individuals.")
+            note = ("[relatives] WARNING: the statistics leave related pairs out (REL_M), and the LD scores do not (no LD_REL "
+                    "columns). This is right for LD scores from unrelated people. If they come from the people of the GWAS, "
+                    "h2 is too low; make them again with summit ldscore --pairs and the same pairs.")
         elif has_ld_rel and not has_rel_m:
             note = ("[relatives] sumstats without REL_M keep the related pairs, so the LD_REL columns are not "
                     "subtracted for them.")

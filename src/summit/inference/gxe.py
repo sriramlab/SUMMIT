@@ -2348,9 +2348,10 @@ def _fit_prepared_trait(
                   "not_available": "the phenotype moments carry no person-level moments",
                   "not_available_rank_deficient": "the fit is rank deficient"}[status]
         notes.append(_NXE_SE_NOTE.format(reason=reason))
-    if population_transfer and related is not None and listed is None:
-        notes.append("the LD scores were made without --pairs, which is right when their people are unrelated; otherwise make them "
-                     "with their own --pairs")
+    if population_transfer and (related is None) != (listed is None):
+        without, with_ = ("LD scores", "statistics of the trait") if listed is None else ("statistics of the trait", "LD scores")
+        notes.append(f"the {with_} leave out related people and the {without} were made without --pairs, which is right only when "
+                     "their own people are unrelated; otherwise make them again with their own --pairs")
     record = _person_level.record(requested_person_level, status, diagnostics)
     between_record = {"requested": requested_crossblock, "status": crossblock_status,
                       "method": _crossblock.METHOD if crossblock_status == "applied" else None}

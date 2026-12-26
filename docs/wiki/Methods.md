@@ -277,9 +277,10 @@ distribution of the trait. κ is close to `1 + Σ S_ij r_i r_j / Σ r_i²`, the 
 ordered pairs, and is 1 when relatives are not alike in the trait.
 
 The score tests of 0/1 traits and of rare variants use the saddlepoint approximation.
-The cumulant generating function of what one allele adds to the score gains a term
-from the relatives of its carrier ([Rare variants](#rare-variants)). For common variants the
-result is again division by κ.
+The cumulant generating function of what one allele adds to the score then allows for
+the relatives who carry the same allele ([Rare variants](#rare-variants)). For common variants the
+result is again division by κ. The likelihood ratio of a Firth regression is reduced by the
+factor that the relatives take from the squared score of the same variant.
 
 ### Kinship from the genotypes
 
@@ -290,12 +291,13 @@ linear function of the principal components of ancestry. The kinship is that of
 [PC-Relate](https://doi.org/10.1016/j.ajhg.2015.11.022),
 
 ```text
-φ_ik = Σ_j (x_ij - e_ij)(x_kj - e_kj) / (w_i w_k),     w_i² = Σ_j (1 - e_ij²),
+φ_ik = Σ_j (x_ij - e_ij)(x_kj - e_kj) / Σ_j √[(1 - e_ij²)(1 - e_kj²)],
 ```
 
-with sums over the variants. Its denominator has the root of the product of two sums
-where that of PC-Relate has the sum of the roots, and the two agree when the
-expected genotypes of both people are similar. The components are those of up to 2,000 people without close
+with sums over the variants. All pairs are first compared with the denominator `√[Σ_j (1 - e_ij²) Σ_j (1 - e_kj²)]`, which takes much less time and agrees
+with the other when the expected genotypes of both people are similar. The two people take part in the regression that gives `e`, with
+a projection Q. The kinship listed is therefore `(φ_ik + Q_ik / 2) / ((1 - Q_ii)(1 - Q_kk) + Q_ik²)`, with the denominator of φ
+divided by `√[(1 - Q_ii / 2)(1 - Q_kk / 2)]`. This matters only in groups of a few people of the same ancestry. The components are those of up to 2,000 people without close
 relatives among them. Only components with an eigenvalue above that of genotypes without structure are used, and they
 are extended to everyone by the loadings of the variants.
 
@@ -1176,8 +1178,9 @@ variants and serves every annotation, because relatives share the same part of t
 
 The [person-level](#person-level-variance) sums take each
 person's contributions to be independent of those of others. With pairs, each sum also has the products of the contributions of the two
-people of a pair, as in a sandwich estimator with families as clusters. The
-sums over people in the [between-block](#between-block-signal-covariance) term gain the products over
+people of a pair, as in a sandwich estimator with families as clusters. Such an estimator is a little too small with few
+families. In simulations of sib pairs who shared a context and the response to it, the standard error of the N×E variance of that context was 10% too small
+with 1,000 pairs and 4% with 4,000. The sums over people in the [between-block](#between-block-signal-covariance) term gain the products over
 pairs weighted by the squared relatedness, the correlation of the squared genetic values of two relatives.
 
 A trait measured in the reference's own people brings all of this in its own pass. When the
@@ -1328,9 +1331,19 @@ divided into strata in which the covariates predict nearly the same variance, wi
 covariates. Carriers are a random draw within each stratum, `K(z)` is the sum over the strata, each with its own numbers of carriers, and
 the residuals enter less their mean in the stratum. A stratum has at least 200 people.
 
-**Related people.** With `--pairs`, a relative k of a carrier i has a copy of the same allele with probability `S_ik`, the relatedness. To first order
-in S, `mean_i exp(z r_i)` then gains `(1/n) Σ S_ik (exp(z r_i) - 1)(exp(z r_k) - 1)`, the sum over the listed pairs in both
-orders. The second derivative of the cumulants at 0 is `r'(I + S) r / n`, the variance of [the tests above](#tests-with-related-people).
+**Related people.** With `--pairs`, people who have copies of an allele from one ancestor form a cluster C, and the clusters of a rare variant are a
+Poisson process given the number of alleles seen. A relative k of a carrier i is in the cluster of an allele of i with probability `S_ik`, the
+relatedness. Relatives join independently of each other, as siblings do when i is their parent or one of them. Where both parents of i are
+among the people, an allele of i comes from one of them, and the relatives on that parent's side join with probability `2 S_ik` and those on the other side
+do not. Every cluster is met from each of its members, so with `E_i` the expectation over the cluster of an allele of person i
+
+```text
+K(z) = (1/n) Σ_i { E_i[ Π_C x exp(z r_k) / |C| ] - E_i[ 1 / |C| ] } - log x,     (1/n) Σ_i E_i[ Π_C x exp(z r_k) ] = 1,
+```
+
+where the products are over the people of the cluster and the second equation, for the number of alleles, gives x. With strata there is one x
+for each. This is exact for sibships and for parents with their children, and without relatives it is `log mean_i exp(z r_i)`. In simulated sibships
+of five, P values of skewed and 0/1 traits had their nominal frequency down to 10⁻⁵.
 
 Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
 one standard deviation above its mean, its P value is
@@ -1440,21 +1453,24 @@ add what their genetic correlations with the trait imply. The variants of chromo
 
 **Related people.** The fitted value of person i contains the trait values of the person's relatives k with weights `H_ik` that are larger than those of
 other people. If k stays in the prediction, `y_k` carries the effect of the variants of chromosome c, which i and k share, into the test. With
-`--pairs` the predictions leave the family out. For the pairs of one degree d of relatedness, `H_ik` is taken as `η_d S_ik`, with one number `η_d` for
-all of them, as one `h` serves everyone. The vector `u` that gives `h` gives it too, from
+`--pairs` the predictions leave the family out. For the residuals `e = y - ŷ` and the people F of a family, a fit without the family has in F the residuals
+`u_F = [(I - H)_FF]⁻¹ e_F`, which is the exact update of a linear smoother. In a ridge regression this inverse is close to a combination of I and
+of the relatedness, because relatives show the same part of what they share to the rest of the sample. SUMMIT takes it to be
 
 ```text
-E[u'S_d H_c u] = tr(S_d H_c) = η_cd |S_d|²,
+u = γ (e + ρ S e),     0 ≤ ρ < 1.
 ```
 
-where `S_d` is S for the pairs of degree d alone. The prediction of chromosome c for person i is then
+It exists for families of any size and needs no equations. The numbers γ and ρ of a fit are those for which `(I + ρS)⁻¹ / γ`, in the place of `I - H`, has the mean
+`1 - h` of its diagonal and its sum of products with S. The random vector that gives h gives the latter as well, since `E[v'S H v] = tr(S H)` for a vector v of
+random signs. The eigenvalues of S that this takes come from the Lanczos iteration. The prediction of chromosome c for person i is then
 
 ```text
-x_ic' b_c - h_c v_i - Σ_d η_cd (S_d v)_i,     [(1 - h) I - Σ_d η_d S_d] v = y - ŷ,     η_d = Σ_c η_cd,
+x_ic' b_c - (h_c / Σ_c h_c) (u_i - e_i),
 ```
 
-which is the exact update of a linear smoother when the family is left out, given these values of `H`. The heritability that the fit uses is
-estimated without the listed pairs.
+without `(γ - 1) e_i` for a person who does not have the trait. In simulated families of two parents and four children, the predictions had a correlation of 0.997 with those of
+fits that left each family out, and the slope of one on the other was 1.00. The heritability that the fit uses is estimated without the listed pairs.
 
 What relatives still share after the predictors is noise that their trait values can take out of each other. The linear test uses `a = P W⁻¹ r_c` in place of `r_c`, with
 

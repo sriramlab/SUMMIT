@@ -111,7 +111,11 @@ class Related:
             found = float(listed @ self.products.kinship().relatedness / (listed @ listed))
             if log:
                 log.info(f"the genotypes show {found:.2f} times the relatedness listed")
-                if not 0.8 < found < 1.25:
+                if 0.4 < found < 0.6 or 1.7 < found < 2.3:
+                    log.warn(f"the genotypes show {'half' if found < 1 else 'twice'} the relatedness that --pairs lists, as when a column "
+                             f"of {'relatedness (twice the kinship) is named KINSHIP' if found < 1 else 'kinship is named RELATEDNESS'}. "
+                             "The statistics are wrong if so; correct the name and run this again")
+                elif not 0.8 < found < 1.25:
                     log.warn("the genotypes do not show the relatedness that --pairs lists; check that its column holds what its name "
                              "says and that its people are those of the genotype files")
         out = {"pairs": self.relatives.pairs, "people": int(self.relatives.people.size), "pairs_sha256": self.digest,
@@ -224,19 +228,19 @@ class ScoreCorrection:
         self.factor = _positive(relatives.inflation(models.resid), models.index)
         label = np.where(setup.obs[:, models.index], 0, draws.NONE).astype(np.uint8)
         first = np.arange(models.T + 1, dtype=np.int32)
-        self.alone, self.related = (draws.cumulants(models.resid, label, first, pairs) for pairs in (None, relatives))
+        self.alone, self.related = (draws.cumulants(models.resid, label, first, pairs, threads) for pairs in (None, relatives))
 
     def entry(self, traits) -> dict:
         return {traits[t]: float(f) for t, f in zip(self.models.index, self.factor)}
 
-    def shrinkage(self, z: np.ndarray, info: np.ndarray) -> np.ndarray:
-        """What to multiply the normal score of each P value by (traits x variants, as z and the information)."""
-        out = np.repeat(1.0 / np.sqrt(self.factor)[:, None], z.shape[1], axis=1)
-        trait, at = np.nonzero(np.isfinite(z) & (np.abs(z) > 1.5) & (info > 0))
-        if trait.size:
-            size, count = np.abs(z[trait, at]), info[trait, at] / self.alone[2][trait]
+    def shrinkage(self, trait: np.ndarray, z: np.ndarray, info: np.ndarray) -> np.ndarray:
+        """What to multiply the normal score z of a P value by, item by item, for the information of the trait's score test."""
+        out, at = 1.0 / np.sqrt(self.factor[trait]), np.flatnonzero(np.isfinite(z) & (np.abs(z) > 1.5) & (info > 0))
+        if at.size:
+            trait, size = trait[at].astype(np.int32), np.abs(z[at])
+            count = info[at] / self.alone[2][trait]
             ours, plain = (draws.normal_scores(tables, trait, size, count, self.threads) for tables in (self.related, self.alone))
-            out[trait, at] = np.where(plain > 0, ours / np.where(plain > 0, plain, 1.0), out[trait, at])
+            out[at] = np.where(plain > 0, ours / np.where(plain > 0, plain, 1.0), out[at])
         return out
 
     def apply(self, outputs, columns: slice = slice(None)) -> None:
@@ -249,10 +253,18 @@ class ScoreCorrection:
             part = np.s_[:, a: min(a + CHUNK, stop)]
             z, p, info = (np.asarray(arrays[role][part], float) for role in ("z", "p", "info"))
             size = np.where(p > 1e-300, stats.norm.isf(np.clip(p, 1e-300, 1.0) / 2.0), np.abs(z))
-            arrays["p"][part] = np.where(np.isfinite(p), 2.0 * stats.norm.sf(size * self.shrinkage(z, info)), np.nan)
+            trait = np.repeat(np.arange(z.shape[0]), z.shape[1])
+            shrinkage = self.shrinkage(trait, z.ravel(), info.ravel()).reshape(z.shape)
+            arrays["p"][part] = np.where(np.isfinite(p), 2.0 * stats.norm.sf(size * shrinkage), np.nan)
             arrays["z"][part] = z / np.sqrt(factor)
             for role in ("u", "info"):
                 arrays[role][part] = arrays[role][part] / factor
         rows = outputs.refits[name]
-        rows[:] = [(index, j, beta, lrt / factor[j, 0], converged) if start <= index < stop else (index, j, beta, lrt, converged)
-                   for index, j, beta, lrt, converged in rows]
+        here = [k for k, row in enumerate(rows) if start <= row[0] < stop]
+        if here:                                               # the likelihood ratios of Firth's regression, as squared normal scores
+            index, trait = (np.array([rows[k][c] for k in here], np.int64) for c in (0, 1))
+            z, info = (np.array([arrays[role][t, v] for v, t in zip(index, trait)], float) for role in ("z", "info"))
+            shrinkage = self.shrinkage(trait, z * np.sqrt(self.factor[trait]), info * self.factor[trait])      # at the score's own z
+            lrt = np.array([rows[k][3] for k in here], float) * np.square(shrinkage)
+            for k, value in zip(here, lrt):
+                rows[k] = (*rows[k][:3], float(value), rows[k][4])

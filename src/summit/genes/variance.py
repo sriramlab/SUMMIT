@@ -25,7 +25,7 @@ from scipy import special
 
 from .. import gwascore
 from ..core.carriers import Carriers
-from ..gwas.draws import cumulants, strata
+from ..gwas.draws import centred, cumulants, strata
 from .burden import Sets
 from .pairs import Designs
 
@@ -61,8 +61,8 @@ def set_tests(setup, sets: Sets, carriers: Carriers, designs: Designs, threads: 
     scaled = np.ascontiguousarray(setup.Ytilde / np.sqrt(designs.residual))
     entered = np.empty(len(sets), np.int64)
     label, first = strata(setup)
+    tables = cumulants(scaled, label, first, relatives, threads)
     gwascore.gene_variance(carriers.ptr, carriers.people, carriers.copies, (carriers.minor <= FEW).astype(np.uint8),
-                           sets.row_ptr, sets.variants(), scaled, designs.observed, designs.design.astype(np.int32),
-                           setup.Z, designs.inverse, *cumulants(scaled, label, first, relatives), label, first, value, df, acat, burden,
-                           entered, threads)
+                           sets.row_ptr, sets.variants(), centred(scaled, label, first), designs.observed, designs.design.astype(np.int32),
+                           setup.Z, designs.inverse, *tables, label, first, value, df, acat, burden, entered, threads)
     return SetTests(burden, np.where(df > 0, special.chdtrc(np.where(df > 0, df, 1.0), np.nan_to_num(value)), value), acat, entered)

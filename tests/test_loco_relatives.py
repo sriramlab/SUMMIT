@@ -47,50 +47,41 @@ def _fit(setup, relatives, **options):
     return found, held[0]
 
 
-def test_scores_are_those_of_a_smoother_without_the_family(cohort, monkeypatch):
-    """One normal component: the hat matrices are known, and so are their mean entries by degree."""
+@pytest.mark.parametrize("sibs, sibships, passes", [(2, 120, 60), (6, 60, 60), (6, 60, 12)])
+def test_scores_are_those_of_fits_without_the_family(tmp_path, monkeypatch, sibs, sibships, passes):
+    """One normal component: the fit without a family F has the residuals [(I - H)_FF]^-1 (I - H) y in it, for the hat matrix H. With
+    12 passes the fit stops as it does by default, before it has converged."""
     monkeypatch.setattr(loco_fit, "priors", lambda variants: (np.ones(1), np.ones((1, 1))))
-    setup = _setup(cohort, ["q1", "q2"])
+    d = H.families(tmp_path, sibships=sibships, alone=60, m=900, seed=4, causal=300, sibs=sibs)
+    setup = _setup(d, ["q1", "q2"])
     order = np.argsort(setup.rows)                                        # scores are in the order of the .fam
     np.testing.assert_array_equal(setup.rows[order], np.arange(setup.n_fam))
-    found, scores = _fit(setup, cohort["relatives"])
-    G, S = _standardized(cohort["X"]), cohort["S"]
-    chrom = np.sort(np.resize((1, 2, 3), G.shape[1]))
-    p = np.nanmean(cohort["X"], 0) / 2
-    w = (2 * p * (1 - p)) ** 0.7
-    for t in range(2):
+    found, scores = _fit(setup, _relatives(d["S"]), passes=passes, tolerance=-1.0 if passes > 12 else loco_fit.Options().tolerance)
+    assert found.heritability[0] > 0.1
+    plain = _fit(setup, None)[1]
+    G, p = _standardized(d["X"]), np.nanmean(d["X"], 0) / 2
+    chrom, w = np.sort(np.resize((1, 2, 3), G.shape[1])), (2 * p * (1 - p)) ** 0.7
+    for t in np.flatnonzero(found.heritability > 0.1):
         seen = setup.obs[order, t]
-        y, size = setup.Ytilde[order][seen, t], np.sqrt(setup.yPy[t] / seen.sum())
-        Z, g, s = setup.Z[order][seen], G[seen], S[np.ix_(seen, seen)]
+        y, family = setup.Ytilde[order][seen, t], d["family"][seen]
+        Z, g = setup.Z[order][seen], G[seen]
         P = np.eye(len(y)) - Z @ np.linalg.solve(Z.T @ Z, Z.T)
         shrink = np.diag((1 - found.heritability[t]) * len(w) / found.heritability[t] * w.mean() / w)
         A = np.linalg.solve(g.T @ P @ g + shrink, g.T @ P)
-        hats = [G[:, chrom == c] @ A[chrom == c] for c in (1, 2, 3)]      # to everyone, from the people with the trait
-        own = np.array([np.trace(P @ h[seen]) for h in hats]) / len(y)
-        eta = np.array([np.sum(s * (P @ h[seen])) for h in hats]) / np.sum(s * s)
-        e = P @ (y - g @ (A @ y))
-        u = np.linalg.solve(np.eye(len(y)) * (1 - own.sum() - Z.shape[1] / len(y)) - eta.sum() * s, e)
-        exact = []
-        for c, hat in enumerate(hats):
-            values = hat @ y - eta[c] * S[:, seen] @ u
-            values[seen] -= own[c] * u
-            exact.append(values)
-            assert np.corrcoef(values, scores[t, c])[0, 1] > 0.998       # own and eta come from 16 probes in 500 people
-        print(np.abs(scores[t].sum(0) - sum(exact)).max() / size)
-        np.testing.assert_allclose(scores[t].sum(0), sum(exact), atol=0.1 * size)
-        if t:
-            continue
-        without = np.empty(len(y))                                        # refits without each person's family
-        some = np.random.default_rng(0).choice(len(y), 80, replace=False)
-        for i in some:
-            keep = (cohort["family"] != cohort["family"][i])
-            Q = np.eye(keep.sum()) - Z[keep] @ np.linalg.solve(Z[keep].T @ Z[keep], Z[keep].T)
-            b = np.linalg.solve(g[keep].T @ Q @ g[keep] + shrink, g[keep].T @ Q @ y[keep])
-            without[i] = g[i] @ b
-        plain = _fit(setup, None)[1][t].sum(0)
-        some = some[np.bincount(cohort["family"])[cohort["family"][some]] > 1]
-        miss = [np.std((v - without)[some]) for v in (plain, scores[t].sum(0))]
-        assert miss[1] < 0.6 * miss[0], miss
+        left = P @ (np.eye(len(y)) - g @ A)                               # I - H, with the covariates
+        hats = [P @ g[:, chrom == c] @ A[chrom == c] for c in (1, 2, 3)]
+        exact = np.array([hat @ y for hat in hats])
+        for f in np.unique(family):
+            F = np.flatnonzero(family == f)
+            u = np.linalg.solve(left[np.ix_(F, F)], left[F] @ y)
+            exact[:, F] -= [hat[np.ix_(F, F)] @ u for hat in hats]
+        related = np.bincount(family)[family] > 1
+        for c in range(3):
+            mine, whole = ((v[t, c, seen] - Z @ np.linalg.solve(Z.T @ Z, Z.T @ v[t, c, seen]))[related] for v in (scores, plain))
+            goal = (P @ exact[c])[related]
+            assert np.corrcoef(goal, mine)[0, 1] > 0.98
+            assert np.polyfit(mine, goal, 1)[0] == pytest.approx(1.0, abs=0.05)
+            assert np.std(mine - goal) < 0.12 * np.std(whole - goal)
 
 
 def test_a_fit_without_pairs_does_not_change_and_devices_agree(cohort, monkeypatch):
@@ -220,6 +211,10 @@ def test_predictors_and_pairs_go_together(many, tmp_path):
         out.writelines(line for k, line in enumerate(source) if k < 700)
     with pytest.raises(TableError, match="lists other related people"):
         run_sumstats(**base, out=str(tmp_path / "x"), predictors=str(tmp / "family"), pairs=str(tmp_path / "fewer.txt"))
+    with open(tmp / "pairs.txt") as source, open(tmp_path / "values.txt", "w") as out:
+        out.writelines(line.replace("0.25", "0.2") for line in source)
+    with pytest.raises(TableError, match="other values for them"):
+        run_sumstats(**base, out=str(tmp_path / "x"), predictors=str(tmp / "family"), pairs=str(tmp_path / "values.txt"))
     run_sumstats(**base, traits=["t0"], out=str(tmp_path / "a"), predictors=str(tmp / "family"), pairs=str(tmp / "pairs.txt"))
     run_sumstats(**base, traits=["t0"], out=str(tmp_path / "b"), predictors=str(tmp / "family"))
     for suffix in ("", ".loco"):

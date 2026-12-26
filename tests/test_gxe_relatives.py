@@ -133,6 +133,9 @@ def test_a_trait_of_some_of_the_people_of_the_ld_scores(data, tmp_path):
     fit, equations = fit_from_files(t / "near.gxe.ref.json", found.moments, found.gwas, found.gwis, njack=20, allow_ill_conditioned=True)
     assert np.isfinite(fit.coefficient_standard_errors[:2]).all()
     assert not any("--pairs" in note for note in fit.notes)
+    plain = score(output_prefix=tmp_path / "plain")
+    fit, _ = fit_from_files(t / "near.gxe.ref.json", plain.moments, plain.gwas, plain.gwis, njack=20, allow_ill_conditioned=True)
+    assert any("the statistics of the trait were made without --pairs" in note for note in fit.notes)
     # the products of the kernels of these people without their pairs, up to the noise of the random vectors and of the transfer
     dense = [[((F @ F.T) * (H @ H.T) * ~near).sum() / F.shape[1] ** 2 for H in (X, W)] for F in (X, W)]
     np.testing.assert_allclose(equations.matrix[:2, :2], dense, rtol=0.08)

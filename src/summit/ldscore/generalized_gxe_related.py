@@ -8,6 +8,7 @@ are sums over variants, and the part of the pairs is the same for every unit of 
 """
 from __future__ import annotations
 
+import warnings
 from typing import Any, Callable, Sequence
 
 import numpy as np
@@ -92,7 +93,7 @@ def without_relatives(reference, trait, *, itself: bool, within: bool):
     if reference.manifest.get("relatives_left_out"):
         return reference
     listed, own = reference.manifest.get("relatives"), trait.related
-    if itself and listed is not None and own is None:
+    if (itself or within) and listed is not None and own is None:
         raise ValueError("the reference leaves out related people (pairs), and the trait summary was made without them; make it again "
                          "with the same pairs")
     if itself and listed is not None and listed["pairs_sha256"] != own.pairs_sha256:
@@ -100,5 +101,9 @@ def without_relatives(reference, trait, *, itself: bool, within: bool):
     if within and listed is None and own is not None:
         raise ValueError("the trait was measured in some of the reference's people and leaves out their related people; build the "
                          "reference with the same pairs, so that its own can be left out too")
+    if not itself and (listed is None) != (own is None):
+        without, with_ = ("reference", "trait summary") if listed is None else ("trait summary", "reference")
+        warnings.warn(f"the {with_} leaves out related people and the {without} was made without pairs, which is right only when its "
+                      "own people are unrelated; otherwise make it again with its own pairs", stacklevel=2)
     gram = listed["gram"] if listed is not None else own.gram[:own.genetic, :own.genetic] if itself and own is not None else None
     return reference if gram is None or not np.any(gram) else leave_pairs_out(reference, gram)

@@ -65,6 +65,24 @@ def _fit_h2(t, bundle, name, ld="ld"):
     return dict(zip(table["phen"], table[column]))
 
 
+def test_text_tables_and_ld_scores_that_leave_no_pairs_out(related, capsys):
+    t = related["tmp"]
+    common = ["--geno", related["prefix"], "--covar", t / "covar.tsv", "--quiet"]
+    _ok("sumstats", *common, "--pheno", t / "pheno.tsv", "--trait", "q1", "--pairs", t / "pairs.txt", "--text", "--out", t / "text")
+    _ok("ldscore", *common, "--nvecs", "200", "--seed", "3", "--out", t / "ld_all")
+    table = next((t / "text.sumstats" / "text").glob("q1.tsv.*"))
+    frame = pd.read_csv(table, sep="\t")
+    factor = Bundle(t / "text.sumstats").relatives["inflation"]["q1"]
+    assert np.allclose(frame.REL_F, factor) and np.allclose(frame.Z, frame.BETA / frame.SE, rtol=1e-4)
+    _ok("fit", "--sumstats", table, "--ldscores", t / "ld", "--out", t / "from_text", "--quiet")
+    found, h2 = _results(t / "from_text"), _fit_h2(t, t / "text.sumstats", "from_output")["q1"]
+    column = next(c for c in found.columns if c.lower() in ("h2", "h2_total", "total_h2"))
+    assert found[column][0] == pytest.approx(h2, rel=1e-3)
+    assert "WARNING" not in (t / "from_output.log").read_text()
+    assert _fit_h2(t, t / "text.sumstats", "all_pairs", "ld_all")["q1"] < h2 - 0.03
+    assert "made again" not in (t / "all_pairs.log").read_text() and "WARNING" in (t / "all_pairs.log").read_text()
+
+
 def test_a_matrix_of_traits_and_the_one_command_route(related):
     t = related["tmp"]
     _ok("fit", "--matrix", "--sumstats", t / "new.sumstats", "--trait", "q1,q2", "--write-model", "--ldscores", t / "ld", "--out",

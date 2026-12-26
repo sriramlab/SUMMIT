@@ -146,7 +146,7 @@ void symmetric_eigenvalues(std::vector<double>& a, int64_t n, std::vector<double
 }
 
 // The cumulant generating functions K(s) of what one minor allele adds to the score, for the people of each stratum of each trait
-// (summit.genes.variance.cumulants): tabulated with K' and K'' at the points s = -S_0 .. 0 .. S_1 of the trait, which are
+// (summit.gwas.draws.cumulants): tabulated with K' and K'' at the points s = -S_0 .. 0 .. S_1 of the trait, which are
 // S_side sinh(BEND i / P) / sinh(BEND) for i = 0..P on each side.
 struct Cumulants {
     static constexpr double BEND = 5.0;
@@ -254,6 +254,88 @@ double normal_score(const Cumulants& K, int64_t t, double z, const double* count
     return w;
 }
 
+constexpr uint8_t NO_STRATUM = 255;                             // the stratum of a person without the trait
+
+// The cumulant generating function K_g(s) of what one minor allele adds to the score in each stratum g, when relatives share alleles.
+// The copies of an allele that people have from one ancestor are a cluster C, and the clusters are a Poisson process given that there
+// are as many alleles as were seen in each stratum. With y_i = x_g exp(s r_i) for person i of stratum g, the sum over the clusters is
+// sum_i E_i[prod_C y / |C|], where E_i is over the cluster of an allele of person i: every cluster is met from each of its members.
+// The number of alleles seen fixes x: sum_{i in g} E_i[prod_C y] = n_g, and then
+//     n_g K_g(s) = sum_{i in g} (E_i[prod_C y / |C|] - E_i[1 / |C|]) - n_g log x_g.
+// Without relatives this is K_g(s) = log mean exp(s r). Relative j of i is in the cluster with the probability share_ij whatever the
+// others do (side 0), as for siblings and for the children of i, or only where the allele of i comes from one of two parents (sides 1
+// and 2). `alone` (points x strata) has the sums of exp(s r) of the `solitary` people of each stratum, who have no relatives.
+void family_cumulants(nb_vec1_ro<int64_t> ptr, nb_vec1_ro<int32_t> relative, nb_vec1_ro<double> share, nb_vec1_ro<uint8_t> side,
+                      nb_vec1_ro<double> residual, nb_vec1_ro<uint8_t> stratum, nb_vec1_ro<double> s, nb_mat2c_ro<double> alone,
+                      nb_vec1_ro<double> solitary, nb_vec1_ro<double> people, nb_mat2c_rw<double> out, int threads) {
+    const int64_t n = residual.shape(0), points = s.shape(0), G = people.shape(0);
+    if (ptr.shape(0) != residual.shape(0) + 1 || relative.shape(0) != share.shape(0) || relative.shape(0) != side.shape(0)
+        || static_cast<int64_t>(relative.shape(0)) != ptr(n) || stratum.shape(0) != residual.shape(0) || alone.shape(0) != s.shape(0)
+        || alone.shape(1) != people.shape(0) || solitary.shape(0) != people.shape(0) || out.shape(0) != s.shape(0)
+        || out.shape(1) != people.shape(0))
+        throw std::invalid_argument("family_cumulants: shapes");
+    for (int64_t e = 0; e < ptr(n); ++e)
+        if (relative(e) < 0 || relative(e) >= n || side(e) > 2) throw std::invalid_argument("family_cumulants: relative out of range");
+    for (int64_t i = 0; i < n; ++i)
+        if (stratum(i) != NO_STRATUM && stratum(i) >= G) throw std::invalid_argument("family_cumulants: stratum out of range");
+    // for `weight` (y), by stratum: the sums of E_i[prod y / |C|], E_i[prod y] and E_i[|C| prod y]
+    auto sums = [&](const std::vector<double>& y, std::vector<double>& poly, double* part, double* whole, double* steep) {
+        std::fill(part, part + G, 0.0); std::fill(whole, whole + G, 0.0); std::fill(steep, steep + G, 0.0);
+        for (int64_t i = 0; i < n; ++i) {
+            if (stratum(i) == NO_STRATUM) continue;
+            const int64_t begin = ptr(i), end = ptr(i + 1);
+            bool sided = false;
+            for (int64_t e = begin; e < end; ++e) sided |= side(e) != 0;
+            double a = 0.0, b = 0.0, c = 0.0;
+            for (int from = sided ? 1 : 0; from <= (sided ? 2 : 0); ++from) {
+                poly.assign(1, 1.0);                           // the sum of prod y over clusters with l relatives, by l
+                for (int64_t e = begin; e < end; ++e) {
+                    const int64_t j = relative(e);
+                    if (stratum(j) == NO_STRATUM || (side(e) != 0 && side(e) != from)) continue;
+                    const double q = side(e) ? std::min(2.0 * share(e), 1.0) : share(e), with = q * y[j];
+                    poly.push_back(0.0);
+                    for (size_t l = poly.size() - 1; l > 0; --l) poly[l] = (1.0 - q) * poly[l] + with * poly[l - 1];
+                    poly[0] *= 1.0 - q;
+                }
+                for (size_t l = 0; l < poly.size(); ++l) {
+                    const double size = static_cast<double>(l + 1);
+                    a += poly[l] / size; b += poly[l]; c += poly[l] * size;
+                }
+            }
+            const double weight = y[i] * (sided ? 0.5 : 1.0);
+            part[stratum(i)] += a * weight; whole[stratum(i)] += b * weight; steep[stratum(i)] += c * weight;
+        }
+    };
+    std::vector<double> start(G), unused(2 * G), ones(n, 1.0), first;
+    sums(ones, first, start.data(), unused.data(), unused.data() + G);
+    nb::gil_scoped_release release;
+#pragma omp parallel num_threads(thread_count(threads))
+    {
+        std::vector<double> e(n), y(n), poly, x(G), part(G), whole(G), steep(G);
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t k = 0; k < points; ++k) {
+            for (int64_t g = 0; g < G; ++g) x[g] = alone(k, g);
+            for (int64_t i = 0; i < n; ++i)
+                if (stratum(i) != NO_STRATUM) { e[i] = std::exp(s(k) * residual(i)); x[stratum(i)] += e[i]; }
+            for (int64_t g = 0; g < G; ++g) x[g] = people(g) / x[g];
+            for (int step = 0; step < 100; ++step) {
+                for (int64_t i = 0; i < n; ++i) y[i] = stratum(i) == NO_STRATUM ? 0.0 : x[stratum(i)] * e[i];
+                sums(y, poly, part.data(), whole.data(), steep.data());
+                double most = 0.0;
+                for (int64_t g = 0; g < G; ++g) {
+                    const double single = x[g] * alone(k, g), seen = single + whole[g];
+                    if (!std::isfinite(seen)) { x[g] *= 0.1; most = 1.0; continue; }
+                    out(k, g) = (single - solitary(g) + part[g] - start[g]) / people(g) - std::log(x[g]);
+                    const double off = std::log(people(g) / seen);      // Newton's step for log(seen) as a function of log(x)
+                    x[g] *= std::exp(std::max(off * seen / (single + steep[g]), -5.0));
+                    most = std::max(most, std::abs(off));
+                }
+                if (most <= 1e-9) break;
+            }
+        }
+    }
+}
+
 // normal_score for traits of one stratum: item k is a score of trait[k] with one allele in each of count[k] people.
 void normal_scores(nb_mat2c_ro<double> scale, nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> table,
                    nb_vec1_ro<double> spread, nb_vec1_ro<int32_t> first, nb_vec1_ro<int32_t> trait, nb_vec1_ro<double> z,
@@ -270,8 +352,6 @@ void normal_scores(nb_mat2c_ro<double> scale, nb::ndarray<const double, nb::ndim
 #pragma omp parallel for schedule(static) num_threads(thread_count(threads))
     for (int64_t k = 0; k < items; ++k) out(k) = normal_score(K, trait(k), z(k), &count(k), 1);
 }
-
-constexpr uint8_t NO_STRATUM = 255;                             // the stratum of a person without the trait
 
 // Row r has the variants set_var[set_ptr[r]: set_ptr[r + 1]]; those marked `few` enter as one, the sum of their minor alleles.
 // `stratum` (people x traits) is the stratum of each person among those of the trait.

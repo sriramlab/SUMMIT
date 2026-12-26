@@ -215,6 +215,13 @@ def test_traits_of_some_of_the_people_of_a_reference(data, tmp_path):
         fit = fit_generalized_gxe_variant_model_v1(saved, trait, trait_selector="q", **study)
         _close(fit.normal_matrix[:12, :12], expected, 0.05)
         assert np.isfinite(fit.raw_standard_errors).all()
+    plain = _trait(data, near, rows)
+    with pytest.raises(ValueError, match="the trait summary was made without them"):
+        fit_generalized_gxe_variant_model_v1(saved, plain, trait_selector="q", study_rows=rows)
+    for reference, summary, said in ((saved, plain, "the trait summary was made without pairs"),
+                                     (data["reference"].artifact, trait, "the reference was made without pairs")):
+        with pytest.warns(UserWarning, match=said):
+            fit_generalized_gxe_variant_model_v1(reference, summary, trait_selector="q")
     with pytest.raises(ValueError, match="build the reference with the same pairs"):
         fit_generalized_gxe_variant_model_v1(data["reference"].artifact, trait, trait_selector="q", study_rows=rows)
     both = compose_generalized_gxe_variant_references_v1(

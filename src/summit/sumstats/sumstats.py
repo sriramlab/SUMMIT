@@ -418,7 +418,10 @@ class Sumstats:
             )
 
         covrankcol = _maybe_find_column(cols, ["COV_RANK", "cov_rank", "P_EFF", "p_eff"])
-        relcol = _maybe_find_column(cols, ["REL_M"])
+        relcol, factorcol = (_maybe_find_column(cols, [column]) for column in ("REL_M", "REL_F"))
+        if "LOCO" in cols:
+            raise ValueError(f"{path} holds association statistics after a whole-genome predictor was taken out of the trait, which no "
+                             "longer show the heritability; use the least-squares statistics of the same run")
         diagcols = [c for c in cols if c in ("REL_S", "REL_LAMBDA", "REL_DIAG") or str(c).startswith("REL_DIAG_")]
         if diagcols and not all(c in diagcols for c in ("REL_S", "REL_LAMBDA", "REL_DIAG")):
             raise RuntimeError(f"Phenotype [{name or path}] has some but not all of REL_S, REL_LAMBDA and REL_DIAG; "
@@ -429,8 +432,7 @@ class Sumstats:
             usecols.append(altcol)
         if covrankcol is not None:
             usecols.append(covrankcol)
-        if relcol is not None:
-            usecols.append(relcol)
+        usecols.extend(column for column in (relcol, factorcol) if column is not None)
         usecols.extend(diagcols)
         usecols = list(dict.fromkeys(usecols))
 
@@ -468,6 +470,8 @@ class Sumstats:
         df["SE"] = pd.to_numeric(df["SE"], errors="coerce")
         if relcol is not None:
             df["REL_M"] = pd.to_numeric(df["REL_M"], errors="coerce")
+        if factorcol is not None:                    # the pairs leave the fit by REL_M, and not by the correction of the tests
+            df["SE"] /= np.sqrt(pd.to_numeric(df[factorcol], errors="coerce"))
         for c in diagcols:
             df[c] = pd.to_numeric(df[c], errors="coerce")
 

@@ -1201,6 +1201,9 @@ NB_MODULE(gwascore, m) {
           nb::arg("covariates"), nb::arg("inverse"), nb::arg("scale"), nb::arg("table"), nb::arg("spread"),
           nb::arg("stratum"), nb::arg("first"), nb::arg("value"), nb::arg("df"), nb::arg("acat"), nb::arg("burden"),
           nb::arg("entered"), nb::arg("threads"));
+    m.def("family_cumulants", &family_cumulants, nb::arg("ptr"), nb::arg("relative"), nb::arg("share"), nb::arg("side"),
+          nb::arg("residual"), nb::arg("stratum"), nb::arg("s"), nb::arg("alone"), nb::arg("solitary"), nb::arg("people"),
+          nb::arg("out"), nb::arg("threads") = 1);
     m.def("normal_scores", &normal_scores, nb::arg("scale"), nb::arg("table"), nb::arg("spread"), nb::arg("first"), nb::arg("trait"),
           nb::arg("z"), nb::arg("count"), nb::arg("out"), nb::arg("threads") = 1);
     m.def("gene_pairs", &gene_pairs, nb::arg("car_ptr"), nb::arg("car_idx"), nb::arg("car_val"), nb::arg("gene_ptr"),

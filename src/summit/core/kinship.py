@@ -102,6 +102,7 @@ class Search:
         self.ancestry[:, : q.shape[1]] = q
         q = self.ancestry.astype(np.float64)[:, : q.shape[1]]
         inverse, k = np.linalg.inv(q.T @ q), q.shape[1]
+        self.inverse = inverse
         self.effect = np.zeros((chunks * CHUNK, width), np.float32)
         product = np.zeros((k, chunks * CHUNK))
         for c, start, x in common.blocks(threads):
@@ -127,13 +128,25 @@ class Search:
 
     def pairs(self, least: float, first: int, stop: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """(a, b, kinship) of the related pairs a < b with a in first..stop-1. KING-robust, whose standard deviation is sqrt(3) times as
-        large, has to give at least half of `least`, or less where chance alone could take a kinship of `least` below that."""
+        large, has to give at least half of `least`, or less where chance alone could take a kinship of `least` below that.
+
+        The genotypes expected of a person come from a regression with the projection P, in which the two people take part. For
+        relatedness S this gives (1 - P)(1 + S)(1 - P), which has -P_ab + S_ab ((1 - P_aa)(1 - P_bb) + P_ab^2) for the pair, and the
+        squares of the expectations in w_a^2 are too large by P_aa / 2 of the variance. It matters in small groups of ancestry, of which
+        each person is a large part."""
         from .. import gwascore
         common, sd = self.common, self.common.deviation(len(self.common.planes))
         cut = np.array([least - 3.0 * common.deviation(int(end)) for end in self.end])
         king = min(0.5 * least, least - 4.0 * np.sqrt(3.0) * sd)
-        return gwascore.kinship_pairs(common.planes, common.missing, self.ancestry, self.effect, self.end, self.square, self.toward,
-                                      self.norm, cut, float(least), float(king), int(first), int(stop), int(self.threads))[:3]
+        a, b, kinship = gwascore.kinship_pairs(
+            common.planes, common.missing, self.ancestry, self.effect, self.end, self.square, self.toward, self.norm, cut, float(least),
+            float(king), int(first), int(stop), int(self.threads))[:3]
+        q = self.ancestry[:, : len(self.inverse)]
+        between, one, two = (np.einsum("ij,ij->i", q[i] @ self.inverse, q[j]) for i, j in ((a, b), (a, a), (b, b)))
+        kinship = kinship * np.sqrt((1.0 - 0.5 * one) * (1.0 - 0.5 * two))
+        kinship = (kinship + 0.5 * between) / ((1.0 - one) * (1.0 - two) + between ** 2)
+        kept = kinship >= least
+        return a[kept], b[kept], kinship[kept]
 
 
 def count_threads(threads: int | None) -> int:

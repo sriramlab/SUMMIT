@@ -72,10 +72,12 @@ class LocoSetup:
         held = Relatives(setup.n_fam, first[order], second[order], near.relatedness[order])
         if listed is not None:
             ours = listed.among(setup.rows)
-            same = {(int(a), int(b)) for a, b in np.sort(setup.rows[np.stack([ours.first, ours.second])], axis=0).T}
-            if same != {(int(a), int(b)) for a, b in zip(held.first, held.second)}:
-                raise TableError(f"--pairs lists other related people than those of {self.store.path}; leave --pairs out to use "
-                                 "those, or make the predictors with this table")
+            first, second = np.sort(setup.rows[np.stack([ours.first, ours.second])], axis=0)
+            order = np.lexsort((second, first))
+            if not (np.array_equal(first[order], held.first) and np.array_equal(second[order], held.second)
+                    and np.allclose(ours.relatedness[order], held.relatedness, rtol=0.0, atol=1e-3)):
+                raise TableError(f"--pairs lists other related people than those of {self.store.path}, or other values for them; leave "
+                                 "--pairs out to use those, or make the predictors with this table")
         return held
 
     def runs(self, first: int, stop: int) -> Iterator[tuple[str, int, int]]:

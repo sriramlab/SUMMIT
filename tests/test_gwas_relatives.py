@@ -80,6 +80,11 @@ def test_score_tests(data, runs):
     assert not np.allclose(ours[~small], size[~small] / np.sqrt(factor), rtol=1e-6)
     ours, plain = (pd.read_csv(x.path / "firth.tsv", sep="\t") for x in runs)
     assert len(ours) and set(ours.SNP) <= set(plain.SNP)
+    # Firth's likelihood ratio, as a squared normal score, is reduced as the P value of the score is
+    both = ours.merge(plain, on=["VARIANT_INDEX", "SNP"], suffixes=("", "_plain"))
+    ratio = stats.norm.isf(both.P / 2) / stats.norm.isf(both.P_plain / 2)
+    np.testing.assert_allclose(ratio, (stats.norm.isf(np.asarray(a.array("logistic_p"), float)[0] / 2)
+                                       / stats.norm.isf(np.asarray(b.array("logistic_p"), float)[0] / 2))[both.VARIANT_INDEX], rtol=2e-3)
 
 
 def _shared(d):
@@ -152,6 +157,14 @@ def test_command_and_messages(data, capsys):
     assert "pair(s) of related people among those analysed" in log and "p1 " not in log
     entry = json.loads((t / "cli.sumstats" / "manifest.json").read_text())["relatives"]
     assert entry["pairs"] == (data["S"] > 0).sum() // 2 and list(entry["inflation"]) == ["q1"]
+    # relatedness under the name of kinship
+    table = (t / "pairs.txt").read_text().split("\n")
+    k = table[0].split().index("KINSHIP")
+    twice = [" ".join(str(2 * float(v)) if j == k else v for j, v in enumerate(row.split())) for row in table[1:] if row]
+    (t / "twice.txt").write_text("\n".join([table[0], *twice]) + "\n")
+    argv[-1] = str(t / "named")
+    assert main(argv + ["--pairs", str(t / "twice.txt")]) == 0
+    assert "the genotypes show half the relatedness that --pairs lists" in " ".join((t / "named.log").read_text().split())
     (t / "far.txt").write_text("IID1 IID2 KINSHIP\np0 p1 0.001\n")
     with pytest.raises(TableError, match="none of the 1 pairs"):
         _run(data, "far", pairs="far.txt")

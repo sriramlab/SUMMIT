@@ -96,7 +96,7 @@ def memory_needed(people: int, traits: int, variants: int, options: Options, rel
     fits = traits * len(priors(variants)[1])
     columns = (1 + _draws(people, options)) * fits
     return (8 * people * (2 * columns + 2 * fits) + 16 * variants * columns + 4 * variants * min(options.block, variants)
-            + 8 * related * (4 * columns + 8 * fits))
+            + 8 * (3 * people * fits + 3 * related * columns if related else 0))
 
 
 def _draws(people: int, options: Options) -> int:
@@ -146,7 +146,7 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
     residuals = open_residuals(products, np.concatenate([y] * K + [start], axis=1), probes, design, options.gram_people)
     del start
     near = None if relatives is None else relatives.among(setup.rows[order])
-    family = Families(near, observed, probes, design, K, len(names), residuals) if near is not None and near.pairs else None
+    family = Families(near, observed, probes, design, K, residuals) if near is not None and near.pairs else None
     out = [create(names) for _ in range(K)]
     files = open_genotypes(setup.files, setup.n_fam, len(setup.bim))
     reader = ParallelReader(files)
@@ -177,7 +177,7 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
             trace_square = np.square(related, dtype=np.float64).sum(axis=0).reshape(K * draws, T).mean(axis=0)
             square /= whole
             if family:                                                    # the regression without the listed pairs
-                square, trace_square = square - near.products(y), trace_square - family.square[:, :T].sum(axis=0)
+                square, trace_square = square - near.products(y), trace_square - family.square
             h2 = _heritability(square, people - people / n * along / whole, trace_square, people,
                                people - setup.colmask.sum(axis=1))
             del related
@@ -206,8 +206,6 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
                         family.shifted(shift[:, F:])
                     shift = _solve(solve, cross)
                     if index + 1 == len(blocks) or blocks[index + 1][0] != c:
-                        if family:
-                            family.end(c)
                         for k, moved in enumerate(np.split(residuals.take_predicted(), K, axis=1)):
                             out[k][:, c] += moved.T
                 rest = 1.0 - fixed - share().sum(axis=0)
@@ -215,9 +213,9 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
                 rest = np.maximum(rest, LEAST)
                 left = residuals.host() - np.where(np.tile(observed, K), design @ shift[:, :F], 0.0)
                 if family:                                                # the residuals without the person
-                    left, eta = family.without(left, rest, family.shares(share()))
+                    left, taken = family.without(left, fixed, 1.0 - fixed - rest)
                 else:
-                    left /= rest
+                    left = taken = left / rest
                 combined, explained = _combine(y, np.where(usable, np.tile(y, K) - (1.0 - fixed) * left, 0.0))
                 history.append(explained)
                 if log:
@@ -239,16 +237,12 @@ def fit(setup: Setup, options: Options, create, log=None, variants: np.ndarray |
         reader.close()
         files.close()
     own = share().reshape(len(names), K, T).transpose(1, 0, 2)
-    shared = family.parts(left, eta) if family else None
     for t in range(T):
-        seen = observed[:, t]
         for c in range(len(names)):
             values = np.zeros(n)
             for k in range(K):
                 values += combined[k, t] * out[k][t, c]
-                values[seen] -= combined[k, t] * own[k, c, t] * left[seen, k * T + t]
-                if family:
-                    values[family.people] -= combined[k, t] * shared(c, k * T + t)
+                values -= combined[k, t] * own[k, c, t] * taken[:, k * T + t]
             out[0][t, c] = values * size[t]
     return Fit(names, setup.rows[order], own, explained, h2, combined, M, history)
 

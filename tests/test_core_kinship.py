@@ -168,6 +168,24 @@ def test_ancestry_is_not_taken_for_relatedness(tmp_path, monkeypatch):
     assert small.pairs(small.common.least(kinship.THIRD, 125 * 62), 0, 125)[0].size == 0
 
 
+def test_sibs_in_a_small_group_of_ancestry(tmp_path):
+    """The genotypes expected of the people of a small group lean on their own."""
+    rng, m = np.random.default_rng(8), 12000
+    ancestral = rng.uniform(0.1, 0.9, m)
+    f = [np.clip(rng.beta(ancestral * 5, (1 - ancestral) * 5), 0.02, 0.98) for _ in range(2)]
+    gamete = lambda group: rng.random(m) < f[group]
+    people = [gamete(0).astype(float) + gamete(0) for _ in range(300)] + [gamete(1).astype(float) + gamete(1) for _ in range(6)]
+    for _ in range(3):
+        parents = [(gamete(1), gamete(1)) for _ in range(2)]
+        people += [sum(np.where(rng.random(m) < 0.5, *h).astype(float) for h in parents) for _ in range(2)]
+    H.write_bed(tmp_path / "g", np.array(people), chrom=np.sort(np.resize(np.arange(1, 11), m)))
+    search = kinship.Search(kinship.read_common(genotype.resolve_genotypes(tmp_path / "g"), np.arange(312), 16, 2), 2)
+    assert search.components == 1
+    a, b, k = search.pairs(search.common.least(kinship.THIRD, 312 * 156), 0, 312)
+    assert list(zip(a, b)) == [(306, 307), (308, 309), (310, 311)]
+    np.testing.assert_allclose(k, 0.25, atol=0.02)
+
+
 def test_plink2_files_give_the_same_table(cohort):
     from test_gwas_pgen import write_pgen
     t = cohort["tmp"]

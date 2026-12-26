@@ -360,8 +360,15 @@ def read_like_csv(spec, after_predictor: bool = False, **kwargs) -> pd.DataFrame
 
 
 def write_text(bundle: Bundle, trait: str, directory: Path) -> Path:
+    """The table of a trait. The columns after those of `frame` are for a fit that reads it. With --pairs, REL_F is the factor by which
+    the squared statistics were divided and REL_M the related people's part (`related_term`); after a predictor, LOCO is Y."""
     directory.mkdir(parents=True, exist_ok=True)
-    frame = bundle.frame(trait)
+    frame, family = bundle.frame(trait), bundle.family_of(trait)
+    if bundle.predictor:
+        frame["LOCO"] = "Y"
+    elif bundle.relatives:
+        frame["REL_M"] = bundle.related_term(trait, trait)
+        frame["REL_F"] = (bundle.relatives["inflation"] if family is None else bundle.relatives["score_inflation"][family])[trait]
     try:
         import zstandard  # noqa: F401
         path, compression = directory / f"{trait}.tsv.zst", {"method": "zstd", "level": 3}

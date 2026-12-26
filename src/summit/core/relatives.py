@@ -77,6 +77,25 @@ class Relatives:
             degree[degree == kinds[-1]] = kinds[-2]
         return [self._matrix(degree == d) for d in np.unique(degree)]
 
+    @cached_property
+    def sharing(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Of each of `people`, the relatives (ptr, and their positions in `people`), the chance that a relative has a given allele of
+        the person, S_ij, and its side: 0 when that does not depend on the parent the allele came from, else 1 or 2 for that parent.
+        The parents are two first-degree relatives who are not related to each other. A relative of one of them alone is on that side."""
+        s = self.matrix.sorted_indices()
+        side = np.zeros(s.nnz, np.uint8)
+        near = s.data >= DEGREES[1]
+        close = np.add.reduceat(np.r_[near, False].astype(np.int64), s.indptr[:-1]) if s.nnz else np.zeros(0, np.int64)
+        related = lambda i: s.indices[s.indptr[i]: s.indptr[i + 1]]
+        for i in np.flatnonzero(close >= 2):
+            of = slice(s.indptr[i], s.indptr[i + 1])
+            others, first = s.indices[of], s.indices[of][near[of]]
+            parents = next(((j, k) for j in first for k in first if j < k and k not in related(j)), None)
+            if parents is not None:
+                one, two = (np.isin(others, np.r_[j, related(j)]) for j in parents)
+                side[of] = np.where(one & ~two, 1, np.where(two & ~one, 2, 0))
+        return s.indptr.astype(np.int64), s.indices.astype(np.int32), np.minimum(s.data, 1.0), side
+
     def products(self, a: np.ndarray, b: np.ndarray | None = None) -> np.ndarray:
         """a'S b, column by column. Rows are people, with 0 for those who do not take part."""
         b = a if b is None else b
@@ -179,8 +198,8 @@ def read_relatives(path: str | os.PathLike, fid, iid, least: float = LEAST_KINSH
     The messages never show an identifier."""
     source = f"--pairs {os.fspath(path)}"
     try:
-        pieces = pd.read_csv(path, sep=r"\s+", dtype=str, chunksize=ROWS, keep_default_na=False)
-        head = [str(c).lstrip("#").upper() for c in pieces.read(0).columns]
+        with pd.read_csv(path, sep=r"\s+", dtype=str, chunksize=ROWS, keep_default_na=False) as pieces:
+            head = [str(c).lstrip("#").upper() for c in pieces.read(0).columns]
     except (pd.errors.EmptyDataError, StopIteration):
         raise TableError(f"{source} is empty") from None
     place = {name: k for k, name in reversed(list(enumerate(head)))}
@@ -200,13 +219,14 @@ def read_relatives(path: str | os.PathLike, fid, iid, least: float = LEAST_KINSH
             raise TableError("the genotype files list a person twice (the same FID and IID)")
     else:
         people = iid
-    listed = distant = absent = 0
+    listed = distant = unknown = absent = 0
     found = []
     for piece in pd.read_csv(path, sep=r"\s+", dtype=str, chunksize=ROWS, keep_default_na=False):
         value = pd.to_numeric(piece.iloc[:, place[column.upper()]], errors="coerce").to_numpy(float) * COLUMNS[column]
         listed += len(piece)
         close = value >= 2.0 * least
-        distant += int((~close).sum())
+        distant += int((value < 2.0 * least).sum())
+        unknown += int(np.isnan(value).sum())
         piece, value = piece[close], value[close]
         sides = []
         for k, at in ((1, one), (2, two)):
@@ -223,6 +243,8 @@ def read_relatives(path: str | os.PathLike, fid, iid, least: float = LEAST_KINSH
     if log:
         log.info(f"{source}: {len(table)} pair(s) of related people in the genotype files ({listed} listed; {distant} with a kinship "
                  f"below {least:.4f} and {absent} with a person who is not in the files are left out)")
+        if unknown:
+            log.warn(f"{source}: {unknown} pair(s) have no number in the column {column} and count as unrelated")
     if not len(table):
         raise TableError(f"{source}: none of the {listed} pairs listed is a pair of related people in the genotype files")
     return Relatives(len(people), table.a.to_numpy(np.int64), table.b.to_numpy(np.int64), np.minimum(table.r.to_numpy(float), 1.0))

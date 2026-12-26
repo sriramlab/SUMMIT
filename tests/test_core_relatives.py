@@ -1,4 +1,6 @@
 """Pairs of related people: reading them, the sums over them and the linear systems of their matrix."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -98,6 +100,13 @@ def test_families_are_needed_only_for_repeated_names(tmp_path):
         read_relatives(_table(tmp_path, "IID1 IID2 KINSHIP\n1 2 0.25\n"), fid, iid)
     p = read_relatives(_table(tmp_path, "FID1 IID1 FID2 IID2 KINSHIP\nb 1 c 2 0.25\n"), fid, iid)
     assert (p.first[0], p.second[0]) == (1, 2)
+
+
+def test_pairs_without_a_number_are_told(tmp_path):
+    said = {"info": [], "warn": []}
+    log = SimpleNamespace(**{kind: lines.append for kind, lines in said.items()})
+    p = read_relatives(_table(tmp_path, "IID1 IID2 KINSHIP\ni1 i2 0.25\ni1 i3 NA\ni2 i4 nan\ni2 i3 0.001\n"), IID, IID, log=log)
+    assert p.pairs == 1 and "1 with a kinship below" in said["info"][0] and "2 pair(s) have no number" in said["warn"][0]
 
 
 @pytest.mark.parametrize("text, message", [("", "is empty"), ("A B KINSHIP\n1 2 3\n", "IID1 and IID2"), ("IID1 IID2 X\ni1 i2 3\n", "KINSHIP"),

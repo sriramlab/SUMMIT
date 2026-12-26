@@ -171,8 +171,9 @@ odds-ratio scale, Z the score statistic, P its calibrated P value, and FIRTH and
 P_FIRTH for the Firth fits. Where no Firth fit was made, BETA is the one-step
 estimate U/I with standard error 1/√I, where U is the score and I its variance.
 These logistic estimates are on the log odds scale. For h² and rg, fit the linear
-estimates stored in the directory. Do the same after a run with `--pairs`, since the text
-tables do not have the related pairs' part of h² and rg.
+estimates stored in the directory. After a run with `--pairs` the tables also have the columns `REL_M` and `REL_F`, by which `summit fit`
+leaves the related pairs out of h². An rg needs the directory. The tables of statistics made after a whole-genome predictor have the column
+`LOCO`, and `summit fit` does not take them.
 
 ## The stored overlapping covariance
 
