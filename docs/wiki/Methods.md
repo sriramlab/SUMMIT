@@ -1349,9 +1349,10 @@ many relatives have other residuals than the rest, and `z²/2` times the differe
 that of its statistic divided by κ.
 
 The clusters are exact for sibships and for parents with their children, and without relatives K is `log mean_i exp(z r_i)`. They are approximate for a twin
-with other relatives, for three generations and for children of related parents. In simulated families, P values of skewed and 0/1 traits had
-their nominal frequency down to 10⁻⁵ within a factor of about two, also with a trait frequency of 0.5% and with parents and children whose traits have
-different variances. Children of cousins were the exception, for whom P values of 10⁻⁵ were three to five times as frequent as they should be.
+with other relatives, for three generations and for children of related parents. In simulated families, P values below 10⁻⁴ of
+skewed and 0/1 traits were less than three times as frequent as they should be, also with a trait frequency of 0.5% and with parents and children whose
+traits have different variances. P values below 10⁻⁵ were up to four times as frequent for
+skewed traits and fewer than five alleles, and three to five times with children of cousins at any number of alleles.
 
 Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
 one standard deviation above its mean, its P value is
