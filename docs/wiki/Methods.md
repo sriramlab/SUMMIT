@@ -1507,6 +1507,11 @@ the pedigree, `K_c = I + S + D`. The deviations of different pairs have the cova
 trait and the pairs. One number per trait and chromosome is therefore enough, and `summit fit` subtracts `a'(I + S)a / n²` in the place of `v_c / n`. For rg of
 the traits s and t it is `a_s'(I + S)a_t / n_s n_t`.
 
+**Statistics of other programs.** The effect `b_j` that BOLT-LMM or REGENIE gives for unrelated people is on the scale of the trait, and its standard error is that of
+a trait with the variance of `r_c`. With the genotype variance `2 p_j (1 - p_j)` and the trait's variance V, `summit sumstats mixed` takes `v_c` to be the median of
+`n se_j² 2 p_j (1 - p_j) / V` over the common variants of the chromosome, and the statistics then enter the equations above. A single number per chromosome keeps
+errors in `p_j`, and variants that are imputed with less certainty, out of the estimate.
+
 **G×E after the predictors.** `summit sumstats gxe --loco` multiplies the variants of chromosome c, and their products with the context E, with
 `r_c = y - L_c g_c - E L_c g'_c`. The slopes on the predictors may thus depend on E. Products of different people keep the additive and G×E effects of chromosome c, on the scale of the trait, and lose the noise of what the predictors explain.
 The products of each person with themselves are noise in the moments of G and G×E, and the fit needs those of the trait y itself, on which N×E and

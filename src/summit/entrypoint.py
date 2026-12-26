@@ -66,6 +66,9 @@ def main(argv=None):
     if tokens[:1] == ["loco"]:
         from .loco.cli import main as loco_main
         return loco_main(tokens[1:])
+    if tokens[:1] == ["mixed"]:
+        from .sumstats.mixed import main as mixed_main
+        return mixed_main(tokens[1:])
     if tokens[:1] == ["pgs"]:
         from .prediction.cli import main as pgs_main
         return pgs_main(tokens[1:])

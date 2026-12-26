@@ -490,7 +490,7 @@ class Sumcore:
             allele_flip_mask=flip_keep,
         )
 
-        rel_m12, rel_s12 = self._related_pair_cross_moment(matched1, matched2)
+        rel_m12, rel_s12 = self._related_pair_cross_moment(matched1, matched2, tv.ldscores_rel is not None)
         diag1, diag2 = self._diagonal_inputs(aligned1, aligned2, main_mask, rel_s12)
         if rel_m12 is not None and tv.ldscores_rel is not None:
             tv = tv.pair_excluded()
@@ -1124,18 +1124,28 @@ class Sumcore:
             "n_cov": cov_info["n_cov"],
         }
     
-    def _related_pair_cross_moment(self, matched1, matched2):
+    def _related_pair_cross_moment(self, matched1, matched2, pairs_apart=False):
         """(REL_M12, REL_S12) on the matched SNP axis; (None, None) without related pairs, and REL_S12 is None unless
-        the --rel-m12 file carries the `--inbreeding` value. Pair exclusion must cover both h2 parts and the cross part."""
+        the --rel-m12 file carries the `--inbreeding` value. Pair exclusion must cover both h2 parts and the cross part.
+        `pairs_apart`: the LD scores have the related pairs in columns of their own, which leave with them."""
+        from ..gwas.bundle import stored_overlap
+        estimated = self.intercept_rg is None and self.pheno_rg_paths is None and (
+            None in self.phen_paths or stored_overlap(*self.phen_paths) is None)
         has1 = getattr(matched1, "rel_m", None) is not None
         has2 = getattr(matched2, "rel_m", None) is not None
         if not (has1 or has2 or self.rel_m12_path is not None):
             return None, None
+        if self.rel_m12_path is None and (estimated or self.intercept_rg == 0.0) and (has1 and has2 or not pairs_apart):
+            # the line fitted to the products has all of their noise in its value, and two samples without common people have none
+            if self.log is not None:
+                self.log._log("[relatives] the noise that related pairs or a predictor leave in the products of the two traits is taken to be "
+                              + ("part of the overlapping covariance estimated from them." if estimated else "0, as the overlapping covariance."))
+            return np.zeros(np.asarray(matched1.snps).size), None
         if not (has1 and has2 and self.rel_m12_path is not None):
             raise ValueError(
                 "Leaving related pairs or a whole-genome predictor out of rg needs the term of both traits (REL_M) and that of the "
                 "pair. One run of `summit sumstats --pairs` or `--loco` with both traits stores them all; for other statistics give "
-                "--rel-m12 "
+                "--rel-m12, or leave out the overlapping covariance, which is then estimated together with this term "
                 f"(REL_M: trait 1 {'yes' if has1 else 'no'}, trait 2 {'yes' if has2 else 'no'}; "
                 f"--rel-m12: {'yes' if self.rel_m12_path is not None else 'no'})."
             )

@@ -82,7 +82,7 @@ SUMMIT needs BETA and SE from a least-squares regression of the phenotype on
 allele count in unrelated people, such as PLINK 2 `--glm` for a quantitative trait
 or `summit sumstats`. A table with Z alone cannot be used. For a GWAS that includes
 relatives, see [Related individuals](Related-individuals.md). Statistics from mixed
-models, such as BOLT-LMM, REGENIE or fastGWA, are not valid inputs. Logistic
+models have to be scaled first ([below](#statistics-of-mixed-model-programs)). Logistic
 regression and an inverse-variance-weighted meta-analysis of least-squares GWAS
 give the quantities that SUMMIT uses only approximately ([Methods](Methods.md)).
 For a 0/1 trait, use linear-probability estimates, those of a least-squares
@@ -125,6 +125,35 @@ must list every genotype SNP once, and reads `CHR`, `BP`, `POS` and `CM` as
 positions. An annotation file in the layout of
 [LD scores and annotations](#ld-scores-and-annotations), with its metadata block,
 therefore works for PCGC unchanged.
+
+### Statistics of mixed-model programs
+
+BOLT-LMM, REGENIE and similar programs test each variant on the trait less what the other chromosomes predict of it. In unrelated people their
+effects are on the scale of the trait, but their standard errors belong to the smaller variance that is left. Taken for least-squares statistics, they
+give an h² that is too large, by about 10% for a predictor that explains 10% of the variance. `summit sumstats mixed` puts them on
+the scale of the whole trait, and `summit fit` then takes them for h² and rg. The status is experimental.
+
+```bash
+summit sumstats mixed --sumstats bolt/bmi.stats.gz --n 336750 --variance 0.98 --out scaled/bmi
+summit fit --sumstats scaled/bmi.scaled.tsv.gz --ldscores ld/cohort --out results/bmi
+```
+
+| Option | Meaning |
+|---|---|
+| `--sumstats FILE` | statistics of one trait with the columns of BOLT-LMM, REGENIE, fastGWA or SAIGE. The frequency of the tested allele, BETA and SE are needed. Of a REGENIE file the additive tests are used |
+| `--variance V` | variance of the trait after its covariates, in the units of BETA. It is close to 1 for a rank-normalized trait whose covariates explain little. The file does not contain it, and h² is inversely proportional to it |
+| `--n N` | people in the analysis, for a file without a column of sample sizes (BOLT-LMM) |
+
+The log says which share of the variance is left for each chromosome, as measured from the standard errors of its common variants. A share above 1 stops the command,
+since the variance or the number of people is then wrong.
+
+The scaling is for GWAS of unrelated people. With relatives in the sample the noise of the statistics also depends on the kinship and on what relatives
+share, which the file does not show. Use `summit pgs loco --pairs` and `summit sumstats --loco` for them
+([Whole-genome predictors](Whole-genome-predictors.md)). Estimates of odds ratios cannot be used.
+The h² is that of effects within chromosomes, as [explained there](Whole-genome-predictors.md#example).
+
+For rg with another trait, leave out `--pheno-rg` and `--overlap-covariance-rg` when the two GWAS have people in common. `summit fit` then estimates the overlapping covariance
+from the statistics, which is right after a predictor too. For GWAS without common people give `--overlap-covariance-rg 0`.
 
 ## Files used for inference
 

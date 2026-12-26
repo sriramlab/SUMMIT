@@ -155,6 +155,48 @@ def test_genetic_correlation_after_a_predictor(unrelated):
     np.testing.assert_allclose(_results(t / "single")[column].iloc[0], after[0], rtol=1e-6)
 
 
+def test_statistics_of_other_mixed_model_programs(unrelated, capsys):
+    """The tests on the residuals of a chromosome in the formats of REGENIE and BOLT-LMM, for a trait in other units, against the same
+    statistics in the output of summit sumstats, which says what the predictors explain."""
+    t, b = unrelated, Bundle(unrelated / "gwas.loco.sumstats")
+    y, units = pd.read_csv(t / "y.tsv", sep=" ").a0, 3.0
+    frame = b.linear_frame("a0")
+    X = pd.DataFrame({"CHROM": frame.CHR, "GENPOS": frame.POS, "ID": frame.SNP, "ALLELE0": frame.A2, "ALLELE1": frame.A1, "A1FREQ": frame.AF1,
+                      "N": frame.N, "TEST": "ADD", "BETA": units * frame.BETA, "SE": units * frame.SE, "EXTRA": "NA"})
+    pd.concat([X, X.assign(TEST="ADD-INT_SNP", SE=1.0)]).to_csv(t / "a0.regenie", sep=" ", index=False)
+    X.drop(columns=["N", "TEST", "EXTRA"]).rename(columns={"ID": "SNP", "CHROM": "CHR", "GENPOS": "BP"}).assign(GENPOS=0.1).to_csv(
+        t / "a0.bolt.gz", sep="\t", index=False)
+    variance, true = units ** 2 * y.var(), _fit_h2(t, t / "gwas.loco.sumstats", "own")["a0"]
+    left = 1.0 - np.array(b.predictor["traits"]["a0"]["variance_explained"])
+    for name, more in (("regenie", []), ("bolt.gz", ["--n", len(y)])):
+        _ok("sumstats", "mixed", "--sumstats", t / f"a0.{name}", "--variance", variance, *more, "--out", t / name, "--quiet")
+        out = pd.read_csv(t / f"{name}.scaled.tsv.gz", sep="\t")
+        assert len(out) == len(frame) and np.array_equal(out.BP, frame.POS)
+        np.testing.assert_allclose(1.0 + out.REL_M.groupby(out.CHR).first().to_numpy(), left, rtol=0.01)
+        assert next(iter(_fit_h2(t, t / f"{name}.scaled.tsv.gz", "of_" + name).values())) == pytest.approx(true, abs=0.004)
+    unscaled = t / "a0.unscaled.tsv"
+    X.rename(columns={"ALLELE1": "A1", "ALLELE0": "A2"}).to_csv(unscaled, sep="\t", index=False)
+    assert next(iter(_fit_h2(t, unscaled, "unscaled").values())) > true + 0.03
+    # genetic correlation: the term of the pair is part of the overlapping covariance that is estimated from the statistics (which these
+    # variants without LD do not separate from the genetic part), and 0 when no one is in both samples
+    pair = lambda name, *more: main([str(a) for a in ("fit", "--sumstats", t / "regenie.scaled.tsv.gz", f"{t}/gwas.sumstats:b0", "--ldscores",
+                                                      t / "ld", "--out", t / name, "--quiet", *more)])
+    assert pair("free") == 0 and pair("apart", "--overlap-covariance-rg", 0) == 0
+    free, apart = _results(t / "free"), _results(t / "apart")
+    column = next(c for c in free.columns if c in ("rg", "rg_total", "total_rg"))
+    assert np.isfinite(free[column][0]) and apart.overlap_covariance[0] == 0 != free.overlap_covariance[0]
+    root = np.sqrt(0.6 * 0.3)                                                # the same people were declared different: M / n times the covariance
+    assert apart[column][0] == pytest.approx(0.5 + 1500 / 3000 * (0.5 * root + 0.2) / root, abs=0.35)
+    capsys.readouterr()
+    assert pair("fixed", "--overlap-covariance-rg", 0.3) != 0 and "--rel-m12, or leave out" in capsys.readouterr().err
+    run = lambda *more: main([str(a) for a in ("sumstats", "mixed", "--sumstats", t / "a0.bolt.gz", "--out", t / "no", "--quiet", "--overwrite", *more)])
+    assert run("--variance", 1.0, "--n", 3000) == 2 and "more than the trait's variance" in capsys.readouterr().err
+    assert run("--variance", variance) == 2 and "--n" in capsys.readouterr().err
+    X.drop(columns="A1FREQ").to_csv(t / "a0.bolt.gz", sep="\t", index=False)
+    assert run("--variance", variance) == 2 and "A1FREQ" in capsys.readouterr().err
+    assert not (t / "no.scaled.tsv.gz").exists()
+
+
 @pytest.fixture(scope="module")
 def families(tmp_path_factory):
     """900 pairs of sibs and 1,200 other people, with the traits of `unrelated`. Sibs share 0.2 of each trait's variance besides their

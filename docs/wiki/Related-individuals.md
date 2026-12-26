@@ -171,7 +171,7 @@ variance weight, the share of its variance that the GWAS covariates leave
   the GWAS, genotype PCs included, and write missing values as NA.
 - A pair table with `IID1 IID2`, optionally `FID1 FID2` and a column of kinship or relatedness.
 - Summary statistics from ordinary least squares on all people with those covariates, from `summit sumstats` or, for
-  example, PLINK 2 `--glm`. Mixed-model statistics (BOLT-LMM, REGENIE, fastGWA) are not valid inputs.
+  example, PLINK 2 `--glm`. Statistics that other programs (BOLT-LMM, REGENIE, fastGWA) made with mixed models are not valid inputs here.
 
 The steps treat the covariate file in two ways. The related-pair step and the `longrange` and `traces` steps leave out
 people without a row, or with a missing value, as a GWAS that drops them does, and the log gives the number without a

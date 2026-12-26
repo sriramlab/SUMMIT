@@ -43,6 +43,7 @@ in every command. A few options of single steps differ, and
 | `longitudinal` | the level of a trait and its change within people, from repeated readings | [Longitudinal traits](Longitudinal-traits.md) |
 | `genes` | rare variants, gene by gene | [Rare variants](Rare-variants.md) |
 | `loco` | after `summit pgs`: what the variants of each chromosome predict of a trait, for GWAS with more power | [Whole-genome predictors](Whole-genome-predictors.md) |
+| `mixed` | after `summit sumstats`: scale the statistics of BOLT-LMM, REGENIE and similar programs for `summit fit` | [Input files](Input-files.md#statistics-of-mixed-model-programs) |
 | `binary` | 0/1 traits, with logistic GWAS and liability-scale models of one trait or a pair | [Binary traits](Binary-traits-and-PCGC.md) |
 | `relatives` | GWAS samples that include related people, for summary statistics from other programs; SUMMIT's own GWAS has the option `--pairs` | [Related individuals](Related-individuals.md) |
 | `direct` | direct genetic effects estimated from siblings | [Related individuals](Related-individuals.md) |
