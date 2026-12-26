@@ -132,7 +132,7 @@ def _with_relatives(relatives, seen, r, g, people, s, threads: int) -> np.ndarra
     out[..., 0] -= np.outer(s, drift)
     out[..., 1] -= drift
     kin = np.zeros(relatives.n)
-    kin[held] = relatives.matrix @ every[held]
+    kin[held] = relatives.matrix @ every[held] + relatives.inbreeding * every[held]
     more = np.maximum(np.bincount(g, r * (r + kin[seen]), G) / people - out[s.size // 2, :, 2], 0.0)
     out[..., 0] += np.outer(0.5 * np.square(s), more)
     out[..., 1] += np.outer(s, more)

@@ -12,27 +12,31 @@ from summit.core.relatives import Relatives
 from summit.gwas import draws
 
 
-def _families(kids, parents, count, alone):
-    """`count` families of `kids` children, with their two parents if `parents`, and people without relatives after them."""
+def _families(kids, parents, count, alone, shared=0.0):
+    """`count` families of `kids` children, with their two parents if `parents`, and people without relatives after them. `shared` is the
+    relatedness of the parents."""
     size = kids + 2 * parents
-    pairs = [(a * size + i, a * size + j) for a in range(count) for i in range(size) for j in range(i + 1, size) if j >= 2 * parents]
+    pairs = [(a * size + i, a * size + j) for a in range(count) for i in range(size) for j in range(i + 1, size) if j >= 2 * parents or shared]
     first, second = np.array(pairs).T
-    return Relatives(count * size + alone, first, second, np.full(len(pairs), 0.5)), size
+    couple = (first % size == 0) & (second % size == 1) if parents else np.zeros(first.size, bool)
+    return Relatives(count * size + alone, first, second, np.where(couple, shared, 0.5 + 0.5 * shared)), size
 
 
-def _exact(r, s, kids, parents, count, size):
+def _exact(r, s, kids, parents, count, size, shared=0.0):
     """K(s) of an allele: every founder allele goes to each child with probability 1/2 or not, and the clusters of its copies are those
-    of n alleles in all. The parents of sibships without them are founders whose copies are not counted."""
+    of n alleles in all. The parents of sibships without them are founders whose copies are not counted. Of the alleles of a parent the
+    part `shared` is also in the other one, and a child can have a copy from each."""
     def sums(shift, tilt):
         y = np.exp(shift + tilt * r)
         families = y[: count * size].reshape(count, size)
         clusters = copies = y[count * size:].sum()
-        for parent in range(2):
-            own = families[:, parent] if parents else np.ones(count)
-            for passed in product((0, 1), repeat=kids):
-                carriers = sum(passed) + parents
-                if carriers:
-                    weight = 0.5 ** kids * own * np.prod(np.where(passed, families[:, size - kids:], 1.0), axis=1)
+        for having, part in (((0,), 1.0 - shared), ((1,), 1.0 - shared), ((0, 1), shared)):
+            own = families[:, having].prod(axis=1) if parents else np.ones(count)
+            for passed in product(range(len(having) + 1), repeat=kids):
+                carriers = sum(passed) + parents * len(having)
+                if carriers and part:
+                    chance = np.prod(stats.binom.pmf(passed, len(having), 0.5))
+                    weight = part * chance * own * np.prod(families[:, size - kids:] ** np.array(passed), axis=1)
                     clusters, copies = clusters + weight.sum(), copies + carriers * weight.sum()
         return clusters, copies
     n = len(r)
@@ -40,10 +44,10 @@ def _exact(r, s, kids, parents, count, size):
     return (sums(shift, s)[0] - sums(0.0, 0.0)[0]) / n - shift
 
 
-@pytest.mark.parametrize("kids, parents", [(2, 0), (5, 0), (2, 1), (4, 1)])
-def test_copies_of_an_allele_in_families(kids, parents):
+@pytest.mark.parametrize("kids, parents, shared", [(2, 0, 0.0), (5, 0, 0.0), (2, 1, 0.0), (4, 1, 0.0), (1, 1, 0.25), (3, 1, 0.125)])
+def test_copies_of_an_allele_in_families(kids, parents, shared):
     rng, count, alone = np.random.default_rng(1), 60, 100
-    relatives, size = _families(kids, parents, count, alone)
+    relatives, size = _families(kids, parents, count, alone, shared)
     r = (rng.random(relatives.n) < 0.05).astype(float) if kids == 5 else rng.normal(size=relatives.n)
     if kids < 5:
         r[: count * size] += np.repeat(rng.normal(0, 0.5, count), size)
@@ -51,13 +55,17 @@ def test_copies_of_an_allele_in_families(kids, parents):
     zero = np.zeros((relatives.n, 1), np.uint8)
     reach, (table,), _ = draws.cumulants(r[:, None], zero, np.array([0, 1], np.int32), relatives, 2)
     share = relatives.products(np.c_[r, np.ones(r.size)], np.c_[r, r])
-    given = (r @ r + share[0] - share[1] ** 2 / (relatives.n + 2 * relatives.relatedness.sum())) / relatives.n
-    more = (r @ r + share[0]) / relatives.n - given                       # the variance that the number of alleles brings
+    twice = np.zeros(r.size)
+    twice[: count * size] = np.where(np.arange(count * size) % size >= 2 * parents, 0.5 * shared, 0.0)     # the children who can have two copies
+    np.testing.assert_allclose(relatives.inbreeding, twice[relatives.people], atol=1e-12)
+    whole = r @ ((1.0 + twice) * r) + share[0]
+    given = (whole - (share[1] + twice @ r) ** 2 / (relatives.n + twice.sum() + 2 * relatives.relatedness.sum())) / relatives.n
+    more = whole / relatives.n - given                                    # the variance that the number of alleles brings
     middle, points = draws.POINTS, draws.grid(reach[0])
     assert table[middle, 2] == pytest.approx(given + more, rel=1e-3)      # the people alone are in cells of like residuals
     for at in (5, 40, 90, 140, 160):
         for i in (middle - at, middle + at):
-            s, exact = points[i], lambda x: _exact(r, x, kids, parents, count, size) + 0.5 * more * x * x
+            s, exact = points[i], lambda x: _exact(r, x, kids, parents, count, size, shared) + 0.5 * more * x * x
             step = 1e-3 * abs(s)
             assert table[i, 0] == pytest.approx(exact(s), rel=1e-3, abs=1e-9)
             assert table[i, 1] == pytest.approx((exact(s + step) - exact(s - step)) / (2 * step), rel=1e-3, abs=1e-7)
@@ -114,18 +122,31 @@ def test_a_family_is_in_one_stratum():
     assert 0.999 < total / (r[:, 0] @ r[:, 0] + relatives.products(r)[0]) < 1.01
 
 
-def test_the_side_of_a_relative():
-    """A child with both parents, a grandparent and a sib; and two sibs whose parents are not among the people."""
-    pairs = {(0, 2): 0.5, (1, 2): 0.5, (0, 3): 0.5, (1, 3): 0.5, (2, 3): 0.5, (0, 4): 0.5, (2, 4): 0.25, (3, 4): 0.25, (5, 6): 0.5}
+def test_who_has_copies_of_an_allele():
+    """A child with both parents, a grandparent and a sib; two sibs whose parents are not among the people; an uncle and his niece with
+    their child, who are the only ones to have a second copy; and a person between a parent and a child."""
+    pairs = {(0, 2): 0.5, (1, 2): 0.5, (0, 3): 0.5, (1, 3): 0.5, (2, 3): 0.5, (0, 4): 0.5, (2, 4): 0.25, (3, 4): 0.25, (5, 6): 0.5,
+             (7, 8): 0.25, (7, 9): 0.625, (8, 9): 0.625, (10, 11): 0.5, (11, 12): 0.5, (10, 12): 0.25}
     first, second = np.array(list(pairs)).T
     order = np.lexsort((second, first))
-    ptr, index, chance, side = Relatives(7, first[order], second[order], np.array(list(pairs.values()))[order]).sharing
-    of = lambda i: dict(zip(index[ptr[i]: ptr[i + 1]].tolist(), side[ptr[i]: ptr[i + 1]].tolist()))
+    relatives = Relatives(13, first[order], second[order], np.array(list(pairs.values()))[order])
+    starts, weight, ptr, index, chance = relatives.sharing
+
+    def cases(i):
+        return [(weight[b], sorted(zip(index[ptr[b]: ptr[b + 1]].tolist(), chance[ptr[b]: ptr[b + 1]].tolist())))
+                for b in range(starts[i], starts[i + 1])]
+
+    held = lambda found: [(j, q) for j, q in found if q > 0]
     for child in (2, 3):
-        found = of(child)
-        assert found[0] == found[4] != 0 and found[1] not in (0, found[0]) and found[5 - child] == 0
-    assert set(of(5).values()) == set(of(6).values()) == {0}
-    assert chance.max() == 0.5
+        (one, father), (two, mother) = cases(child)
+        assert one == two == 0.5
+        assert held(father) == [(0, 1.0), (5 - child, 0.5), (4, 0.5)] and held(mother) == [(1, 1.0), (5 - child, 0.5)]
+    assert cases(5) == [(1.0, [(6, 0.5)])] and cases(11) == [(1.0, [(10, 0.5), (12, 0.5)])]
+    found = cases(9)
+    assert [part for part, _ in found] == [0.375, 0.125, 0.375, 0.125]
+    assert [held(of) for _, of in found] == [[(7, 1.0)], [(7, 1.0), (8, 1.0), (9, 0.5)], [(8, 1.0)], [(7, 1.0), (8, 1.0), (9, 0.5)]]
+    assert [(part, held(of)) for part, of in cases(7)] == [(0.75, [(9, 0.5)]), (0.25, [(8, 1.0), (9, 0.5), (9, 0.5)])]
+    assert relatives.inbreeding.tolist() == [0.0] * 9 + [0.125] + [0.0] * 3
 
 
 def _groups(prevalence, sizes):

@@ -269,39 +269,34 @@ constexpr uint8_t NO_STRATUM = 255;                             // the stratum o
 // each of its members. For the n people of the stratum the number of alleles seen fixes h by dA/dh = sum_i E_i[prod_C y] = n, and then
 //     n K = A(s, h) - A(0, 0) - n h,     n K' = A_s,     n K'' = A_ss - A_sh^2 / A_hh,
 // where the derivatives of A have factors r_C, the sum of the residuals of the cluster, and |C|. A is a sum of exponentials with
-// positive weights, so that K is convex whatever the relatives are. Without them K = log mean exp(s r). Relative j of i is in the
-// cluster with the probability share_ij whatever the others do (side 0), as for siblings and for the children of i, or only where the
-// allele of i comes from one of two parents (sides 1 and 2). Relatives in other strata are not in the cluster. `alone` has the sums of
+// positive weights, so that K is convex whatever the relatives are. Without them K = log mean exp(s r). The cases of person i, first(i) to
+// first(i + 1) - 1, have weights that add up to 1, such as the parent that the allele comes from. In case b the relatives relative(e),
+// e = ptr(b) to ptr(b + 1) - 1, are in the cluster with the probability chance(e), whatever the others do. A person who can have two
+// copies is there twice, and i among the own relatives. Relatives in other strata are not in the cluster. `alone` has the sums of
 // exp(s r), r exp(s r) and r^2 exp(s r) of the `solitary` people of each stratum, who have no relatives, and `out` gets K, K' and K''.
 using nb_points_ro = nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
 using nb_points_rw = nb::ndarray<double, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
-void family_cumulants(nb_vec1_ro<int64_t> ptr, nb_vec1_ro<int32_t> relative, nb_vec1_ro<double> share, nb_vec1_ro<uint8_t> side,
-                      nb_vec1_ro<double> residual, nb_vec1_ro<uint8_t> stratum, nb_vec1_ro<double> s, nb_points_ro alone,
+void family_cumulants(nb_vec1_ro<int64_t> first, nb_vec1_ro<double> weight, nb_vec1_ro<int64_t> ptr, nb_vec1_ro<int32_t> relative,
+                      nb_vec1_ro<double> chance, nb_vec1_ro<double> residual, nb_vec1_ro<uint8_t> stratum, nb_vec1_ro<double> s, nb_points_ro alone,
                       nb_vec1_ro<double> solitary, nb_vec1_ro<double> people, nb_points_rw out, int threads) {
     const int64_t n = residual.shape(0), points = s.shape(0), G = people.shape(0);
     auto is = [&](const auto& a) { return a.shape(0) == s.shape(0) && a.shape(1) == people.shape(0) && a.shape(2) == 3; };
-    if (ptr.shape(0) != residual.shape(0) + 1 || relative.shape(0) != share.shape(0) || relative.shape(0) != side.shape(0)
-        || static_cast<int64_t>(relative.shape(0)) != ptr(n) || stratum.shape(0) != residual.shape(0) || !is(alone) || !is(out)
-        || solitary.shape(0) != people.shape(0))
+    if (first.shape(0) != residual.shape(0) + 1 || static_cast<int64_t>(weight.shape(0)) != first(n) || ptr.shape(0) != weight.shape(0) + 1
+        || relative.shape(0) != chance.shape(0) || static_cast<int64_t>(relative.shape(0)) != ptr(first(n))
+        || stratum.shape(0) != residual.shape(0) || !is(alone) || !is(out) || solitary.shape(0) != people.shape(0))
         throw std::invalid_argument("family_cumulants: shapes");
-    for (int64_t e = 0; e < ptr(n); ++e)
-        if (relative(e) < 0 || relative(e) >= n || side(e) > 2 || !(share(e) >= 0.0 && share(e) <= 1.0))
+    for (int64_t e = 0; e < ptr(first(n)); ++e)
+        if (relative(e) < 0 || relative(e) >= n || !(chance(e) >= 0.0 && chance(e) <= 1.0))
             throw std::invalid_argument("family_cumulants: relative out of range");
     for (int64_t i = 0; i < n; ++i)
         if (stratum(i) != NO_STRATUM && stratum(i) >= G) throw std::invalid_argument("family_cumulants: stratum out of range");
-    std::vector<uint8_t> sided(n, 0);
-    for (int64_t i = 0; i < n; ++i)
-        for (int64_t e = ptr(i); e < ptr(i + 1); ++e) sided[i] |= side(e) != 0;
-    // `add(q, j)` for each relative j that is in the cluster of an allele of i with probability q > 0, by the parent it came from
+    // for each case of i, `add(q, j)` for the relatives j that are in the cluster of the allele with the probability q
     auto each = [&](int64_t i, auto&& begin, auto&& add, auto&& end) {
-        for (int from = sided[i] ? 1 : 0; from <= (sided[i] ? 2 : 0); ++from) {
+        for (int64_t b = first(i); b < first(i + 1); ++b) {
             begin();
-            for (int64_t e = ptr(i); e < ptr(i + 1); ++e) {
-                const int64_t j = relative(e);
-                if (stratum(j) != stratum(i) || (side(e) != 0 && side(e) != from)) continue;
-                add(side(e) ? std::min(2.0 * share(e), 1.0) : share(e), j);
-            }
-            end(sided[i] ? 0.5 : 1.0);
+            for (int64_t e = ptr(b); e < ptr(b + 1); ++e)
+                if (stratum(relative(e)) == stratum(i)) add(chance(e), relative(e));
+            end(weight(b));
         }
     };
     struct Sums { double a, h, s, ss, sh, hh; };               // A and its derivatives
@@ -315,7 +310,7 @@ void family_cumulants(nb_vec1_ro<int64_t> ptr, nb_vec1_ro<int32_t> relative, nb_
                 double whole = 1.0, size = 1.0;                // sums over the clusters of prod y and |C| prod y, but for y_i
                 each(i, [&] { whole = size = 1.0; },
                      [&](double q, int64_t j) { const double keep = 1.0 - q, with = q * y[j]; size = size * (keep + with) + whole * with; whole *= keep + with; },
-                     [&](double weight) { to.h += weight * y[i] * whole; to.hh += weight * y[i] * size; });
+                     [&](double part) { to.h += part * y[i] * whole; to.hh += part * y[i] * size; });
                 continue;
             }
             // by the number l of relatives in the cluster, the sums of prod y times 1, r and r^2, r the residuals of these relatives
@@ -331,8 +326,8 @@ void family_cumulants(nb_vec1_ro<int64_t> ptr, nb_vec1_ro<int32_t> relative, nb_
                      }
                      for (int k = 0; k < 3; ++k) poly[k] *= keep;
                  },
-                 [&](double weight) {
-                     const double r = residual(i), w = weight * y[i];
+                 [&](double part) {
+                     const double r = residual(i), w = part * y[i];
                      for (size_t l = 0; l < poly.size() / 3; ++l) {
                          const double size = static_cast<double>(l + 1), *of = &poly[3 * l];
                          const double one = of[1] + r * of[0], two = of[2] + r * (2.0 * of[1] + r * of[0]);
@@ -342,9 +337,9 @@ void family_cumulants(nb_vec1_ro<int64_t> ptr, nb_vec1_ro<int32_t> relative, nb_
                  });
         }
     };
-    std::vector<double> ones(n, 1.0), first;
+    std::vector<double> ones(n, 1.0), scratch;
     std::vector<Sums> start(G);
-    clusters(ones, first, true, start);
+    clusters(ones, scratch, true, start);
     bool failed = false;
     nb::gil_scoped_release release;
 #pragma omp parallel num_threads(thread_count(threads)) reduction(|| : failed)
