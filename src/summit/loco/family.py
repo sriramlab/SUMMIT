@@ -11,7 +11,7 @@ others show of them, so that the inverse is a combination of I and of the relate
 
     u = g (e + r S e),     0 <= r < 1.
 
-No equations are solved, and u exists whatever the families are, for no eigenvalue of S is below -1. The two numbers of a fit are
+No equations are solved, and u exists whatever the families are. The two numbers of a fit are
 those with which (I - H)_FF = (I + r S)^-1 / g has the mean h of the diagonal of H and tr(S H). The random signs w that measure
 h = w'H w / n also measure the latter, for the residuals follow w as they follow a trait: E[w'S H w] = tr(S H), from which h w'S w,
 the part of the diagonal of H, is taken out before the mean over probes, as it is known and has the mean 0. They are those of the fit

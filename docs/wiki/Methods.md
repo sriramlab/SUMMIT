@@ -1329,7 +1329,8 @@ gives such a tail a probability that is far too large.
 allele frequencies depend on the same covariates, as with ancestry, carriers are not a random draw of all people. The people of each trait are therefore
 divided into strata in which the covariates predict nearly the same variance, within a factor of 1.25, by a regression of `r_i²` on the
 covariates. Carriers are a random draw within each stratum, `K(z)` is the sum over the strata, each with its own numbers of carriers, and
-the residuals enter less their mean in the stratum. A stratum has at least 200 people.
+the residuals enter less their mean in the stratum. A stratum has at least 200 people. With `--pairs`, people joined by relatives of the
+second degree or closer are in one stratum, that of their mean variance, since a family is alike in its ancestry.
 
 **Related people.** With `--pairs`, people who have copies of an allele from one ancestor form a cluster C, and the clusters of a rare variant are a
 Poisson process given the number of alleles seen. A relative k of a carrier i is in the cluster of an allele of i with probability `S_ik`, the
@@ -1341,9 +1342,16 @@ do not. Every cluster is met from each of its members, so with `E_i` the expecta
 K(z) = (1/n) Σ_i { E_i[ Π_C x exp(z r_k) / |C| ] - E_i[ 1 / |C| ] } - log x,     (1/n) Σ_i E_i[ Π_C x exp(z r_k) ] = 1,
 ```
 
-where the products are over the people of the cluster and the second equation, for the number of alleles, gives x. With strata there is one x
-for each. This is exact for sibships and for parents with their children, and without relatives it is `log mean_i exp(z r_i)`. In simulated sibships
-of five, P values of skewed and 0/1 traits had their nominal frequency down to 10⁻⁵.
+where the products are over the people of the cluster and the second equation, for the number of alleles, gives x. Each stratum has its own
+x, and relatives in other strata do not join. The curvature of this K at 0 is the variance of the score for a given number of alleles and for
+relatives within a stratum. The variance `Σ_i r_i (r_i + Σ_k S_ik r_k) / n` can be larger, when relatives are in different strata or when people with
+many relatives have other residuals than the rest, and `z²/2` times the difference is added to K. The P value of a common variant is then
+that of its statistic divided by κ.
+
+The clusters are exact for sibships and for parents with their children, and without relatives K is `log mean_i exp(z r_i)`. They are approximate for a twin
+with other relatives, for three generations and for children of related parents. In simulated families, P values of skewed and 0/1 traits had
+their nominal frequency down to 10⁻⁵ within a factor of about two, also with a trait frequency of 0.5% and with parents and children whose traits have
+different variances. Children of cousins were the exception, for whom P values of 10⁻⁵ were three to five times as frequent as they should be.
 
 Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
 one standard deviation above its mean, its P value is

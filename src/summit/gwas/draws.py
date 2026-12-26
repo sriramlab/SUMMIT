@@ -12,10 +12,11 @@ ALIKE, FEWEST, WIDEST = 1.25, 200, 40  # ratio of the variances in a stratum, it
 NONE = 255                           # the stratum of a person without the trait, here and in the compiled code
 
 
-def strata(setup) -> tuple[np.ndarray, np.ndarray]:
+def strata(setup, relatives=None) -> tuple[np.ndarray, np.ndarray]:
     """People x traits, the stratum of each person among those of the trait, and the number of the first stratum of each trait when
     those of all traits are counted one after another. People are together when the covariates predict nearly the same variance of
-    the trait for them, by the least squares of the squared residual."""
+    the trait for them, by the least squares of the squared residual. The strata are for alleles that are more frequent where the
+    variance is larger, as with ancestry. A family is alike in that, and enters one stratum as a whole, with its mean variance."""
     label = np.full(setup.obs.shape, NONE, np.uint8)
     for t in range(setup.P):
         s = setup.obs[:, t]
@@ -28,6 +29,12 @@ def strata(setup) -> tuple[np.ndarray, np.ndarray]:
             x, inverse = setup.Z[s], setup.Hinv[t] * np.outer(setup.colmask[t], setup.colmask[t])
             variance = x @ (inverse @ (x.T @ square))
         variance = variance / max(square.mean(), 1e-300)
+        if relatives is not None and relatives.pairs:
+            every, family = np.zeros(s.size), relatives.families
+            every[s], seen = variance, s[relatives.people]
+            mean = np.bincount(family, every[relatives.people] * seen) / np.maximum(np.bincount(family, seen), 1)
+            every[relatives.people] = mean[family]
+            variance = every[s]
         step = np.rint(np.log(np.clip(variance, 1e-6, None)) / np.log(ALIKE)).clip(-WIDEST, WIDEST).astype(np.int64)
         people = np.bincount(step + WIDEST)
         groups = [[k] for k in np.flatnonzero(people)]
@@ -57,40 +64,40 @@ def centred(residuals: np.ndarray, label: np.ndarray, first: np.ndarray) -> np.n
 
 def cumulants(residuals: np.ndarray, label: np.ndarray, first: np.ndarray, relatives=None, threads: int = 1) -> tuple[np.ndarray, ...]:
     """The cumulant generating function K(s) of what one minor allele adds to the score of a trait in each stratum, with K' and K'',
-    at POINTS values of s on either side of 0. They reach the s at which the most extreme residual, r_max, has all the
-    weight: s r_max = REACH, against the logarithm of the number of people. Returns the reach of each trait on either side, the table
+    at POINTS values of s on either side of 0. They reach the s at which the most extreme residual of the side, r_max, has all the
+    weight: s r_max = REACH, against the logarithm of the number of people. They are s = w sinh(u) for equal steps of u, with w such
+    that the largest residual of either side is resolved near 0. Returns the reach of each trait on either side, the table
     (strata x points x 3) and the variance of the residuals (columns) of each trait.
 
     A carrier is a random one of the n people of the stratum, and K = log mean exp(s r) for their residuals r less the mean there.
     `relatives` (summit.core.relatives) carry copies of the same alleles, which the compiled code allows for (family_cumulants in
-    src/native/gene_variance.inc). What they add to K is smooth in the variable u that spaces the points, s = reach sinh(u) / sinh(BEND),
-    and has its derivatives from the differences between points."""
-    T, h = residuals.shape[1], BEND / POINTS
-    step = np.sinh(h * np.arange(1, POINTS + 1)) / np.sinh(BEND)
-    scale, table, spread = np.empty((T, 2)), np.zeros((first[-1], 2 * POINTS + 1, 3)), np.empty(T)
+    src/native/gene_variance.inc). That K is for clusters within a stratum and for a given number of alleles. Its curvature at 0 is below
+    the variance r'(I + S)r / n that relatives give the score where relatives are in different strata, and where people with many
+    relatives have other residuals than the rest. The difference enters as a normal part, s^2 / 2 times it."""
+    T = residuals.shape[1]
+    scale, table, spread = np.empty((T, 2)), np.empty((first[-1], 2 * POINTS + 1, 3)), np.empty(T)
     for t in range(T):
         seen, G = np.flatnonzero(label[:, t] != NONE), int(first[t + 1] - first[t])
         r, g = residuals[seen, t], label[seen, t].astype(np.int64)
         spread[t], people = r.var(), np.bincount(g, minlength=G)
         r = r - (np.bincount(g, r, G) / people)[g]
-        reach = scale[t] = REACH / -r.min(), REACH / r.max()
-        s = np.r_[-reach[0] * step[::-1], 0.0, reach[1] * step]
-        held = _cells(r, g, G)
-        value, slope, bend = ((_sums(s, held, k, G) / people).T for k in range(3))
-        slope = slope / value
-        table[first[t]: first[t + 1]] = np.stack([np.log(value), slope, bend / value - slope ** 2], axis=2)
+        scale[t] = REACH / -r.min(), REACH / r.max()
+        s = grid(scale[t])
         if relatives is not None and relatives.pairs:
-            of = np.zeros((relatives.people.size, 2))
-            of[:, 1] = NONE
-            at = np.searchsorted(relatives.people, seen)
-            both = np.flatnonzero(relatives.people[np.minimum(at, relatives.people.size - 1)] == seen)
-            of[at[both]] = np.c_[r[both], g[both]]
-            single = np.ones(seen.size, bool)
-            single[both] = False
-            table[first[t]: first[t + 1]] += _shared(relatives, of[:, 0], of[:, 1].astype(np.uint8), _cells(r[single], g[single], G),
-                                                     np.bincount(g[single], minlength=G), people, held, reach, h, threads)
+            of = _with_relatives(relatives, seen, r, g, people, s, threads)
+        else:
+            value, slope, bend = np.moveaxis(_sums(s, _cells(r, g, G), G), 2, 0) / people
+            of = np.stack([np.log(value), slope / value, bend / value - np.square(slope / value)], axis=2)
+        table[first[t]: first[t + 1]] = of.transpose(1, 0, 2)
         table[first[t]: first[t + 1], POINTS, :2] = 0.0
     return scale, table, spread
+
+
+def grid(reach: np.ndarray) -> np.ndarray:
+    """The points s of the table of a trait, from its reach on either side."""
+    width, share = reach.min() / np.sinh(BEND), np.arange(1, POINTS + 1) / POINTS
+    down, up = (width * np.sinh(np.arcsinh(end / width) * share) for end in reach)
+    return np.r_[-down[::-1], 0.0, up]
 
 
 def _cells(r: np.ndarray, g: np.ndarray, G: int) -> tuple[np.ndarray, ...]:
@@ -103,31 +110,34 @@ def _cells(r: np.ndarray, g: np.ndarray, G: int) -> tuple[np.ndarray, ...]:
     return np.bincount(cell, r) / count, count.astype(float), held // cells
 
 
-def _sums(s: np.ndarray, cells: tuple[np.ndarray, ...], power: int, G: int) -> np.ndarray:
-    """The sums of r^power exp(s r) over the people of each stratum, points x strata."""
+def _sums(s: np.ndarray, cells: tuple[np.ndarray, ...], G: int) -> np.ndarray:
+    """The sums of exp(s r), r exp(s r) and r^2 exp(s r) over the people of each stratum, points x strata x 3."""
     mean, count, of = cells
-    e = np.exp(np.outer(s, mean)) * (count * mean ** power)
-    return np.stack([e[:, of == g].sum(axis=1) for g in range(G)], axis=1)
+    e = np.exp(np.outer(s, mean)) * count
+    return np.stack([e[:, of == g] @ np.power.outer(mean[of == g], np.arange(3)) for g in range(G)], axis=1)
 
 
-def _shared(relatives, r, stratum, single, solitary, people, everyone, reach, h: float, threads: int) -> np.ndarray:
-    """What relatives add to K, K' and K'', strata x points x 3."""
-    G, sides = people.size, []
-    for side in (-1, 1):
-        u = h * np.arange(-3, POINTS + 4)                      # on the side, with three points more at either end
-        size = reach[0 if side < 0 else 1] / np.sinh(BEND)
-        s, out = side * size * np.sinh(u), np.empty((u.size, G))
-        gwascore.family_cumulants(*relatives.sharing, r, stratum, s, _sums(s, single, 0, G), solitary.astype(float), people.astype(float),
-                                  out, threads)
-        more = out - np.log(_sums(s, everyone, 0, G) / people)
-        one, two = (sum(w * more[k: len(u) - 6 + k] for k, w in enumerate(weights)) for weights in (
-            np.array([-1.0, 9.0, -45.0, 0.0, 45.0, -9.0, 1.0]) / (60.0 * h),
-            np.array([2.0, -27.0, 270.0, -490.0, 270.0, -27.0, 2.0]) / (180.0 * h * h)))
-        ds, dds = side * size * np.cosh(u[3:-3]), side * size * np.sinh(u[3:-3])
-        slope = one / ds[:, None]
-        sides.append(np.stack([more[3:-3], slope, (two - slope * dds[:, None]) / np.square(ds)[:, None]], axis=2))
-    low, high = sides
-    return np.concatenate([low[:0:-1], 0.5 * (low[:1] + high[:1]), high[1:]]).transpose(1, 0, 2)
+def _with_relatives(relatives, seen, r, g, people, s, threads: int) -> np.ndarray:
+    """K, K' and K'' at the points s, points x strata x 3, for the residuals r of the people `seen` in the strata g."""
+    G, every, of = people.size, np.zeros(relatives.n), np.full(relatives.n, NONE, np.uint8)
+    every[seen], of[seen] = r, g
+    held, single = relatives.people, np.ones(relatives.n, bool)
+    single[held] = False
+    single = single[seen]
+    out = np.empty((s.size, G, 3))
+    gwascore.family_cumulants(*relatives.sharing, every[held], of[held], s, _sums(s, _cells(r[single], g[single], G), G),
+                              np.bincount(g[single], minlength=G).astype(float), people.astype(float), out, threads)
+    # K' is 0 at 0 for the clusters of a pedigree, and nearly so for the relatives of a table with errors
+    drift = out[s.size // 2, :, 1].copy()
+    out[..., 0] -= np.outer(s, drift)
+    out[..., 1] -= drift
+    kin = np.zeros(relatives.n)
+    kin[held] = relatives.matrix @ every[held]
+    more = np.maximum(np.bincount(g, r * (r + kin[seen]), G) / people - out[s.size // 2, :, 2], 0.0)
+    out[..., 0] += np.outer(0.5 * np.square(s), more)
+    out[..., 1] += np.outer(s, more)
+    out[..., 2] += more
+    return out
 
 
 def normal_scores(tables, trait: np.ndarray, z: np.ndarray, count: np.ndarray, threads: int = 1) -> np.ndarray:

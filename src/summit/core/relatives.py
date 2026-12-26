@@ -20,6 +20,7 @@ import os
 import numpy as np
 import pandas as pd
 from scipy import sparse
+import scipy.sparse.csgraph
 
 from .tables import TableError
 
@@ -78,6 +79,11 @@ class Relatives:
         return [self._matrix(degree == d) for d in np.unique(degree)]
 
     @cached_property
+    def families(self) -> np.ndarray:
+        """The number of the family of each of `people`: those joined by a chain of relatives of the second degree or closer."""
+        return sparse.csgraph.connected_components(self._matrix(self.relatedness >= DEGREES[-1]), directed=False)[1]
+
+    @cached_property
     def sharing(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Of each of `people`, the relatives (ptr, and their positions in `people`), the chance that a relative has a given allele of
         the person, S_ij, and its side: 0 when that does not depend on the parent the allele came from, else 1 or 2 for that parent.
@@ -94,7 +100,7 @@ class Relatives:
             if parents is not None:
                 one, two = (np.isin(others, np.r_[j, related(j)]) for j in parents)
                 side[of] = np.where(one & ~two, 1, np.where(two & ~one, 2, 0))
-        return s.indptr.astype(np.int64), s.indices.astype(np.int32), np.minimum(s.data, 1.0), side
+        return s.indptr.astype(np.int64), s.indices.astype(np.int32), np.clip(s.data, 0.0, 1.0), side
 
     def products(self, a: np.ndarray, b: np.ndarray | None = None) -> np.ndarray:
         """a'S b, column by column. Rows are people, with 0 for those who do not take part."""

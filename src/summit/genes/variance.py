@@ -60,7 +60,7 @@ def set_tests(setup, sets: Sets, carriers: Carriers, designs: Designs, threads: 
     value, df, acat, burden = (np.empty((len(sets), setup.P)) for _ in range(4))
     scaled = np.ascontiguousarray(setup.Ytilde / np.sqrt(designs.residual))
     entered = np.empty(len(sets), np.int64)
-    label, first = strata(setup)
+    label, first = strata(setup, relatives)
     tables = cumulants(scaled, label, first, relatives, threads)
     gwascore.gene_variance(carriers.ptr, carriers.people, carriers.copies, (carriers.minor <= FEW).astype(np.uint8),
                            sets.row_ptr, sets.variants(), centred(scaled, label, first), designs.observed, designs.design.astype(np.int32),
