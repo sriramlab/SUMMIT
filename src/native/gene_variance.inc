@@ -254,6 +254,23 @@ double normal_score(const Cumulants& K, int64_t t, double z, const double* count
     return w;
 }
 
+// normal_score for traits of one stratum: item k is a score of trait[k] with one allele in each of count[k] people.
+void normal_scores(nb_mat2c_ro<double> scale, nb::ndarray<const double, nb::ndim<3>, nb::c_contig, nb::device::cpu> table,
+                   nb_vec1_ro<double> spread, nb_vec1_ro<int32_t> first, nb_vec1_ro<int32_t> trait, nb_vec1_ro<double> z,
+                   nb_vec1_ro<double> count, nb_vec1_rw<double> out, int threads) {
+    const int64_t T = scale.shape(0), items = z.shape(0);
+    if (scale.shape(1) != 2 || table.shape(0) != scale.shape(0) || table.shape(1) < 5 || table.shape(1) % 2 == 0 || table.shape(2) != 3
+        || spread.shape(0) != scale.shape(0) || first.shape(0) != scale.shape(0) + 1 || trait.shape(0) != z.shape(0)
+        || count.shape(0) != z.shape(0) || out.shape(0) != z.shape(0))
+        throw std::invalid_argument("normal_scores: shapes");
+    for (int64_t t = 0; t <= T; ++t) if (first(t) != t) throw std::invalid_argument("normal_scores: one stratum per trait");
+    for (int64_t k = 0; k < items; ++k) if (trait(k) < 0 || trait(k) >= T) throw std::invalid_argument("normal_scores: trait out of range");
+    const Cumulants K{scale.data(), table.data(), spread.data(), first.data(), static_cast<int64_t>(table.shape(1) / 2)};
+    nb::gil_scoped_release release;
+#pragma omp parallel for schedule(static) num_threads(thread_count(threads))
+    for (int64_t k = 0; k < items; ++k) out(k) = normal_score(K, trait(k), z(k), &count(k), 1);
+}
+
 constexpr uint8_t NO_STRATUM = 255;                             // the stratum of a person without the trait
 
 // Row r has the variants set_var[set_ptr[r]: set_ptr[r + 1]]; those marked `few` enter as one, the sum of their minor alleles.

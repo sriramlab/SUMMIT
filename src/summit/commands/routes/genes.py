@@ -6,8 +6,8 @@ from ..registry import EXPERIMENTAL, keyword, route
 from ..steps import Call, Context, Step, tokens_for
 
 SUMSTATS = dict(geno="--geno", pheno="--pheno", trait="--trait", covar="--covar", keep="--keep", annotations="--annotations",
-                masks="--masks", max_af="--max-af", out="--out", threads="--threads", memory_gib="--memory-gib",
-                quiet="--quiet", overwrite="--overwrite")
+                masks="--masks", max_af="--max-af", pairs="--pairs", out="--out", threads="--threads",
+                memory_gib="--memory-gib", quiet="--quiet", overwrite="--overwrite")
 FIT = dict(sumstats="--sumstats", trait="--trait", mask="--mask", max_af="--max-af", matrix="--matrix",
            write_model="--write-model", out="--out", threads="--threads", quiet="--quiet")
 

@@ -2,7 +2,10 @@
 
 The genotypes of a variant without an effect are random given the pedigree, whatever makes relatives alike in a trait. The squared
 statistic of trait t is then too large by the factor f_t of summit.core.relatives, one number per trait. The GWAS runs as
-usual, and its standard errors are multiplied by the square root of f_t afterwards.
+usual, and its standard errors are multiplied by the square root of f_t afterwards. A score test of a rare variant is calibrated by
+the saddlepoint approximation, whose curve the relatives change too: the ratio of the normal scores with and without them, for a
+draw of as many alleles as the variant has (summit.gwas.draws), takes the place of 1 / sqrt(f_t). It is that number for a common
+variant.
 
 Heritability and genetic correlation are estimated from products over pairs of people, and the pairs listed have to be left out of
 them. For the residuals r_s and r_t of two traits this takes
@@ -20,6 +23,7 @@ from scipy import stats
 
 from .. import gwascore
 from ..core.relatives import Relatives
+from . import draws
 from .setup import Setup, missing_patterns
 
 CHUNK = 1 << 16                         # variants of an output that are changed at a time
@@ -69,7 +73,7 @@ class Related:
         self.relatives = relatives.among(setup.rows)
         self.products = PairProducts(setup, self.relatives, threads) if self.relatives.pairs else None
         self.linear = inflation(setup, self.relatives, setup.Ytilde)
-        self.scores = {models.family.name: score_inflation(models, self.relatives) for models in setup.score}
+        self.scores = {models.family.name: ScoreCorrection(setup, models, self.relatives, threads) for models in setup.score}
         if log:
             log.info(f"{self.relatives.pairs} pair(s) of related people among those analysed, {self.relatives.people.size} people; the "
                      f"squared statistics are divided by {np.median(self.linear):.4f} (median over the traits; {self.linear.min():.4f} "
@@ -79,7 +83,7 @@ class Related:
         """Correct the statistics of a pass over `setup`."""
         scale_linear(outputs, self.linear)
         for models in setup.score:
-            scale_scores(outputs, models, self.scores[models.family.name])
+            self.scores[models.family.name].apply(outputs)
 
     def cross_terms(self) -> np.ndarray:
         """c_st for every pair of traits, from the variants of the pass."""
@@ -102,8 +106,7 @@ class Related:
         return {"pairs": self.relatives.pairs, "people": int(self.relatives.people.size), "pairs_sha256": self.digest,
                 "weight": 0.0 if self.products is None else self.products.weight, "genotype_relatedness": found,
                 "inflation": {name: float(f) for name, f in zip(self.setup.traits, self.linear)},
-                "score_inflation": {models.family.name: {self.setup.traits[t]: float(f) for t, f in zip(models.index, factors)}
-                                    for models, factors in zip(self.setup.score, self.scores.values())}}
+                "score_inflation": {name: scores.entry(self.setup.traits) for name, scores in self.scores.items()}}
 
 
 def inflation(setup: Setup, relatives: Relatives, residuals: np.ndarray) -> np.ndarray:
@@ -115,11 +118,6 @@ def inflation(setup: Setup, relatives: Relatives, residuals: np.ndarray) -> np.n
         design = setup.Z * kept * setup.obs[:, first, None]
         out[sharing] = relatives.inflation(residuals[:, sharing], design, setup.Hinv[first] * np.outer(kept, kept))
     return _positive(out, setup.traits)
-
-
-def score_inflation(models, relatives: Relatives) -> np.ndarray:
-    """The factor of each trait of a score-test family."""
-    return _positive(relatives.inflation(models.resid), [str(k) for k in models.index])
 
 
 def _positive(values: np.ndarray, names) -> np.ndarray:
@@ -148,19 +146,43 @@ def _in_chunks(array: np.ndarray, by: np.ndarray, columns: slice) -> None:
         array[part] = array[part] * by[:, None]
 
 
-def scale_scores(outputs, models, factor: np.ndarray, columns: slice = slice(None)) -> None:
-    """The score tests of a family: the score and its variance are divided by the factor, which leaves the effect U / I as it is and
-    divides z by the factor's root, and each P value becomes that of a normal score divided by the root."""
-    arrays, root = outputs.score[models.family.name], np.sqrt(factor)
-    start, stop, _ = columns.indices(arrays["z"].shape[1])
-    for a in range(start, stop, CHUNK):
-        part = np.s_[:, a: min(a + CHUNK, stop)]
-        z, p = np.asarray(arrays["z"][part], float), np.asarray(arrays["p"][part])
-        size = np.where(p > 1e-300, stats.norm.isf(np.clip(p, 1e-300, 1.0) / 2.0), np.abs(z))
-        arrays["p"][part] = np.where(np.isfinite(p), 2.0 * stats.norm.sf(size / root[:, None]), np.nan)
-        arrays["z"][part] = z / root[:, None]
-        for role in ("u", "info"):
-            arrays[role][part] = arrays[role][part] / factor[:, None]
-    rows = outputs.refits[models.family.name]
-    rows[:] = [(index, j, beta, lrt / factor[j], converged) if start <= index < stop else (index, j, beta, lrt, converged)
-               for index, j, beta, lrt, converged in rows]
+class ScoreCorrection:
+    """What the relatives change in the score tests of a family."""
+
+    def __init__(self, setup: Setup, models, relatives: Relatives, threads: int = 1) -> None:
+        self.models, self.threads = models, threads
+        self.factor = _positive(relatives.inflation(models.resid), models.index)
+        label = np.where(setup.obs[:, models.index], 0, draws.NONE).astype(np.uint8)
+        first = np.arange(models.T + 1, dtype=np.int32)
+        self.alone, self.related = (draws.cumulants(models.resid, label, first, pairs) for pairs in (None, relatives))
+
+    def entry(self, traits) -> dict:
+        return {traits[t]: float(f) for t, f in zip(self.models.index, self.factor)}
+
+    def shrinkage(self, z: np.ndarray, info: np.ndarray) -> np.ndarray:
+        """What to multiply the normal score of each P value by (traits x variants, as z and the information)."""
+        out = np.repeat(1.0 / np.sqrt(self.factor)[:, None], z.shape[1], axis=1)
+        trait, at = np.nonzero(np.isfinite(z) & (np.abs(z) > 1.5) & (info > 0))
+        if trait.size:
+            size, count = np.abs(z[trait, at]), info[trait, at] / self.alone[2][trait]
+            ours, plain = (draws.normal_scores(tables, trait, size, count, self.threads) for tables in (self.related, self.alone))
+            out[trait, at] = np.where(plain > 0, ours / np.where(plain > 0, plain, 1.0), out[trait, at])
+        return out
+
+    def apply(self, outputs, columns: slice = slice(None)) -> None:
+        """Correct the variants `columns` of an output: the score and its variance are divided by the factor, which leaves the effect
+        U / I as it is and divides z by the factor's root, and each P value becomes that of a smaller normal score."""
+        name, factor = self.models.family.name, self.factor[:, None]
+        arrays = outputs.score[name]
+        start, stop, _ = columns.indices(arrays["z"].shape[1])
+        for a in range(start, stop, CHUNK):
+            part = np.s_[:, a: min(a + CHUNK, stop)]
+            z, p, info = (np.asarray(arrays[role][part], float) for role in ("z", "p", "info"))
+            size = np.where(p > 1e-300, stats.norm.isf(np.clip(p, 1e-300, 1.0) / 2.0), np.abs(z))
+            arrays["p"][part] = np.where(np.isfinite(p), 2.0 * stats.norm.sf(size * self.shrinkage(z, info)), np.nan)
+            arrays["z"][part] = z / np.sqrt(factor)
+            for role in ("u", "info"):
+                arrays[role][part] = arrays[role][part] / factor
+        rows = outputs.refits[name]
+        rows[:] = [(index, j, beta, lrt / factor[j, 0], converged) if start <= index < stop else (index, j, beta, lrt, converged)
+                   for index, j, beta, lrt, converged in rows]

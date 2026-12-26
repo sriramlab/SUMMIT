@@ -92,7 +92,7 @@ OPTION_HELP = {
     "ldscores": dict(help="LD scores made by summit ldscore (a file, or the --out prefix of summit ldscore)"),
     "sumstats": dict(nargs="+", metavar="FILE",
                      help="summary statistics: text tables, or a summit sumstats output as PREFIX.sumstats:TRAIT"),
-    "pairs": dict(help="related pairs: IID1 IID2 [FID1 FID2] [kinship]"),
+    "pairs": dict(help="table of related people: IID1 IID2 [FID1 FID2] and KINSHIP or RELATEDNESS, as KING writes it"),
     "config": dict(help="JSON file listing the inputs of this step (its format is on the wiki page of the step)"),
     "weights": dict(help="polygenic-score weights made by summit pgs"),
     "method": dict(help="estimator for binary traits: pcgc (default), liability, pcgc-inverse, pcgc-basis or pcgc-ld"),

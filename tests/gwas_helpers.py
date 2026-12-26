@@ -265,14 +265,15 @@ def firth_exact(Zt, x, y, null_coef):
     return b1[-1], 2 * (pl1 - pl0)
 
 
-def families(tmp: Path, *, sibships=150, alone=150, m=900, seed=11, missing_rate=0.01, sibs=3, causal=60, chromosomes=(1, 2, 3)):
+def families(tmp: Path, *, sibships=150, alone=150, m=900, seed=11, missing_rate=0.01, sibs=3, causal=60, chromosomes=(1, 2, 3),
+             frequency=(0.05, 0.5)):
     """Two parents and `sibs` children per sibship and `alone` unrelated people, with traits of genetic and of shared family
     effects: q1, q2 (missing for a fifth), b (0/1). Writes geno, pheno.tsv, covar.tsv and pairs.txt, whose kinship is that of the
     pedigree. The last `m - causal` variants have no effect."""
     rng = np.random.default_rng(seed)
     size = 2 + sibs
     founders, n = 2 * sibships + alone, sibships * size + alone
-    freq = rng.uniform(0.05, 0.5, m)
+    freq = rng.uniform(*frequency, m)
     hap = (rng.random((founders, 2, m)) < freq)
     X, family, pairs = np.empty((n, m)), np.r_[np.repeat(np.arange(sibships), size), sibships + np.arange(alone)], []
     pick = lambda parent: np.where(rng.random(m) < 0.5, hap[parent, 0], hap[parent, 1]).astype(float)

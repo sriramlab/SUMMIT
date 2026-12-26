@@ -7,12 +7,14 @@ With residuals r = P y, P the projection off the covariates, b_i the alleles of 
 
     E[sum b_i b_i' r_i r_i'] = m^2 sum b_i (Pb)_i b_i' (Pb)_i' + s2 sum b_i b_i' P_ii',
 
-over the ordered pairs (i, i') of two people without a variant of the gene in common. The compiled code forms the three sums."""
+over the ordered pairs (i, i') of two people without a variant of the gene in common. The compiled code forms the three sums.
+Relatives resemble each other for other reasons than this gene, and the pairs that --pairs lists are taken out of the sums."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import sparse
 
 from .. import gwascore
 from ..core.carriers import Carriers
@@ -60,8 +62,27 @@ class Pairs:
     genes: np.ndarray               # genes of each block that have sets
 
 
-def pair_sums(setup, sets: Sets, burden, carriers: Carriers, designs: Designs, threads: int) -> Pairs:
-    """`burden` is the matrix of summit.genes.burden.burdens."""
+def listed_carriers(sets: Sets, burden, carriers: Carriers, relatives) -> tuple[np.ndarray, ...]:
+    """The listed pairs that are in the sums of a set: both carry its minor alleles, and no variant of the gene in common. Returns
+    the set, the two people and the product of their alleles, by set."""
+    people, a, b = burden.shape[1], relatives.first, relatives.second
+    entries = np.repeat(np.arange(len(sets.gene_ptr) - 1), np.diff(sets.gene_ptr))
+    has = sparse.csr_matrix((np.ones(len(carriers.people), np.int32), carriers.people, carriers.ptr), shape=(len(carriers.ptr) - 1, people))
+    in_gene = sparse.csr_matrix((np.ones(entries.size, np.int32), (entries, sets.gene_variant)), shape=(len(sets.gene_ptr) - 1, has.shape[0]))
+    both = lambda matrix: (lambda t: t[a].multiply(t[b]).tocsr())(matrix.T.tocsr())      # pairs x rows of the matrix
+    shared = both(has) @ in_gene.T.tocsr()                                # pairs x genes: variants that both have
+    shared.data[:] = 1
+    alleles = both(burden.astype(np.int64)).tocoo()
+    pair, row, product = alleles.row, alleles.col, alleles.data
+    G = shared.shape[1]
+    together = np.isin(pair * np.int64(G) + sets.gene[row], shared.tocoo().row * np.int64(G) + shared.tocoo().col)
+    pair, row, product = pair[~together], row[~together], product[~together]
+    order = np.argsort(row, kind="stable")
+    return row[order], a[pair[order]], b[pair[order]], product[order].astype(float)
+
+
+def pair_sums(setup, sets: Sets, burden, carriers: Carriers, designs: Designs, threads: int, relatives=None) -> Pairs:
+    """`burden` is the matrix of summit.genes.burden.burdens, and `relatives` the listed pairs among the people analysed."""
     observed, inverse, design, residual = designs.observed, designs.inverse, designs.design, designs.residual
     T, D, share = setup.P, observed.shape[1], observed.mean(axis=0)
     basis, scaled = np.linalg.qr(setup.Z)[0], np.ascontiguousarray(setup.Ytilde / np.sqrt(residual))
@@ -76,6 +97,10 @@ def pair_sums(setup, sets: Sets, burden, carriers: Carriers, designs: Designs, t
     df = np.array([d.n - d.design_rank for d in setup.designs], float)
     G = len(sets.gene_ptr) - 1
     blocks = -(-G // GENES)
+    listed = None
+    if relatives is not None and relatives.pairs:
+        listed = listed_carriers(sets, burden, carriers, relatives)
+        toward = np.stack([(burden @ (setup.Z * o[:, None])) @ h for h, o in zip(inverse, observed.T)])      # designs x sets x covariates
     out = Pairs(np.empty((len(sets), T)), np.empty((len(sets), D)), np.empty((len(sets), D)),
                 np.zeros((len(sets.kinds), blocks, first.size)), np.bincount(np.unique(sets.gene) // GENES, minlength=blocks))
     for start in range(0, G, CALL * GENES):
@@ -102,6 +127,17 @@ def pair_sums(setup, sets: Sets, burden, carriers: Carriers, designs: Designs, t
                 hat, hat_shared, variation, cross, threads)
             if not cross:
                 products[:, traits] = sums
+        if listed is not None:
+            held = slice(*np.searchsorted(listed[0], (rows.start, rows.stop)))
+            row, i, j, alleles = (part[held] for part in listed)
+            into = sparse.csr_matrix((alleles, (row - rows.start, np.arange(row.size))), shape=(count, row.size))
+            products -= into @ (scaled[np.ix_(i, first)] * scaled[np.ix_(j, second)] + scaled[np.ix_(i, second)] * scaled[np.ix_(j, first)])
+            for d in range(D):
+                both = observed[i, d] * observed[j, d] * 2.0
+                fitted = [np.einsum("ek,ek->e", setup.Z[side], toward[d, row]) for side in (i, j)]
+                own = [np.asarray(burden[row, side]).ravel() - f for side, f in zip((i, j), fitted)]
+                coefficient[:, d] -= into @ (both * own[0] * own[1])
+                hat[:, d] -= into @ (both * np.einsum("ek,kl,el->e", setup.Z[i], inverse[d], setup.Z[j]))
         # one person, exactly, and two people who share a variant, at the mean of the design, are left out here too
         hat -= alone[rows] + (hat_shared - alone_all[rows, None]) * share
         products += shared * 0.5 * (hat[:, design[first]] + hat[:, design[second]])

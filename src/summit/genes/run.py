@@ -11,10 +11,12 @@ import numpy as np
 from ..core import io as core_io
 from ..core import tables as core_tables
 from ..core.carriers import read_carriers
-from ..core.genotype import open_genotypes
+from ..core.genotype import open_genotypes, read_samples
 from ..core.log import RunLog
+from ..core.relatives import read_relatives
 from ..gwas.bundle import write_text
 from ..gwas.engine import Options, Outputs, run as run_pass
+from ..gwas.related import Related
 from ..gwas.run import genotype_entry, overlap_covariance, score_entries
 from ..gwas.setup import prepare
 from .burden import BurdenBlocks, burdens, make_sets
@@ -29,9 +31,12 @@ BLOCK = 256                              # sets per block of the genotype pass
 def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str | None = None,
               max_af: Sequence[float] = (0.01, 0.001), traits: Sequence[str] | None = None, covar: str | None = None,
               covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
-              binary: bool | Sequence[str] = False, options: Options | None = None, text: bool = False, overwrite: bool = False,
+              binary: bool | Sequence[str] = False, relatives: str | None = None, options: Options | None = None, text: bool = False,
+              overwrite: bool = False,
               missing: Sequence[str] = core_tables.DEFAULT_MISSING, keywords: Sequence[str] = ("genes",),
               status: str = "experimental", warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False) -> Path:
+    """`relatives`: a table of the related people (summit.core.relatives.read_relatives). The tests are then corrected for them,
+    and the pairs of carriers that the table lists take no part in the sums over pairs."""
     final = genes_path(out)
     if final.exists() and not overwrite:
         raise FileExistsError(f"{final} already exists; pass --overwrite to replace it")
@@ -41,6 +46,9 @@ def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str |
         log.warn(warning)
     try:
         setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, binary, missing, log=log)
+        related = None
+        if relatives is not None:
+            related = Related(setup, read_relatives(relatives, *read_samples(setup.files), log=log), opts.threads, log)
         genes = read_annotations(annotations, setup.bim, log)
         chosen = read_masks(masks, genes.classes)
         variants = np.unique(genes.variant)
@@ -64,14 +72,17 @@ def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str |
 
             outputs = Outputs(setup.P, len(sets), alloc, [(m.family.name, m.T) for m in setup.score])
             summary = run_pass(tested, opts, outputs, log=log, source=BurdenBlocks(setup, burden, opts.threads))
+            if related is not None:
+                related.correct(outputs, setup)
             outputs.flush()
             for models in setup.score:
                 models.family.write_refits(stage, outputs.refits[models.family.name], tested, models, 0)
             designs = designs_of(setup)
             clock = [perf_counter()]
-            pairs = pair_sums(setup, sets, burden, carriers, designs, opts.threads)
+            listed = None if related is None else related.relatives
+            pairs = pair_sums(setup, sets, burden, carriers, designs, opts.threads, listed)
             clock.append(perf_counter())
-            tests = set_tests(setup, sets, carriers, designs, opts.threads)
+            tests = set_tests(setup, sets, carriers, designs, opts.threads, listed)
             clock.append(perf_counter())
             for name, p in (("burden_p", tests.burden), ("skat_p", tests.skat), ("variants_p", tests.variants)):
                 np.save(stage / f"{name}.npy", p.T)
@@ -89,6 +100,7 @@ def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str |
                 kinds=[[mask, float(limit)] for mask, limit in sets.kinds], block_genes=pairs.genes.tolist(),
                 genes=len(genes.name), sets=len(sets), designs=int(designs.design.max()) + 1,
                 missing_calls="no copy of the minor allele", **score_entries(setup, opts),
+                **({} if related is None else {"relatives": related.entry()}),
                 traits=[{**asdict(d), "design": int(k)} for d, k in zip(setup.designs, designs.design)],
                 options=asdict(opts), summary={k: v for k, v in summary.items() if k != "timing"}))
         for name, seconds in {**summary["timing"], "pairs": clock[1] - clock[0], "tests": clock[2] - clock[1]}.items():
