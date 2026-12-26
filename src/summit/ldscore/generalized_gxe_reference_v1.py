@@ -1625,6 +1625,10 @@ def compose_generalized_gxe_variant_references_v1(
             != first.reference_build.get("same_person_control_variate")
         ):
             mismatches.append("same_person_control_variate")
+        if (artifact.manifest.get("relatives") or {}).get("pairs_sha256") != (
+            first.manifest.get("relatives") or {}
+        ).get("pairs_sha256"):
+            mismatches.append("relatives")
         if (artifact.affine_mean is None) != (first.affine_mean is None):
             mismatches.append("genotype_affine_presence")
         if artifact.affine_mean is not None and (
@@ -1788,7 +1792,7 @@ def compose_generalized_gxe_variant_references_v1(
     zero_phases = {
         name: 0.0 for name in ("pass1", "barrier", "pass2", "finalize")
     }
-    return build_generalized_gxe_variant_reference_v1(
+    composed = build_generalized_gxe_variant_reference_v1(
         axes=axes,
         probe_spec=probe_spec,
         genotype_scale_plan=first.genotype_scale,
@@ -1832,6 +1836,11 @@ def compose_generalized_gxe_variant_references_v1(
         reference_build=_composed_reference_build(
             [artifact for artifact, _names in selections]
         ),
+    )
+    # The products of related people are the same for every annotation.
+    relatives = first.manifest.get("relatives")
+    return composed if relatives is None else derive_generalized_gxe_reference_v1(
+        composed, arrays={}, manifest_updates={"relatives": relatives}
     )
 
 

@@ -26,6 +26,7 @@ from summit.context.oracle import (
 from summit.context import person_level as _person_level
 from summit.context.masses import annotation_masses, group_annotation_masses
 from summit.context.person_level import PersonLevelMoments
+from summit.context.related import RelatedMoments
 from summit.context.spec import (
     ContextComponentIndex,
     ContextPairIndex,
@@ -90,6 +91,15 @@ def _check_projection(value: object, num_basis: int) -> None:
         raise ValueError("projection moments do not match the context basis")
 
 
+def _check_related(value: object, pair_count: int, residual: int, traits: int) -> None:
+    if value is None:
+        return
+    if not isinstance(value, RelatedMoments):
+        raise TypeError("related must be RelatedMoments")
+    if value.genetic != pair_count or value.rhs.shape != (pair_count + residual, traits):
+        raise ValueError("the related people's moments do not match the context pairs, residual functions and traits")
+
+
 @dataclass(frozen=True)
 class GeneralizedGxEPerVariantTraitStatistics:
     """Per-SNP score, information, and heteroskedastic information rows."""
@@ -120,11 +130,15 @@ class GeneralizedGxEPerVariantTraitStatistics:
     # that the covariate projection makes between different people. None for
     # statistics computed before 20 December 2026.
     residual_gram_same_person: np.ndarray | None = None
+    # The part of the listed pairs of related people in the moments, for the
+    # summary; the rows include these pairs. None without pairs.
+    related: RelatedMoments | None = None
 
     def __post_init__(self) -> None:
         if (self.person_level is None) != (self.person_level_annotations is None):
             raise ValueError("person-level moments need the digest of their annotations")
         _check_projection(self.context_projection, self.scores.shape[1])
+        _check_related(self.related, self.information.shape[1], self.residual_information.shape[2], self.scores.shape[2])
         _check_same_person_gram(self, self.residual_information.shape[2])
         if self.person_level is not None and (
             not isinstance(self.person_level, PersonLevelMoments)
@@ -266,11 +280,17 @@ class GeneralizedGxETraitSummary:
     # The same-person part of residual_gram, sum_i d_h(i) d_h'(i) (1 - H_i)^2
     # (H x H); None for summaries written before 20 December 2026.
     residual_gram_same_person: np.ndarray | None = None
+    # The part of the listed pairs of related people in the moments
+    # (summit.context.related). `moments_without` leaves it out; the sums above
+    # include these pairs, and the person-level aggregates do not. None without
+    # pairs.
+    related: RelatedMoments | None = None
 
     def __post_init__(self) -> None:
         _check_projection(
             self.context_projection, self.component_index.pair_index.num_basis
         )
+        _check_related(self.related, len(self.component_index.pair_index), len(self.residual_names), len(self.trait_ids))
         _check_same_person_gram(self, len(self.residual_names))
         object.__setattr__(self, "group_ids", tuple(self.group_ids))
         if (self.person_level is None) != (self.person_level_annotations is None):
@@ -412,17 +432,40 @@ class GeneralizedGxETraitSummary:
                 raise ValueError(f"unknown trait ID {selector!r}") from exc
         raise ValueError("trait selector must be a name or integer index")
 
+    def moments_without(self, deleted: np.ndarray | None = None) -> ContextualTraitMomentsV1:
+        """The moments of a fit, without the variants of the ``deleted`` groups (a mask) and without the listed pairs of
+        related people."""
+        masses, sums = self.annotation_masses, [self.genetic_rhs, self.genetic_traces, self.genetic_residual]
+        if deleted is not None and np.any(deleted):
+            masses = masses - np.sum(self.group_annotation_masses[deleted], axis=0, dtype=np.float64)
+            if np.any(masses <= 0.0):
+                raise ValueError("variant-block deletion empties an annotation")
+            of = np.repeat(masses, len(self.component_index.pair_index))
+            sums = [
+                np.sum(groups[~deleted], axis=0, dtype=np.float64) / (of if groups.ndim == 2 else of[:, None])
+                for groups in (self.group_rhs_unnormalized_num, self.group_trace_unnormalized_num,
+                               self.group_genetic_residual_num)
+            ]
+        rhs, traces, cross = sums
+        residual_rhs, residual_gram = self.residual_rhs, self.residual_gram
+        if self.related is not None:
+            own, gram, p = self.related.rhs, self.related.gram, self.related.genetic
+            rhs = rhs - np.tile(own[:p], (len(masses), 1))
+            cross = cross - np.tile(gram[:p, p:], (len(masses), 1))
+            residual_rhs, residual_gram = residual_rhs - own[p:], residual_gram - gram[p:, p:]
+        return ContextualTraitMomentsV1(
+            annotation_masses=masses,
+            genetic_rhs=rhs,
+            genetic_traces=traces,
+            genetic_residual=cross,
+            residual_rhs=residual_rhs,
+            residual_traces=self.residual_traces,
+            residual_gram=residual_gram,
+        )
+
     @property
     def full_moments(self) -> ContextualTraitMomentsV1:
-        return ContextualTraitMomentsV1(
-            annotation_masses=self.annotation_masses,
-            genetic_rhs=self.genetic_rhs,
-            genetic_traces=self.genetic_traces,
-            genetic_residual=self.genetic_residual,
-            residual_rhs=self.residual_rhs,
-            residual_traces=self.residual_traces,
-            residual_gram=self.residual_gram,
-        )
+        return self.moments_without()
 
     def verify(self) -> None:
         # Construction performs all direct structural and numerical checks.
@@ -573,7 +616,7 @@ class StudyDesign:
 
 _STUDY_FIELDS = (
     "normalized_phenotypes", "residual_rhs", "residual_traces", "residual_gram", "residual_rank",
-    "context_fourth_moments", "context_second_moments", "context_projection", "residual_gram_same_person",
+    "context_fourth_moments", "context_second_moments", "context_projection", "residual_gram_same_person", "related",
 )
 
 
@@ -812,6 +855,8 @@ def write_generalized_gxe_trait_summary(
         metadata["context_projection_included"] = True
     if summary.residual_gram_same_person is not None:
         metadata["residual_gram_same_person_included"] = True
+    if summary.related is not None:
+        metadata["relatives"] = summary.related.record()
     if summary.person_level is not None:
         # Declared only when present, so summaries without the person-level
         # aggregates keep the earlier metadata exactly.
@@ -842,6 +887,8 @@ def write_generalized_gxe_trait_summary(
         arrays.update(summary.context_projection.arrays())
     if summary.residual_gram_same_person is not None:
         arrays["residual_gram_same_person"] = summary.residual_gram_same_person
+    if summary.related is not None:
+        arrays.update({f"related_{name}": getattr(summary.related, name) for name in RelatedMoments.ARRAYS})
     if summary.person_level is not None:
         arrays.update(
             {
@@ -993,6 +1040,12 @@ def load_generalized_gxe_trait_summary(
         same_gram = (
             np.asarray(archive["residual_gram_same_person"]) if same_included else None
         )
+        related = metadata.get("relatives")
+        if related is not None:
+            try:
+                related = RelatedMoments.of(related, {name: archive[f"related_{name}"] for name in RelatedMoments.ARRAYS})
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("generalized trait summary relatives are invalid") from exc
         person_names = ("person_level_s_ff", "person_level_y_fc", "person_level_w_fh")
         person_method = metadata.get("person_level_method")
         person_present = set(person_names).intersection(archive.files)
@@ -1043,6 +1096,7 @@ def load_generalized_gxe_trait_summary(
                 context_second_moments=second_moments,
                 context_projection=projection,
                 residual_gram_same_person=same_gram,
+                related=related,
             )
         summary = GeneralizedGxETraitSummary(
             n_samples=int(metadata["n_samples"]),
@@ -1059,6 +1113,7 @@ def load_generalized_gxe_trait_summary(
             context_second_moments=second_moments,
             context_projection=projection,
             residual_gram_same_person=same_gram,
+            related=related,
             person_level=person_level,
             person_level_annotations=(
                 None

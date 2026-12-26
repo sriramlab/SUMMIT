@@ -54,6 +54,16 @@ def _dense(d, rows=None):
     return unit(P @ G), unit(P @ (e[:, None] * G)), unit(P @ d["T"][rows]), e, r
 
 
+def _kernels(X, W, rows=None, d=None):
+    """Of the genetic values, G×E, N×E and the residual."""
+    rows = np.arange(len(d["X"])) if rows is None else rows
+    e = d["E"][rows]
+    e = (e - e.mean()) / e.std(ddof=1)
+    Z = np.column_stack([np.ones(len(e)), e, d["covar"][rows]])
+    P = np.eye(len(e)) - Z @ np.linalg.solve(Z.T @ Z, Z.T)
+    return [X @ X.T / X.shape[1], W @ W.T / W.shape[1], P @ (e[:, None] ** 2 * P), P]
+
+
 def _moments(path):
     return json.loads(Path(f"{path}.gxe.moments.json").read_text())
 
@@ -61,7 +71,7 @@ def _moments(path):
 def test_the_pairs_of_every_sum_over_people(data):
     X, W, Y, e, r = _dense(data)
     near, S = data["S"] > 0, data["S"]
-    kernels = [F @ F.T / F.shape[1] for F in (X, W)]
+    kernels = _kernels(X, W, d=data)
     design = np.column_stack([e * e, np.ones_like(e), np.ones_like(e)])
     for t, name in enumerate(("q", "w")):
         y, entry, full = Y[:, t], _moments(data["tmp"] / f"without.{name}"), _moments(data["tmp"] / f"all.{name}")
@@ -77,7 +87,7 @@ def test_the_pairs_of_every_sum_over_people(data):
         with_others = own + near @ own
         np.testing.assert_allclose(person["s_ff"], own.T @ with_others, rtol=1e-8)
         np.testing.assert_allclose(person["w_fh"], with_others.T @ (design[:, :2] * (y * y)[:, None]), rtol=1e-8)
-        smooth = np.column_stack([(K * ~near) @ y for K in kernels])
+        smooth = np.column_stack([(K * ~near) @ y for K in kernels[:2]])
         np.testing.assert_allclose(person["y_fc"], with_others.T @ (y[:, None] * smooth), rtol=1e-5, atol=1e-5 * np.abs(person["y_fc"]).max())
         for kind in ("gwas", "gwis"):                                        # the scores are those of the run without --pairs
             a, b = (pd.read_csv(f"{data['tmp']}/{run}.{name}.gxe.{kind}.tsv.gz", sep="\t") for run in ("all", "without"))
@@ -92,9 +102,8 @@ def test_the_fit_leaves_the_pairs_out(data):
     fits = {(run, ref): fit_from_files(*files(run, ref), **options) for run, ref in (("all", "ref"), ("without", "ref"), ("without", "near"))}
     related = _moments(t / "without.q")["relatives"]
     before, after = fits["all", "ref"][1], fits["without", "ref"][1]
-    np.testing.assert_allclose((before.matrix - after.matrix)[:2, :2], related["gram"], rtol=1e-9)
-    np.testing.assert_allclose((before.rhs - after.rhs)[:2], related["moments"], rtol=1e-6)
-    np.testing.assert_array_equal(before.matrix[2:], after.matrix[2:])
+    np.testing.assert_allclose(before.matrix - after.matrix, related["gram"], rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(before.rhs - after.rhs, related["moments"], rtol=1e-6, atol=1e-6)
     a, b = fits["without", "ref"][0], fits["without", "near"][0]
     np.testing.assert_allclose(a.coefficients, b.coefficients, rtol=1e-5)
     np.testing.assert_allclose(a.coefficient_standard_errors, b.coefficient_standard_errors, rtol=1e-4)
@@ -120,12 +129,32 @@ def test_a_trait_of_some_of_the_people_of_the_ld_scores(data, tmp_path):
     related = json.loads(Path(found.moments).read_text())["relatives"]
     X, W, Y, e, r = _dense(data, kept)
     near = data["S"][np.ix_(kept, kept)] > 0
-    np.testing.assert_allclose(related["moments"], [Y[:, 0] @ (F @ F.T / F.shape[1] * near) @ Y[:, 0] for F in (X, W)], rtol=1e-6)
+    np.testing.assert_allclose(related["moments"], [Y[:, 0] @ (K * near) @ Y[:, 0] for K in _kernels(X, W, kept, data)], rtol=1e-6)
     fit, equations = fit_from_files(t / "near.gxe.ref.json", found.moments, found.gwas, found.gwis, njack=20, allow_ill_conditioned=True)
     assert np.isfinite(fit.coefficient_standard_errors[:2]).all()
+    assert not any("--pairs" in note for note in fit.notes)
     # the products of the kernels of these people without their pairs, up to the noise of the random vectors and of the transfer
     dense = [[((F @ F.T) * (H @ H.T) * ~near).sum() / F.shape[1] ** 2 for H in (X, W)] for F in (X, W)]
     np.testing.assert_allclose(equations.matrix[:2, :2], dense, rtol=0.08)
+
+
+def test_nobody_analysed_has_a_relative(data, tmp_path):
+    t, fits = data["tmp"], []
+    first, second = np.argwhere(np.triu(data["S"]) > 0)[0]
+    (tmp_path / "pair.txt").write_text(f"IID1 IID2 KINSHIP\np{first} p{second} 0.25\n")
+    context = pd.read_csv(t / "context.tsv", sep="\t")
+    context.loc[first, "E"] = np.nan
+    context.to_csv(tmp_path / "context.tsv", sep="\t", index=False, na_rep="NA")
+    common = [str(tmp_path / "context.tsv") if v == str(t / "context.tsv") else v for v in data["common"]]
+    for name, pairs in (("all", []), ("one", ["--pairs", str(tmp_path / "pair.txt")])):
+        ref, run = tmp_path / f"{name}_ref", tmp_path / name
+        assert main(["ldscore", "gxe", *common, "--seed", "7", "--memory-gib", "1", "--nvecs", "40", *pairs, "--out", str(ref)]) == 0
+        assert main(["sumstats", "gxe", *common, "--ldscores", str(ref), "--pheno", str(t / "traits.tsv"), *pairs, "--out", str(run)]) == 0
+        fits.append(fit_from_files(f"{ref}.gxe.ref.json", f"{run}.q.gxe.moments.json", f"{run}.q.gxe.gwas.tsv.gz",
+                                   f"{run}.q.gxe.gwis.tsv.gz", njack=20, allow_ill_conditioned=True)[0])
+    assert fits[0].relatives is None and fits[1].relatives["pairs"] == 0
+    np.testing.assert_allclose(fits[0].coefficients, fits[1].coefficients, rtol=1e-5)
+    np.testing.assert_allclose(fits[0].coefficient_standard_errors, fits[1].coefficient_standard_errors, rtol=1e-4)
 
 
 def test_a_device_finds_the_same_pairs(data, tmp_path, monkeypatch, devices):  # noqa: F811

@@ -1093,6 +1093,13 @@ def _same_cohort(study: object, reference: object, *, rtol: float = 1e-9) -> boo
     return bool(np.all(np.abs(a - b) <= rtol * scale))
 
 
+def same_people(study_n: int, reference_n: int, study: ContextProjectionMoments | None,
+                reference: ContextProjectionMoments | None) -> bool:
+    """Whether a study is the reference itself, from the numbers of people and their projection moments (when both have them)."""
+    return int(study_n) == int(reference_n) and (study is None or reference is None or all(
+        _same_cohort(getattr(study, name), getattr(reference, name)) for name in ("cross", "same", "second")))
+
+
 def resolve_different_person_terms(
     *,
     reference_n: int,
@@ -1171,10 +1178,7 @@ def resolve_different_person_terms(
         reference = projection_exposure(reference_projection)
         label = requested
         if label is None:
-            itself = int(study_n) == int(reference_n) and all(
-                _same_cohort(getattr(study_projection, name), getattr(reference_projection, name))
-                for name in ("cross", "same", "second")
-            )
+            itself = same_people(study_n, reference_n, study_projection, reference_projection)
             label = "projection_corrected" if itself or study_within_reference else "factorized"
         scale = 0.0 if label == "factorized" else float(study[0, 0]) / float(reference[0, 0])
         return DifferentPersonTerms(

@@ -26,6 +26,7 @@ from summit.ldscore.generalized_gxe_fit_v1 import (
     fit_generalized_gxe_variant_model_v1,
 )
 from summit.core.devices import free_device_memory, resolve_devices
+from summit.core.relatives import Relatives, read_relatives
 from summit.core.genotype import (
     BedFiles, JoinedFiles, PgenFiles, data_files, open_genotypes, read_samples, read_variants, resolve_genotypes,
 )
@@ -34,6 +35,7 @@ from summit.ldscore.generalized_gxe_native import (
     GeneralizedGxENativeResult,
     generalized_gxe_performance_ledger_from_native,
 )
+from summit.ldscore.generalized_gxe_related import reference_pairs
 from summit.ldscore.generalized_gxe_trait_pass import generalized_gxe_trait_pass
 from summit.ldscore.generalized_gxe_trait_summary import (
     GeneralizedGxETraitSummary,
@@ -42,6 +44,7 @@ from summit.ldscore.generalized_gxe_trait_summary import (
 from summit.ldscore.generalized_gxe_reference_v1 import (
     GeneralizedGxEVariantReferenceArtifactV1,
     build_generalized_gxe_variant_reference_from_native_v1,
+    derive_generalized_gxe_reference_v1,
     serialize_generalized_gxe_inference_axes,
     write_generalized_gxe_variant_reference_v1,
 )
@@ -320,6 +323,11 @@ def _normalized_row_selection(
     return np.ascontiguousarray(rows)
 
 
+def _listed_relatives(axes: PlinkAxes, pairs: str | Path | None, rows: np.ndarray) -> Relatives | None:
+    """The related people of the table ``pairs`` (summit.core.relatives) among ``rows``, by position in it."""
+    return None if pairs is None else read_relatives(pairs, axes.sample_ids, axes.sample_ids).among(rows)
+
+
 def balanced_inference_block_ids(
     m: int, njack: int
 ) -> tuple[np.ndarray, tuple[str, ...]]:
@@ -450,6 +458,7 @@ def run_reference(
     variant_strata: int = DEFAULT_VARIANT_LAYER_STRATA,
     third_moments: bool = False,
     same_person_control_variate: bool | None = None,
+    pairs: str | Path | None = None,
 ) -> ReferenceRun:
     """Build the generalized GxE reference with the native executor.
 
@@ -489,6 +498,13 @@ def run_reference(
     reproduces references built before 21 December 2026.
     ``third_moments`` also forms the per-chromosome third moments that the
     optional normalization term of the fit's standard errors needs.
+
+    ``pairs`` is a table of related people (summit.core.relatives). One more
+    pass over the genotypes then records what these pairs contribute to the
+    products of the kernels, which every fit takes off. A trait of the
+    reference's own people brings this itself (``run_trait_batch(pairs=...)``),
+    so ``pairs`` is needed here when traits were measured in some of these
+    people or in others.
     """
     if mode not in {"summary", "composable"}:
         raise ValueError("mode must be 'summary' or 'composable'")
@@ -681,6 +697,15 @@ def run_reference(
         variant_identifiers=identifiers,
         fixed_basis=fixed,
     )
+    relatives = _listed_relatives(axes, pairs, retained_samples)
+    if relatives is not None:
+        with axes.genotypes() as genotypes:
+            entry = reference_pairs(
+                relatives, genotypes, rows=retained_samples, inverse_sd=native.affine_inverse_scale,
+                basis=np.asarray(basis, dtype=np.float64), fixed=np.asarray(fixed, dtype=np.float64), annotations=annotations,
+                devices=devices or ("cpu",), free_bytes=free_device_memory(devices),
+                log=lambda text: print(f"[reference] {text}", file=sys.stderr))
+        artifact = derive_generalized_gxe_reference_v1(artifact, arrays={}, manifest_updates={"relatives": entry})
     artifact_path = None
     if output is not None:
         artifact_path = write_generalized_gxe_variant_reference_v1(artifact, output)
@@ -716,6 +741,7 @@ def run_trait_batch(
     per_variant: bool | None = None,
     snps: object | None = None,
     exclude_snps: object | None = None,
+    pairs: str | Path | None = None,
 ) -> tuple[GeneralizedGxETraitSummary, Path | None, Mapping[str, Any]]:
     """The trait summary of every phenotype from one pass over the genotypes.
 
@@ -735,6 +761,11 @@ def run_trait_batch(
     which a fit can drop SNPs later or use other annotations. By default they
     are kept when they take up to 4 GiB; at sequencing scale they would take
     tens (summit.ldscore.generalized_gxe_trait_pass).
+
+    ``pairs`` is a table of related people, such as those of KING and plink2
+    (summit.core.relatives). The fit then leaves out these pairs, whose
+    phenotypes are alike for more reasons than the genotypes, and the
+    standard errors count relatives together (summit.context.related).
     """
     reference = reference_run.artifact
     native_reference = reference_run.native_result
@@ -785,6 +816,7 @@ def run_trait_batch(
             devices=devices or ("cpu",),
             free_bytes=free_device_memory(devices),
             variant_block_width=variant_block_width,
+            relatives=_listed_relatives(axes, pairs, retained_samples),
             log=lambda text: print(f"[trait pass] {text}", file=sys.stderr),
         )
     artifact_path = None

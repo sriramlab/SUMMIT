@@ -16,7 +16,7 @@ from ..core.relatives import Relatives
 from ..core.runtime import allowed_cpus
 from .gwe_ldscore_device import ContextInputs, feature_pass
 
-KERNELS = (0, 0, 0, 1.0), (1, 0, 0, 1.0)            # of the features X and W, which have scales of their own
+KERNELS = (0, 0, 0, 1.0), (1, 0, 0, 1.0)            # of the features X and W, which have scales of their own; N×E and residual follow
 
 
 class OneContextPairs:
@@ -29,7 +29,8 @@ class OneContextPairs:
         self.relatives, self.log = relatives, log
         self.environment = np.asarray(environment, dtype=np.float64)
         self.features = FeaturePairs(relatives, rows, fixed, [np.ones((relatives.n, 1)), self.environment[:, None]],
-                                     min(threads or 1 << 16, len(allowed_cpus())))
+                                     min(threads or 1 << 16, len(allowed_cpus())),
+                                     residual=np.column_stack([self.environment ** 2, np.ones(relatives.n)]))
         self.add = self.features.add
         self.found: RelatedPairs | None = None
         self.entry: dict[str, Any] = {}

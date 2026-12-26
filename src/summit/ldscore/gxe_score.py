@@ -1313,7 +1313,7 @@ def _person_level_blocks(
             interaction = annotations.T @ (weighted_w[:, column] * score_w[:, t])
             rows.append(np.concatenate([genetic, interaction]) * rank / np.concatenate([masses, masses]))
             if related is not None:
-                rows[-1] -= np.repeat(related.found.products(related.weighted[:, [column]], phenotype[:, [t]])[:, 0], len(names))
+                rows[-1] -= np.repeat(related.found.products(related.weighted[:, [column]], phenotype[:, [t]])[:2, 0], len(names))
         y_fc = np.asarray(rows)
         if not np.all(np.isfinite(y_fc)):
             raise RuntimeError("Person-level moments are non-finite.")

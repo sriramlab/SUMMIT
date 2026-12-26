@@ -64,6 +64,8 @@ class GxENormalEquations:
     traces: np.ndarray
     component_names: tuple[str, ...]
     diagnostics: dict[str, Any] | None = None
+    # What leaving out pairs of related people took from the residual row of ``matrix`` and then of ``rhs``; None without --pairs.
+    residual_left_out: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -927,24 +929,21 @@ def solve_normal_equations(
     )
     if residual_trace <= 0.0:
         raise ValueError("Residual kernel trace must be positive.")
-    if (
-        abs(lhs[-1, -1] - residual_trace) > residual_tolerance
-        or float(np.max(np.abs(lhs[:-1, -1] - traces[:-1])))
-        > residual_tolerance
-        or abs(rhs[-1] - residual_trace) > residual_tolerance
-    ):
+    left_out = equations.residual_left_out
+    whole_row = np.append(lhs[-1], rhs[-1]) + (0.0 if left_out is None else left_out)
+    if float(np.max(np.abs(whole_row - np.append(traces, residual_trace)))) > residual_tolerance:
         raise ValueError(
             "GxE/NxE residual row is incompatible with the declared kernel "
             "traces or normalized phenotype RHS."
         )
 
-    trace_nonresidual = traces[:-1]
-    reduced = (
-        lhs[:-1, :-1]
-        - np.outer(trace_nonresidual, trace_nonresidual) / residual_trace
+    # The residual row holds the traces, less the part of the pairs left out.
+    residual_row, residual_norm, residual_rhs = (
+        (traces[:-1], residual_trace, residual_trace) if left_out is None else (lhs[:-1, -1], lhs[-1, -1], rhs[-1])
     )
+    reduced = lhs[:-1, :-1] - np.outer(residual_row, residual_row) / residual_norm
     reduced = 0.5 * (reduced + reduced.T)
-    reduced_rhs = rhs[:-1] - trace_nonresidual
+    reduced_rhs = rhs[:-1] - residual_row * (residual_rhs / residual_norm)
     u, singular, vh = np.linalg.svd(reduced, full_matrices=False)
     if singular.size == 0 or singular[0] <= 0.0:
         raise ValueError("Residual-eliminated normal matrix has no positive singular values.")
@@ -974,8 +973,8 @@ def solve_normal_equations(
     ) @ u.T
     coef_nonresidual = reduced_pseudoinverse @ reduced_rhs
     coef_residual = (
-        1.0
-        - float(trace_nonresidual @ coef_nonresidual) / residual_trace
+        residual_rhs / residual_norm
+        - float(residual_row @ coef_nonresidual) / residual_norm
     )
     coef = np.concatenate(
         [np.asarray(coef_nonresidual, dtype=np.float64), [coef_residual]]
@@ -990,8 +989,8 @@ def solve_normal_equations(
         1.0
         + float(
             np.linalg.norm(
-                trace_nonresidual @ reduced_pseudoinverse
-                / residual_trace
+                residual_row @ reduced_pseudoinverse
+                / residual_norm
             )
             ** 2
         )
@@ -1395,7 +1394,7 @@ def _related_entry(owner: Mapping[str, Any], label: str, traits: bool) -> Mappin
     entry = owner.get("relatives")
     if entry is None:
         return None
-    shapes = {"gram": (2, 2), **({"moments": (2,), "fourth_moments": (3, 3)} if traits else {})}
+    shapes = {"gram": (4, 4), **({"moments": (4,), "fourth_moments": (3, 3)} if traits else {})}
     for name, shape in shapes.items():
         _require_shape(f"{label} relatives {name}", _as_float_array(f"{label} relatives {name}", entry.get(name)), shape)
     return entry
@@ -1403,9 +1402,9 @@ def _related_entry(owner: Mapping[str, Any], label: str, traits: bool) -> Mappin
 
 def _reference_without_pairs(prepared: _PreparedGxEReference, gram: np.ndarray) -> _PreparedGxEReference:
     """The reference with the listed pairs of related people left out of the products of its genetic kernels. ``gram`` has the sums
-    over these pairs for the additive and the G×E kernel, which are the same for every annotation."""
+    over these pairs for the additive, G×E, N×E and residual kernel, which are the same for every annotation."""
     k = prepared.annotation_masses.size
-    pairs = np.kron(np.asarray(gram, dtype=np.float64), np.ones((k, k)))
+    pairs = np.kron(gram[:2, :2], np.ones((k, k)))
 
     def without(matrices: np.ndarray | None) -> np.ndarray | None:
         if matrices is None:
@@ -1419,9 +1418,21 @@ def _reference_without_pairs(prepared: _PreparedGxEReference, gram: np.ndarray) 
         # One number per pair of different people, from sums over the SNPs of each block, not divided by the masses.
         shares = prepared.block_masses[:, :, None] * prepared.annotation_masses
         n = float(prepared.payload["n_samples"])
-        scalars = scalars - gram[0][0] * 0.5 * (shares + np.swapaxes(shares, 1, 2)) / (n * (n - 1.0))
+        scalars = scalars - gram[0, 0] * 0.5 * (shares + np.swapaxes(shares, 1, 2)) / (n * (n - 1.0))
     return replace(prepared, normal_matrix=without(prepared.normal_matrix), deleted_matrices=without(prepared.deleted_matrices),
                    population_ld_scalars=scalars)
+
+
+def _trait_without_pairs(equations: GxENormalEquations, related: Mapping[str, Any]) -> GxENormalEquations:
+    """The equations of a trait with the listed pairs of related people left out of its moments and of the products of the N×E and
+    residual kernels, which belong to its people. The products of the genetic kernels are those of the reference."""
+    k = len(equations.rhs) // 2 - 1
+    kernel = np.repeat([0, 1, 2, 3], [k, k, 1, 1])
+    pairs = np.asarray(related["gram"], dtype=np.float64)[np.ix_(kernel, kernel)]
+    pairs[: 2 * k, : 2 * k] = 0.0
+    moments = np.asarray(related["moments"], dtype=np.float64)[kernel]
+    return replace(equations, matrix=equations.matrix - pairs, rhs=equations.rhs - moments,
+                   residual_left_out=np.append(pairs[-1], moments[-1]))
 
 
 def _equations_from_prepared_scores(
@@ -1439,10 +1450,8 @@ def _equations_from_prepared_scores(
     trace_nxe: float | None = None,
     trace_nxe_sq: float | None = None,
     study_environment_moments: Mapping[str, Any] | None = None,
-    related_moments: np.ndarray | None = None,
 ) -> tuple[GxENormalEquations, tuple[GxENormalEquations, ...]]:
-    """Insert phenotype score moments into prepared reference templates, less the part of the additive and the G×E moment in the
-    listed pairs of related people (``related_moments``).
+    """Insert phenotype score moments into prepared reference templates.
 
     In population mode the study's same-individual products and the
     different-individual composition correction are formed from the
@@ -1512,11 +1521,9 @@ def _equations_from_prepared_scores(
                 validate_blocks=False,
             )
 
-    in_pairs = np.zeros(2 * k) if related_moments is None else np.repeat(np.asarray(related_moments, dtype=np.float64), k)
     rhs = np.zeros(2 * k + 2, dtype=np.float64)
     rhs[:k] = r * score_full["x"] / prepared.annotation_masses
     rhs[k : 2 * k] = r * score_full["w"] / prepared.annotation_masses
-    rhs[: 2 * k] -= in_pairs
     rhs[2 * k] = q_nxe
     rhs[2 * k + 1] = q_residual
     plan: dict[str, Any] = {}
@@ -1595,7 +1602,6 @@ def _equations_from_prepared_scores(
                 * (score_full["w"] - score_block["w"][block_id])
                 / remain[block_id]
             )
-            deleted_rhs[: 2 * k] -= in_pairs
             deleted_rhs[2 * k] = q_nxe
             deleted_rhs[2 * k + 1] = q_residual
             deleted_reference = GxENormalEquations(
@@ -2216,8 +2222,10 @@ def _fit_prepared_trait(
             if population_transfer
             else None
         ),
-        related_moments=None if related is None else np.asarray(related["moments"], dtype=np.float64),
     )
+    if related is not None:
+        equations = _trait_without_pairs(equations, related)
+        deleted_equations = tuple(_trait_without_pairs(one, related) for one in deleted_equations)
     environment_moments = (
         _environment_moments_block(moments.get("population_design"), label="Study")
         if population_transfer
@@ -2340,6 +2348,9 @@ def _fit_prepared_trait(
                   "not_available": "the phenotype moments carry no person-level moments",
                   "not_available_rank_deficient": "the fit is rank deficient"}[status]
         notes.append(_NXE_SE_NOTE.format(reason=reason))
+    if population_transfer and related is not None and listed is None:
+        notes.append("the LD scores were made without --pairs, which is right when their people are unrelated; otherwise make them "
+                     "with their own --pairs")
     record = _person_level.record(requested_person_level, status, diagnostics)
     between_record = {"requested": requested_crossblock, "status": crossblock_status,
                       "method": _crossblock.METHOD if crossblock_status == "applied" else None}

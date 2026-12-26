@@ -32,6 +32,7 @@ from summit.context.oracle import (
     resolve_deleted_gram_normalization,
     resolve_different_person_terms,
     resolve_study_same_person,
+    same_people,
 )
 from summit.context.spec import (
     ContextComponentIndex,
@@ -57,6 +58,7 @@ from summit.ldscore.generalized_gxe_variant import (
 )
 from summit.core.jackknife import delete_one as _size_weighted_delete_one
 from summit.ldscore.generalized_gxe_third_moments import three_person_moments
+from summit.ldscore.generalized_gxe_related import without_relatives
 from summit.ldscore.generalized_gxe_variant_layer import (
     align_generalized_gxe_trait_targets_v1,
     merge_generalized_gxe_reference_blocks_v1,
@@ -480,38 +482,7 @@ def _trait_moments_after_deleting_blocks(
     if not requested:
         return trait.full_moments
     deleted_set = set(requested)
-    deleted = np.asarray(
-        [label in deleted_set for label in trait.group_ids], dtype=bool
-    )
-    retained_masses = trait.annotation_masses - np.sum(
-        trait.group_annotation_masses[deleted], axis=0, dtype=np.float64
-    )
-    if np.any(retained_masses <= 0.0):
-        raise ValueError("variant-block deletion empties an annotation")
-    component_annotations = np.fromiter(
-        (entry.annotation_index for entry in trait.component_index.entries),
-        dtype=np.int64,
-        count=len(trait.component_index),
-    )
-    component_masses = retained_masses[component_annotations]
-    return ContextualTraitMomentsV1(
-        annotation_masses=retained_masses,
-        genetic_rhs=np.sum(
-            trait.group_rhs_unnormalized_num[~deleted], axis=0, dtype=np.float64
-        )
-        / component_masses[:, None],
-        genetic_traces=np.sum(
-            trait.group_trace_unnormalized_num[~deleted], axis=0, dtype=np.float64
-        )
-        / component_masses,
-        genetic_residual=np.sum(
-            trait.group_genetic_residual_num[~deleted], axis=0, dtype=np.float64
-        )
-        / component_masses[:, None],
-        residual_rhs=trait.residual_rhs,
-        residual_traces=trait.residual_traces,
-        residual_gram=trait.residual_gram,
-    )
+    return trait.moments_without(np.asarray([label in deleted_set for label in trait.group_ids], dtype=bool))
 
 
 def resolve_generalized_gxe_study_same_person_v1(
@@ -545,6 +516,18 @@ def resolve_generalized_gxe_study_same_person_v1(
         requested=same_person_transport,
         stacklevel=3,
     )
+
+
+def _without_related_people(
+    reference: GeneralizedGxEVariantReferenceArtifactV1,
+    trait: GeneralizedGxETraitSummary,
+    study_rows: object | None,
+) -> GeneralizedGxEVariantReferenceArtifactV1:
+    """The reference without the pairs of related people that the fit leaves out (summit.ldscore.generalized_gxe_related)."""
+    if reference.manifest.get("relatives") is None and trait.related is None:
+        return reference
+    itself = same_people(trait.n_samples, reference.n_samples, trait.context_projection, reference.context_projection)
+    return without_relatives(reference, trait, itself=itself, within=study_rows is not None and not itself)
 
 
 def resolve_generalized_gxe_different_person_v1(
@@ -724,6 +707,7 @@ def assemble_generalized_gxe_normal_equation_batch_v1(
         deletion_normalization, target_source=True
     )
     validate_generalized_gxe_trait_compatibility_v1(reference, trait)
+    reference = _without_related_people(reference, trait, study_rows)
     if isinstance(deleted_block_sets, (str, bytes)):
         raise ValueError("deleted_block_sets must be a sequence of sequences")
     study_same_person, transport = resolve_generalized_gxe_study_same_person_v1(
@@ -1059,6 +1043,7 @@ def fit_generalized_gxe_variant_model_v1(
     compatibility = validate_generalized_gxe_trait_compatibility_v1(
         reference, trait
     )
+    reference = _without_related_people(reference, trait, study_rows)
     trait_index, trait_id = _select_trait(trait, trait_selector)
     if isinstance(rtol, bool):
         raise ValueError("rtol must be finite and positive")
@@ -1146,7 +1131,8 @@ def fit_generalized_gxe_variant_model_v1(
                                else reference.source_masses)),
             study_n=trait.n_samples,
             study_second_moments=trait.context_second_moments,
-            study_fourth_moments=trait.context_fourth_moments,
+            study_fourth_moments=trait.context_fourth_moments + (
+                0.0 if trait.related is None else trait.related.fourth_moments),
         )
         added, crossblock_diagnostics = _crossblock.crossblock_signal_covariance(
             equations.matrix, raw, reference.component_index, inputs)
@@ -1402,6 +1388,8 @@ def fit_generalized_gxe_variant_model_v1(
         **({"target_matching": _target_matching_record(reference, groups, sizes)} if matched else {}),
         "compatibility": dict(compatibility),
         "reference_build": reference.reference_build,
+        **({} if trait.related is None else {"relatives": {
+            **trait.related.record(), "moments": [float(value) for value in trait.related.rhs[:, trait_index]]}}),
         "probe_noise": probe_noise,
         "solve": {
             "policy": ("raw_rank_checked_target_source_v1" if equations.target_source
@@ -1459,6 +1447,8 @@ def _normalization_unavailable_reason(
     if getattr(reference, "third_moment_cubic", None) is None:
         return ("the reference has no third moments: it was built before 20 December 2026, without a "
                 "variant layer, or composed from several references")
+    if reference.manifest.get("relatives") is not None or trait.related is not None:
+        return "its moments of three people are those of unrelated people"
     return None
 
 
