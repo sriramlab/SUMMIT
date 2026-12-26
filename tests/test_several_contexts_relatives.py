@@ -2,7 +2,6 @@
 passes run with NumPy here (set SUMMIT_TEST_DEVICE=cuda to run them on a GPU as well)."""
 from __future__ import annotations
 
-import warnings
 
 import numpy as np
 import pytest

@@ -1,9 +1,6 @@
 """summit.core.kinship: the related people found from the genotypes. Synthetic data only."""
 from __future__ import annotations
 
-import shutil
-import subprocess
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -11,7 +8,6 @@ import pytest
 import gwas_helpers as H
 from summit import gwascore
 from summit.core import genotype, kinship
-from summit.core.relatives import read_relatives
 from summit.entrypoint import main
 
 
