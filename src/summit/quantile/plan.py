@@ -146,8 +146,9 @@ def common_snp_set(sumstats, cov_rank, out_dir, *, positions_from=None, window_k
 
 
 def rg_command(a, b, files, out_prefix, *, ldscores, annot=None, ldscores_reg=None, njack=NJACK, keep_ambiguous=True,
-               num_threads=1, executable="summit"):
-    """The SUMMIT rg command of one pair (a list of arguments). ``files``: dict phenotype -> dict(sumstats, pheno, covar)."""
+               num_threads=1, executable="summit", related=None):
+    """The SUMMIT rg command of one pair (a list of arguments). ``files``: dict phenotype -> dict(sumstats, pheno, covar).
+    ``related``: what the listed pairs of related people add to the products of the two phenotypes (REL_M of the pair)."""
     fa, fb = files[a], files[b]
     cmd = [executable, "--rg", f"{fa['sumstats']},{fb['sumstats']}", "--ldscores", ldscores]
     if annot:
@@ -159,12 +160,15 @@ def rg_command(a, b, files, out_prefix, *, ldscores, annot=None, ldscores_reg=No
             "--rg-se-method", "jackknife", "--num-threads", str(num_threads), "--write-jack", "--max-chisq", "auto"]
     if keep_ambiguous:
         cmd.insert(cmd.index("--max-chisq"), "--keep-ambiguous")
+    if related is not None:
+        cmd.append(f"--rel-m12={float(related)!r}")
     return cmd
 
 
-def write_plan(out_dir, trait, files, *, partners=(), which="all", fits=None, **command_options):
+def write_plan(out_dir, trait, files, *, partners=(), which="all", fits=None, related=None, **command_options):
     """Write OUT/pairs.tsv (one row per pair with its inputs and output prefix) and OUT/commands.sh (one SUMMIT rg command
-    per line, to run in any order or in parallel). Returns the pairs table."""
+    per line, to run in any order or in parallel). ``related``: a function of two phenotypes that gives the ``related`` of
+    their command. Returns the pairs table."""
     import pandas as pd
 
     fits = fits or os.path.join(out_dir, "fits")
@@ -172,7 +176,7 @@ def write_plan(out_dir, trait, files, *, partners=(), which="all", fits=None, **
     lines = []
     for a, b in pairs(trait, partners, which):
         pre = fit_prefix(fits, a, b)
-        cmd = rg_command(a, b, files, pre, **command_options)
+        cmd = rg_command(a, b, files, pre, related=None if related is None else related(a, b), **command_options)
         rows.append(dict(pheno1=a, pheno2=b, sumstats1=files[a]["sumstats"], sumstats2=files[b]["sumstats"],
                          pheno_file1=files[a]["pheno"], pheno_file2=files[b]["pheno"], covar1=files[a]["covar"],
                          covar2=files[b]["covar"], out_prefix=pre))

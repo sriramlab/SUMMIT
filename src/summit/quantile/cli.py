@@ -119,7 +119,7 @@ def _header_columns(path):
 def _plan(args, log):
     import pandas as pd
 
-    from ..gwas.bundle import parse_trait_spec
+    from ..gwas.bundle import parse_trait_spec, stored_related
     from .phenotypes import phenotype_names
     from .plan import common_snp_set, write_plan
 
@@ -153,11 +153,21 @@ def _plan(args, log):
     rows = common_snp_set({n: f["sumstats"] for n, f in files.items()}, rank, common, positions_from=f"{args.trait}_z",
                           window_kb=args.window_kb, log=log._log)
     pd.DataFrame(rows).to_csv(os.path.join(args.out, "common_snps.tsv"), sep="\t", index=False)
+    source = {n: f["sumstats"] for n, f in files.items()}
     for n in files:
         files[n]["sumstats"] = os.path.join(common, f"{n}.sumstat")
+
+    def related(a, b):
+        """The part of the related people left out by --pairs of summit sumstats, which only one output for both phenotypes has."""
+        found = stored_related(source[a], source[b])
+        if found is None and any(stored_related(source[x], source[x]) is not None for x in (a, b)):
+            raise ValueError(f"the statistics of {a} and {b} allow for related people (--pairs), and their pair needs both phenotypes "
+                             "in one summit sumstats run: add the columns of the partner to the --pheno table of that run")
+        return found
+
     table = write_plan(args.out, args.trait, files, partners=partners, which=args.pairs, ldscores=args.ldscores,
                        annot=args.annot, ldscores_reg=args.ldscores_reg, njack=args.njack,
-                       keep_ambiguous=not args.drop_ambiguous, executable=args.summit)
+                       keep_ambiguous=not args.drop_ambiguous, executable=args.summit, related=related)
     log._log(f"[quantile] {args.trait}: {len(table)} pairs ({args.pairs}); commands in "
              f"{os.path.join(args.out, 'commands.sh')}, fits to {os.path.join(args.out, 'fits')}")
     log._log(f"[quantile] after the fits: summit quantile collect --trait {args.trait}"

@@ -20,8 +20,8 @@ def _sumstats_quantile(ctx: Context) -> list[Call]:
     phen = ["quantile", "phenotypes", "--pheno", a.pheno, "--trait", trait, "--out", a.out + ".phenotypes"]
     phen += tokens_for(ctx, ["covar", "seed"], dict(covar="--covar", seed="--seed")) + ctx.extra
     gw = ["sumstats", "--geno", a.geno, "--pheno", a.out + ".phenotypes.pheno.tsv", "--out", a.out]
-    gw += tokens_for(ctx, ["covar", "keep", "threads", "memory_gib", "quiet", "overwrite"],
-                      dict(covar="--covar", keep="--keep", threads="--threads", memory_gib="--memory-gib",
+    gw += tokens_for(ctx, ["covar", "keep", "pairs", "threads", "memory_gib", "quiet", "overwrite"],
+                      dict(covar="--covar", keep="--keep", pairs="--pairs", threads="--threads", memory_gib="--memory-gib",
                            quiet="--quiet", overwrite="--overwrite"))
 
     def gwas() -> int:
@@ -65,8 +65,8 @@ keyword("quantile", "the rank functions of a trait, for genetics along its distr
 route("sumstats", "quantile", {
     "": Step(("quantile", "phenotypes"), "the 11 rank functions of the trait (OUT.phenotypes.*, participant-level) "
                                          "and their summary statistics (OUT.sumstats)",
-             {n: None for n in ("geno", "pheno", "trait", "covar", "keep", "seed", "threads", "memory_gib",
-                                "quiet", "overwrite")},
+             {n: None for n in ("geno", "pheno", "trait", "covar", "keep", "pairs", "seed", "threads",
+                                "memory_gib", "quiet", "overwrite")},
              ("geno", "pheno", "trait", "out"), content="participant-level", build=_sumstats_quantile)},
       status=VALIDATED, note="the 11 rank functions of a trait and their summary statistics")
 route("fit", "quantile", {

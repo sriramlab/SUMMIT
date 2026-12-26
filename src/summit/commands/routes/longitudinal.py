@@ -7,7 +7,7 @@ from ...core import cli as core_cli
 from ..registry import EXPERIMENTAL, keyword, route
 from ..steps import Call, Context, Step, ldscore_file, one, tokens_for
 
-GWAS = dict(covar="--covar", keep="--keep", threads="--threads", memory_gib="--memory-gib", quiet="--quiet",
+GWAS = dict(covar="--covar", keep="--keep", pairs="--pairs", threads="--threads", memory_gib="--memory-gib", quiet="--quiet",
             overwrite="--overwrite")
 PHENOTYPE = dict(geno="--geno", readings="--readings", time="--time", source="--source", trait="--trait", covar="--covar",
                  keep="--keep", quiet="--quiet")
@@ -114,8 +114,8 @@ NOTE = "checked in simulations; compare with a second cohort before relying on i
 route("sumstats", "longitudinal", {
     "": Step(("longitudinal", "phenotypes"), "phenotypes of level, change and start from the readings (OUT.phenotypes.*, "
                                              "participant-level) and their summary statistics (OUT.sumstats)",
-             {n: None for n in ("geno", "readings", "time", "source", "trait", "pheno", "covar", "keep", "threads",
-                                "memory_gib", "quiet", "overwrite")},
+             {n: None for n in ("geno", "readings", "time", "source", "trait", "pheno", "covar", "keep", "pairs",
+                                "threads", "memory_gib", "quiet", "overwrite")},
              ("geno", "out"), content="participant-level", build=_sumstats, split="variants", merge=_merge)},
       status=EXPERIMENTAL, note=NOTE)
 route("fit", "longitudinal", {
