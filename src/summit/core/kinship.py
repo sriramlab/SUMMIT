@@ -48,6 +48,9 @@ SAMPLE = 2000                           # people whose principal components are 
 MOST_COMPONENTS = 16
 SOME, SOME_CHUNKS = 1000, 2             # people and chunks of a look,
 LOOK = 4 * SOME_CHUNKS * CHUNK          # and the variants read for it at most
+SHARED = 0.001                          # the sum of a person's squared relatednesses with the others, on average, above which it warns:
+                                        # at most the share by which squared statistics are too large, and then h2 is too large by about
+                                        # sqrt(M / 2) h2 times this in standard errors, 0.16 h2 for M = 50,000 independent variants
 
 
 @dataclass(frozen=True)
@@ -382,9 +385,9 @@ def given(pairs: str | None, geno: str, out: str, **options) -> str | None:
 
 
 def look(files, rows: np.ndarray, threads: int | None, log) -> int | None:
-    """Without a table of relatives: compare up to SOME of the people analysed with everyone, and warn when more than one in 200 have a
-    relative of the third degree or closer. The number of these people with a relative, None when there are too few common variants to
-    tell."""
+    """Without a table of relatives: compare up to SOME of the people analysed with everyone, and warn when their relatives of the third
+    degree or closer are near and many enough to change the results (SHARED). The number of these people with a relative, None when there
+    are too few common variants to tell."""
     n, threads = len(rows), count_threads(threads)
     some = np.sort(np.random.default_rng(n).choice(n, min(n, SOME), replace=False))
     order = np.r_[some, np.setdiff1d(np.arange(n), some)]
@@ -393,13 +396,17 @@ def look(files, rows: np.ndarray, threads: int | None, log) -> int | None:
     if reach > 2.0 ** -2.5:                                                    # not even the first degree can be told
         log.info("whether some of the people are related was not looked at: too few common variants were read to tell")
         return None
-    a, b, _ = Search(common, threads).pairs(reach, 0, some.size)
-    related = np.unique(np.r_[a, b[b < some.size]]).size
-    if related > 0.005 * some.size:
-        log.warn(f"{related} of {some.size} people compared with everyone analysed have a relative among them (a kinship above "
-                 f"{reach:.3f}), and no table of relatives was given. Standard errors and P values then take them for unrelated, and "
+    a, b, kinship = Search(common, threads).pairs(reach, 0, some.size)
+    both = b < some.size
+    related = np.unique(np.r_[a, b[both]]).size
+    shared = (np.square(2.0 * kinship) * (1.0 + both)).sum() / some.size
+    text = f"{related} of {some.size} people compared with everyone analysed have a relative among them (a kinship above {reach:.3f})"
+    if shared > SHARED:
+        log.warn(f"{text}, and no table of relatives was given. Standard errors and P values then take them for unrelated, and "
                  "heritability takes in what relatives share. Give --pairs auto to find the related people and allow for them, or "
                  "--pairs FILE with a table of them")
+    elif related:
+        log.info(f"{text}, too few or too distant to change the results")
     else:
-        log.info(f"no sign of relatives in number: {related} of {some.size} people compared with everyone analysed have one")
+        log.info(f"no sign of relatives: none of {some.size} people compared with everyone analysed has one among them")
     return related

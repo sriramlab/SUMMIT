@@ -192,6 +192,24 @@ def test_numactl_reexecution_keeps_its_own_log(tmp_path, monkeypatch) -> None:
     assert "already start with" in translate.existing_outputs_error(other)   # another --out is still checked
 
 
+def test_inputs_that_start_with_the_output_prefix_are_never_offered_for_overwriting(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from summit.commands import translate
+
+    monkeypatch.delenv("SUMMIT_CHECKED_OUT", raising=False)
+    out = str(tmp_path / "study")
+    for name in ("study.bed", "study.contexts.tsv", "study.old.log"):
+        (tmp_path / name).write_text("")
+    def told(**options):
+        return translate.existing_outputs_error(SimpleNamespace(args=SimpleNamespace(out=out, overwrite=False, **options),
+                                                                step=SimpleNamespace(replaces=True)))
+    for options, first in ((dict(geno=out), "study.bed"), (dict(geno=None, contexts=out + ".contexts.tsv"), "study.contexts.tsv")):
+        text = told(**options)
+        assert "1 input file(s)" in text and first in text and "--overwrite" not in text
+    assert "3 file(s) already start with" in told(geno=str(tmp_path / "other")) and "--overwrite" in told(geno=None)
+
+
 def test_numactl_reexecution_only_for_summits_own_command_on_numa_machines(monkeypatch) -> None:
     """Re-executing under numactl replaces the whole process. It must happen only when SUMMIT's own command is the
     program (never in a Python session, notebook, test runner or user script that calls SUMMIT), and only when the

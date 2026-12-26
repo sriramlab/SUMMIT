@@ -47,11 +47,34 @@ def _ldscore_gxe(ctx: Context) -> list[Call]:
         chosen = columns
     names = ["geno", "contexts", "covar", "annot", "pairs", "device", "threads", "memory_gib", "seed", "block_size", "out",
              "quiet", "overwrite"]
+    # contexts that are also covariates give models with different covariates, which cannot share a pass over the genotypes
+    covariates = context_columns(a.covar) if a.covar and os.path.exists(a.covar) else []
+    apart = len(chosen) > 1 and bool(set(chosen) & set(covariates))
+    calls = find_relatives(ctx) if apart else []
     tokens = tokens_for(ctx, sorted(names, key=order), dict(FLAG, geno="--geno", contexts="--env", covar="--covar",
                                                                annot="--annot", pairs="--pairs", overwrite="--gxe-overwrite"))
     if chosen and not (len(chosen) == 1 and columns == chosen):
         tokens += ["--gxe-env-cols", ",".join(chosen)]
-    return [Call(tokens + ctx.extra)]
+    if not apart:
+        return [Call(tokens + ctx.extra)]
+    at, one_by_one = [tokens.index(flag) + 1 for flag in ("--out", "--gxe-env-cols")], {}
+    for context in chosen:
+        one_by_one[context] = f"{a.out}.{core_cli.safe_environment_suffix(context)}"
+        its = [*tokens]
+        its[at[0]], its[at[1]] = one_by_one[context], context
+        calls.append(Call(its + ctx.extra, label=f"context {context}"))
+    if len(set(one_by_one.values())) < len(chosen):
+        raise core_cli.CommandError("the names of two contexts give the same file names; rename one")
+    calls.append(Call([], function=lambda: _index(a.out, one_by_one), label="index", shown=f"(write {a.out}.gxe.multi.json, the index)"))
+    return calls
+
+
+def _index(out: str, references: dict[str, str]) -> int:
+    """The index of the references of several contexts, as the run with one shared pass writes it."""
+    from ...core import io as core_io
+    core_io.write_json(out + ".gxe.multi.json", {"schema": "summit.gxe.references", "references": [
+        {"environment": context, "reference": os.path.basename(prefix) + ".gxe.ref.json"} for context, prefix in references.items()]})
+    return 0
 
 
 def _report_gxe(ctx: Context) -> list[Call]:

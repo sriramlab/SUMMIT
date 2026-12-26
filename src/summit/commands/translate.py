@@ -122,6 +122,13 @@ def _existing_outputs(out: str | None) -> list[str]:
     return sorted(found)
 
 
+def _given_files(args) -> set[str]:
+    """The files that the options name, with the files of a genotype prefix."""
+    values = [v for name, value in vars(args).items() if name != "out" for v in (value if isinstance(value, (list, tuple)) else [value])]
+    suffixes = ("", ".bed", ".bim", ".fam", ".pgen", ".pvar", ".pvar.zst", ".psam")
+    return {os.path.realpath(v + suffix) for v in values if isinstance(v, str) and v for suffix in suffixes if os.path.isfile(v + suffix)}
+
+
 def _describe_genotypes(value: str) -> str:
     """Samples and variants of a PLINK 1 or PLINK 2 genotype input, for --dry-run."""
     from ..core.genotype import count_records, pvar_file
@@ -279,6 +286,11 @@ def existing_outputs_error(ctx: Context) -> str | None:
         if ctx.args.out:
             os.environ[_CHECKED_OUT_ENV] = os.path.abspath(ctx.args.out)
         return None
+    given = _given_files(ctx.args)
+    inputs = [path for path in existing if os.path.realpath(path) in given]
+    if inputs:                                      # --overwrite is no advice here: a result could take the place of an input
+        return (f"the name of {len(inputs)} input file(s) of this command (such as {inputs[0]}) starts with --out {ctx.args.out}; "
+                "choose another --out, so that no result can replace an input")
     return (f"{len(existing)} file(s) already start with {ctx.args.out} (such as {existing[0]}); "
             + ("choose another --out or add --overwrite" if ctx.step.replaces else
                "this step never replaces existing files, so choose another --out or remove the old files"))

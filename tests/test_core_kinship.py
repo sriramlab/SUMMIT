@@ -216,13 +216,19 @@ def test_pairs_auto_is_the_table_of_the_search(cohort, capsys):
     assert "LD_REL_L2" in "".join(pd.read_csv(t / "one.ld.gw.ldscore.gz", sep=r"\s+", nrows=1).columns)
 
 
-def test_the_look_at_some_people(cohort):
+def test_the_look_at_some_people(cohort, monkeypatch):
     files, log = genotype.resolve_genotypes(cohort["prefix"]), Lines()
     everyone = np.arange(len(cohort["X"]))
     assert kinship.look(files, everyone, 2, log) == 300 and "300 of 600 people" in log.warnings[0]
     alone = np.flatnonzero(cohort["family"] >= 60)
     log = Lines()
     assert kinship.look(files, alone, 2, log) == 0 and not log.warnings and "no sign of relatives" in log.info_lines[0]
+    # the warning depends on what the relatives add to the squared statistics: two siblings among 300 people, 2 x 0.25 / 300
+    some, log = np.sort(np.r_[alone[:298], np.flatnonzero(cohort["family"] == 0)[:2]]), Lines()
+    assert kinship.look(files, some, 2, log) == 2 and "2 of 300 people" in log.warnings[0]
+    monkeypatch.setattr(kinship, "SHARED", 0.0025)
+    log = Lines()
+    assert kinship.look(files, some, 2, log) == 2 and not log.warnings and "too few or too distant" in log.info_lines[0]
     # nobody is listed: the commands go on without a table
     t = cohort["tmp"]
     fid, iid = genotype.read_samples(files)

@@ -10,6 +10,7 @@ import argparse
 import math
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any, Callable, Iterable, Sequence
 
@@ -184,6 +185,14 @@ def table_columns(path: str | os.PathLike) -> list[str]:
     """Header of a participant table (column names only)."""
     with open(path, "rt", encoding="utf-8") as handle:
         return handle.readline().split()
+
+
+def safe_environment_suffix(name: str) -> str:
+    """Return a stable filename component for an environment column name."""
+    suffix = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("._-")
+    if not suffix:
+        raise ValueError(f"Environment name {name!r} has no safe filename characters.")
+    return suffix
 
 
 def output_parent_ok(out: str) -> None:

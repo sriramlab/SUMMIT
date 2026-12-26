@@ -52,7 +52,7 @@ fit includes N×E.
 | `--geno` | PLINK 1 genotypes, given as the prefix of the `.bed`, `.bim` and `.fam` files |
 | `--contexts` | a table with `FID IID` and one or more numeric context columns |
 | `--context` | optional, singular: the columns of the `--contexts` table to use, separated by commas. `summit fit gxe` takes exactly one, and needs it when the reference has several contexts |
-| `--covar` | a table with `FID IID` and one column per covariate; SUMMIT adds the intercept and the context's main effect itself |
+| `--covar` | a table with `FID IID` and one column per covariate; SUMMIT adds the intercept and the context's main effect itself, and a covariate with the name and the values of the context counts once |
 | `--pheno` | a table with `FID IID` and one column per trait; `--trait` picks some of them |
 | `--annot` | optional SNP classes, one column per class |
 
@@ -143,6 +143,10 @@ context and writes `SCORES.age.TRAIT.*` and `SCORES.bmi.TRAIT.*`. With
 table can be passed to every step, and
 `summit fit gxe --ldscores REF --context age --sumstats SCORES.age.TRAIT` fits
 one context.
+
+Contexts can be covariates of one another. When the `--covar` table also has columns of the `--contexts` table, such as age and sex in
+both, each model has the other contexts as covariates and its own context once. The models then differ in their covariates, so the run
+makes one pass over the genotypes for each.
 
 #### Compiled code and NumPy
 

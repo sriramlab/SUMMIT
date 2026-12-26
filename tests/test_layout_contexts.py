@@ -194,3 +194,35 @@ def test_the_compiled_code_makes_references_by_default_and_numpy_gives_the_same_
                         lambda info: (_ for _ in ()).throw(RuntimeError("two BLAS libraries")))
     assert not reference("pip", "small.env")
     np.testing.assert_allclose(scores("pip"), before, rtol=1e-5, atol=1e-7)
+
+
+def test_contexts_may_be_covariates_of_one_another(example, tmp_path, capsys):
+    """One covariate table with both contexts for the models of both: each model has the other context as a covariate and its own once,
+    as with a table made for that model alone."""
+    syn = example
+    ids = {"FID": str, "IID": str}
+    cov, env = pd.read_csv(syn / "small.cov", sep=r"\s+", dtype=ids), pd.read_csv(syn / "two.env", sep="\t", dtype=ids)
+    env = env.rename(columns={"environment": "first"})
+    env.to_csv(tmp_path / "contexts.tsv", sep="\t", index=False)
+    both = cov.merge(env, on=["FID", "IID"])
+    both.to_csv(tmp_path / "both.tsv", sep="\t", index=False)
+    run = lambda table, out, *more: [
+        "--geno", str(syn / "small.bed"), "--contexts", str(tmp_path / "contexts.tsv"), "--covar", str(tmp_path / table), "--out",
+        str(tmp_path / out), "--quiet", *more]
+    _ok(["ldscore", "gxe", *run("both.tsv", "ref", *PROBES)])
+    pheno = ["--pheno", str(syn / "traits.tsv"), "--trait", "trait_a"]
+    _ok(["sumstats", "gxe", "--ldscores", str(tmp_path / "ref"), *run("both.tsv", "s_both"), *pheno])
+    for context, other in (("first", "second"), ("second", "first")):
+        both.drop(columns=context).to_csv(tmp_path / "alone.tsv", sep="\t", index=False)
+        _ok(["ldscore", "gxe", *run("alone.tsv", f"a_{context}", "--context", context, *PROBES)])
+        _ok(["sumstats", "gxe", "--ldscores", str(tmp_path / f"a_{context}"), *run("alone.tsv", f"s_{context}"), *pheno])
+        for part in ("gwas", "gwis"):
+            one, two = (pd.read_csv(tmp_path / f"{name}.trait_a.gxe.{part}.tsv.gz", sep="\t") for name in (f"s_both.{context}", f"s_{context}"))
+            pd.testing.assert_frame_equal(one, two, rtol=1e-10)
+        one, two = (np.loadtxt(tmp_path / f"{name}.gxe.ldscore.gz", skiprows=1, usecols=3) for name in (f"ref.{context}", f"a_{context}"))
+        np.testing.assert_allclose(one, two, rtol=1e-6)
+    # another variable with the name of a context is refused
+    both.assign(first=both["first"] + 1.0).to_csv(tmp_path / "other.tsv", sep="\t", index=False)
+    capsys.readouterr()
+    assert main(["ldscore", "gxe", *run("other.tsv", "refused", *PROBES)]) == 2
+    assert "differ from those of the context 'first'" in capsys.readouterr().err

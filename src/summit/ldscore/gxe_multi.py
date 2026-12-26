@@ -11,7 +11,6 @@ import gc
 import json
 import math
 import os
-import re
 import resource
 import sys
 import tempfile
@@ -25,6 +24,7 @@ import psutil
 
 from .. import utils
 from .._early_numa import current_numa_policy_attestation
+from ..core.cli import safe_environment_suffix
 from .gw_ldscore import (
     _validate_cpu_placement_attestation,
     _validate_openmp_placement_build_contract,
@@ -850,14 +850,6 @@ def _log_phase_progress(log, phase: str, completed: int, total: int, started: fl
         f"[gxe:multi:{phase}] {completed}/{total} blocks; "
         f"elapsed={elapsed:.1f}s; estimated_remaining={remaining:.1f}s."
     )
-
-
-def safe_environment_suffix(name: str) -> str:
-    """Return a stable filename component for an environment column name."""
-    suffix = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name)).strip("._-")
-    if not suffix:
-        raise ValueError(f"Environment name {name!r} has no safe filename characters.")
-    return suffix
 
 
 class _MultiEnvironmentGemm:

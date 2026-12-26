@@ -701,12 +701,17 @@ def read_env_and_cov(
             raise ValueError("Covariate file must contain FID and IID columns.")
         if cov.duplicated(subset=["FID", "IID"]).any():
             raise ValueError("Covariate file contains duplicate FID/IID rows.")
-        overlap = set(cov.columns) & {env_name}
-        if overlap:
-            raise ValueError(
-                f"Covariate file repeats the environment column {env_name!r}; "
-                "include each fixed effect only once."
-            )
+        if env_name in cov.columns:                    # as when the contexts of several models are covariates of one another
+            both = merged.merge(cov[["FID", "IID", env_name]], on=["FID", "IID"], how="inner", suffixes=("", "_cov"))
+            values, repeated = (pd.to_numeric(both[c], errors="coerce").to_numpy(np.float64) for c in (env_name, env_name + "_cov"))
+            if not np.array_equal(values, repeated, equal_nan=True):
+                raise ValueError(
+                    f"The covariate file has a column {env_name!r} whose values differ from those of the context {env_name!r}; "
+                    "the main effect of the context is in the model already. Rename the covariate or leave it out."
+                )
+            cov = cov.drop(columns=env_name)
+            if logger is not None:
+                logger._log(f"[env] The covariate {env_name!r} is the context itself, whose main effect the model has already; it counts once.")
         merged = merged.merge(cov, on=["FID", "IID"], how="left", indicator=True)
         n_missing_cov = int((merged["_merge"] != "both").sum())
         if n_missing_cov:

@@ -30,9 +30,9 @@ pair of traits, and the fit leaves it out.
 For G×E models with several contexts, `run_reference` and `run_trait_batch` take a table as `pairs="FILE"`
 ([Multiple environments](Multiple-environments.md)).
 
-Without `--pairs`, the commands that test variants compare up to 1,000 of the people with everyone, and warn when more than one in 200 of
-them has a relative of the third degree or closer in the sample. The analysis goes on and takes everyone for unrelated. This takes about a
-minute in a large cohort.
+Without `--pairs`, the commands that test variants compare up to 1,000 of the people with everyone, and warn when these people have enough
+relatives in the sample to change the results, for example when five of 1,000 people have a parent, child or sibling there. A few distant
+relatives are only mentioned in the log. The analysis goes on and takes everyone for unrelated. This takes about a minute in a large cohort.
 
 ## The table of related pairs
 
