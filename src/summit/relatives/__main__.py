@@ -140,7 +140,7 @@ def main(argv=None):
 
     if args.cmd == "find":
         run_find(args.geno, args.out, keep=args.keep, least=args.least, threads=args.threads, overwrite=args.overwrite, quiet=args.quiet,
-                 argv=["relatives", *(sys.argv[2:] if argv is None else argv)])
+                 argv=[] if argv is None and len(sys.argv) < 3 else list(sys.argv[3:] if argv is None else argv[1:]))
     elif args.cmd == "moments":
         log = Logger()
         log.attach_file(args.out + ".log", mode="w")

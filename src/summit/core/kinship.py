@@ -1,19 +1,19 @@
 """The related people of a sample, found from its genotypes: `summit relatives find`, `--pairs auto`, and the look at some of the people
 that a command takes when no table of relatives is given.
 
-The kinship of two people is that of KING-robust (Manichaikul et al. 2010),
-
-    1/2 - sum_v (g_a - g_b)^2 / (4 min(H_a, H_b)),       H = the number of variants at which a person is heterozygous,
-
-over autosomal variants with a minor allele frequency of at least LEAST_MAF, spread evenly over the genome. It uses no allele
-frequencies, so that it holds in samples of several ancestries. For two unrelated people of one population its variance is 3 / (4 M)
-with M independent variants, whatever their frequencies, when the mean of H_a and H_b takes the place of the smaller one, which only
-lowers the kinship, by about 0.4 / sqrt(M). Hence
+The kinship of two people is that of PC-Relate (Conomos et al. 2016): the correlation of what is left of their genotypes after those
+expected from their ancestry, which is a linear function of principal components (`_ancestry`). In a sample of one ancestry this is the
+usual genomic relationship. For two unrelated people its variance is 1 / (4 M) with M independent variants. Hence
 
 - with n people the smallest kinship that chance does not reach among the n (n - 1) / 2 pairs is known (`Common.least`), and
 - a pair can be left as soon as the variants seen so far put it three standard deviations below the kinship asked for.
 
-The variants only serve to find the pairs. No analysis leaves out a variant because of them. See src/native/kinship.inc.
+A few people of an ancestry that the components do not describe look related to each other. KING-robust (Manichaikul et al. 2010), which
+compares two people with each other only, does not mistake them, but overstates the kinship of people whose parents differ in ancestry.
+A pair is therefore listed only when its KING-robust kinship is not far below (`Common.pairs`).
+
+The variants, one common autosomal variant from each of many equal stretches of the genome, only serve to find the pairs. No analysis
+leaves out a variant because of them. See src/native/kinship.inc.
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+from scipy import linalg
 from scipy.stats import norm
 
 from . import genotype
@@ -35,16 +36,18 @@ from .log import RunLog
 from .runtime import allowed_cpus
 from .tables import keep_mask, read_keep
 
-CHUNK = 4096                            # variants that the search takes at a time (64 kKinWords of kinship.inc)
-CHUNKS = 8                              # of the search, 32,768 variants
+CHUNK = 2048                            # variants that the search takes at a time (64 kKinWords of kinship.inc)
+CHUNKS = 16                             # of the search, 32,768 variants
 FEWEST = 256                            # variants without which nothing is said
 LEAST_MAF, MOST_MISSING = 0.1, 0.05     # of a variant used. Such a variant is never stored as a list of carriers in a .pgen
 THIRD = 2.0 ** -4.5                     # the kinship between the third and the fourth degree
 SECOND = 2.0 ** -3.5                    # and between the second and the third
 BATCH = 1024                            # variants read at a time
 NEAR = 20                               # variants on either side whose linkage disequilibrium is counted
+SAMPLE = 2000                           # people whose principal components are taken
+MOST_COMPONENTS = 16
 SOME, SOME_CHUNKS = 1000, 2             # people and chunks of a look,
-LOOK = 8 * SOME_CHUNKS * CHUNK          # and the variants read for it at most
+LOOK = 4 * SOME_CHUNKS * CHUNK          # and the variants read for it at most
 
 
 @dataclass(frozen=True)
@@ -52,25 +55,82 @@ class Common:
     """Common variants of the people at `rows`, as the planes of bits of kinship.inc."""
     planes: np.ndarray                  # chunks x people x 2 x words
     missing: np.ndarray                 # chunks x people x words
-    het: np.ndarray                     # chunks x people
-    variants: int
-    read: int
+    square: np.ndarray                  # chunks x people: the sum of the squares of the genotypes, -1, 0 or 1
+    chosen: np.ndarray                  # the variants, by their place in the files
+    read: int                           # variants read to find them
     chromosomes: int
     independent: float                  # as many independent variants of one frequency would give the same precision
 
+    @property
+    def people(self) -> int:
+        return self.planes.shape[1]
+
     def deviation(self, chunks: int) -> float:
         """The standard deviation of the kinship of two unrelated people from the first chunks."""
-        return float(np.sqrt(0.75 / (self.independent * min(1.0, chunks * CHUNK / self.variants))))
+        return float(0.5 / np.sqrt(self.independent * min(1.0, chunks * CHUNK / self.chosen.size)))
 
     def least(self, wanted: float, pairs: float) -> float:
         """The smallest kinship to list: `wanted`, or what one in ten samples of unrelated people would reach in one of its pairs."""
         return max(wanted, float(norm.isf(0.1 / max(pairs, 1.0))) * self.deviation(len(self.planes)))
 
-    def pairs(self, least: float, first: int, stop: int, threads: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(a, b, kinship) of the pairs a < b with a in first..stop-1 and a kinship of `least` or more."""
+    def values(self, chunk: int, rows: np.ndarray, threads: int) -> np.ndarray:
+        """The genotypes of the people at `rows`, less one, with 0 for a missing call: people x CHUNK."""
         from .. import gwascore
-        cut = np.array([least - 3.0 * self.deviation(c + 1) for c in range(len(self.planes))])
-        return gwascore.kinship_pairs(self.planes, self.missing, self.het, cut, float(least), int(first), int(stop), int(threads))
+        out = np.empty((len(rows), CHUNK), np.float32)
+        gwascore.kinship_values(self.planes[chunk], np.asarray(rows, np.int64), out, threads)
+        return out
+
+    def blocks(self, threads: int, people: int = 8192):
+        """(chunk, first person, genotypes) of everyone, chunk by chunk."""
+        for c in range(len(self.planes)):
+            for start in range(0, self.people, people):
+                yield c, start, self.values(c, np.arange(start, min(self.people, start + people)), threads)
+
+
+class Search:
+    """The common variants with the genotypes expected of each person, ready to compare pairs of people."""
+
+    def __init__(self, common: Common, threads: int) -> None:
+        self.common, self.threads = common, threads
+        q = _ancestry(common, threads)
+        self.components, chunks, n = q.shape[1] - 1, len(common.planes), common.people
+        width = -(-q.shape[1] // 8) * 8
+        self.ancestry = np.zeros((n, width), np.float32)
+        self.ancestry[:, : q.shape[1]] = q
+        q = self.ancestry.astype(np.float64)[:, : q.shape[1]]
+        inverse, k = np.linalg.inv(q.T @ q), q.shape[1]
+        self.effect = np.zeros((chunks * CHUNK, width), np.float32)
+        product = np.zeros((k, chunks * CHUNK))
+        for c, start, x in common.blocks(threads):
+            product[:, c * CHUNK: (c + 1) * CHUNK] += self.ancestry[start: start + len(x), :k].T @ x
+        self.effect[:, :k] = (inverse @ product).T
+        # after 1, 2, 4, ... chunks: u = B'x - B'B q / 2, S and w of kinship.inc
+        self.end = np.unique(np.r_[2 ** np.arange(int(np.log2(chunks)) + 1), chunks]).astype(np.int64)
+        self.toward = np.zeros((self.end.size, n, width), np.float32)
+        self.norm = np.zeros((self.end.size, n), np.float32)
+        self.square = np.cumsum(common.square, axis=0, dtype=np.int32)[self.end - 1]
+        total, gram, done = np.zeros((n, k), np.float32), np.zeros((k, k)), 0
+        for t, end in enumerate(self.end):
+            for c in range(done, end):
+                b = self.effect[c * CHUNK: (c + 1) * CHUNK, :k]
+                gram += b.T.astype(np.float64) @ b
+                for start in range(0, n, 8192):
+                    stop = min(n, start + 8192)
+                    total[start:stop] += common.values(c, np.arange(start, stop), threads) @ b
+            half = q @ gram
+            self.toward[t, :, :k] = total - 0.5 * half
+            self.norm[t] = np.sqrt(np.maximum(min(end * CHUNK, common.chosen.size) - np.einsum("ij,ij->i", half, q), 1.0))
+            done = end
+
+    def pairs(self, least: float, first: int, stop: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(a, b, kinship) of the related pairs a < b with a in first..stop-1. KING-robust, whose standard deviation is sqrt(3) times as
+        large, has to give at least half of `least`, or less where chance alone could take a kinship of `least` below that."""
+        from .. import gwascore
+        common, sd = self.common, self.common.deviation(len(self.common.planes))
+        cut = np.array([least - 3.0 * common.deviation(int(end)) for end in self.end])
+        king = min(0.5 * least, least - 4.0 * np.sqrt(3.0) * sd)
+        return gwascore.kinship_pairs(common.planes, common.missing, self.ancestry, self.effect, self.end, self.square, self.toward,
+                                      self.norm, cut, float(least), float(king), int(first), int(stop), int(self.threads))[:3]
 
 
 def count_threads(threads: int | None) -> int:
@@ -83,42 +143,68 @@ def lines(write) -> SimpleNamespace:
     return SimpleNamespace(info=write, warn=lambda text: write(f"warning: {text}"))
 
 
-def _spread(count: int) -> int:
-    """A step with which 0, step, 2 step, ... modulo count visits every variant once and stays spread evenly from the start."""
-    step = max(1, round(count * 0.6180339887498949))
-    while gcd(step, count) != 1:
+def _coordinate(variants: pd.DataFrame, autosomal: np.ndarray) -> np.ndarray:
+    """The place of each autosomal variant along the stretches of the genome that the files cover, end to end, from 0 to 1."""
+    chromosome = variants["CHR"].to_numpy()[autosomal]
+    position = variants["POS"].to_numpy(float)[autosomal]
+    out, start = np.empty(autosomal.size), 0.0
+    for name in np.unique(chromosome):
+        here = np.flatnonzero(chromosome == name)
+        at = position[here] - position[here].min()
+        if not at.max() > 0:                                                   # no positions in the files
+            at = np.arange(here.size, dtype=float)
+        out[here] = start + at
+        start += at.max() + at.max() / max(here.size, 1) + 1.0
+    return out / start
+
+
+def _rounds(coordinate: np.ndarray, stretches: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The variants of each of `stretches` equal parts of the genome in an order without a pattern: all of them, sorted by part, with
+    the first and the number of each part's. The parts themselves are numbered so that the first ones are spread evenly."""
+    step = max(1, round(stretches * 0.6180339887498949))
+    while gcd(step, stretches) != 1:
         step += 1
-    return step
+    number = np.empty(stretches, np.int64)
+    number[np.arange(stretches) * step % stretches] = np.arange(stretches)
+    part = number[np.minimum((coordinate * stretches).astype(np.int64), stretches - 1)]
+    mixed = np.arange(coordinate.size, dtype=np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+    order = np.lexsort((mixed ^ (mixed >> np.uint64(29)), part))
+    count = np.bincount(part, minlength=stretches)
+    return order, np.r_[0, np.cumsum(count)[:-1]], count
 
 
 def read_common(files, rows: np.ndarray, chunks: int, threads: int, most: int | None = None) -> Common | None:
-    """Up to `chunks` x CHUNK common autosomal variants of the people at `rows` of the files, found among at most `most` variants read.
-    None when there are too few of them to say anything."""
+    """Up to `chunks` x CHUNK common autosomal variants of the people at `rows` of the files, one from each of as many stretches of the
+    genome, found among at most `most` variants read. None when there are too few of them to say anything."""
     from .. import gwascore
-    n_all = len(genotype.read_samples(files)[0])
-    label = genotype.read_variants(files)["CHR"].to_numpy()
-    number = pd.to_numeric(pd.Series(label), errors="coerce").to_numpy()
+    n_all, variants = len(genotype.read_samples(files)[0]), genotype.read_variants(files)
+    number = pd.to_numeric(pd.Series(variants["CHR"].to_numpy()), errors="coerce").to_numpy()
     autosomal = np.flatnonzero((number >= 1) & (number <= 22))
     n, total = len(rows), autosomal.size
     if total < FEWEST or n < 2:
         return None
     byte, shift = (rows // 4).astype(np.uint32), (2 * (rows % 4)).astype(np.uint8)
-    step, wanted = _spread(total), min(chunks * CHUNK, total)
+    stretches = min(chunks * CHUNK, total)
+    coordinate = _coordinate(variants, autosomal)
+    if stretches == total:                                                     # every variant is used: a part for each
+        coordinate = (np.argsort(np.argsort(coordinate, kind="stable")) + 0.5) / total
+    order, first, count = _rounds(coordinate, stretches)
     limit = total if most is None else min(total, most)
-    held, chosen, frequency = [], [], []
-    planes = np.zeros((chunks, n, 2, CHUNK // 64), np.uint64)
-    missing, het = np.zeros((chunks, n, CHUNK // 64), np.uint64), np.zeros((chunks, n), np.int32)
-    place = done = read = 0
-
-    def fill(rows_of_bytes, at):
-        gwascore.kinship_planes(rows_of_bytes, byte, shift, planes[at], missing[at], het[at], threads)
-
-    source = genotype.open_genotypes(files, n_all, label.size)
+    holds, taken = np.full(stretches, -1, np.int64), np.zeros(stretches, np.int64)       # the variant of each part, and how many were read
+    packed_of = {}
+    read = 0
+    source = genotype.open_genotypes(files, n_all, len(variants))
     try:
-        with ThreadPoolExecutor(max(1, threads)) as pool:
-            while read < limit and done + place < wanted:
-                at = np.sort(autosomal[np.arange(read, min(limit, read + BATCH)) * step % total])
+        with ThreadPoolExecutor(threads) as pool:
+            while read < limit:
+                open_parts = np.flatnonzero((holds < 0) & (taken < count))[: min(BATCH, limit - read)]
+                if not open_parts.size:
+                    break
+                at = autosomal[order[first[open_parts] + taken[open_parts]]]
+                taken[open_parts] += 1
                 read += at.size
+                by_place = np.argsort(at)                                      # in the order of the files
+                at, open_parts = at[by_place], open_parts[by_place]
                 packed, rare = np.empty((at.size, source.bytes_per_variant), np.uint8), np.zeros(at.size, bool)
 
                 def take(part):
@@ -128,54 +214,91 @@ def read_common(files, rows: np.ndarray, chunks: int, threads: int, most: int | 
                         else:
                             rare[k] = True
 
-                list(pool.map(take, range(max(1, threads))))
-                at, packed = at[~rare], np.ascontiguousarray(packed[~rare])
-                if not at.size:
-                    continue
+                list(pool.map(take, range(threads)))
                 counts = np.empty((at.size, 1, 4), np.int32)
+                packed[rare] = 0x55                                            # no calls
                 gwascore.count_block(packed, byte, shift, np.array([0, n], np.int32), counts, np.empty(at.size, np.uint8), threads)
                 called, one, two = (counts[:, 0, k].astype(float) for k in range(3))
                 p = (one + 2.0 * two) / np.maximum(2.0 * called, 1.0)
-                good = np.flatnonzero((np.minimum(p, 1.0 - p) >= LEAST_MAF) & (called >= (1.0 - MOST_MISSING) * n))
-                good = good[: wanted - done - place]
-                held.append(packed[good])
-                chosen.append(at[good])
-                frequency.append(p[good])
-                place += good.size
-                while place >= CHUNK:
-                    ready = np.concatenate(held)
-                    fill(ready[:CHUNK], done // CHUNK)
-                    held, place, done = [ready[CHUNK:]], place - CHUNK, done + CHUNK
+                for k in np.flatnonzero((np.minimum(p, 1.0 - p) >= LEAST_MAF) & (called >= (1.0 - MOST_MISSING) * n)):
+                    holds[open_parts[k]] = at[k]
+                    packed_of[int(open_parts[k])] = (packed[k].copy(), p[k])
         source.require_unchanged()
     finally:
         source.close()
-    if place:
-        fill(np.concatenate(held), done // CHUNK)
-    used = done + place
-    if used < FEWEST:
+    found = np.flatnonzero(holds >= 0)
+    if found.size < FEWEST:
         return None
-    filled = -(-used // CHUNK)
-    chosen, p = np.concatenate(chosen), np.concatenate(frequency)
-    h = 2.0 * p * (1.0 - p)
-    independent = h.sum() ** 2 / (h ** 2).sum() / _linkage(planes[:filled], chosen, used)
-    return Common(planes[:filled], missing[:filled], het[:filled], used, read, np.unique(label[chosen]).size, independent)
+    filled = -(-found.size // CHUNK)
+    planes = np.zeros((filled, n, 2, CHUNK // 64), np.uint64)
+    missing, square = np.zeros((filled, n, CHUNK // 64), np.uint64), np.zeros((filled, n), np.int32)
+    p = np.array([packed_of[int(part)][1] for part in found])
+    for c in range(filled):
+        block = np.stack([packed_of.pop(int(part))[0] for part in found[c * CHUNK: (c + 1) * CHUNK]])
+        gwascore.kinship_planes(block, byte, shift, planes[c], missing[c], square[c], threads)
+    chosen, h = holds[found], 2.0 * p * (1.0 - p)
+    common = Common(planes, missing, square, chosen, read, np.unique(number[chosen]).size, 1.0)
+    return Common(planes, missing, square, chosen, read, common.chromosomes,
+                  h.sum() ** 2 / (h ** 2).sum() / _linkage(common, threads))
 
 
-def _linkage(planes: np.ndarray, chosen: np.ndarray, used: int) -> float:
+def _linkage(common: Common, threads: int) -> float:
     """The mean LD score of the variants used among themselves: their squared correlations with the NEAR variants on either side of each,
     from some of the people."""
-    n = planes.shape[1]
-    some = np.linspace(0, n - 1, min(n, SOME)).astype(int)
-    bits = np.unpackbits(planes[:, some].astype("<u8").view(np.uint8), axis=-1, bitorder="little")     # chunks x people x 2 x CHUNK
-    g = (bits[:, :, 0].astype(np.int8) - bits[:, :, 1].astype(np.int8)).transpose(0, 2, 1).reshape(-1, some.size)[:used]
-    g = g[np.argsort(chosen, kind="stable")].astype(np.float32)
+    some, used = np.linspace(0, common.people - 1, min(common.people, SOME)).astype(int), common.chosen.size
+    g = np.concatenate([common.values(c, some, threads) for c in range(len(common.planes))], axis=1)[:, :used].T
+    g = g[np.argsort(common.chosen)]
     g -= g.mean(1, keepdims=True)
     g /= np.maximum(np.sqrt((g * g).sum(1, keepdims=True)), 1e-6)
     total = 1.0
     for lag in range(1, min(NEAR, used - 1) + 1):
         r = np.einsum("ij,ij->i", g[lag:], g[:-lag])
-        total += 2.0 * max(0.0, float(np.mean(r * r)) - 1.0 / max(some.size - 1, 1))
-    return total
+        total += 2.0 * (float(np.mean(r * r)) - 1.0 / max(some.size - 1, 1))
+    return max(1.0, total)
+
+
+def _ancestry(common: Common, threads: int) -> np.ndarray:
+    """The intercept and the principal components of ancestry of everyone. The components are those of up to SAMPLE people without close
+    relatives among them, whose variance stands out from that of genotypes without structure, extended to the others."""
+    n, used = common.people, common.chosen.size
+    some = np.sort(np.random.default_rng(20261225).choice(n, min(n, SAMPLE), replace=False))
+    x = common.values(0, some, threads)
+    if len(common.planes) > 1:
+        x = np.concatenate([x, common.values(1, some, threads)], axis=1)
+    products = x @ x.T                                                         # KING-robust kinship, to leave out close relatives
+    square = np.diag(products)
+    het = min(used, x.shape[1]) - square
+    king = 0.5 - (square[:, None] + square - 2.0 * products) / (4.0 * np.maximum(np.minimum(het[:, None], het), 1.0))
+    left = np.ones(some.size, bool)
+    for a, b in np.argwhere(np.triu(king, 1) > SECOND):
+        left[b] &= not left[a]
+    some = some[left]
+    if some.size < 50:
+        return np.ones((n, 1))
+    del x, products, king
+    m = some.size
+    gram, scale = np.zeros((m, m)), []
+    for c in range(len(common.planes)):
+        z = common.values(c, some, threads)[:, : used - c * CHUNK]
+        mean = z.mean(0)
+        sd = np.maximum(np.sqrt((z * z).mean(0) - mean ** 2), 1e-3)
+        z = (z - mean) / sd
+        gram += z @ z.T
+        scale.append((mean, sd))
+    values, vectors = linalg.eigh(gram / used, subset_by_index=[max(0, m - MOST_COMPONENTS), m - 1])
+    real = values > 1.2 * (1.0 + np.sqrt(m / common.independent)) ** 2
+    if not real.any():
+        return np.ones((n, 1))
+    vectors, out = vectors[:, real][:, ::-1].astype(np.float32), np.zeros((n, int(real.sum())))
+    for c, (mean, sd) in enumerate(scale):
+        z = (common.values(c, some, threads)[:, : used - c * CHUNK] - mean) / sd
+        loading = (z.T @ vectors) / sd[:, None]
+        for start in range(0, n, 8192):
+            stop = min(n, start + 8192)
+            out[start:stop] += common.values(c, np.arange(start, stop), threads)[:, : used - c * CHUNK] @ loading
+        out -= mean @ loading
+    out -= out.mean(0)
+    return np.column_stack([np.ones(n), out / out.std(0)])
 
 
 def _degrees(kinship: np.ndarray) -> str:
@@ -195,9 +318,11 @@ def find(files, rows: np.ndarray, threads: int, log, least: float = THIRD) -> tu
     if common is None:
         raise genotype.GenotypeError(f"the genotype files have too few common autosomal variants (fewer than {FEWEST} with a minor allele "
                                      f"frequency of {LEAST_MAF:g} or more) to find related people; list them with --pairs FILE")
-    reach = common.least(least, 0.5 * n * (n - 1.0))
-    log.info(f"related people: {common.variants} common variants of {common.chromosomes} chromosome(s) are compared between {n} people "
-             f"({time.perf_counter() - start:.0f} s to read)")
+    reach, between = common.least(least, 0.5 * n * (n - 1.0)), time.perf_counter()
+    search = Search(common, threads)
+    log.info(f"related people: {common.chosen.size} common variants of {common.chromosomes} chromosome(s), as informative as "
+             f"{common.independent:.0f} independent ones, are compared between {n} people, given {search.components} component(s) of "
+             f"ancestry ({between - start:.0f} s to read {common.read} variants, {time.perf_counter() - between:.0f} s for the ancestry)")
     if reach > 1.1 * least:
         log.warn(f"with these variants chance alone reaches a kinship of {reach:.3f}, so only pairs above that are listed, and not down "
                  f"to {least:.3f}. For more distant relatives use genotypes of more variants, or a table made elsewhere (--pairs FILE)")
@@ -209,7 +334,7 @@ def find(files, rows: np.ndarray, threads: int, log, least: float = THIRD) -> tu
     edges = np.unique(np.r_[(n * (1.0 - np.sqrt(1.0 - np.arange(slabs) / slabs))).astype(int) // 128 * 128, n])
     found, told = [], time.perf_counter()
     for first, stop in zip(edges[:-1], edges[1:]):
-        found.append(common.pairs(reach, first, stop, threads))
+        found.append(search.pairs(reach, first, stop))
         if time.perf_counter() - told > 60.0 and stop < n:
             told = time.perf_counter()
             log.info(f"  {100.0 * (1.0 - (1.0 - stop / n) ** 2):.0f}% of the pairs of people compared")
@@ -257,23 +382,24 @@ def given(pairs: str | None, geno: str, out: str, **options) -> str | None:
 
 
 def look(files, rows: np.ndarray, threads: int | None, log) -> int | None:
-    """Without a table of relatives: compare up to SOME of the people analysed with everyone, and warn when relatives of the second degree
-    or closer are found. The number of these people with such a relative, None when there are too few common variants to tell."""
+    """Without a table of relatives: compare up to SOME of the people analysed with everyone, and warn when more than one in 200 have a
+    relative of the third degree or closer. The number of these people with a relative, None when there are too few common variants to
+    tell."""
     n, threads = len(rows), count_threads(threads)
     some = np.sort(np.random.default_rng(n).choice(n, min(n, SOME), replace=False))
     order = np.r_[some, np.setdiff1d(np.arange(n), some)]
     common = read_common(files, np.asarray(rows)[order], SOME_CHUNKS, threads, most=LOOK)
-    reach = np.inf if common is None else common.least(SECOND, some.size * (n - 0.5 * some.size))
+    reach = np.inf if common is None else common.least(THIRD, some.size * (n - 0.5 * some.size))
     if reach > 2.0 ** -2.5:                                                    # not even the first degree can be told
         log.info("whether some of the people are related was not looked at: too few common variants were read to tell")
         return None
-    a, b, _ = common.pairs(reach, 0, some.size, threads)
+    a, b, _ = Search(common, threads).pairs(reach, 0, some.size)
     related = np.unique(np.r_[a, b[b < some.size]]).size
-    if related:
-        log.warn(f"{related} of {some.size} people compared with everyone analysed have a close relative among them (a kinship above "
-                 f"{reach:.2f}), and no table of relatives was given. Standard errors and P values then take them for unrelated, and "
+    if related > 0.005 * some.size:
+        log.warn(f"{related} of {some.size} people compared with everyone analysed have a relative among them (a kinship above "
+                 f"{reach:.3f}), and no table of relatives was given. Standard errors and P values then take them for unrelated, and "
                  "heritability takes in what relatives share. Give --pairs auto to find the related people and allow for them, or "
                  "--pairs FILE with a table of them")
     else:
-        log.info(f"no close relatives: {some.size} people compared with everyone analysed")
+        log.info(f"no sign of relatives in number: {related} of {some.size} people compared with everyone analysed have one")
     return related

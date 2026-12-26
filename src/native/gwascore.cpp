@@ -1212,8 +1212,10 @@ NB_MODULE(gwascore, m) {
           nb::arg("scale"), nb::arg("coefficient"), nb::arg("first"), nb::arg("second"), nb::arg("products").noconvert(),
           nb::arg("toward").noconvert(), nb::arg("threads") = 1);
     m.def("kinship_planes", &kinship_planes, nb::arg("packed"), nb::arg("row_byte"), nb::arg("row_shift"),
-          nb::arg("planes").noconvert(), nb::arg("missing").noconvert(), nb::arg("het").noconvert(), nb::arg("threads") = 1);
-    m.def("kinship_pairs", &kinship_pairs, nb::arg("planes"), nb::arg("missing"), nb::arg("het"), nb::arg("cut"), nb::arg("least"),
+          nb::arg("planes").noconvert(), nb::arg("missing").noconvert(), nb::arg("square").noconvert(), nb::arg("threads") = 1);
+    m.def("kinship_values", &kinship_values, nb::arg("planes"), nb::arg("rows"), nb::arg("out").noconvert(), nb::arg("threads") = 1);
+    m.def("kinship_pairs", &kinship_pairs, nb::arg("planes"), nb::arg("missing"), nb::arg("ancestry"), nb::arg("effect"), nb::arg("end"),
+          nb::arg("square"), nb::arg("toward"), nb::arg("norm"), nb::arg("cut"), nb::arg("least"), nb::arg("least_king"),
           nb::arg("first"), nb::arg("stop"), nb::arg("threads") = 1);
     m.def("csr_product", &csr_product<float>, nb::arg("ptr"), nb::arg("idx"), nb::arg("val"), nb::arg("squared"),
           nb::arg("W"), nb::arg("group_start"), nb::arg("out"), nb::arg("tile") = 1024, nb::arg("threads") = 1);
