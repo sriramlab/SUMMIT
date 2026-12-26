@@ -86,10 +86,12 @@ def normal_score(z, copies, r):
             return ((np.log(total / y.size) + times * s * y.max()) @ count, (first / total * times) @ count,
                     ((e @ y ** 2 / total - (first / total) ** 2) * times ** 2) @ count)
         end = 40 / y.max()
-        s = optimize.brentq(lambda s: cumulants(s)[1] - target, 0, end, xtol=1e-13) if cumulants(end)[1] > target else end
+        reached = cumulants(end)[1] > target
+        s = optimize.brentq(lambda s: cumulants(s)[1] - target, 0, end, xtol=1e-13) if reached else end
         k0, k1, k2 = cumulants(s)
-        a, b = np.sqrt(2 * (s * k1 - k0)), s * np.sqrt(k2)
-        p += stats.norm.sf(a + np.log(b / a) / a)
+        a, b = np.sqrt(2 * max(s * target - k0, 0)), s * np.sqrt(k2)
+        bound = np.exp(-a ** 2 / 2)                                      # Chernoff's, for every s
+        p += min(stats.norm.sf(a + np.log(b / a) / a), bound) if reached and b > 0 else bound
     return stats.norm.isf(min(p, 1) / 2)
 
 
