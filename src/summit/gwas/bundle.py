@@ -14,6 +14,8 @@ Contents:
 - with --loco the run writes PREFIX.loco.sumstats/ too: the same layout for the traits less the whole-genome predictors of the
   other chromosomes (summit.gwas.loco), whose manifest has the entry `predictor`. The score tests are then in that one;
 - firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
+- with --pairs, related_c.npy: traits x traits, what the listed pairs of related people add to the mean products of the statistics
+  (summit.gwas.related), which the fits take out; the standard errors, and the scores and their variances, are corrected for them;
 - optionally text/<trait>.tsv.zst (or .gz): one table per trait.
 
 The manifest's variants_sha256 is the fingerprint of variants.tsv (summit.core.variants; absent in outputs written
@@ -95,6 +97,11 @@ class Bundle:
         return self.manifest.get("predictor")
 
     @property
+    def relatives(self) -> dict | None:
+        """The manifest entry of the related people for whom the statistics are corrected (None: without --pairs)."""
+        return self.manifest.get("relatives")
+
+    @property
     def n_variants(self) -> int:
         """Variants in this output (a part holds a range of the .bim's variants)."""
         if self.part:
@@ -126,6 +133,13 @@ class Bundle:
         c = float(np.load(self.path / "overlap_c.npy", mmap_mode="r")[i, j])
         n = int(np.load(self.path / "overlap_n.npy", mmap_mode="r")[i, j])
         return c, n
+
+    def related_term(self, trait1: str, trait2: str) -> float | None:
+        """What the listed pairs of related people add to the mean product of the statistics of two traits (or of one, given twice),
+        on the scale of the overlapping covariance; None without --pairs."""
+        if not self.relatives:
+            return None
+        return float(np.load(self.path / "related_c.npy", mmap_mode="r")[self.traits.index(trait1), self.traits.index(trait2)])
 
     def linear_frame(self, trait: str) -> pd.DataFrame:
         """The linear-regression statistics of a trait, in SUMMIT's text summary-statistics columns."""
@@ -222,18 +236,26 @@ def parse_trait_spec(spec) -> tuple[Path, str | None] | None:
     return None
 
 
+def _one_output(spec1, spec2) -> tuple[Path, str, str] | None:
+    """The output and the names of two traits given as PREFIX.sumstats:TRAIT; None unless both are in one output."""
+    a, b = parse_trait_spec(spec1), parse_trait_spec(spec2)
+    if a is None or b is None or a[1] is None or b[1] is None or Path(a[0]).resolve() != Path(b[0]).resolve():
+        return None
+    return a[0], a[1], b[1]
+
+
 def stored_overlap(spec1, spec2) -> tuple[float, int, str] | None:
     """The overlapping covariance of two traits of the same summit sumstats output, given as PREFIX.sumstats:TRAIT;
     None when the two inputs are not traits of one such output."""
-    a, b = parse_trait_spec(spec1), parse_trait_spec(spec2)
-    if a is None or b is None or a[1] is None or b[1] is None:
-        return None
-    if Path(a[0]).resolve() != Path(b[0]).resolve():
-        return None
-    value = Bundle(a[0]).overlap(a[1], b[1])
-    if value is None or not np.isfinite(value[0]):
-        return None
-    return value[0], value[1], str(a[0])
+    found = _one_output(spec1, spec2)
+    value = None if found is None else Bundle(found[0]).overlap(*found[1:])
+    return None if value is None or not np.isfinite(value[0]) else (value[0], value[1], str(found[0]))
+
+
+def stored_related(spec1, spec2) -> float | None:
+    """What the related people listed with --pairs add to the products of two traits of one output (Bundle.related_term)."""
+    found = _one_output(spec1, spec2)
+    return None if found is None else Bundle(found[0]).related_term(*found[1:])
 
 
 def frame_for_fit(path: Path, trait: str | None) -> pd.DataFrame:
@@ -252,7 +274,11 @@ def frame_for_fit(path: Path, trait: str | None) -> pd.DataFrame:
     if trait not in b.traits:
         raise ValueError(f"{path} has no trait {trait!r}; it has {', '.join(b.traits[:10])}"
                          f"{' ...' if len(b.traits) > 10 else ''}")
-    return b.linear_frame(trait)
+    frame = b.linear_frame(trait)
+    if b.relatives:                              # the fits leave the related pairs out themselves, by the column REL_M
+        root = np.sqrt(b.relatives["inflation"][trait])
+        frame["SE"], frame["Z"], frame["REL_M"] = frame["SE"] / root, frame["Z"] * root, b.related_term(trait, trait)
+    return frame
 
 
 def read_like_csv(spec, **kwargs) -> pd.DataFrame | None:

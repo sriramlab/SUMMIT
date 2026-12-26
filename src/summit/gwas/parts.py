@@ -175,6 +175,8 @@ def _comparable(manifest: dict) -> dict:
     skip = {"created", "part", "summary", "options", "variants_sha256"}
     out = {k: v for k, v in manifest.items() if k not in skip}
     out["options"] = {k: v for k, v in manifest.get("options", {}).items() if k not in TUNING}
+    if "relatives" in out:                                     # these two depend on the variants
+        out["relatives"] = {k: v for k, v in out["relatives"].items() if k not in ("weight", "genotype_relatedness")}
     return out
 
 
@@ -247,7 +249,8 @@ def _layout(path: Path) -> dict[str, str]:
         if entry.is_dir() and entry.name == "text":
             kinds[entry.name] = "text"
         elif entry.suffix == ".npy":
-            kinds[entry.name] = "pairs" if entry.name.startswith("overlap_") else "variants"
+            kinds[entry.name] = ("pairs" if entry.name.startswith("overlap_") else "means" if entry.name.startswith("related_")
+                                 else "variants")
         elif entry.name == "variants.tsv":
             kinds[entry.name] = "variant table"
         elif entry.suffix == ".tsv":
@@ -330,6 +333,8 @@ def merge_parts(out: str | os.PathLike, *, overwrite: bool = False, keywords: Se
                     del merged
                 elif kind == "pairs":
                     shutil.copyfile(paths[0] / name, stage / name)
+                elif kind == "means":
+                    np.save(stage / name, np.average([np.load(path / name) for path in paths], axis=0, weights=_weights(manifests)))
             with open(stage / "variants.tsv", "wb") as handle:
                 for i, path in enumerate(paths):
                     with open(path / "variants.tsv", "rb") as part_file:
@@ -358,6 +363,12 @@ def merge_parts(out: str | os.PathLike, *, overwrite: bool = False, keywords: Se
         log.close("failed", error=f"{type(error).__name__}: {error}")
         raise
     return final
+
+
+def _weights(manifests: list[dict]) -> list[float]:
+    """The share of each part in what is averaged over the variants for the related people."""
+    weights = [m["relatives"]["weight"] for m in manifests]
+    return weights if sum(weights) > 0 else [1.0] * len(weights)
 
 
 def _read_variants(path: Path):
@@ -397,6 +408,11 @@ def _merged_manifest(manifests: list[dict], paths: list[Path], fingerprint: str)
         if key == "genotypes":
             ordered["variants_sha256"] = fingerprint
     ordered["summary"] = summary
+    if "relatives" in ordered:
+        weights = _weights(manifests)
+        found = [m["relatives"]["genotype_relatedness"] for m in manifests]
+        ordered["relatives"] = {**ordered["relatives"], "weight": float(sum(m["relatives"]["weight"] for m in manifests)),
+                                "genotype_relatedness": None if None in found else float(np.average(found, weights=weights))}
     ordered["merged_from"] = {
         "n": len(paths), "merged_by": core_io._version(),
         "parts": [{"directory": path.name, "k": m["part"]["k"], "first_variant": m["part"]["first_variant"],

@@ -1180,6 +1180,7 @@ void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pai
 
 #include "gene_pairs.inc"
 #include "gene_variance.inc"
+#include "pair_products.inc"
 
 }  // namespace
 
@@ -1200,6 +1201,9 @@ NB_MODULE(gwascore, m) {
           nb::arg("observed"), nb::arg("design"), nb::arg("inverse"), nb::arg("basis"), nb::arg("products"),
           nb::arg("coefficient"), nb::arg("hat"), nb::arg("hat_shared"), nb::arg("variation"), nb::arg("cross") = false,
           nb::arg("threads") = 1);
+    m.def("pair_products", &pair_products, nb::arg("packed"), nb::arg("row_byte"), nb::arg("row_shift"), nb::arg("mean"),
+          nb::arg("scale"), nb::arg("coefficient"), nb::arg("first"), nb::arg("second"), nb::arg("products").noconvert(),
+          nb::arg("toward").noconvert(), nb::arg("threads") = 1);
     m.def("csr_product", &csr_product<float>, nb::arg("ptr"), nb::arg("idx"), nb::arg("val"), nb::arg("squared"),
           nb::arg("W"), nb::arg("group_start"), nb::arg("out"), nb::arg("tile") = 1024, nb::arg("threads") = 1);
     m.def("csr_product", &csr_product<double>, nb::arg("ptr"), nb::arg("idx"), nb::arg("val"), nb::arg("squared"),

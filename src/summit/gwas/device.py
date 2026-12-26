@@ -44,10 +44,11 @@ WIDEST_BLOCK = 8192
 
 class Inputs:
     """What the pass takes from the traits and covariates: the people in the order of the genotype file, and the traits
-    by their pattern of missing values. `opts` is that of the run, with the number of variants per block filled in."""
+    by their pattern of missing values. `opts` is that of the run, with the number of variants per block filled in.
+    `pairs`: the run collects the products of the genotypes of related people."""
 
-    def __init__(self, setup: Setup, opts: Options, devices: Sequence[str]) -> None:
-        self.setup = setup
+    def __init__(self, setup: Setup, opts: Options, devices: Sequence[str], pairs: bool = False) -> None:
+        self.setup, self.pairs = setup, pairs
         self.order = np.argsort(setup.rows)
         self.rows = setup.rows[self.order]
         first, self.of = missing_patterns(setup.obs)                      # each trait's pattern
@@ -128,6 +129,7 @@ class _Worker:
         z = setup.Z[order]
         self.traits = p.columns(setup.Ytilde[order], z, digits=inputs.digits)                  # covariate x trait
         self.design = p.columns(inputs.member, z)                                               # covariate x pattern
+        self.whole = p.columns(np.ones((len(z), 1)), z) if inputs.pairs and not inputs.everyone else None
         self.families = [_Family(inputs, models, p) for models in setup.score]
         self.of = xp.asarray(inputs.of)
         self.people, self.rank = (xp.asarray(v)[:, None] for v in (inputs.people, inputs.rank))
@@ -159,10 +161,12 @@ class _Worker:
         p, xp, inputs = self.p, self.xp, self.inputs
         block = p.block(packed)
         products = p.transpose(replace(block, inverse_sd=np.ones(block.width)), (self.traits, 0, 1), self.design,
-                               *(columns for family in self.families for columns in (family.residuals, family.weights)))
+                               *(columns for family in self.families for columns in (family.residuals, family.weights)),
+                               *([] if self.whole is None else [self.whole]))
         u = next(products)[0]                                             # trait x variant
         cross = next(products).transpose(1, 0, 2)                         # pattern x covariate x variant
         tests = [(next(products)[0], next(products)) for _ in self.families]
+        over = None if self.whole is None else next(products)[:, 0]       # covariate x variant, over everyone
 
         # Two alleles, counted for each pattern and weighted for each score test, with the shift that makes the sum of
         # w x^2 out of them (Products.transpose_squares).
@@ -197,6 +201,9 @@ class _Worker:
         beta, se, spread = linear_statistics(xp, u, xpx[of], ypy, called[of], s[of], ss[of], rank[of], inputs.opts.vif)
         out = {"beta": p.to_host(beta.astype(xp.float32)), "se": p.to_host(se.astype(xp.float32)),
                "called": p.to_host(called), "alleles": p.to_host(alleles)}
+        if inputs.pairs:                                                  # what summit.gwas.related.PairProducts.add takes
+            squares = copies + 2 * block.homozygous - block.observed * np.square(block.mean)
+            out["pairs"] = packed, block.mean, squares, p.to_host(cross[0] if self.whole is None else over).T
         del beta, se, u, xpx, ypy, rank, cross
         out["scores"] = [self._score(family, *test, 2.0 * next(doubled)[0] + (1.0 - 2.0 * mean) * test[1][0], block, packed,
                                      flip, minor_mean, s, called, spread[family.index])
@@ -289,8 +296,8 @@ class _Worker:
 
 
 def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, progress_every: float = 30.0,
-        variants: tuple[int, int] | None = None) -> dict:
-    """As `engine.run`, on `devices`."""
+        variants: tuple[int, int] | None = None, pairs=None) -> dict:
+    """As `engine.run`, on `devices`. With `pairs`, `inputs` must have been made for them."""
     setup, opts = inputs.setup, inputs.opts
     total = len(setup.bim)
     first, stop = (0, total) if variants is None else (int(variants[0]), int(variants[1]))
@@ -321,6 +328,8 @@ def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, prog
                 for name, value in (("z", scores.z), ("p", scores.p), ("u", np.where(scores.valid, scores.u, np.nan)),
                                     ("info", np.where(scores.valid, scores.info, np.nan))):
                     arrays[name][:, at] = value[:, inside]
+            if pairs is not None:
+                pairs.add(*(np.ascontiguousarray(value[inside]) for value in result["pairs"]))
             if log and time.perf_counter() - last > progress_every:
                 log.info(f"{at.stop} of {stop - first} variants")
                 last = time.perf_counter()

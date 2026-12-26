@@ -146,7 +146,8 @@ class FileBlocks:
                 missing @ self.has)
 
     def __call__(self, start: int, stop: int, timing: dict) -> Decoded:
-        return decode(self.setup, self.opts, np.ascontiguousarray(self.files.variant_bytes(start, stop)), timing)
+        self.packed = np.ascontiguousarray(self.files.variant_bytes(start, stop))
+        return decode(self.setup, self.opts, self.packed, timing)
 
     def close(self) -> None:
         self.files.require_unchanged()
@@ -154,7 +155,7 @@ class FileBlocks:
 
 
 def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every: float = 30.0,
-        variants: tuple[int, int] | None = None, source=None) -> dict:
+        variants: tuple[int, int] | None = None, source=None, pairs=None) -> dict:
     """Fill ``outputs`` for the .bim variants in the range ``variants`` = (first, stop), stop excluded (default: every
     variant).
 
@@ -166,6 +167,8 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
 
     ``source(start, stop, timing)`` gives the Decoded rows start to stop - 1 of `setup.bim`, and its `sums` their counts: by
     default the variants of the genotype files (FileBlocks). Sums of rare variants (summit.genes) come from elsewhere.
+
+    ``pairs`` (summit.gwas.related.PairProducts) collects the products of the genotypes of related people.
     """
     source = source or FileBlocks(setup, opts)
     n, P = setup.n, setup.P
@@ -239,6 +242,8 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
                 gwascore.csr_corrections(car_ptr, car_idx, car_val, setup.corr_ptr, setup.corr_trait,
                                          setup.corr_sign, Cc_w, cout, opts.threads)
                 corr[sp] += cout[sp]
+        if pairs is not None:
+            _add_pairs(pairs, setup, source.packed, d, Vg, opts, lo, hi)
         t3 = time.perf_counter()
 
         # ---------------------------------------------------------------- linear model assembly
@@ -334,6 +339,25 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     source.close()
     stats_out["timing"] = timing
     return stats_out
+
+
+def _add_pairs(pairs, setup: Setup, packed: np.ndarray, d: Decoded, products: np.ndarray, opts: Options, lo: int, hi: int) -> None:
+    """Give the variants lo to hi - 1 of a block to `pairs`. `products` (variants x groups x covariates) are those of the minor-allele
+    counts with the covariates."""
+    called, het, two, _ = np.moveaxis(d.counts.astype(np.float64), -1, 0).sum(axis=2)
+    minor = np.where(d.flip, called - het - two, two)
+    cross = np.concatenate([(het + 2.0 * minor)[:, None], products.sum(axis=1)], axis=1)
+    present = np.broadcast_to(pairs.total, cross.shape)
+    if d.mis_ptr[-1]:
+        absent = np.zeros((len(cross), 1, cross.shape[1]))
+        gwascore.csr_product(d.mis_ptr, d.mis_idx, _empty_vals(), False, setup.Z, np.array([0, setup.n], np.int32), absent, opts.tile,
+                             opts.threads)
+        present = present - absent[:, 0]
+    cross -= d.mean_x[:, None] * present
+    spread = het + 4.0 * minor - called * np.square(d.mean_x)
+    sign = np.where(d.flip, -1.0, 1.0)
+    pairs.add(np.ascontiguousarray(packed[lo:hi]), np.where(d.flip, 2.0 - d.mean_x, d.mean_x)[lo:hi], spread[lo:hi],
+              (cross * sign[:, None])[lo:hi])
 
 
 def _product(X: np.ndarray, W: np.ndarray, r0: int, r1: int, chunk: int) -> np.ndarray:

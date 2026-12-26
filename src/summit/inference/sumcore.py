@@ -326,6 +326,9 @@ class Sumcore:
         self.intercept_rg_source = str(intercept_rg_source).strip() or "cli"
         self.pheno_rg_paths = None if pheno_rg is None else utils._parse_rg_pair(pheno_rg)
         self.pheno_rg_cov_paths = None if pheno_rg_cov is None else utils._parse_rg_pair(pheno_rg_cov)
+        if rel_m12 is None and None not in self.phen_paths:               # two traits of one `summit sumstats --pairs` output
+            from ..gwas.bundle import stored_related
+            rel_m12 = stored_related(*self.phen_paths)
         self.rel_m12_path = rel_m12
         self.long_range = None
         self.long_range_info = None
@@ -1127,7 +1130,8 @@ class Sumcore:
             return None, None
         if not (has1 and has2 and self.rel_m12_path is not None):
             raise ValueError(
-                "Excluding related pairs from rg needs REL_M in both sumstats files and --rel-m12 for the pair "
+                "Leaving related pairs out of rg needs the term of both traits (REL_M) and that of the pair. One run of "
+                "`summit sumstats --pairs` with both traits stores them all; for other statistics give --rel-m12 "
                 f"(REL_M: trait 1 {'yes' if has1 else 'no'}, trait 2 {'yes' if has2 else 'no'}; "
                 f"--rel-m12: {'yes' if self.rel_m12_path is not None else 'no'})."
             )

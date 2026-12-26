@@ -2817,6 +2817,9 @@ def _normalize_rg_manifest(path: str, log=None, *, require_intercept: bool = Tru
         cov_rank1 = _coerce_optional_cov_rank(row[opt_cov1], row_label=str(row_id), col_name="cov_rank1") if opt_cov1 is not None else None
         cov_rank2 = _coerce_optional_cov_rank(row[opt_cov2], row_label=str(row_id), col_name="cov_rank2") if opt_cov2 is not None else None
         rel_m12 = _coerce_optional_rel_m12(row[opt_rel], row_label=str(row_id)) if opt_rel is not None else None
+        if rel_m12 is None:                                               # two traits of one `summit sumstats --pairs` output
+            from .gwas.bundle import stored_related
+            rel_m12 = stored_related(sumstats1, sumstats2)
 
         rows.append({
             "row_id": row_id,

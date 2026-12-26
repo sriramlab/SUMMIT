@@ -14,9 +14,11 @@ from ..core import tables as core_tables
 from ..core import variants as core_variants
 from ..core.devices import choose_devices
 from ..core.log import RunLog
+from ..core.relatives import read_relatives
 from . import bundle as bundle_mod
 from . import loco as loco_mod
 from . import parts as parts_mod
+from . import related as related_mod
 from .engine import Options, Outputs, run as run_pass
 from .setup import prepare
 
@@ -28,7 +30,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                  anchor_min: int = 512, keywords: Sequence[str] = (), status: str = "validated",
                  warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False,
                  part: tuple[int, int] | None = None, families: dict | None = None, made_by: dict | None = None,
-                 predictors: str | None = None) -> Path:
+                 predictors: str | None = None, pairs: str | None = None) -> Path:
     """Summary statistics of every trait from genotypes, written to OUT.sumstats/. Returns that path.
 
     ``binary`` selects the traits with the logistic score test (see setup.prepare); ``families`` = {family name: trait
@@ -37,6 +39,8 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
 
     ``predictors``: the output of summit pgs loco. The statistics on the residuals of the other chromosomes' predictors then
     go to OUT.loco.sumstats/, with the score tests (see summit.gwas.loco), and OUT.sumstats/ has the least-squares ones.
+
+    ``pairs``: a table of the related people (see summit.core.relatives.read_relatives), for whom the statistics are then corrected.
 
     ``part`` = (K, N): only the K-th of N contiguous ranges of the variants, written to OUT.part-K-of-N.sumstats/ with its
     log and run record beside it (see summit.gwas.parts)."""
@@ -72,6 +76,10 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                 log.info(f"{models.T} trait(s) with the {models.family.name} model")
         if part is not None:
             log.info(f"part {part[0]} of {part[1]}: variants {first + 1} to {stop} of {M_all} in .bim order")
+        related = None
+        if pairs is not None:
+            related = related_mod.Related(setup, read_relatives(pairs, *core_genotype.read_samples(setup.files), log=log),
+                                          opts.threads, log)
         loco = None
         if predictors is not None:
             loco = loco_mod.prepare(setup, predictors, *core_genotype.read_samples(setup.files))
@@ -79,7 +87,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         if devices:
             from . import device as device_pass
             if loco is None:
-                inputs = device_pass.Inputs(setup, opts, devices)
+                inputs = device_pass.Inputs(setup, opts, devices, pairs=related is not None and related.products is not None)
                 opts = inputs.opts
         elif not opts.block:
             opts = replace(opts, block=choose_block(setup.n))
@@ -90,12 +98,15 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         with core_io.staged_directory(final, overwrite=overwrite) as stage, \
                 (core_io.staged_directory(final_loco, overwrite=overwrite) if loco is not None else nullcontext()) as stage_loco:
             outputs = _outputs(stage, plain, M)
+            collect = None if related is None else related.products
             if loco is None:
-                summary = (device_pass.run(inputs, outputs, devices, log=log, variants=(first, stop)) if devices else
-                           run_pass(setup, opts, outputs, log=log, variants=(first, stop)))
+                summary = (device_pass.run(inputs, outputs, devices, log=log, variants=(first, stop), pairs=collect) if devices
+                           else run_pass(setup, opts, outputs, log=log, variants=(first, stop), pairs=collect))
             else:
                 outputs_loco = _outputs(stage_loco, setup, M)
-                summary, opts = _run_loco(loco, opts, devices, outputs, outputs_loco, first, stop, log)
+                summary, opts = _run_loco(loco, opts, devices, outputs, outputs_loco, first, stop, log, collect)
+            if related is not None:
+                related.correct(outputs, setup if loco is None else plain)
             variants = setup.bim[list(core_variants.COLUMNS)].iloc[first:stop]
             fingerprint = core_variants.fingerprint(variants)
 
@@ -127,12 +138,15 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             overlap_c, overlap_n = overlap_covariance(setup)
             np.save(stage / "overlap_c.npy", overlap_c)
             np.save(stage / "overlap_n.npy", overlap_n)
+            if related is not None:
+                np.save(stage / "related_c.npy", related.cross_terms())
             write(stage, plain, outputs,
                   overlap={"arrays": ["overlap_c", "overlap_n"],
                            "definition": "for traits s and t, c = <r_s, r_t> / sqrt(<r_s, r_s> <r_t, r_t>), where r is the "
                                          "phenotype residual after the trait's covariates within its own people (zero "
                                          "elsewhere); the overlapping covariance in HE scale that genetic correlation "
-                                         "needs. overlap_n counts the people with both traits."})
+                                         "needs. overlap_n counts the people with both traits."},
+                  **({} if related is None else {"relatives": related.entry(log)}))
             if loco is not None:
                 write(stage_loco, setup, outputs_loco, predictor=loco.entry())
         for name, seconds in summary["timing"].items():
@@ -168,7 +182,7 @@ def _outputs(directory: Path, setup, variants: int) -> Outputs:
                    [(models.family.name, models.T) for models in setup.score])
 
 
-def _run_loco(loco, opts: Options, devices, outputs: Outputs, outputs_loco: Outputs, first: int, stop: int, log) -> tuple:
+def _run_loco(loco, opts: Options, devices, outputs: Outputs, outputs_loco: Outputs, first: int, stop: int, log, pairs=None) -> tuple:
     """The pass with predictors, one run of variants of a chromosome after the other. Returns the summary and options."""
     from . import device as device_pass
 
@@ -177,11 +191,11 @@ def _run_loco(loco, opts: Options, devices, outputs: Outputs, outputs_loco: Outp
         setup = loco.setup(chromosome, log)
         split = loco_mod.SplitOutputs(outputs, outputs_loco, a - first, b - a)
         if devices:
-            inputs = device_pass.Inputs(setup, opts, devices)
+            inputs = device_pass.Inputs(setup, opts, devices, pairs=pairs is not None)
             opts = inputs.opts                                            # the width of the first run's blocks serves them all
-            summary = device_pass.run(inputs, split, devices, log=log, variants=(a, b))
+            summary = device_pass.run(inputs, split, devices, log=log, variants=(a, b), pairs=pairs)
         else:
-            summary = run_pass(setup, opts, split, log=log, variants=(a, b))
+            summary = run_pass(setup, opts, split, log=log, variants=(a, b), pairs=pairs)
         if total is None:
             total = summary
             continue

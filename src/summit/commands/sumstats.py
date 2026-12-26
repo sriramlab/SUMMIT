@@ -62,6 +62,10 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
                         help="the predictors written by summit pgs loco: also test each chromosome on the traits less what the "
                              "other chromosomes predict, for more power, and write PREFIX.loco.sumstats/ with those results "
                              "and the score tests of binary traits")
+    parser.add_argument("--pairs", metavar="FILE",
+                        help="table of related people (IID1 IID2 and KINSHIP or RELATEDNESS, as KING and plink2 --make-king-table "
+                             "write it): keep them in the analysis, with statistics that allow for them. summit fit then leaves "
+                             "these pairs out of heritability and genetic correlation by itself")
     model = parser.add_argument_group("binary traits (keyword binary)")
     model.add_argument("--firth", choices=("exact", "approx", "off"), default="exact",
                        help="Firth estimates refit all covariates (exact, default) or hold them at the null fit "
@@ -98,7 +102,8 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
 
 _DATA_OPTIONS = (("--geno", "geno"), ("--pheno", "pheno"), ("--trait", "trait"), ("--covar", "covar"),
                  ("--covariates", "covariates"), ("--categorical", "categorical"), ("--keep", "keep"),
-                 ("--missing-values", "missing_values"), ("--part", "part"), ("--loco", "loco"))
+                 ("--missing-values", "missing_values"), ("--part", "part"), ("--loco", "loco"),
+                 ("--pairs", "pairs"))
 
 
 def _merge(keywords, args, argv) -> int:
@@ -173,6 +178,8 @@ def _plan(keywords, args, state, note) -> list[str]:
     ]
     if args.keep:
         lines.append(f"  keep        {args.keep}: {core_cli.count_lines(args.keep)} line(s)")
+    if args.pairs:
+        lines.append(f"  relatives   {args.pairs}: {core_cli.count_lines(args.pairs) - 1} pair(s) listed")
     if args.loco:
         from ..core.loco import LocoStore
 
@@ -278,5 +285,6 @@ def _run(keywords, args, state, note, argv, record_keywords=None, made_by=None) 
                  binary="binary" in keywords, options=options, text=args.text, overwrite=args.overwrite,
                  missing=missing, anchor_min=args.anchor_min,
                  keywords=list(record_keywords) if record_keywords else keywords, status=state, warnings=warnings,
-                 argv=["sumstats", *argv], quiet=args.quiet, part=part, made_by=made_by, predictors=args.loco)
+                 argv=["sumstats", *argv], quiet=args.quiet, part=part, made_by=made_by, predictors=args.loco,
+                 pairs=args.pairs)
     return 0

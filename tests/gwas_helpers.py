@@ -263,3 +263,51 @@ def firth_exact(Zt, x, y, null_coef):
     _, pl0 = firth_logistf(X, y, np.arange(r - 1), b0)
     b1, pl1 = firth_logistf(X, y, np.arange(r), b0)
     return b1[-1], 2 * (pl1 - pl0)
+
+
+def families(tmp: Path, *, sibships=150, alone=150, m=900, seed=11, missing_rate=0.01, sibs=3, causal=60, chromosomes=(1, 2, 3)):
+    """Two parents and `sibs` children per sibship and `alone` unrelated people, with traits of genetic and of shared family
+    effects: q1, q2 (missing for a fifth), b (0/1). Writes geno, pheno.tsv, covar.tsv and pairs.txt, whose kinship is that of the
+    pedigree. The last `m - causal` variants have no effect."""
+    rng = np.random.default_rng(seed)
+    size = 2 + sibs
+    founders, n = 2 * sibships + alone, sibships * size + alone
+    freq = rng.uniform(0.05, 0.5, m)
+    hap = (rng.random((founders, 2, m)) < freq)
+    X, family, pairs = np.empty((n, m)), np.r_[np.repeat(np.arange(sibships), size), sibships + np.arange(alone)], []
+    pick = lambda parent: np.where(rng.random(m) < 0.5, hap[parent, 0], hap[parent, 1]).astype(float)
+    for f in range(sibships):
+        at = f * size
+        X[at], X[at + 1] = hap[2 * f].sum(0), hap[2 * f + 1].sum(0)
+        for k in range(sibs):
+            X[at + 2 + k] = pick(2 * f) + pick(2 * f + 1)
+            pairs += [(at, at + 2 + k), (at + 1, at + 2 + k)] + [(at + 2 + j, at + 2 + k) for j in range(k)]
+    X[sibships * size:] = hap[2 * sibships:].sum(1)
+    pairs = np.array(pairs)
+    std = (X[:, :causal] - 2 * freq[:causal]) / np.sqrt(2 * freq[:causal] * (1 - freq[:causal]))
+    g = std @ rng.normal(0, np.sqrt(0.5 / causal), causal)
+    shared = rng.normal(0, np.sqrt(0.3), family.max() + 1)[family]
+    covar = np.column_stack([rng.normal(55, 8, n), rng.random(n) < 0.5]).astype(float)
+    q1 = g + shared + 0.02 * covar[:, 0] + rng.normal(0, np.sqrt(0.3), n)
+    q2 = 0.5 * g + shared + rng.normal(0, 0.7, n)
+    q2[rng.random(n) < 0.2] = np.nan
+    b = (g + 1.5 * shared + rng.normal(0, 0.6, n) > 0.9).astype(float)
+    Y, order = np.column_stack([q1, q2, b]), rng.permutation(n)            # relatives are not neighbours in the files
+    X, Y, covar, family = X[order], Y[order], covar[order], family[order]
+    first, second = np.argsort(order)[pairs].T
+    called = X.copy()
+    called[rng.random(X.shape) < missing_rate] = np.nan
+    ids = [f"p{i}" for i in range(n)]
+    write_bed(tmp / "geno", called, ids=ids, chrom=np.sort(np.resize(chromosomes, m)))
+    for name, table, names in (("pheno", Y, ["q1", "q2", "b"]), ("covar", covar, ["age", "sex"])):
+        with open(tmp / f"{name}.tsv", "w") as fh:
+            fh.write("FID IID " + " ".join(names) + "\n")
+            for who, row in zip(ids, table):
+                fh.write(f"f{who} {who} " + " ".join("NA" if not np.isfinite(v) else f"{v:.10g}" for v in row) + "\n")
+    with open(tmp / "pairs.txt", "w") as fh:
+        fh.write("#FID1 IID1 FID2 IID2 NSNP HETHET IBS0 KINSHIP\n")
+        fh.writelines(f"f{ids[a]} {ids[a]} f{ids[b]} {ids[b]} 1 0 0 0.25\n" for a, b in zip(first, second))
+    S = np.zeros((n, n))
+    S[first, second] = S[second, first] = 0.5
+    return {"tmp": tmp, "prefix": tmp / "geno", "X": called, "Y": Y, "names": ["q1", "q2", "b"], "covar": covar, "S": S,
+            "family": family, "causal": causal, "keep_rows": np.arange(n)}
