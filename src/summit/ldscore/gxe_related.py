@@ -28,23 +28,40 @@ class OneContextPairs:
         basis of the fixed effects with the intercept."""
         self.relatives, self.log = relatives, log
         self.environment = np.asarray(environment, dtype=np.float64)
-        self.features = FeaturePairs(relatives, rows, fixed, [np.ones((relatives.n, 1)), self.environment[:, None]],
-                                     min(threads or 1 << 16, len(allowed_cpus())),
-                                     residual=np.column_stack([self.environment ** 2, np.ones(relatives.n)]))
+        self.inputs = (relatives, rows, fixed, [np.ones((relatives.n, 1)), self.environment[:, None]],
+                       min(threads or 1 << 16, len(allowed_cpus())))
+        self.features = FeaturePairs(*self.inputs, residual=np.column_stack([self.environment ** 2, np.ones(relatives.n)]))
         self.add = self.features.add
         self.found: RelatedPairs | None = None
+        self.weighted: np.ndarray | None = None                            # the phenotypes weighted for the person-level moments
         self.entry: dict[str, Any] = {}
 
     def finish(self) -> None:
         self.found = self.features.kernels(KERNELS)
         self.entry = {**self.found.entry(0, self.log), "gram": self.found.gram().tolist()}
 
-    def trait(self, phenotype: np.ndarray) -> dict[str, Any]:
-        """What the moments of a trait say about the related people, with the part of the pairs in them."""
+    def part(self) -> FeaturePairs:
+        """The pairs for some of the variants of the pass, which `absorb` adds to the others."""
+        return FeaturePairs(*self.inputs)
+
+    def absorb(self, part: FeaturePairs) -> RelatedPairs:
+        self.features.absorb(part)
+        return part.kernels(KERNELS)
+
+    def person_left_out(self, phenotype: np.ndarray, annotations: np.ndarray) -> np.ndarray:
+        """What the pairs have in the products of the scores of the weighted phenotypes with those of the traits: weights x (features x
+        annotations) x traits."""
+        return np.stack([np.repeat(self.found.products(one, phenotype)[:2], annotations.shape[1], axis=0)
+                         for one in np.split(self.weighted, 2, axis=1)])
+
+    def trait(self, phenotype: np.ndarray, genetic: bool = True) -> dict[str, Any]:
+        """What the moments of a trait say about the related people, with the part of the pairs in them (0 in those of G and G×E without
+        `genetic`)."""
         e = self.environment
         products = np.column_stack([np.ones_like(e), e * e, 2.0 * e])
         return {**self.entry, "fourth_moments": fourth_moments(self.relatives, products).tolist(),
-                "moments": self.found.products(phenotype[:, None], phenotype[:, None])[:, 0].tolist()}
+                "moments": (self.found.products(phenotype[:, None], phenotype[:, None])[:, 0]
+                            * np.repeat([float(genetic), 1.0], len(KERNELS))).tolist()}
 
 
 def reference_entry(relatives: Relatives, inputs: ContextInputs, genotypes, devices: Sequence[str], threads: int | None,

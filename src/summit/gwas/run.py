@@ -11,6 +11,7 @@ import numpy as np
 from ..core import genotype as core_genotype
 from ..core import io as core_io
 from ..core import kinship
+from ..core import loco as core_loco
 from ..core import tables as core_tables
 from ..core import variants as core_variants
 from ..core.devices import choose_devices
@@ -84,7 +85,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
         if predictors is not None:
             loco = loco_mod.prepare(setup, predictors, *core_genotype.read_samples(setup.files), opts.threads)
             log.info(f"predictors of {loco.store.path}: {len(loco.store.chromosomes)} chromosome(s), {P} trait(s)")
-            relatives = loco.relatives_of(relatives)
+            relatives = loco.scores.relatives(setup.rows, setup.n_fam, relatives)
         if relatives is not None:
             related = related_mod.Related(setup, relatives, opts.threads, log)
             if loco is not None:
@@ -203,7 +204,7 @@ def _run_loco(loco, opts: Options, devices, outputs: Outputs, outputs_loco: Outp
     from . import device as device_pass
 
     total = None
-    for chromosome, a, b in loco.runs(first, stop):
+    for chromosome, a, b in ((c, first + a, first + b) for c, a, b in core_loco.runs(loco.single.bim["CHR"].iloc[first:stop])):
         setup = loco.setup(chromosome, log)
         split = loco_mod.SplitOutputs(outputs, outputs_loco, a - first, b - a)
         if devices:

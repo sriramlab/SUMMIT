@@ -68,6 +68,13 @@ class FeaturePairs:
                                    np.ascontiguousarray(own, dtype=np.float64), coefficient, self.first, self.second,
                                    self.products[k], self.toward[k], self.threads)
 
+    def absorb(self, other: "FeaturePairs") -> None:
+        """Add the variants that `other` met, for the same people and functions."""
+        self.variants += other.variants
+        for mine, its in ((self.products, other.products), (self.toward, other.toward), (self.square, other.square)):
+            for own, more in zip(mine, its):
+                own += more
+
     def kernels(self, terms: Sequence[tuple[int, int, int, float]]) -> "RelatedPairs":
         """K_t(a, b) for the components `terms`, each a group, two of its functions q and r, and kappa, then for the residual functions."""
         out = np.zeros((len(terms), self.relatives.pairs))

@@ -105,6 +105,7 @@ class GxEFitResult:
     crossblock_covariance: np.ndarray | None = None
     crossblock: dict[str, Any] | None = None
     relatives: dict[str, Any] | None = None         # the related people whose pairs the fit leaves out
+    predictor: dict[str, Any] | None = None         # the whole-genome predictors taken out of the trait's scores (summit.ldscore.gxe_loco)
     notes: tuple[str, ...] = ()
 
     def to_frame(self) -> pd.DataFrame:
@@ -1450,6 +1451,7 @@ def _equations_from_prepared_scores(
     trace_nxe: float | None = None,
     trace_nxe_sq: float | None = None,
     study_environment_moments: Mapping[str, Any] | None = None,
+    left_out: tuple[np.ndarray | float, np.ndarray | float] = (0.0, 0.0),
 ) -> tuple[GxENormalEquations, tuple[GxENormalEquations, ...]]:
     """Insert phenotype score moments into prepared reference templates.
 
@@ -1459,7 +1461,8 @@ def _equations_from_prepared_scores(
     (:func:`_classic_transport_plan`).  Deleted systems reuse the full study
     same-individual products; their correction drops the deleted block's LD
     scalar and, like the deleted Gram, normalizes retained rows by the
-    retained annotation masses and columns by the full ones.
+    retained annotation masses and columns by the full ones.  ``left_out``
+    is subtracted from the squared scores of X and of W.
     """
     annot = prepared.annotations
     m, k = annot.shape
@@ -1505,8 +1508,8 @@ def _equations_from_prepared_scores(
 
     score_full: dict[str, np.ndarray] = {}
     score_block: dict[str, np.ndarray] = {}
-    for key, score in {"x": sx, "w": sw}.items():
-        squared = score * score
+    for key, score, less in (("x", sx, left_out[0]), ("w", sw, left_out[1])):
+        squared = score * score - less
         if not np.all(np.isfinite(squared)):
             raise ValueError(f"score_{key} squared contains non-finite values.")
         score_full[key] = np.asarray(
@@ -1930,13 +1933,18 @@ def _load_score_table(
     n_samples: int,
     residual_rank: int,
     population_transfer: bool,
-) -> tuple[np.ndarray, np.ndarray | None]:
+    predictor: bool = False,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | float]:
+    """The scores, DNXE of a study with a population reference, and what the fit subtracts from the squared scores of a trait after a
+    whole-genome `predictor`."""
     table = _read_table(path)
     expected_columns = [
         "CHR", "SNP", "BP", "A1", "A2", "N", "DF", "SCORE_MODE", "SCORE"
     ]
     if population_transfer:
         expected_columns.append("DNXE")
+    if predictor:
+        expected_columns.append("REL_M")
     observed_columns = table.columns.astype(str).tolist()
     if observed_columns != expected_columns or len(set(observed_columns)) != len(observed_columns):
         raise ValueError(
@@ -1970,7 +1978,7 @@ def _load_score_table(
         if population_transfer
         else None
     )
-    return score, d_nxe
+    return score, d_nxe, _as_float_array(f"{label} REL_M", table["REL_M"], ndim=1) if predictor else 0.0
 
 
 _NXE_SE_NOTE = ("N×E has no standard error: {reason}. The SNP-block jackknife holds the N×E moment fixed and misses "
@@ -2157,22 +2165,11 @@ def _fit_prepared_trait(
     for key, path in supplied.items():
         if not path.is_file():
             raise FileNotFoundError(path)
-    score_x, d_nxe_x = _load_score_table(
-        supplied["gwas"],
-        prepared,
-        label="GWAS",
-        n_samples=study_n,
-        residual_rank=study_rank,
-        population_transfer=population_transfer,
-    )
-    score_w, d_nxe_w = _load_score_table(
-        supplied["gwis"],
-        prepared,
-        label="GWIS",
-        n_samples=study_n,
-        residual_rank=study_rank,
-        population_transfer=population_transfer,
-    )
+    predictor = moments.get("predictor")
+    (score_x, d_nxe_x, less_x), (score_w, d_nxe_w, less_w) = (
+        _load_score_table(supplied[key], prepared, label=key.upper(), n_samples=study_n, residual_rank=study_rank,
+                          population_transfer=population_transfer, predictor=predictor is not None)
+        for key in ("gwas", "gwis"))
 
     genetic_nxe: np.ndarray | None = None
     deleted_genetic_nxe: np.ndarray | None = None
@@ -2222,6 +2219,7 @@ def _fit_prepared_trait(
             if population_transfer
             else None
         ),
+        left_out=(less_x, less_w),
     )
     if related is not None:
         equations = _trait_without_pairs(equations, related)
@@ -2352,6 +2350,10 @@ def _fit_prepared_trait(
         without, with_ = ("LD scores", "statistics of the trait") if listed is None else ("statistics of the trait", "LD scores")
         notes.append(f"the {with_} leave out related people and the {without} were made without --pairs, which is right only when "
                      "their own people are unrelated; otherwise make them again with their own --pairs")
+    if predictor is not None:
+        low, high = (f"{100 * value:.0f}" for value in (min(predictor["variance_explained"]), max(predictor["variance_explained"])))
+        notes.append(f"the scores leave out what the other chromosomes predict ({predictor['directory']}), {low} to {high}% of the trait's "
+                     "variance; G is then the variance of the effects within chromosomes")
     record = _person_level.record(requested_person_level, status, diagnostics)
     between_record = {"requested": requested_crossblock, "status": crossblock_status,
                       "method": _crossblock.METHOD if crossblock_status == "applied" else None}
@@ -2371,6 +2373,7 @@ def _fit_prepared_trait(
         crossblock=between_record,
         relatives=None if related is None else {name: related[name] for name in
                                                 ("pairs", "people", "pairs_sha256", "genotype_relatedness", "moments")},
+        predictor=predictor,
         notes=tuple(notes),
     )
     return fit, equations
@@ -2660,6 +2663,8 @@ def write_fit(
         payload["crossblock_covariance"] = np.asarray(fit.crossblock_covariance).tolist()
     if fit.relatives is not None:
         payload["relatives"] = fit.relatives
+    if fit.predictor is not None:
+        payload["predictor"] = fit.predictor
     if fit.notes:
         payload["notes"] = list(fit.notes)
     if fit.coefficient_standard_errors is not None:

@@ -16,7 +16,7 @@ import re
 import stat
 import tempfile
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -30,6 +30,7 @@ from ..core import genotype, kinship
 from ..core.devices import choose_devices, free_device_memory
 from ..core.genotype import BedFile, require_plink1
 from ..core.products import FINE
+from ..core.loco import LocoStore, runs
 from ..core.relatives import read_relatives
 from ..inference.gxe import (
     _population_same_individual_products,
@@ -48,6 +49,7 @@ from .gwe_ldscore import (
     classic_environment_moments,
     read_env_and_cov,
 )
+from .gxe_loco import OneContextPredictors
 from .gxe_related import OneContextPairs
 
 
@@ -903,9 +905,11 @@ def _score_one_genotype_pass_products(
     feature_nxe_x: np.ndarray | None,
     feature_nxe_w: np.ndarray | None,
     pairs: OneContextPairs | None = None,
+    after: OneContextPredictors | None = None,
 ) -> dict[str, Any]:
     """The pass on GPUs, or on the CPU without `devices`: the features' moments and scores come from exact products of the genotypes
-    with columns of people (`gwe_ldscore_device`), so blocks may have any width. `pairs` collects the products of related people."""
+    with columns of people (`gwe_ldscore_device`), so blocks may have any width. `pairs` collects the products of related people. With
+    `after` the scores have more columns, of the traits less the predictors of the other chromosomes."""
     n, missing_calls = len(row_selection), 0
     inputs = ContextInputs(
         rows=np.asarray(row_selection, dtype=np.int64), n=n, ddof=int(reference.payload["environment_transform"]["ddof"]),
@@ -922,11 +926,22 @@ def _score_one_genotype_pass_products(
         if feature_nxe_x is not None and feature_nxe_w is not None:
             feature_nxe_x[start:end], feature_nxe_w[start:end] = facts["diagonal"]
         missing_calls += int(facts["missing"].sum())
-        if pairs is not None:
-            pairs.add(facts["packed"], *facts["pairs"])
+        if add is not None:
+            add(facts["packed"], *facts["pairs"])
 
-    evidence = feature_pass(devices or ("cpu",), genotypes, inputs, keep, free_bytes=free_device_memory(devices),
-                            reader_threads=max(1, min(16, num_threads or 4)))
+    how = dict(free_bytes=free_device_memory(devices), reader_threads=max(1, min(16, num_threads or 4)))
+    add = None if pairs is None else pairs.add
+    if after is None:
+        evidence = feature_pass(devices or ("cpu",), genotypes, inputs, keep, **how)
+    else:
+        evidence = {}
+        for chromosome, first, stop in runs(reference.variants["CHR"]):
+            left, part = after.left(chromosome), None if pairs is None else pairs.part()
+            add = None if part is None else part.add
+            one = feature_pass(devices or ("cpu",), genotypes, replace(inputs, phenotype=np.column_stack([phenotype_matrix, left])),
+                               keep, first=first, stop=stop, **how)
+            evidence = {name: value + evidence.get(name, 0) if isinstance(value, int) else value for name, value in one.items()}
+            after.finish(chromosome, first, stop, left, None if part is None else pairs.absorb(part))
     return {"execution_mode": "devices_one_pass" if devices else "products_one_pass", "genotype_passes": 1,
             "missing_genotype_calls": missing_calls, **evidence}
 
@@ -950,6 +965,7 @@ def _score_one_genotype_pass(
     backend_diagnostics: dict[str, Any] | None = None,
     devices: Sequence[str] = (),
     pairs: OneContextPairs | None = None,
+    after: OneContextPredictors | None = None,
 ) -> (
     tuple[np.ndarray, np.ndarray]
     | tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
@@ -977,7 +993,8 @@ def _score_one_genotype_pass(
         )
     if not np.all(np.isfinite(phenotype_matrix)):
         raise ValueError("Phenotype matrix contains non-finite values.")
-    score_bytes = 2 * m * phenotype_matrix.shape[1] * np.dtype(np.float64).itemsize
+    columns = phenotype_matrix.shape[1] + (0 if after is None else after.y.shape[1])
+    score_bytes = 2 * m * columns * np.dtype(np.float64).itemsize
     if score_bytes > _MAX_IN_MEMORY_SCORE_BYTES:
         raise MemoryError(
             "Wide GxE scoring would allocate "
@@ -985,8 +1002,7 @@ def _score_one_genotype_pass(
             f"the {_MAX_IN_MEMORY_SCORE_BYTES / 1024**3:.1f} GiB safety limit. "
             "Select fewer phenotype columns per batch."
         )
-    score_x = np.empty((m, phenotype_matrix.shape[1]), dtype=np.float64)
-    score_w = np.empty((m, phenotype_matrix.shape[1]), dtype=np.float64)
+    score_x, score_w = np.empty((m, columns), dtype=np.float64), np.empty((m, columns), dtype=np.float64)
     feature_nxe_x = (
         np.empty(m, dtype=np.float64) if return_feature_nxe else None
     )
@@ -1004,7 +1020,8 @@ def _score_one_genotype_pass(
         reference=reference, row_selection=row_selection, environment=environment, fixed_basis=fixed_basis,
         phenotype_matrix=phenotype_matrix, eps_var=eps_var, num_threads=num_threads, exact_reference=exact_reference,
         score_x=score_x, score_w=score_w, feature_nxe_x=feature_nxe_x, feature_nxe_w=feature_nxe_w)
-    native_module = None if devices or pairs is not None or genotype_descriptors is None else _direct_native_score_module(reference)
+    native_module = (None if devices or pairs is not None or after is not None or genotype_descriptors is None else
+                     _direct_native_score_module(reference))
     if native_module is not None:
         return finish(_score_one_genotype_pass_native(
             native_module=native_module, genotype_descriptors=genotype_descriptors, step_size=step_size,
@@ -1015,7 +1032,7 @@ def _score_one_genotype_pass(
                         descriptor=None if genotype_descriptors is None else genotype_descriptors[".bed"])
     try:
         with threadpool_limits(limits=num_threads) if num_threads is not None else nullcontext():
-            return finish(_score_one_genotype_pass_products(devices=devices, genotypes=genotypes, pairs=pairs, **common))
+            return finish(_score_one_genotype_pass_products(devices=devices, genotypes=genotypes, pairs=pairs, after=after, **common))
     finally:
         genotypes.close()
 
@@ -1079,27 +1096,30 @@ def _population_design_moments(
 
 
 def _related_people(pairs: str | os.PathLike | None, prefix: str, rows: np.ndarray, environment: np.ndarray, fixed_basis: np.ndarray,
-                    threads: int | None, log: Callable[[str], None]) -> OneContextPairs | None:
-    """The related people of --pairs among those analysed."""
-    if pairs is None:
+                    threads: int | None, log: Callable[[str], None], after: OneContextPredictors | None = None) -> OneContextPairs | None:
+    """The related people of --pairs among those analysed, or those of the predictors `after`."""
+    people = read_fam_sample_ids(prefix + ".fam")
+    listed = None if pairs is None else read_relatives(pairs, *(people[name].astype(str).to_numpy() for name in ("FID", "IID")))
+    if after is not None:
+        listed = after.scores.relatives(rows, len(people), listed)
+    if listed is None:
         kinship.look(genotype.resolve_genotypes(prefix), rows, threads, kinship.lines(log))
         return None
-    people = read_fam_sample_ids(prefix + ".fam")
-    listed = read_relatives(pairs, *(people[name].astype(str).to_numpy() for name in ("FID", "IID")))
     fixed = np.column_stack([np.full(len(rows), 1.0 / math.sqrt(float(len(rows)))), fixed_basis])
     return OneContextPairs(listed.among(rows), rows, environment, fixed, threads, log)
 
 
 def _person_level_phenotypes(
-    phenotype: np.ndarray, environment: np.ndarray, fixed_basis: np.ndarray, related: OneContextPairs | None = None
+    phenotype: np.ndarray, environment: np.ndarray, fixed_basis: np.ndarray, related: OneContextPairs | None = None,
+    after: OneContextPredictors | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Weighted phenotypes and genotype-free aggregates of the N×E standard errors (summit.context.person_level).
 
     The residual design of the classic model is ``D = (E^2, 1)``, so the diagonal functions are ``f = (E^2, 1, 1)``
     (the last is the normalization ``y'y``). Returns the two distinct weighted phenotypes of every trait,
     ``E^2 eps y`` then ``eps y`` (n x 2T, projected like the phenotype so both backends score them; a projected
-    feature gives the same score either way), and ``s_ff`` (T, 3, 3), ``w_fh`` (T, 3, 2). With ``related`` people, the
-    weighted phenotypes are kept there as they are before the projection.
+    feature gives the same score either way), and ``s_ff`` (T, 3, 3), ``w_fh`` (T, 3, 2). ``related`` and
+    ``after`` keep the weighted phenotypes as they are before the projection.
     """
     y = np.asarray(phenotype, dtype=np.float64)
     if y.ndim == 1:
@@ -1111,11 +1131,18 @@ def _person_level_phenotypes(
     if related is not None:
         extra, s_ff, w_fh = with_relatives(related.relatives, y, design, functions, eps, s_ff, w_fh)
         weighted[related.relatives.people] += np.concatenate([extra[:, 0], extra[:, 1]], axis=1)
-        related.weighted = weighted.copy()
+    for keeper in (related, after):
+        if keeper is not None:
+            keeper.weighted = weighted.copy()
     n = y.shape[0]
     basis = np.column_stack([np.full(n, 1.0 / math.sqrt(float(n))), np.asarray(fixed_basis, dtype=np.float64)])
     weighted -= basis @ (basis.T @ weighted)
     return np.asfortranarray(weighted), s_ff, w_fh
+
+
+def _annotations(reference: _ValidatedReference) -> np.ndarray:
+    return reference.diagonal.loc[:, [f"ANNOT_{index}" for index in range(len(reference.payload["annotation_names"]))]].to_numpy(
+        dtype=np.float64)
 
 
 def _person_level_blocks(
@@ -1127,27 +1154,25 @@ def _person_level_blocks(
     s_ff: np.ndarray,
     w_fh: np.ndarray,
     residual_rank: int,
-    phenotype: np.ndarray | None = None,
-    related: OneContextPairs | None = None,
+    less: np.ndarray | None = None,
 ) -> list[dict[str, Any]]:
     """One ``person_level`` moments block per trait: ``y_fc[f, c] = r sum_j a_c(j) s^v_f(j) s(j) / mass_c`` from the
-    scores of the weighted phenotypes (columns E^2 block then 1 block) and of the trait, without the pairs of ``related``
-    people, for which it takes the ``phenotype``."""
+    scores of the weighted phenotypes (columns E^2 block then 1 block) and of the trait, ``less`` (weights x components x
+    traits) what these products hold besides those of different, unlisted people and of each person with themselves."""
     names = tuple(str(value) for value in reference.payload["annotation_names"])
-    weight_columns = [f"ANNOT_{index}" for index in range(len(names))]
-    annotations = reference.diagonal.loc[:, weight_columns].to_numpy(dtype=np.float64)
+    annotations = _annotations(reference)
     masses = annotations.sum(axis=0, dtype=np.float64)
     traits = score_x.shape[1]
     rank = float(residual_rank)
+    less = np.zeros((2, 2 * len(names), traits)) if less is None else less
     blocks = []
     for t in range(traits):
         rows = []
-        for column in (t, traits + t, traits + t):          # f = (E^2, 1, 1)
+        for weight in (0, 1, 1):                            # f = (E^2, 1, 1)
+            column = weight * traits + t
             genetic = annotations.T @ (weighted_x[:, column] * score_x[:, t])
             interaction = annotations.T @ (weighted_w[:, column] * score_w[:, t])
-            rows.append(np.concatenate([genetic, interaction]) * rank / np.concatenate([masses, masses]))
-            if related is not None:
-                rows[-1] -= np.repeat(related.found.products(related.weighted[:, [column]], phenotype[:, [t]])[:2, 0], len(names))
+            rows.append(np.concatenate([genetic, interaction]) * rank / np.concatenate([masses, masses]) - less[weight, :, t])
         y_fc = np.asarray(rows)
         if not np.all(np.isfinite(y_fc)):
             raise RuntimeError("Person-level moments are non-finite.")
@@ -1408,7 +1433,7 @@ def score_phenotype_from_reference(
         if person_level:
             person_block = _person_level_blocks(
                 reference, score_x[:, :1], score_w[:, :1], score_x[:, 1:], score_w[:, 1:], s_ff, w_fh, study_rank,
-                phenotype[:, None], related,
+                None if related is None else related.person_left_out(phenotype[:, None], _annotations(reference)),
             )[0]
             score_x = np.ascontiguousarray(score_x[:, 0])
             score_w = np.ascontiguousarray(score_w[:, 0])
@@ -1574,7 +1599,9 @@ def _write_wide_score_bundles(
     staging_dir: Path,
     person_blocks: Sequence[Mapping[str, Any]] | None = None,
     related_blocks: Sequence[Mapping[str, Any]] | None = None,
+    after: OneContextPredictors | None = None,
 ) -> dict[str, GxEPhenotypeScoreArtifacts]:
+    """Every value has one entry per target. With `after` the second half are the traits after their predictors."""
     trait_count = len(traits)
     expected_score_shape = (len(reference.variants), trait_count)
     if score_x.shape != expected_score_shape or score_w.shape != expected_score_shape:
@@ -1604,6 +1631,9 @@ def _write_wide_score_bundles(
             gwis = base.copy()
             gwas["SCORE"] = score_x[:, index]
             gwis["SCORE"] = score_w[:, index]
+            predicted = -1 if after is None else index - trait_count // 2
+            if predicted >= 0:
+                gwas["REL_M"], gwis["REL_M"] = after.left_out(predicted)
             temporary_gwas = _write_dataframe_temp(gwas, gwas_target, staging_dir)
             temporary_pairs.append((temporary_gwas, gwas_target))
             temporary_gwis = _write_dataframe_temp(gwis, gwis_target, staging_dir)
@@ -1611,7 +1641,7 @@ def _write_wide_score_bundles(
             moments = {
                 "kind": _MOMENTS_KIND,
                 "schema_version": int(reference.payload["schema_version"]),
-                "phenotype": trait,
+                "phenotype": trait if predicted < 0 else traits[predicted],
                 "n_samples": int(reference.payload["n_samples"]),
                 "residual_rank": int(reference.payload["residual_rank"]),
                 "feature_convention": reference.payload["feature_convention"],
@@ -1632,6 +1662,8 @@ def _write_wide_score_bundles(
                 moments["person_level"] = dict(person_blocks[index])
             if related_blocks is not None:
                 moments["relatives"] = dict(related_blocks[index])
+            if predicted >= 0:
+                moments["predictor"] = after.entry(predicted)
             temporary_moments = _write_json_temp(moments, moments_target, staging_dir)
             temporary_pairs.append((temporary_moments, moments_target))
             results[trait] = GxEPhenotypeScoreArtifacts(
@@ -1686,6 +1718,7 @@ def score_phenotypes_from_reference(
     person_level: bool = True,
     device: str = "cpu",
     pairs: str | os.PathLike | None = None,
+    predictors: str | os.PathLike | None = None,
     log: Callable[[str], None] = lambda text: None,
 ) -> dict[str, GxEPhenotypeScoreArtifacts]:
     """Score an all-complete wide quantitative phenotype table in one BED pass.
@@ -1698,7 +1731,9 @@ def score_phenotypes_from_reference(
     N×E standard errors (summit.context.person_level).  ``device`` says where
     the genotype products run (summit.core.devices.DEVICE_HELP).  ``pairs`` is
     a table of related people (summit.core.relatives), whose pairs the fit then
-    leaves out (summit.context.related).
+    leaves out (summit.context.related).  ``predictors`` is the output of
+    summit pgs loco, with which each trait also gets the scores of what the
+    other chromosomes do not predict (summit.ldscore.gxe_loco), as loco.TRAIT.
     """
 
     step_size = int(step_size)
@@ -1726,12 +1761,14 @@ def score_phenotypes_from_reference(
     missing_columns = [trait for trait in traits if trait not in available]
     if missing_columns:
         raise ValueError(f"Wide phenotype file is missing selected trait columns {missing_columns}.")
-    targets = _wide_targets(output_prefix, traits)
+    targets = _wide_targets(output_prefix, [*traits, *(f"loco.{trait}" for trait in traits if predictors is not None)])
 
     def run(
         stage_dir: Path, resources: ExitStack
     ) -> dict[str, GxEPhenotypeScoreArtifacts]:
         reference = _validate_reference_manifest(reference_manifest)
+        if predictors is not None and reference.payload["feature_convention"] != "standardized_projected":
+            raise ValueError("--loco needs LD scores with standardized features, the default of summit ldscore gxe.")
         stable_prefix, stable_descriptors, stable_state = resources.enter_context(
             _stable_genotype_prefix(prefix, stage_dir)
         )
@@ -1744,7 +1781,7 @@ def score_phenotypes_from_reference(
             covar_path=covar_path,
             missing_values=tuple(str(value) for value in missing_values),
         )
-        scored_columns = len(traits) * (3 if person_level else 1)
+        scored_columns = len(traits) * ((3 if person_level else 1) + (predictors is not None))
         estimated_working_bytes = (
             6 * len(row_selection) * scored_columns * np.dtype(np.float64).itemsize
             + 2 * len(reference.variants) * scored_columns * np.dtype(np.float64).itemsize
@@ -1770,10 +1807,16 @@ def score_phenotypes_from_reference(
         if validated_traits != traits:
             raise RuntimeError("Wide phenotype trait order changed during validation.")
         score_backend: dict[str, Any] = {}
-        related = _related_people(pairs, stable_prefix, row_selection, environment, fixed_basis, num_threads, log)
+        after = None
+        if predictors is not None:
+            people = read_fam_sample_ids(stable_prefix + ".fam").iloc[row_selection]
+            after = OneContextPredictors(
+                os.fspath(predictors), traits, phenotype, environment, *(people[name].astype(str) for name in ("FID", "IID")),
+                np.column_stack([np.full(len(row_selection), 1.0 / math.sqrt(float(len(row_selection)))), fixed_basis]))
+        related = _related_people(pairs, stable_prefix, row_selection, environment, fixed_basis, num_threads, log, after)
         scored = phenotype
         if person_level:
-            weighted, s_ff, w_fh = _person_level_phenotypes(phenotype, environment, fixed_basis, related)
+            weighted, s_ff, w_fh = _person_level_phenotypes(phenotype, environment, fixed_basis, related, after)
             scored = np.asfortranarray(np.column_stack([phenotype, weighted]))
         score_x, score_w = _score_one_genotype_pass(
             prefix=stable_prefix,
@@ -1790,18 +1833,21 @@ def score_phenotypes_from_reference(
             backend_diagnostics=score_backend,
             devices=devices,
             pairs=related,
+            after=after,
         )
         if related is not None:
             related.finish()
+        t = len(traits)
+        rounds = [(slice(0, t), None if related is None else lambda annotations: related.person_left_out(phenotype, annotations))]
+        if after is not None:
+            rounds.append((slice(scored.shape[1], None), after.person_left_out))
         person_blocks = None
         if person_level:
-            t = len(traits)
-            person_blocks = _person_level_blocks(
-                reference, score_x[:, :t], score_w[:, :t], score_x[:, t:], score_w[:, t:], s_ff, w_fh,
-                int(reference.payload["residual_rank"]), phenotype, related,
-            )
-            score_x = np.ascontiguousarray(score_x[:, :t])
-            score_w = np.ascontiguousarray(score_w[:, :t])
+            weights = slice(t, 3 * t)
+            person_blocks = [block for columns, less in rounds for block in _person_level_blocks(
+                reference, score_x[:, columns], score_w[:, columns], score_x[:, weights], score_w[:, weights], s_ff, w_fh,
+                int(reference.payload["residual_rank"]), None if less is None else less(_annotations(reference)))]
+        score_x, score_w = (np.concatenate([scores[:, columns] for columns, _ in rounds], axis=1) for scores in (score_x, score_w))
         _validate_genotype_files(stable_prefix, reference)
         _assert_stable_genotype_snapshot(stable_descriptors, stable_state)
         # Match the scalar scorer's dot-product reduction exactly for each
@@ -1827,17 +1873,19 @@ def score_phenotypes_from_reference(
             raise RuntimeError("Wide phenotype normalization failed the q_residual=rank contract.")
         return _write_wide_score_bundles(
             reference=reference,
-            traits=traits,
-            score_x=np.asarray(score_x, dtype=np.float64),
-            score_w=np.asarray(score_w, dtype=np.float64),
-            q_nxe=q_nxe,
-            q_residual=q_residual,
-            residual_fraction=residual_fraction,
+            traits=tuple(targets),
+            score_x=score_x,
+            score_w=score_w,
+            q_nxe=np.tile(q_nxe, len(rounds)),
+            q_residual=np.tile(q_residual, len(rounds)),
+            residual_fraction=np.tile(residual_fraction, len(rounds)),
             score_backend=score_backend,
             targets=targets,
             staging_dir=stage_dir,
             person_blocks=person_blocks,
-            related_blocks=None if related is None else [related.trait(phenotype[:, index]) for index in range(len(traits))],
+            related_blocks=None if related is None else [
+                related.trait(phenotype[:, index], genetic=columns.start == 0) for columns, _ in rounds for index in range(t)],
+            after=after,
         )
 
     return _with_wide_output_lock(output_prefix, targets, run)

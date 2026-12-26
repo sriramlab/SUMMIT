@@ -15,16 +15,19 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Sequence
+from typing import Iterator, Sequence
 
 import numpy as np
 
 from . import io as core_io
 from . import tables as core_tables
+from .genotype import canonical_chromosome, chromosome_group
 from .relatives import Relatives
 
 KIND = "loco"
 SCHEMA = 1
+MOST_RUNS = 200                         # runs of variants of one chromosome in the genotype files
+FEWEST = 100                            # people (cases of a 0/1 trait) for each predictor in use; a trait with fewer uses its own
 
 
 def store_path(prefix: str | os.PathLike) -> Path:
@@ -87,3 +90,96 @@ class LocoStore:
         if people.n_rows != self.scores.shape[2]:
             raise core_tables.TableError(f"{self.path}: people.tsv does not have one row per person of scores.npy")
         return people.find(fid, iid)
+
+
+class Predictions:
+    """What a store predicts for the people of an analysis, people x `used`: its traits first and in their order, then the others."""
+
+    def __init__(self, store: LocoStore, traits: Sequence[str], fid, iid) -> None:
+        absent = [name for name in traits if name not in store.traits]
+        if absent:
+            raise core_tables.TableError(f"{store.path} has no predictor of {', '.join(absent[:5])}{' ...' if len(absent) > 5 else ''}; "
+                                         "run summit pgs loco with every trait, or choose traits with --trait")
+        self.store, self.at = store, store.find(np.asarray(fid, dtype=object), np.asarray(iid, dtype=object))
+        lost = int((self.at < 0).sum())
+        if lost:
+            raise core_tables.TableError(f"{lost} of the {self.at.size} people analysed are not in {store.path}; make the predictors with "
+                                         "the same genotype samples, --covar and --keep")
+        index = [store.traits.index(name) for name in traits]
+        self.used = np.array(index + [t for t in range(len(store.traits)) if t not in index])
+        self.total = np.zeros((self.at.size, self.used.size))
+        for chromosome in range(len(store.chromosomes)):
+            self.total += self._part(chromosome)
+        self.whole = np.flatnonzero(np.isfinite(self.total).all(axis=0))   # a predictor of everyone can serve every trait
+
+    def _part(self, chromosome: int) -> np.ndarray:
+        out = np.empty((self.at.size, self.used.size))
+        for column, trait in enumerate(self.used):
+            out[:, column] = self.store.scores[trait, chromosome][self.at]
+        return out
+
+    def left_out(self, chromosome: str) -> list[int]:
+        """The store's chromosomes that a test of `chromosome` leaves out: that one, whichever name PLINK gave it, and for X also
+        the regions it shares with Y."""
+        group = chromosome_group(chromosome)
+        return [c for c, name in enumerate(self.store.chromosomes) if chromosome_group(name) == group]
+
+    def others(self, chromosome: str) -> np.ndarray:
+        """The sum over the other chromosomes."""
+        out = self.total
+        for c in self.left_out(chromosome):
+            out = out - self._part(c)
+        return out
+
+    def relatives(self, rows: np.ndarray, n: int, listed: Relatives | None) -> Relatives | None:
+        """The related people, by position among the `n` of the genotype files, that the scores leave out of each other's; `rows` are the
+        positions of the people analysed. `listed` are those of --pairs, which have to be the same."""
+        held = self.store.relatives
+        if held is None:
+            if listed is not None:
+                raise core_tables.TableError(f"{self.store.path} was made without --pairs, so that the scores of relatives hold each "
+                                             "other's traits; run summit pgs loco with the same --pairs first")
+            return None
+
+        def placed(pairs: Relatives) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            first, second = np.sort(rows[np.stack([pairs.first, pairs.second])], axis=0)
+            order = np.lexsort((second, first))
+            return first[order], second[order], pairs.relatedness[order]
+
+        first, second, relatedness = placed(held.among(self.at))
+        if listed is not None:
+            ours = placed(listed.among(rows))
+            if not (np.array_equal(ours[0], first) and np.array_equal(ours[1], second)
+                    and np.allclose(ours[2], relatedness, rtol=0.0, atol=1e-3)):
+                raise core_tables.TableError(f"--pairs lists other related people than those of {self.store.path}, or other values for "
+                                             "them; leave --pairs out to use those, or make the predictors with this table")
+        return Relatives(n, first, second, relatedness)
+
+
+def runs(chromosomes: Sequence[str]) -> Iterator[tuple[str, int, int]]:
+    """The runs of variants of one chromosome among those with these labels, as (chromosome, first, stop)."""
+    labels = canonical_chromosome(chromosomes)
+    edges = np.r_[0, np.flatnonzero(labels[1:] != labels[:-1]) + 1, labels.size]
+    if edges.size - 1 > MOST_RUNS:
+        raise core_tables.TableError("--loco needs genotype files sorted by chromosome")
+    for a, b in zip(edges, edges[1:]):
+        yield str(labels[a]), int(a), int(b)
+
+
+def varied(values: np.ndarray) -> int:
+    """How many of the people do not have the most common value of a trait."""
+    return int(values.size - np.unique(values, return_counts=True)[1].max())
+
+
+def slopes(x: np.ndarray, y: np.ndarray, own: np.ndarray, people: np.ndarray) -> np.ndarray:
+    """The least-squares slopes (predictors x traits) of the traits y on the predictors x, both after the covariates. Column own[t] of x
+    is the predictor of trait t itself, the only one in use when the trait has fewer than FEWEST `people` for each of them."""
+    size = np.sqrt(np.einsum("ij,ij->j", x, x))
+    size[size == 0] = 1.0
+    gram, toward, g = x.T @ x / np.outer(size, size), x.T @ y / size[:, None], np.zeros((x.shape[1], y.shape[1]))
+    one_each = own, np.arange(own.size)
+    g[one_each] = toward[one_each]
+    many = people >= FEWEST * x.shape[1]
+    if many.any():
+        g[:, many] = np.linalg.pinv(gram, rcond=1e-6, hermitian=True) @ toward[:, many]
+    return g / size[:, None]

@@ -98,8 +98,8 @@ def _sumstats_gxe(ctx: Context) -> list[Call]:
     population = "--gxe-population-reference" in ctx.extra
     if population and len(traits) > 1:
         raise core_cli.CommandError("--gxe-population-reference scores one trait per run; give one --trait")
-    names = ["geno", "contexts", "covar", "pheno", "trait", "pairs", "nxe_se", "device", "threads", "memory_gib", "quiet"]
-    mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno", pairs="--pairs",
+    names = ["geno", "contexts", "covar", "pheno", "trait", "pairs", "loco", "nxe_se", "device", "threads", "memory_gib", "quiet"]
+    mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno", pairs="--pairs", loco="--gxe-loco",
                    trait="--gxe-pheno-col" if population else "--gxe-pheno-cols", nxe_se="--gxe-nxe-se")
     calls = find_relatives(ctx) if len(contexts) > 1 else []
     for context in contexts:
@@ -127,7 +127,7 @@ route("ldscore", "gxe", {
 route("sumstats", "gxe", {
     "": Step((), "additive and interaction statistics of each trait and context, and the moments the fit needs "
                  "(OUT.TRAIT.gxe.gwas.tsv.gz, .gxe.gwis.tsv.gz, .gxe.moments.json)",
-             {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "pairs", "nxe_se",
+             {n: None for n in ("ldscores", "geno", "contexts", "context", "covar", "pheno", "trait", "pairs", "loco", "nxe_se",
                                 "device", "threads", "memory_gib", "quiet")},
              ("ldscores", "geno", "contexts", "pheno", "out"), build=_sumstats_gxe, older="--gxe-score-reference",
              replaces=False)},

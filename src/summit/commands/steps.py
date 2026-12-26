@@ -94,6 +94,8 @@ OPTION_HELP = {
                      help="summary statistics: text tables, or a summit sumstats output as PREFIX.sumstats:TRAIT"),
     "pairs": dict(help="related people: a table with IID1 IID2 [FID1 FID2] and KINSHIP or RELATEDNESS, as KING writes it, or auto to "
                        "find them in the genotypes"),
+    "loco": dict(metavar="PREFIX", help="the predictors written by summit pgs loco: also score each trait less what the other chromosomes "
+                                        "predict, for smaller standard errors, and write OUT.loco.TRAIT.* for summit fit"),
     "config": dict(help="JSON file listing the inputs of this step (its format is on the wiki page of the step)"),
     "weights": dict(help="polygenic-score weights made by summit pgs"),
     "method": dict(help="estimator for binary traits: pcgc (default), liability, pcgc-inverse, pcgc-basis or pcgc-ld"),

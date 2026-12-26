@@ -458,6 +458,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    gxe.add_argument("--gxe-loco", default=None, type=str, metavar="PREFIX",
+                        help="With --gxe-score-reference: the predictors of summit pgs loco. Each trait also gets the scores of what "
+                             "the other chromosomes do not predict (OUT.loco.TRAIT.*), which the fit takes like the others.")
+
     cross.add_argument("--ldscores-h2-1", default=None, type=str,
                        help=("Cross-population rg (with --ldscores-h2-2): --ldscores holds the cross LD scores of the "
                              "two traits' samples (e.g. `summit admixed-ld compose --cross-source`), and trait 1's h2 is "
@@ -1123,6 +1127,7 @@ def _dispatch_gxe_score(args, log):
         artifacts = score_phenotypes_from_reference(
             **common,
             pheno_cols=columns,
+            predictors=args.gxe_loco,
         )
     log._log(
         f"[gxe:score] wrote {len(artifacts)} phenotype score/moment triplet(s) "
@@ -3517,6 +3522,9 @@ def main():
         log._log(
             "!!! --gxe-population-reference is valid only with --gxe-score-reference. !!!"
         )
+        raise SystemExit(1)
+    if args.gxe_loco is not None and (args.gxe_population_reference or not gxe_score_mode):
+        log._log("!!! --gxe-loco is valid only with --gxe-score-reference, and not with --gxe-population-reference. !!!")
         raise SystemExit(1)
     if args.gxe_env_cols is not None:
         if not gxe_trace_mode:

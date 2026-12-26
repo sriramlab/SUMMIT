@@ -181,10 +181,10 @@ class _FeatureWorker:
 
 
 def feature_pass(devices: Sequence[str], genotypes, inputs: ContextInputs, keep: Callable[[int, int, dict], None], *,
-                 free_bytes: int, reader_threads: int = 4) -> dict:
-    """`ContextSums.features` of every variant in one pass over `genotypes` (a `summit.core.genotype` file): `keep` gets
-    start, stop and the facts of each block, with its genotypes as "packed", in the order of the file. `free_bytes` is the memory
-    of each GPU, 0 for the CPU. Returns the evidence of the run."""
+                 free_bytes: int, reader_threads: int = 4, first: int = 0, stop: int | None = None) -> dict:
+    """`ContextSums.features` of every variant, or those from `first` to `stop` - 1, in one pass over `genotypes` (a
+    `summit.core.genotype` file): `keep` gets start, stop and the facts of each block, with its genotypes as "packed", in the order of
+    the file. `free_bytes` is the memory of each GPU, 0 for the CPU. Returns the evidence of the run."""
     n, n_total, columns = inputs.n, genotypes.n_samples, 2 * (4 * inputs.fixed + 6) + 2 * inputs.traits
     width = CPU_BLOCK if not free_bytes else block_width(
         free_bytes, fixed=16 * n * (inputs.fixed + inputs.person_columns) + (3 << 30),
@@ -193,10 +193,11 @@ def feature_pass(devices: Sequence[str], genotypes, inputs: ContextInputs, keep:
     pipeline = BlockPipeline(devices, lambda index: _FeatureWorker(inputs, devices[index], n_total), genotypes,
                              reader_threads=reader_threads)
     try:
-        for start in range(0, genotypes.n_variants, width):
-            stop = min(genotypes.n_variants, start + width)
-            pipeline.submit(start, stop, lambda worker, packed: worker.features(packed),
-                            then=lambda facts, start=start, stop=stop: keep(start, stop, facts))
+        last = genotypes.n_variants if stop is None else stop
+        for start in range(first, last, width):
+            end = min(last, start + width)
+            pipeline.submit(start, end, lambda worker, packed: worker.features(packed),
+                            then=lambda facts, start=start, end=end: keep(start, end, facts))
         pipeline.wait()
         return pipeline.evidence()
     finally:
