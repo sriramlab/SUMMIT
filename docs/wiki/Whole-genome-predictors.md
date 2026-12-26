@@ -29,7 +29,7 @@ PCGC models do not read the first. The statistics that BOLT-LMM or REGENIE made 
 [scaled for `summit fit`](Input-files.md#statistics-of-mixed-model-programs).
 
 `summit sumstats gxe` takes the same predictors for [G×E models](GxE-models.md#after-whole-genome-predictors). The standard errors of
-G×E then fall by up to the share of the trait's variance that the predictors explain.
+G×E then fall by roughly the share of the trait's variance that the predictors explain.
 
 ## The predictors
 
