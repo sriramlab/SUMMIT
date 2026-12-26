@@ -1265,7 +1265,7 @@ def test_opt_in_native_reference_matches_python_artifacts(tmp_path):
         expected_score_mode = (
             "native_fused_sealed_scale_one_pass"
             if native_score_eligible
-            else "python_numpy_one_pass"
+            else "products_one_pass"
         )
         assert score_backend["execution_mode"] == expected_score_mode
         if expected_score_mode == "native_fused_sealed_scale_one_pass":

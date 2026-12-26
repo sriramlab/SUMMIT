@@ -166,8 +166,6 @@ FLAT = [5, 8, 9, 17]
 
 def test_a_block_with_as_many_variants_as_people(tmp_path):
     """Its genotypes must not be taken for a transposed matrix."""
-    from bed_reader import open_bed
-    from summit.ldscore.gxe_score import _read_genotype_block
     people = 40
     calls = np.random.default_rng(3).binomial(2, 0.4, (people + 9, people)).astype(np.int8)
     _write_matching_bed(tmp_path / "g", calls)
@@ -178,11 +176,6 @@ def test_a_block_with_as_many_variants_as_people(tmp_path):
     other = _run(tmp_path, tmp_path / "other", step_size=17, **options)
     for name in ("inv_sqrt_resvar_x_all", "inv_sqrt_resvar_w_all", "corr_xw_all"):
         np.testing.assert_allclose(getattr(square, name), getattr(other, name), rtol=1e-10, err_msg=name)
-    with open_bed(tmp_path / "g.bed") as bed:
-        block = _read_genotype_block(bed, np.arange(people), 0, people, genotype_scale="empirical", ddof=1, eps_var=1e-10,
-                                     num_threads=1)
-    x = calls[:people].T - calls[:people].mean(axis=1)
-    np.testing.assert_allclose(block, x / x.std(axis=0, ddof=1), atol=1e-12)
 
 
 @pytest.fixture(scope="module")

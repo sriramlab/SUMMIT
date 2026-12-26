@@ -121,29 +121,33 @@ def cached_reference(tmp_path_factory) -> CachedReferenceFixture:
     )
 
 
-class _CountingBed:
-    def __init__(self, delegate, calls):
-        self._delegate = delegate
-        self._calls = calls
-        self.shape = delegate.shape
+def _count_reads(monkeypatch) -> list[tuple[int, int]]:
+    """The blocks (first variant, number of variants) that every opened .bed gives; an opened file adds None."""
+    reads: list = []
 
-    def read(self, *args, **kwargs):
-        self._calls.append((args, kwargs))
-        return self._delegate.read(*args, **kwargs)
+    class Counted(gxe_score.BedFile):
+        def __init__(self, *args, **options):
+            super().__init__(*args, **options)
+            reads.append(None)
+
+        def read_into(self, out, start, part=0):
+            reads.append((start, len(out)))
+            super().read_into(out, start, part)
+
+    monkeypatch.setattr(gxe_score, "BedFile", Counted)
+    return reads
+
+
+def _read_once(reads, variants: int) -> None:
+    assert reads.count(None) == 1
+    covered = [variant for start, count in filter(None, reads) for variant in range(start, start + count)]
+    assert sorted(covered) == list(range(variants))
 
 
 def test_cached_scoring_matches_reference_generation_and_decodes_once(
     cached_reference, tmp_path, monkeypatch
 ):
-    calls = []
-    open_calls = []
-    actual_open_bed = gxe_score.open_bed
-
-    def counted_open_bed(path, **kwargs):
-        open_calls.append((path, kwargs))
-        return _CountingBed(actual_open_bed(path, **kwargs), calls)
-
-    monkeypatch.setattr(gxe_score, "open_bed", counted_open_bed)
+    reads = _count_reads(monkeypatch)
     output_prefix = tmp_path / "cached"
     artifacts = gxe_score.score_phenotype_from_reference(
         reference_manifest=cached_reference.manifest,
@@ -155,10 +159,7 @@ def test_cached_scoring_matches_reference_generation_and_decodes_once(
         step_size=4,
         num_threads=2,
     )
-    assert len(open_calls) == 1
-    assert open_calls[0][1] == {"num_threads": 2}
-    assert len(calls) == math.ceil(cached_reference.n_variants / 4)
-    assert all(kwargs["num_threads"] == 2 for _, kwargs in calls)
+    _read_once(reads, cached_reference.n_variants)
 
     original_gwas = pd.read_csv(cached_reference.original_gwas, sep=r"\s+")
     original_gwis = pd.read_csv(cached_reference.original_gwis, sep=r"\s+")
@@ -170,8 +171,8 @@ def test_cached_scoring_matches_reference_generation_and_decodes_once(
     pd.testing.assert_frame_equal(
         cached_gwis.drop(columns="SCORE"), original_gwis.drop(columns="SCORE")
     )
-    np.testing.assert_array_equal(cached_gwas["SCORE"], original_gwas["SCORE"])
-    np.testing.assert_array_equal(cached_gwis["SCORE"], original_gwis["SCORE"])
+    np.testing.assert_allclose(cached_gwas["SCORE"], original_gwas["SCORE"], rtol=1e-9, atol=1e-10)
+    np.testing.assert_allclose(cached_gwis["SCORE"], original_gwis["SCORE"], rtol=1e-9, atol=1e-10)
 
     original_moments = json.loads(cached_reference.original_moments.read_text())
     cached_moments = json.loads(artifacts.moments.read_text())
@@ -342,8 +343,8 @@ def test_trait_scoring_preserves_raw_projected_feature_convention(
     )
     cached_gwas = pd.read_csv(cached.gwas, sep=r"\s+")
     cached_gwis = pd.read_csv(cached.gwis, sep=r"\s+")
-    np.testing.assert_array_equal(cached_gwas["SCORE"], original_gwas["SCORE"])
-    np.testing.assert_array_equal(cached_gwis["SCORE"], original_gwis["SCORE"])
+    np.testing.assert_allclose(cached_gwas["SCORE"], original_gwas["SCORE"], rtol=1e-9, atol=1e-10)
+    np.testing.assert_allclose(cached_gwis["SCORE"], original_gwis["SCORE"], rtol=1e-9, atol=1e-10)
 
 
 def _copy_genotype_triple(source_prefix: Path, target_prefix: Path) -> None:
@@ -480,15 +481,7 @@ def test_wide_cached_scoring_decodes_once_and_matches_single_trait_oracles(
         step_size=4,
     )
 
-    calls = []
-    open_calls = []
-    actual_open_bed = gxe_score.open_bed
-
-    def counted_open_bed(path, **kwargs):
-        open_calls.append((path, kwargs))
-        return _CountingBed(actual_open_bed(path, **kwargs), calls)
-
-    monkeypatch.setattr(gxe_score, "open_bed", counted_open_bed)
+    reads = _count_reads(monkeypatch)
     results = gxe_score.score_phenotypes_from_reference(
         reference_manifest=cached_reference.manifest,
         bed_path=cached_reference.genotype_prefix,
@@ -501,10 +494,7 @@ def test_wide_cached_scoring_decodes_once_and_matches_single_trait_oracles(
         num_threads=2,
     )
     assert list(results) == ["Y", "Y2"]
-    assert len(open_calls) == 1
-    assert open_calls[0][1] == {"num_threads": 2}
-    assert len(calls) == math.ceil(cached_reference.n_variants / 4)
-    assert all(kwargs["num_threads"] == 2 for _, kwargs in calls)
+    _read_once(reads, cached_reference.n_variants)
 
     oracles = {
         "Y": (
@@ -520,8 +510,8 @@ def test_wide_cached_scoring_decodes_once_and_matches_single_trait_oracles(
         observed_gwis = pd.read_csv(artifacts.gwis, sep=r"\s+")
         expected_gwas = pd.read_csv(oracle_gwas, sep=r"\s+")
         expected_gwis = pd.read_csv(oracle_gwis, sep=r"\s+")
-        pd.testing.assert_frame_equal(observed_gwas, expected_gwas, check_exact=True)
-        pd.testing.assert_frame_equal(observed_gwis, expected_gwis, check_exact=True)
+        pd.testing.assert_frame_equal(observed_gwas, expected_gwas, check_exact=False, rtol=1e-9, atol=1e-10)
+        pd.testing.assert_frame_equal(observed_gwis, expected_gwis, check_exact=False, rtol=1e-9, atol=1e-10)
 
         observed_moments = json.loads(artifacts.moments.read_text())
         expected_moments = json.loads(oracle_moments.read_text())
@@ -539,8 +529,7 @@ def test_wide_cached_scoring_decodes_once_and_matches_single_trait_oracles(
         ):
             # Batched residualization uses matrix reductions whereas the
             # generator's one-phenotype path uses vector reductions.  They can
-            # differ by one final floating-point ulp even though the serialized
-            # GWAS/GWIS score tables above are exactly equal.
+            # differ by one final floating-point ulp.
             np.testing.assert_allclose(
                 observed_moments[key], expected_moments[key], rtol=2.0e-15, atol=1.0e-14
             )
@@ -558,10 +547,10 @@ def test_wide_cached_scoring_rejects_any_missing_trait_before_decode(
     wide.loc[3, "Y2"] = -9
     wide.to_csv(wide_path, sep="\t", index=False, float_format="%.17g")
 
-    def unexpected_open_bed(_path):
+    def unexpected_open(*_args, **_options):
         raise AssertionError("BED decoding must not start for an incomplete wide trait")
 
-    monkeypatch.setattr(gxe_score, "open_bed", unexpected_open_bed)
+    monkeypatch.setattr(gxe_score, "BedFile", unexpected_open)
     output_directory = tmp_path / "missing-output"
     with pytest.raises(ValueError, match=r"needs a value for every person.*Y2 in 1 of \d+"):
         gxe_score.score_phenotypes_from_reference(
