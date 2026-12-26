@@ -1334,11 +1334,9 @@ second degree or closer are in one stratum, that of their mean variance, since a
 
 **Related people.** With `--pairs`, people who have copies of an allele from one ancestor form a cluster C, and the clusters of a rare variant are a
 Poisson process given the number of alleles seen. A relative k of a carrier i is in the cluster of an allele of i with probability `S_ik`, the
-relatedness. Relatives join independently of each other, as siblings do when i is their parent or one of them. Where both parents j and j' of i are
-among the people, an allele of i comes from one of them, say j, and another relative k joins with the probability `S_jk`, or `S_ik` when k descends from i.
-If the parents are related, j' has a copy of the same allele with the probability `S_jj'`. Then i has a second copy with probability 1/2, and a
-sibling of i can have a copy from each parent. The same holds for an allele of j, whose children can have copies from both parents. The product in
-the equations below counts a person once for each copy. Every cluster is met from each of its members, so with `E_i` the expectation over the cluster of an allele of person i
+relatedness. Relatives join independently of each other, as siblings do when i is their parent or one of them. Where both parents of i are
+among the people, an allele of i comes from one of them, and the relatives on that parent's side join with probability `2 S_ik` and those on the other side
+do not. Every cluster is met from each of its members, so with `E_i` the expectation over the cluster of an allele of person i
 
 ```text
 K(z) = (1/n) Σ_i { E_i[ Π_C x exp(z r_k) / |C| ] - E_i[ 1 / |C| ] } - log x,     (1/n) Σ_i E_i[ Π_C x exp(z r_k) ] = 1,
@@ -1350,12 +1348,12 @@ relatives within a stratum. The variance `Σ_i r_i (r_i + Σ_k S_ik r_k) / n` ca
 many relatives have other residuals than the rest, and `z²/2` times the difference is added to K. The P value of a common variant is then
 that of its statistic divided by κ.
 
-The clusters are exact for sibships and for parents with their children, also when the parents are related, and without relatives K is
-`log mean_i exp(z r_i)`. They are approximate for a twin with other relatives and for three generations. Children of related parents who are not both
-among the people are taken for children of unrelated ones, because the pairs do not show that they can have two copies. In simulated families, P values below 10⁻⁴ of
+The clusters are exact for sibships and for parents with their children, and without relatives K is `log mean_i exp(z r_i)`. They are approximate for a twin
+with other relatives and for three generations. The numbers `n_c` of people with two alleles are those observed, which also covers children of related parents, who
+often have two. In simulated families, among them children of cousins and of an uncle and his niece, P values below 10⁻⁴ of
 skewed and 0/1 traits were less than three times as frequent as they should be, also with a trait frequency of 0.5% and with parents and children whose
 traits have different variances. P values below 10⁻⁵ were up to four times as frequent for
-skewed traits and fewer than five alleles, and three to five times with children of cousins whose parents were not in the sample.
+skewed traits and fewer than five alleles.
 
 Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
 one standard deviation above its mean, its P value is
