@@ -6,7 +6,7 @@ import os
 
 from ...core import cli as core_cli
 from ..registry import VALIDATED, keyword, route
-from ..steps import Call, Context, FLAG, Step, context_columns, gxe_multi_references, gxe_reference, one, order, tokens_for
+from ..steps import Call, Context, FLAG, Step, context_columns, find_relatives, gxe_multi_references, gxe_reference, one, order, tokens_for
 
 
 def _fit_gxe(ctx: Context) -> list[Call]:
@@ -78,7 +78,7 @@ def _sumstats_gxe(ctx: Context) -> list[Call]:
     names = ["geno", "contexts", "covar", "pheno", "trait", "pairs", "nxe_se", "device", "threads", "memory_gib", "quiet"]
     mapping = dict(FLAG, geno="--geno", contexts="--env", covar="--covar", pheno="--gxe-pheno", pairs="--pairs",
                    trait="--gxe-pheno-col" if population else "--gxe-pheno-cols", nxe_se="--gxe-nxe-se")
-    calls = []
+    calls = find_relatives(ctx) if len(contexts) > 1 else []
     for context in contexts:
         out = a.out if context is None or len(contexts) == 1 else f"{a.out}.{context}"
         tokens = ["--gxe-score-reference", gxe_reference(a.ldscores, context)]

@@ -20,6 +20,9 @@
 #ifdef GWLDCORE_USE_OPENMP
 #include <omp.h>
 #endif
+#if defined(__GNUC__) && defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 namespace {
 
@@ -1181,6 +1184,7 @@ void firth_exact_batch(nb_vec1_ro<int32_t> pair_variant, nb_vec1_ro<int32_t> pai
 #include "gene_pairs.inc"
 #include "gene_variance.inc"
 #include "pair_products.inc"
+#include "kinship.inc"
 
 }  // namespace
 
@@ -1207,6 +1211,10 @@ NB_MODULE(gwascore, m) {
     m.def("pair_products", &pair_products, nb::arg("packed"), nb::arg("row_byte"), nb::arg("row_shift"), nb::arg("mean"),
           nb::arg("scale"), nb::arg("coefficient"), nb::arg("first"), nb::arg("second"), nb::arg("products").noconvert(),
           nb::arg("toward").noconvert(), nb::arg("threads") = 1);
+    m.def("kinship_planes", &kinship_planes, nb::arg("packed"), nb::arg("row_byte"), nb::arg("row_shift"),
+          nb::arg("planes").noconvert(), nb::arg("missing").noconvert(), nb::arg("het").noconvert(), nb::arg("threads") = 1);
+    m.def("kinship_pairs", &kinship_pairs, nb::arg("planes"), nb::arg("missing"), nb::arg("het"), nb::arg("cut"), nb::arg("least"),
+          nb::arg("first"), nb::arg("stop"), nb::arg("threads") = 1);
     m.def("csr_product", &csr_product<float>, nb::arg("ptr"), nb::arg("idx"), nb::arg("val"), nb::arg("squared"),
           nb::arg("W"), nb::arg("group_start"), nb::arg("out"), nb::arg("tile") = 1024, nb::arg("threads") = 1);
     m.def("csr_product", &csr_product<double>, nb::arg("ptr"), nb::arg("idx"), nb::arg("val"), nb::arg("squared"),

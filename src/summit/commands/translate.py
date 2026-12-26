@@ -156,6 +156,8 @@ def plan(ctx: Context, calls: list[Call], state: str, note: str) -> list[str]:
         elif os.path.isfile(value):
             lines.append(f"  {name:<10} {value}: {core_cli.count_lines(value)} line(s), "
                          f"{len(core_cli.table_columns(value))} column(s)")
+        elif name == "pairs" and value == "auto":
+            lines.append(f"  {name:<10} auto: found in the genotypes, and written to {a.out}.relatives.tsv")
         else:
             lines.append(f"  {name:<10} {value}: not found")
     for name in ("ldscores", "annot", "sumstats", "config", "weights"):

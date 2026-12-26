@@ -859,7 +859,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "then also carry LD_REL_<column>, the pairs' share of each LD score, which h2/rg subtract "
                           "for sumstats with REL_M. Use the same pairs and options as `summit relatives moments`."))
     ld.add_argument("--pairs", default=None, type=str,
-                    help=("Related people, as in summit sumstats --pairs. The LD scores then also carry LD_REL_<column>, the share of "
+                    help=("Related people, as in summit sumstats --pairs (a table, or auto). The LD scores then also carry LD_REL_<column>, the share of "
                           "the listed pairs, which h2/rg take out for the statistics of summit sumstats --pairs. A GxE reference, "
                           "and the statistics of --gxe-score-reference, carry the sums over these pairs, which the GxE fit takes "
                           "out."))
@@ -3626,6 +3626,9 @@ def main():
         raise SystemExit(1)
 
     with log.errors_to_file():
+        if args.geno is not None and getattr(args, "pairs", None) is not None:
+            from .core.kinship import given
+            args.pairs = given(args.pairs, args.geno, args.out, threads=args.num_threads, overwrite=args.gxe_overwrite)
         if gxe_score_mode:
             _dispatch_gxe_score(args, log)
         elif gxe_fit_batch_mode:

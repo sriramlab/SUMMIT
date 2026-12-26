@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ...core import cli as core_cli
 from ..registry import VALIDATED, command, route
-from ..steps import Call, Context, FLAG, Step, is_rg_manifest, ld_header, ldscore_file, tokens_for
+from ..steps import Call, Context, FLAG, Step, find_relatives, is_rg_manifest, ld_header, ldscore_file, tokens_for
 
 
 def _fit_sumstats(ctx: Context) -> list[Call]:
@@ -113,6 +113,7 @@ def _fit_from_genotypes(ctx: Context) -> list[Call]:
                                     f"({' '.join(ctx.extra)}); run summit ldscore, summit sumstats and summit fit "
                                     "one by one instead")
     out = a.out
+    first = find_relatives(ctx)
     ld = ["--geno", a.geno, "--out", out + ".ld"] + tokens_for(
         ctx, ["covar", "annot", "pairs", "seed", "device", "threads", "memory_gib", "quiet"],
         dict(FLAG, covar="--covar", annot="--annot", pairs="--pairs"))
@@ -126,7 +127,7 @@ def _fit_from_genotypes(ctx: Context) -> list[Call]:
     if a.keep:
         raise core_cli.CommandError("--keep is not available when summit fit makes the LD scores; the LD scores "
                                     "would use everyone in --geno")
-    first = [Call(ld, label="LD scores"), Call(gw, label="summary statistics")]
+    first += [Call(ld, label="LD scores"), Call(gw, label="summary statistics")]
     if a.matrix:
         columns = core_cli.table_columns(a.pheno)
         traits = core_cli.split_list(a.trait) or columns[2 if columns[:1] == ["FID"] else 1:]

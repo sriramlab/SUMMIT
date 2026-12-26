@@ -13,6 +13,7 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/pair.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -59,7 +60,7 @@ using nb_numpy_mat2f = nb::ndarray<T, nb::numpy, nb::ndim<2>, nb::f_contig, nb::
 template <typename T>
 inline nb_numpy_vec1<T> make_owned_numpy_vec1(std::size_t n, T** out_ptr = nullptr, std::size_t align = 64) {
     void* p = nullptr;
-    if (n > 0 && posix_memalign(&p, align, n * sizeof(T)) != 0)
+    if (posix_memalign(&p, align, std::max<std::size_t>(n, 1) * sizeof(T)) != 0)      // an empty array needs an address too
         throw std::bad_alloc();
     if (out_ptr)
         *out_ptr = static_cast<T*>(p);
@@ -74,7 +75,7 @@ inline nb_numpy_mat2c<T> make_owned_numpy_mat2c(std::size_t rows,
                                                 std::size_t align = 64) {
     const std::size_t n = rows * cols;
     void* p = nullptr;
-    if (n > 0 && posix_memalign(&p, align, n * sizeof(T)) != 0)
+    if (posix_memalign(&p, align, std::max<std::size_t>(n, 1) * sizeof(T)) != 0)      // an empty array needs an address too
         throw std::bad_alloc();
     if (out_ptr)
         *out_ptr = static_cast<T*>(p);
@@ -89,7 +90,7 @@ inline nb_numpy_mat2f<T> make_owned_numpy_mat2f(std::size_t rows,
                                                 std::size_t align = 64) {
     const std::size_t n = rows * cols;
     void* p = nullptr;
-    if (n > 0 && posix_memalign(&p, align, n * sizeof(T)) != 0)
+    if (posix_memalign(&p, align, std::max<std::size_t>(n, 1) * sizeof(T)) != 0)      // an empty array needs an address too
         throw std::bad_alloc();
     if (out_ptr)
         *out_ptr = static_cast<T*>(p);

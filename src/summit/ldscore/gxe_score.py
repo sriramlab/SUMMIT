@@ -27,6 +27,7 @@ from threadpoolctl import threadpool_limits
 
 from ..context import person_level as _person_level
 from ..context.related import person_level as with_relatives
+from ..core import genotype, kinship
 from ..core.devices import choose_devices, free_device_memory
 from ..core.genotype import BedFile, require_plink1
 from ..core.products import FINE
@@ -1249,6 +1250,7 @@ def _related_people(pairs: str | os.PathLike | None, prefix: str, rows: np.ndarr
                     threads: int | None, log: Callable[[str], None]) -> OneContextPairs | None:
     """The related people of --pairs among those analysed."""
     if pairs is None:
+        kinship.look(genotype.resolve_genotypes(prefix), rows, threads, kinship.lines(log))
         return None
     people = read_fam_sample_ids(prefix + ".fam")
     listed = read_relatives(pairs, *(people[name].astype(str).to_numpy() for name in ("FID", "IID")))

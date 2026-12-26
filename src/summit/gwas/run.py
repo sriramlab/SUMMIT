@@ -10,6 +10,7 @@ import numpy as np
 
 from ..core import genotype as core_genotype
 from ..core import io as core_io
+from ..core import kinship
 from ..core import tables as core_tables
 from ..core import variants as core_variants
 from ..core.devices import choose_devices
@@ -88,6 +89,8 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
             related = related_mod.Related(setup, relatives, opts.threads, log)
             if loco is not None:
                 loco.allow_for(related.relatives)
+        elif part is None or part[0] == 1:
+            kinship.look(setup.files, setup.rows, opts.threads, log)
         if devices:
             from . import device as device_pass
             if loco is None:

@@ -9,6 +9,7 @@ from typing import Sequence
 import numpy as np
 
 from ..core import io as core_io
+from ..core import kinship
 from ..core import tables as core_tables
 from ..core.carriers import read_carriers
 from ..core.genotype import open_genotypes, read_samples
@@ -49,6 +50,8 @@ def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str |
         related = None
         if relatives is not None:
             related = Related(setup, read_relatives(relatives, *read_samples(setup.files), log=log), opts.threads, log)
+        else:
+            kinship.look(setup.files, setup.rows, opts.threads, log)
         genes = read_annotations(annotations, setup.bim, log)
         chosen = read_masks(masks, genes.classes)
         variants = np.unique(genes.variant)

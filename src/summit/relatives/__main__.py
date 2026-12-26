@@ -1,4 +1,8 @@
-"""Command line for related-pair HE moments (`summit relatives ...`, or `python -m summit.relatives ...`).
+"""Command line for related people (`summit relatives ...`, or `python -m summit.relatives ...`).
+
+  summit relatives find    --geno PREFIX [--keep FILE] --out PREFIX     the table of related people (PREFIX.relatives.tsv) for --pairs
+
+The steps below make by hand what --pairs of the other commands does by itself:
 
   summit relatives moments --geno PREFIX --pheno FILE --pairs FILE [--covar FILE] [--annot FILE] [--inbreeding] --out PREFIX
   summit relatives append  --sumstats FILE --rel PREFIX.rel_m.tsv --pheno NAME [--annot FILE] --out FILE
@@ -22,6 +26,7 @@ import os
 import sys
 
 from ..core.genotype import require_plink1, resolve_bed
+from ..core.kinship import THIRD, run_find
 from ..logger import Logger
 from .moments import (append_rel_m_to_sumstats, compute_relative_pair_moments, compute_relative_pair_totals,
                       extract_rel_m12)
@@ -31,6 +36,13 @@ from .traces import compute_jackknife_traces, compute_long_range_sums
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="summit relatives")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    f = sub.add_parser("find", help="find the related people from the genotypes: the table PREFIX.relatives.tsv, for --pairs of the other commands")
+    f.add_argument("--geno", required=True, help="PLINK 1 or 2 genotypes of the whole genome")
+    f.add_argument("--keep", default=None, help="FID IID of the people to compare (default: everyone in the genotype files)")
+    f.add_argument("--least", type=float, default=THIRD, help="the smallest kinship to list (default 0.0442, the third degree)")
+    f.add_argument("--overwrite", action="store_true", help="replace PREFIX.relatives.tsv")
+    f.add_argument("--quiet", action="store_true", help="write the log to PREFIX.relatives.log only")
+    f.add_argument("--out", required=True)
     m = sub.add_parser("moments", help="related-pair HE moments: one REL_M value per phenotype (default) or per SNP")
     m.add_argument("--geno", required=True, help="PLINK 1 BED prefix or .bed path (the GWAS genotypes)")
     m.add_argument("--pheno", required=True, help="FID IID pheno1 pheno2 ...")
@@ -126,7 +138,10 @@ def main(argv=None):
     if os.path.dirname(args.out):
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
 
-    if args.cmd == "moments":
+    if args.cmd == "find":
+        run_find(args.geno, args.out, keep=args.keep, least=args.least, threads=args.threads, overwrite=args.overwrite, quiet=args.quiet,
+                 argv=["relatives", *(sys.argv[2:] if argv is None else argv)])
+    elif args.cmd == "moments":
         log = Logger()
         log.attach_file(args.out + ".log", mode="w")
         cols = None if args.pheno_cols is None else [c.strip() for c in args.pheno_cols.split(",") if c.strip()]

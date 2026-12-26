@@ -32,7 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--annotations", required=True, **ANNOTATIONS)
     s.add_argument("--masks", **MASKS)
     s.add_argument("--max-af", **MAX_AF)
-    s.add_argument("--pairs", metavar="FILE", help="related people, as in summit sumstats")
+    s.add_argument("--pairs", metavar="FILE|auto", help="related people, as in summit sumstats")
     s.add_argument("--binary", action="store_true", help="also a logistic score test of the traits coded 0/1")
     s.add_argument("--firth", choices=("exact", "approx", "off"), default="exact", help="as in summit sumstats")
     s.add_argument("--firth-threshold", type=float, default=1e-4, metavar="P", help="as in summit sumstats")
@@ -77,16 +77,18 @@ def _sumstats(args) -> int:
         raise core_cli.CommandError(f"summit sumstats genes needs {', '.join(missing)}")
     limits = _limits(args.max_af)
     threads = runtime.configure_threads(args.threads)
+    from ..core.kinship import given
     from .run import run_genes
 
     options = Options(threads=threads, min_mac=args.min_mac, spa=not args.no_spa,
                       firth_threshold=0.0 if args.firth == "off" else args.firth_threshold,
                       firth="approx" if args.firth == "approx" else "exact")
     core_cli.output_parent_ok(args.out)
+    pairs = given(args.pairs, args.geno, args.out, threads=threads, overwrite=args.overwrite, quiet=args.quiet)
     run_genes(geno=args.geno, pheno=args.pheno, out=args.out, annotations=args.annotations, masks=args.masks,
               **({"max_af": limits} if limits else {}), traits=core_cli.split_list(args.trait), covar=args.covar,
               covariates=core_cli.split_list(args.covariates), categorical=core_cli.split_list(args.categorical) or (),
-              keep=args.keep, binary=args.binary, relatives=args.pairs, options=options, text=args.text, overwrite=args.overwrite,
+              keep=args.keep, binary=args.binary, relatives=pairs, options=options, text=args.text, overwrite=args.overwrite,
               missing=DEFAULT_MISSING if args.missing_values is None else tuple(args.missing_values.split(",")),
               keywords=("binary", "genes") if args.binary else ("genes",), argv=args.argv, quiet=args.quiet)
     return 0

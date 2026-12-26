@@ -92,7 +92,8 @@ OPTION_HELP = {
     "ldscores": dict(help="LD scores made by summit ldscore (a file, or the --out prefix of summit ldscore)"),
     "sumstats": dict(nargs="+", metavar="FILE",
                      help="summary statistics: text tables, or a summit sumstats output as PREFIX.sumstats:TRAIT"),
-    "pairs": dict(help="table of related people: IID1 IID2 [FID1 FID2] and KINSHIP or RELATEDNESS, as KING writes it"),
+    "pairs": dict(help="related people: a table with IID1 IID2 [FID1 FID2] and KINSHIP or RELATEDNESS, as KING writes it, or auto to "
+                       "find them in the genotypes"),
     "config": dict(help="JSON file listing the inputs of this step (its format is on the wiki page of the step)"),
     "weights": dict(help="polygenic-score weights made by summit pgs"),
     "method": dict(help="estimator for binary traits: pcgc (default), liability, pcgc-inverse, pcgc-basis or pcgc-ld"),
@@ -212,6 +213,18 @@ def one(ctx: Context, name: str) -> str:
             raise core_cli.CommandError(f"--{name.replace('_', '-')} takes one value in this step")
         value = value[0]
     return value
+
+
+def find_relatives(ctx: Context) -> list[Call]:
+    """For --pairs auto in a route of several commands that need the table: the step that makes it, once for them all."""
+    a = ctx.args
+    if a.pairs != "auto":
+        return []
+    tokens = ["relatives", "find", "--geno", a.geno, "--out", a.out]
+    tokens += tokens_for(ctx, [n for n in ("threads", "quiet", "overwrite") if hasattr(a, n)],
+                         dict(threads="--threads", quiet="--quiet", overwrite="--overwrite"))
+    a.pairs = f"{a.out}.relatives.tsv"
+    return [Call(tokens, label="related people (participant-level)")]
 
 
 def tokens_for(ctx: Context, names: Sequence[str], mapping: dict) -> list[str]:

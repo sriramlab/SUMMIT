@@ -9,6 +9,7 @@ from typing import Sequence
 import numpy as np
 
 from ..core import io as core_io
+from ..core import kinship
 from ..core import tables as core_tables
 from ..core.genotype import read_samples
 from ..core.log import RunLog
@@ -42,6 +43,8 @@ def run_loco(*, geno: str, pheno: str, out: str, traits: Sequence[str] | None = 
             related = near.people.size
             log.info(f"{near.pairs} pair(s) of related people among those analysed, {related} people; no one's prediction uses the "
                      "trait values of the person's relatives")
+        else:
+            kinship.look(setup.files, setup.rows, None, log)
         needed = memory_needed(setup.n, setup.P, len(setup.bim) if chosen is None else chosen.size, options, related)
         free = memory_budget(memory_gib)
         if needed > free:
