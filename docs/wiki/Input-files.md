@@ -134,8 +134,8 @@ give an h² that is too large, by about 10% for a predictor that explains 10% of
 the scale of the whole trait, and `summit fit` then takes them for h² and rg. The status is experimental.
 
 ```bash
-summit sumstats mixed --sumstats bolt/bmi.stats.gz --n 336750 --variance 0.98 --out scaled/bmi
-summit fit --sumstats scaled/bmi.scaled.tsv.gz --ldscores ld/cohort --out results/bmi
+summit sumstats mixed --sumstats bolt/trait_a.stats.gz --n 50000 --variance 0.95 --out scaled/trait_a
+summit fit --sumstats scaled/trait_a.scaled.tsv.gz --ldscores ld/cohort --out results/trait_a
 ```
 
 | Option | Meaning |
