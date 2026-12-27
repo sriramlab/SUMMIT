@@ -1445,8 +1445,8 @@ def _normalization_unavailable_reason(
     reference: GeneralizedGxEVariantReferenceArtifactV1, trait: GeneralizedGxETraitSummary
 ) -> str | None:
     if getattr(reference, "third_moment_cubic", None) is None:
-        return ("the reference has no third moments: it was built before 20 December 2026, without a "
-                "variant layer, or composed from several references")
+        return ("the reference has no third moments: it was built without them (third_moments=True "
+                "of run_reference stores them) or composed from several references")
     if reference.manifest.get("relatives") is not None or trait.related is not None:
         return "its moments of three people are those of unrelated people"
     return None

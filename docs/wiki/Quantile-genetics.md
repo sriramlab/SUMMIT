@@ -12,8 +12,8 @@ genetic correlation between the indicator of a cut-off and the trait also
 determines how well a perfect polygenic score for the trait ranks people at
 that cut-off.
 
-The analysis runs in four steps. All four have been validated in simulations
-and on real data ([status](Home.md#keywords-options-and-status)).
+The analysis runs in four steps, all with the status validated
+([status](Home.md#keywords-options-and-status)).
 
 | Command | Makes |
 |---|---|
@@ -165,7 +165,7 @@ summit --rg A.sumstat,B.sumstat --ldscores LD --pheno-rg A.pheno.tsv,B.pheno.tsv
   --keep-ambiguous --max-chisq auto --num-threads 1 --out PLAN/fits/A.B
 ```
 
-The generated commands use the older command form, which still works
+The generated commands use the previous form of the command line
 ([Previous commands](Previous-commands.md)). `--rg-se-method jackknife` takes
 the standard error of the genetic correlation from the jackknife, and
 `--write-jack` writes the jackknife replicates `PLAN/fits/A.B.rg.jack` that

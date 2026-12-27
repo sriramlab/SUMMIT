@@ -26,21 +26,23 @@ summit fit --sumstats sumstats/ --ldscores ld/reference --annot annotations.tsv 
   --h2-batch-fast --njack chr --h2-batch-size 4 --h2-workers 2 --threads 4 --out results/h2
 ```
 
-`--h2-batch-size` sets the number of traits held in memory at once (default 4), and
-`--h2-workers` the number of processes that read summary-statistic files (default
-4). Fast h² supports HE weighting and the chromosome jackknife only. For a block
-count given as `--njack N`, LDSC weighting, `--long-range-se` or `--jk-traces`
-([`summit ldscore`](LD-scores.md#long-range-ld-and-jackknife-standard-errors)), use the
-regular mode.
+`--h2-batch-size` sets the number of traits held in memory at once (default 4),
+and `--h2-workers` the number of processes that read summary-statistic files
+(default 4). Fast h² supports only the default Haseman-Elston (HE) weighting and
+the chromosome jackknife. For a block count given as `--njack N`, the weighting
+of LD score regression (`--weight-mode ldsc`), `--long-range-se` or
+`--jk-traces`
+([`summit ldscore`](LD-scores.md#long-range-ld-and-jackknife-standard-errors)),
+use the regular mode.
 
 For repeated annotation models, add `--h2-cache-dir cache/h2`. The default
 read-and-write cache can be reused when the SNP order is identical. After building
 it, `--h2-cache-mode read` prevents new entries, and `--h2-cache-only` prepares or
 checks entries without fitting.
 
-Each cached trait needs about 8.125 bytes per SNP for its values and active mask,
-before metadata. Loader workers, batch size and BLAS threads control different
-resources, and increasing all three can increase memory substantially.
+Each cached trait needs about 8.125 bytes per SNP, for its values and for a flag that
+says whether the trait has the SNP. `--h2-workers`, `--h2-batch-size` and `--threads` control
+different resources, and increasing all three can increase memory substantially.
 
 ## Many genetic correlations
 

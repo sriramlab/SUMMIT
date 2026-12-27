@@ -1,9 +1,10 @@
 # Whole-genome predictors
 
-`summit pgs loco` predicts every trait from all variants at once and keeps the prediction of
-each chromosome apart. `summit sumstats --loco` then tests the variants of a chromosome on
-the trait less what the other chromosomes predict. The variance that the predictors explain leaves the noise of the tests,
-so the same people give more power (leave one chromosome out, LOCO). The status is experimental.
+Whole-genome predictors give a GWAS more power in the same people. `summit pgs loco` predicts every trait
+from all variants at once and keeps the prediction of each chromosome apart. `summit sumstats --loco` then
+tests the variants of a chromosome on the trait less what the other chromosomes predict, an approach called
+leave one chromosome out (LOCO). The variance that the predictors explain is no longer noise in the tests.
+The status is experimental.
 
 ## Example
 
@@ -13,19 +14,24 @@ summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv \
   --loco pred/traits --out gwas/traits
 ```
 
-The second command writes two outputs in one pass over the genotypes.
+`pheno.tsv` has one column per trait and `covar.tsv` one per covariate, each after `FID IID`
+([Input files](Input-files.md#covariates-contexts-and-phenotypes)). The second command writes two
+outputs in one pass over the genotypes.
 
 | Output | Contents | Use |
 |---|---|---|
 | `gwas/traits.loco.sumstats/` | tests on the traits less the predictors, and the score tests of 0/1 traits | associations, clumping, fine-mapping |
 | `gwas/traits.sumstats/` | the ordinary least-squares statistics | h² and rg with `summit fit` |
 
-`summit fit` also reads the first one. It allows for the variance that the predictors took out and for the related pairs of `--pairs`, and its
-estimates have somewhat smaller standard errors. When the genetic values of different chromosomes are correlated, as with assortative mating
-or population structure, the correlation adds to h². The predictors take part of this out, the more the better they are, so the estimates from the first
-output are lower and depend on the size of the sample ([Methods](Methods.md#whole-genome-predictors)). Report those of the second one unless
-this difference is the question.
-PCGC models do not read the first. The statistics that BOLT-LMM or REGENIE made with predictors of their own can be
+`summit fit` also reads `gwas/traits.loco.sumstats/`. It allows for the variance that the predictors took out and for the related
+pairs of `--pairs`, and its estimates have somewhat smaller standard errors than those from `gwas/traits.sumstats/`. The two can
+differ. When the genetic values of different chromosomes are correlated, as with assortative mating or population structure, the
+correlation adds to h². The predictors take part of this out, and better predictors take out more. The estimates from
+`gwas/traits.loco.sumstats/` are then lower and depend on the size of the sample ([Methods](Methods.md#whole-genome-predictors)).
+Report the estimates from `gwas/traits.sumstats/` unless this difference is the question.
+
+[PCGC](Binary-traits-and-PCGC.md), the method for h² on the liability scale, does not read statistics made with predictors. The
+statistics that BOLT-LMM or REGENIE made with predictors of their own can be
 [scaled for `summit fit`](Input-files.md#statistics-of-mixed-model-programs).
 
 `summit sumstats gxe` takes the same predictors for [G×E models](GxE-models.md#after-whole-genome-predictors). The standard errors of
@@ -46,10 +52,10 @@ used without it. Files with one chromosome each are given as `data/chr@`.
 | `--device NAME` | where the genotype products run ([GPUs](Installation.md#gpus)) |
 | `--passes N` | most passes over the genotypes (default 12). A fit stops earlier, when its prediction no longer improves |
 | `--block N` | variants updated together (default 1000) |
-| `--seed N` | of the random signs that measure each person's own contribution (default 1) |
+| `--seed N` | seed of the random signs with which the fit measures each person's own contribution to their prediction (default 1) |
 
-The memory grows with people times traits, and with the number of variants. The fit stops at the start when it would not fit in `--memory-gib`
-or in the free memory. Traits can then be fitted in groups with `--trait`, one output each, and tested in the same groups.
+The memory grows with people times traits, and with the number of variants. The command stops at the start when it would need more
+than `--memory-gib` or the free memory. Traits can then be fitted in groups with `--trait`, one output each, and tested in the same groups.
 
 `PREFIX.loco/` holds one value per person, trait and chromosome (`scores.npy`), the people (`people.tsv`) and
 the record of the fit (`manifest.json`), with the heritability used for each trait and the share of its variance
@@ -70,20 +76,20 @@ is measured in more people or is more heritable, thus adds to the power. Give `s
 with fewer than 100 people for each trait in `PREFIX.loco` uses only its own predictor. People who share the trait's most common value do
 not count in this rule. `BETA` keeps the scale of the trait.
 
-**0/1 traits.** With the keyword `binary`, the logistic model of the
-[score test](Summary-statistics.md#binary-traits) has the predictor and its square as fixed terms. The number of
-cases, or of controls when they are fewer, takes the place of the number of people in the rule above. The predictors themselves are fitted to the 0/1 values.
+**0/1 traits.** With the keyword `binary`, the logistic model of the [score test](Summary-statistics.md#binary-traits) has the
+predictor and its square as fixed terms. The number of cases, or of controls when they are fewer, takes the place of the number of
+people in the rule above. The predictors themselves are fitted to the 0/1 values.
 
-**Chromosomes.** The names of PLINK 1 and PLINK 2 for the sex chromosomes are taken as the same (23 and X, 24 and Y, 26 and MT), and
-tests on X also leave out the regions that X shares with Y (25, XY, PAR1 and PAR2). A warning names a tested chromosome that is not in `PREFIX.loco`. Its
-variants are tested less the predictions of all chromosomes there.
+**Chromosomes.** The names of PLINK 1 and PLINK 2 for the sex chromosomes are taken as the same (23 and X, 24 and Y, 26 and MT),
+and tests on X also leave out the regions that X shares with Y (25, XY, PAR1 and PAR2). A warning names a tested chromosome that
+is not in `PREFIX.loco`. Its variants are tested less the predictions of all chromosomes there.
 
-**Related people.** With relatives in the sample, give `summit pgs loco` the option `--pairs`, as a table of the related pairs or as `auto`
-to find them from the genotypes ([Related individuals](Related-individuals.md)). The prediction of a person then leaves out the trait values of
-the person's relatives, and `summit sumstats --loco` corrects its tests for the same pairs and weights relatives for more power. Without `--pairs`
-the P values are too small, more so than in a GWAS without predictors, because a relative's trait value carries the effect of the tested variant into the
-prediction. In simulated families of two parents and two children, the mean chi-square of variants without an effect was 1.47 without `--pairs` and
-1.00 with it. Leave relatives out or repeat such an analysis if it was made with version 1.5.0, which had no `--pairs`.
+**Related people.** With relatives in the sample, give `summit pgs loco` the option `--pairs`, as a table of the related pairs or
+as `auto` to find them from the genotypes ([Related individuals](Related-individuals.md)). The prediction of a person then leaves
+out the trait values of the person's relatives, and `summit sumstats --loco` corrects its tests for the same pairs and weights
+relatives for more power. Without `--pairs` the P values are too small, more so than in a GWAS without predictors, because a
+relative's trait value carries the effect of the tested variant into the prediction. In simulated families of two parents and two
+children, the mean chi-square of variants without an effect was 1.47 without `--pairs` and 1.00 with it.
 
 ```bash
 summit pgs loco --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --pairs auto --out pred/traits

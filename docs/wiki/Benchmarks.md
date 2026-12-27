@@ -52,7 +52,8 @@ product. Peak RSS includes making the synthetic BED file. Full-cohort fitting ti
 and memory require measurements on the intended sample, variant panel and
 candidate models.
 
-Run each mode in a fresh process.
+Run each mode in a fresh process, from the root of a clone of the
+[SUMMIT repository](https://github.com/sriramlab/SUMMIT).
 
 ```bash
 python scripts/prediction/checkout.py benchmark --mode stream --rhs-columns 64 --threads 1
@@ -61,14 +62,14 @@ python scripts/prediction/checkout.py benchmark --mode standardized --rhs-column
 ```
 
 `compact` and `standardized` read the genotypes once during setup, and `stream`
-reads them for every product. Repeated products gave identical results in the
-recorded runs.
+reads them for every product. Repeated products gave identical results.
 
 ## Batch h² timing
 
-A recorded comparison estimated h² of four protein GWAS from the UK Biobank
-Pharma Proteomics Project, with 7,774,235 imputed SNPs, 59 annotation columns of
-the baseline-LD model, the chromosome jackknife and four threads. The run time of
+[Batch analyses](Batch-analyses.md#many-heritability-estimates) describes fits of many
+traits in one run. The table gives the time to estimate h² of four protein GWAS from the
+UK Biobank Pharma Proteomics Project, with 7,774,235 imputed SNPs, 59 annotation columns
+of the baseline-LD model, the chromosome jackknife and four threads. The run time of
 a fit from summary statistics does not depend on the GWAS sample size.
 
 | Mode | Options | Total wall time, seconds | Per-trait part, seconds | Peak RSS, GB |
@@ -80,8 +81,7 @@ a fit from summary statistics does not depend on the GWAS sample size.
 The 480 stored estimates of h² and its components differed between modes by at
 most `2.7e-12`. Most of each run went to reading the LD scores and annotations and
 computing the terms that all traits share. The per-trait part is the time after
-that. [Batch analyses](Batch-analyses.md#many-heritability-estimates) describes
-the options.
+that.
 
 ## Accuracy in simulations
 
@@ -112,15 +112,14 @@ marks the true rg of 0.3.
 ![Runtime of genome-wide LD-score estimation by sample size, number of variants and number of annotation bins.](assets/summit-preprint-ldscore-runtime.png)
 
 Genome-wide LD-score estimation time grows linearly with the number of samples,
-variants and annotation bins. These times were measured with the code used for the
-preprint and are upper bounds for the current release.
+variants and annotation bins. The times are those of the preprint.
 
 The preprint figures on this page are Figures 1 and 3 and Supplementary Figure
 S23 of [Jeong et al., bioRxiv (2026)](https://doi.org/10.64898/2026.10.20.760508),
 reproduced under [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/),
-resized but otherwise unmodified. They predate the `V` column of LD scores computed
-with covariates, and the note in
-[Real-data results](Real-data-results.md#across-ancestries) applies to them.
+resized but otherwise unmodified. SUMMIT's estimates in them used LD scores without the
+`V` column of SNP-variance weights. With this column, h² is slightly higher in admixed
+cohorts ([Real-data results](Real-data-results.md#across-ancestries)).
 
 ## Measuring a new workload
 

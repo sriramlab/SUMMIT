@@ -1914,8 +1914,7 @@ def _reference_moments_after_deleting_variant_blocks_prevalidated_v1(
         raise ValueError(f"unknown variant blocks: {sorted(unknown)}")
     if normalization == "retained" and artifact.target_restriction is not None:
         raise ValueError(
-            'deletion_normalization="retained" reproduces fits before 19 December 2026 and does not apply to a '
-            "target-restricted reference"
+            'deletion_normalization="retained" does not apply to a reference restricted to some of its target SNPs'
         )
     if not requested:
         return artifact.full_moments

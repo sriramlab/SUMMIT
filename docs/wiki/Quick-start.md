@@ -67,7 +67,8 @@ have h² of 0.41 (standard error 0.15), and their genetic correlation is 1.00.
 
 A single trait of a `summit sumstats` output is named `PREFIX.sumstats:TRAIT`. The
 first command below writes h² of `trait_a` to `fits/a.results.tsv`. The second
-writes the genetic correlation of the two traits to the log `fits/a_b.log`.
+writes the genetic correlation of the two traits (`rg_total`), with h² of each, to
+`fits/a_b.results.tsv`.
 
 ```bash
 summit fit --sumstats gwas/traits.sumstats:trait_a --ldscores ld/small --threads 2 --out fits/a

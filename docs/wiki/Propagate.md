@@ -11,12 +11,13 @@ of the traits, or a single heritability. The prediction is the delta method
 applied to genetic covariance. Comparing it with the genetic covariance
 estimated from a GWAS of the derived phenotype tests the source model.
 
-The status is experimental. The predictions were checked in simulations. Their
-comparison with measured matrices on real data is not yet published. A G×E fit
-holds no genetic effects on the spread of the trait within each context, and a
-prediction from it cannot include such effects. Predictions for the
-heritability of the spread `hz2` therefore cover only the spread that the
-contexts of the source model explain.
+The status is experimental. The predictions were checked in simulations. A
+G×E fit holds no genetic effects on the spread of the trait within each
+context, and a prediction from it cannot include such effects. The spread is
+measured by the
+[rank function `hz2`](Quantile-genetics.md#rank-function-phenotypes), and its
+predicted heritability therefore covers only the spread that the contexts of
+the source model explain.
 
 The command has two steps. The first runs where the participant data are,
 and the second can run anywhere.
@@ -250,7 +251,7 @@ defined on the source scale. Without `--features` it is the target sample.
 | `--source` | Ω and its replicates | Features |
 |---|---|---|
 | `model:FILE` | a [model file](Reports.md#model-files) `OUT.model.npz`, or its path alone. For a SUMMIT-GxE fit, Ω is summed over the SNP classes, with its jackknife replicates and the fit's between-block term. For a matrix over traits, `--source-names` picks the entries | the model's features, in its order; the `--features` columns must carry the same names |
-| `gxe:FIT` | an npz with `omega` (SNP classes × features × features), `coefficients`, `loo_coefficients` and optionally `crossblock_covariance`, as saved from a SUMMIT-GxE fit by earlier versions of this page. Ω is summed over the SNP classes, and its delete-one-block jackknife replicates are rebuilt from `loo_coefficients`. `crossblock_covariance` adds the fit's between-block term to the SEs | the context basis of the fit, intercept first |
+| `gxe:FIT` | an npz with `omega` (SNP classes × features × features), `coefficients`, `loo_coefficients` and optionally `crossblock_covariance`, saved with `numpy.savez` from the arrays of a SUMMIT-GxE fit in Python. Ω is summed over the SNP classes, and its delete-one-block jackknife replicates are rebuilt from `loo_coefficients`. `crossblock_covariance` adds the fit's between-block term to the SEs | the context basis of the fit, intercept first |
 | `rg:MATRIX` | an npz with `names`, `G` (traits × traits) and optionally `Gr` (blocks × traits × traits), its jackknife replicates. A matrix of `summit fit quantile --step collect` works too, and `--source-names` picks the entries of the traits | one per trait |
 | `h2:VALUE` | a single heritability, no replicates | one trait |
 
@@ -313,13 +314,14 @@ the measured G. `PREFIX.entries.tsv` lists every covariance and genetic
 correlation with SEs. With `--measured` it also gives the measured value, its
 SE, the difference and the difference divided by its SE. For `quantile`
 targets the step also writes `PREFIX.statistics.tsv`, with one row per
-statistic of the predicted matrix. The rows are the heritability of z
-(`h2_z`) and the genetic variance of the spread beyond the level (`P_hz2`,
-the P_s of [Quantile genetics](Quantile-genetics.md#statistics)). They also
-include the genetic correlation of `hz2` with z, and H, T, S, R, `rg` and
-`proj` at each cut-off.
-The columns give the prediction, its SEs and, for SUMMIT-GxE sources, the
-prediction from the amplification part alone. Both steps write a run record `PREFIX.run.json`.
+statistic of the predicted matrix. The rows are the heritability of the
+trait's rank-based inverse normal score z (`h2_z`) and the genetic variance of
+the spread beyond the level (`P_hz2`, the P_s of
+[Quantile genetics](Quantile-genetics.md#statistics)). They also include the genetic
+correlation of `hz2` with z, and H, T, S, R, `rg` and `proj` at each cut-off,
+which the same section defines. The columns give the prediction, its SEs and,
+for SUMMIT-GxE sources, the prediction from the amplification part alone. Both
+steps write a run record `PREFIX.run.json`.
 
 ## Python API
 

@@ -131,10 +131,11 @@ covariances between the levels and changes of different traits.
   the level, and `genetic_variance_change_beyond_level` is the part that does not follow
   from it. A logarithm often removes this dependence.
 - Genetic effects are the same in every source of readings.
-- A few people with extreme changes can dominate the statistics of `change`. Check
-  implausible readings before the analysis. `summit report
-  PREFIX.phenotypes.longitudinal.json` prints the estimates from the readings, and
-  the file itself also holds the kurtosis of each phenotype.
+- A few people with extreme changes can dominate the statistics of `change`. Check implausible readings before the analysis.
+  `summit report PREFIX.phenotypes.longitudinal.json` prints the estimates from the readings, and the file itself also holds the
+  kurtosis of each phenotype. When the log says `the covariance of the readings had not converged; its estimates are approximate`,
+  do not use the phenotypes of that trait as they are. Look for extreme readings, correct or remove the wrong ones, and make the
+  phenotypes again.
 
 ## Many variants or traits
 
@@ -155,12 +156,3 @@ when its people or covariates differ.
 
 A trait with a million readings takes ten to twenty seconds on one CPU before the GWAS,
 and the time grows in proportion to the readings.
-
-## The covariance in versions 1.2.0 and 1.2.1
-
-For traits in which a few people have extreme readings, these versions could stop before the
-covariance of the readings had settled. The log then says `the covariance of the readings had not
-converged; its estimates are approximate`. The estimates of such a trait, and the phenotypes made
-from them, can be wrong. Make the phenotypes and the GWAS of that trait again with version 1.3.0 or
-later. In simulations with extreme readings, the estimates that came without this message were within 1% of
-those of version 1.3.0.

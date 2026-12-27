@@ -26,7 +26,8 @@ changing the compiler or numerical libraries.
 
 - `Illegal instruction` means the modules were tuned for a newer CPU than the one running them
   (`GWLDCORE_ENABLE_NATIVE_OPT=ON` on another node). Rebuild without that option.
-- `undefined symbol: cblas_dgemm` means an older build linked a BLAS without its C interface. Rebuild.
+- `undefined symbol: cblas_dgemm` means the build linked a BLAS without its C interface. Rebuild, with `BLA_VENDOR` naming a BLAS
+  that has one ([Installation](Installation.md#other-blas-libraries-and-compilers)).
 - `built for X, loaded Y` means SUMMIT and NumPy load different BLAS libraries. Rebuild with the `BLA_VENDOR` of
   NumPy ([Installation](Installation.md#other-blas-libraries-and-compilers)).
 - `exactly one process-wide BLAS runtime` usually means NumPy and SciPy came from PyPI, each with its own OpenBLAS.
@@ -66,8 +67,8 @@ CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install --no-build-isolation -e .
 ## Genotype input is ambiguous or unsupported
 
 `--geno` takes the prefix of the PLINK files. When a PLINK 1 and a PLINK 2 file set share the prefix, give the file
-name with its extension (`study.bed` or `study.pgen`). Check that the two companion files exist. PGEN needs a
-plain-text PVAR and biallelic diploid variants.
+name with its extension (`study.bed` or `study.pgen`). Check that the two companion files exist. PGEN input must hold biallelic
+diploid variants, with a PVAR in plain text or compressed by PLINK 2 (`.pvar.zst`).
 
 Some steps read PLINK 1 files only ([Input files](Input-files.md#genotypes)). Given a PLINK 2 file set, such a step
 stops with one line that names the step and the command that converts the files once.
@@ -80,11 +81,11 @@ Then give `--geno PREFIX_bed`. The conversion turns fractional dosages into hard
 
 ## Samples or variants do not match
 
-Check `FID IID` strings, SNP order, genome build and allele definitions. Do not repair a mismatch by sorting only one
-file. G×E analyses of several traits with one context, run through the Python interface of
-[G×E models](GxE-models.md), need the same people for every trait. Keep only the people who have every trait and
-covariate. Polygenic-score fits can use different people for each trait, and each trait then needs its own saved
-genotype scale ([Polygenic scores](Polygenic-scores.md#genotype-scale)).
+Check `FID IID` strings, SNP order, genome build and allele definitions. Do not repair a mismatch by sorting only one file.
+One-context [G×E models](GxE-models.md) need every trait measured in everyone in the reference of `summit ldscore gxe`. Compute
+the reference in the people who have every trait and covariate, or score a trait measured in some of them as
+[a different study cohort](GxE-models.md#a-different-study-cohort). Polygenic-score fits can use different people for each trait,
+and each trait then needs its own saved genotype scale ([Polygenic scores](Polygenic-scores.md#genotype-scale)).
 
 ## An output already exists
 

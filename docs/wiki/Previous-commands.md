@@ -1,13 +1,14 @@
 # Previous commands
 
-The older command lines on this page keep working. The software's test suite
-checks that each gives the same results as its new form. Options that a new
-command does not list are passed unchanged to the step that does the work. Every
-older option therefore also works in the new form, except in
-`summit fit --geno --pheno`, which runs several steps and refuses them.
-`summit COMMAND --help-all` adds the options of each step that the command runs,
-and `summit --help-flags` lists every option of the previous form. `--dry-run` on a
-new command prints the older command line that it runs.
+SUMMIT accepts two forms of its command lines. The guides use the form
+`summit COMMAND [KEYWORD ...] --option value`. This page lists the previous
+form, which keeps working and gives the same results, for reading and updating
+existing scripts. Options that a new command does not list are passed unchanged
+to the step that does the work. Every older option therefore also works in the
+new form, except in `summit fit --geno --pheno`, which runs several steps and
+refuses them. `summit COMMAND --help-all` adds the options of each step that the
+command runs, and `summit --help-flags` lists every option of the previous form.
+`--dry-run` on a new command prints the older command line that it runs.
 
 ## Option names
 

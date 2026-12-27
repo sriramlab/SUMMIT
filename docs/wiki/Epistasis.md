@@ -23,7 +23,7 @@ a JSON manifest given as the first argument after the step name.
 |---|---|---|
 | `make-inputs` | sample lists, a covariate table and the manifests of `train-direction` and `prepare` for one target and its trans background | a recipe (`trans.json`), genotypes, phenotypes, covariates |
 | `train-direction` | the weights of a trans score for the target, learned in the training sample | genotypes, phenotypes |
-| `prepare` | scores, information and covariance of the interaction features (`.robust-score.npz`), or variance-component moments (`.epistasis.npz`) | a manifest, genotypes, phenotypes, covariates |
+| `prepare` | scores, information matrix and covariance of the interaction features (`.robust-score.npz`), or variance-component moments (`.epistasis.npz`) | a manifest, genotypes, phenotypes, covariates |
 | `prepare-traits` | the same scores for new phenotypes of the same people, from a saved cohort reference | a cohort reference, phenotypes |
 | `fit` | estimates, SEs and tests | saved scores or moments only |
 | `combine` | scores of the same pairs from several cohorts, on common alleles and units | saved scores |
@@ -56,7 +56,7 @@ statistics.
 | Trans score trained in the training sample, with polygenic adjustment | `conditional_polygenic_mean` | conditional mean effect, with the genetic covariance of all people given by a declared normal polygenic model |
 | Target-by-background variance | none (a `components` job) | variance attributed to a supplied interaction kernel, conditional on the other kernels |
 
-The first two analyses use a finite mean model. It states that the mean of
+The analyses in the first two rows use a finite mean model. It states that the mean of
 the phenotype is a linear function of a fixed set of columns, which are the
 covariates, the genetic main effects and the interaction features H.
 
@@ -130,7 +130,7 @@ summit epistasis --step fit results/pairs/supplied_pairs.robust-score.npz \
 ```
 
 Preparation writes `results/pairs/supplied_pairs.robust-score.npz`, with the
-scores, information, covariance and feature definitions. Fitting reads only
+scores, information matrix, covariance and feature definitions. Fitting reads only
 this file. `results/pairs.fit.json` has one entry per trait in `fits`, with
 the feature names (`feature_names`), the estimates `beta`,
 `standard_errors`, their covariance, a joint test (`joint_p`), the
@@ -249,10 +249,10 @@ When `prepare` scores a direction, it checks that no person scored is in that
 list and stops if one is. A direction trained in another cohort has no list
 next to it, and there the check is skipped; `preparation.json` records whether
 the check was made or skipped, and why. On the genotypes the direction was
-trained on, a missing list stops `prepare`. Direction files written before
-this change list a hash of each training person. They are still read, and the
-check uses those hashes, but they are participant-level and should not be
-shared.
+trained on, a missing list stops `prepare`. The above describes files with
+`schema_version` 2, which `train-direction` writes. `prepare` also reads files
+with `schema_version` 1. These hold a hash of each training person, which the
+check uses, and they are participant-level and should not be shared.
 
 The conditional polygenic procedure models the covariance V of the
 phenotypes of all training and confirmation people. It has additive,
@@ -536,6 +536,12 @@ The other people then test that contrast over the confidence set, and the
 reported P value adds `--gamma`. `--max-pilot-evaluations` (default 257)
 caps the pilot search. `--contrast-mode hybrid` adds a contrast learned in
 the pilot to the joint test.
+
+The repository has the derivation of
+[the pilot-calibrated test](https://github.com/sriramlab/SUMMIT/blob/main/docs/epistasis_honest_scale.md)
+and of
+[a version of the scale test for people related through polygenic effects](https://github.com/sriramlab/SUMMIT/blob/main/docs/epistasis_genomic_scale.md),
+which runs from Python only.
 
 ## Resources
 

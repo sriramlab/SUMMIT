@@ -46,9 +46,9 @@ The table has one row per pair with the columns `FID1 IID1 FID2 IID2 KINSHIP`. I
 owner only. `--keep FILE` limits the search to some of the people, and `--least K` sets the smallest kinship listed
 (default 0.0442, the limit between relatives of the third and fourth degree).
 
-`--pairs` also takes tables made by other programs, such as those of KING and of `plink2 --make-king-table`. A table
-needs a header, the columns `IID1 IID2` (or `ID1 ID2`), and a column of kinship (`KINSHIP`, `Kinship` or `kin`) or of
-relatedness, which is twice the kinship (`RELATEDNESS` or `PI_HAT`). It needs `FID1 FID2` when the genotype files repeat an IID. Pairs with a kinship
+`--pairs` also takes tables made by other programs, such as those of KING and of `plink2 --make-king-table`. A table needs a
+header, the columns `IID1 IID2` (or `ID1 ID2`), and a column of kinship (`KINSHIP`, `Kinship` or `kin`) or of relatedness, which
+is twice the kinship (`RELATEDNESS` or `PI_HAT`). It needs `FID1 FID2` when the genotype files repeat an IID. Pairs with a kinship
 below 0.0221 and pairs with a person who is not in the genotype files are left out.
 
 **The search.** SUMMIT divides the genome into 32,768 equal stretches and takes one variant with a minor-allele frequency of 0.1 or more
@@ -60,18 +60,20 @@ some kinship by the KING-robust estimator, which compares two people without ref
 against a few people whose ancestry the components do not describe. These variants serve only to find the pairs, and
 every analysis keeps all variants of its files.
 
-Two unrelated people can look related by chance. The log gives the smallest kinship that chance does not reach
-among all pairs of the sample, and pairs below it are not listed. With dense genotypes of the whole genome it is lower than 0.0442. With the
-files of one chromosome it is much higher, and SUMMIT warns. In that case, find the pairs from all chromosomes first and give every command the table.
+Two unrelated people can look related by chance. The log gives the smallest kinship that chance does not reach among all pairs of
+the sample, and pairs below it are not listed. With dense genotypes of the whole genome it is lower than 0.0442. With the files of
+one chromosome it is much higher, and SUMMIT warns. In that case, find the pairs from all chromosomes first and give every command
+the table.
 
-The search takes time in proportion to the square of the number of people, about 1.3 core-hours for 340,000 people on a
-processor of 2017, in addition to reading the variants. The kinship has an error of about 0.004 (standard deviation) with genotypes of the whole
-genome, so tables of different programs differ in the pairs near the smallest kinship listed.
+The search takes time in proportion to the square of the number of people, about 1.3 core-hours for 340,000 people on a processor
+of 2017, in addition to reading the variants. The kinship has an error of about 0.004 (standard deviation) with genotypes of the
+whole genome, so tables of different programs differ in the pairs near the smallest kinship listed.
 
-**Distant relatives.** Pairs that are not listed count as unrelated. If everyone had one relative of the fourth degree, who
-shares 1/16 of the genome, the squared statistics of a trait with a heritability of 0.5 would be 0.2% too large. A cohort in which
+**Distant relatives.** Pairs that are not listed count as unrelated. If everyone had one relative of the fourth degree, who shares
+1/16 of the genome, the squared statistics of a trait with a heritability of 0.5 would be 0.2% too large. A cohort in which
 everyone has many distant relatives, as in a small founder population, needs a lower limit. `--least` lowers it as far as chance
-allows, and `--pairs` also takes tables made by other programs. Pairs with a kinship below 0.0221, between the fourth and the fifth degree, are not used.
+allows, and `--pairs` also takes tables made by other programs. Pairs with a kinship below 0.0221, between the fourth and the
+fifth degree, are not used.
 
 ## What `--pairs` does
 
@@ -82,16 +84,17 @@ values, without a model of the trait. The usual squared statistic is too large b
 quantitative, skewed and 0/1 traits and for a shared environment. The saddlepoint P values of the score tests, of rare variants
 and of genes allow for the relatives too, also when some people are children of related parents.
 
-**Tests after whole-genome predictors.** The prediction of a person must not use the trait values of the person's relatives.
-Their genotypes on the chromosome tested are alike, so the relative's trait would carry the effect of the tested
-variant into the prediction. Without `--pairs` in `summit pgs loco`, the tests of `summit sumstats --loco` have P values that are too small when relatives
-are in the sample. In simulated families of parents and two children, the mean chi-square of variants without an effect was
-1.47, and 1.00 with `--pairs`. With `--pairs` the tests also use the resemblance of relatives to reduce noise.
+**Tests after whole-genome predictors.** The prediction of a person must not use the trait values of the person's relatives. Their
+genotypes on the chromosome tested are alike, so the relative's trait would carry the effect of the tested variant into the
+prediction. Without `--pairs` in `summit pgs loco`, the tests of `summit sumstats --loco` have P values that are too small when
+relatives are in the sample. In simulated families of two parents and two children, the mean chi-square of variants without an
+effect was 1.47 without `--pairs` and 1.00 with it. With `--pairs` the tests also use the resemblance of relatives to reduce
+noise.
 
-**h², rg and G×E.** These estimates come from products over pairs of people. The listed pairs are left out of all of them, so nothing
-that relatives share enters the estimates. For G×E this includes a shared environment that acts through a context that relatives
-share, such as a diet or a neighbourhood. In simulated sibships with such an effect and no G×E, `summit fit gxe` estimated a G×E variance of 0.144
-on average without `--pairs` and 0.003 with it, in units of the trait's variance.
+**h², rg and G×E.** These estimates come from products over pairs of people. The listed pairs are left out of all of them, so
+nothing that relatives share enters the estimates. For G×E this includes a shared environment that acts through a context that
+relatives share, such as a diet or a neighbourhood. In simulated sibships with such an effect and no G×E, `summit fit gxe`
+estimated a G×E variance of 0.144 on average without `--pairs` and 0.003 with it, in units of the trait's variance.
 
 Give `summit fit` the output of `summit sumstats` itself, as `gwas/study.sumstats:height`. The tables of `--text` have the corrected
 standard errors for use in association analyses. Their columns `REL_F` (the factor that the squared statistics were divided by) and
@@ -116,8 +119,9 @@ scores too. Otherwise it uses the LD scores unchanged, and the
 log says which. LD scores without `LD_REL` columns are taken to come from unrelated people.
 
 The LD-score step uses every person with complete covariates, regardless of missing phenotypes.
-When a trait is missing for part of an admixed or structured cohort, compute its LD scores in its own people with
-`--keep`, as the [simulations](#simulations) did. `LD_REL` is computed with the same people, covariates, annotation and
+When a trait is missing for part of an admixed or structured cohort, compute its LD scores in the people who have the trait, as in
+the [simulations](#simulations). `summit ldscore` has no option that selects people, so make genotype files with only these people
+first (`plink2 --keep`). `LD_REL` is computed with the same people, covariates, annotation and
 `V` weights as the LD scores. `--pairs` works with genome-wide LD scores of any annotation, partitioned or not. It does
 not work with [windowed](LD-scores.md#windowed-ld-scores) LD scores.
 
@@ -159,8 +163,8 @@ variance weight, the share of its variance that the GWAS covariates leave
 | `summit fit relatives` | h² and rg with the related pairs excluded, as `summit fit` does, after checking that the LD scores have `LD_REL_*` columns | validated |
 | `summit fit direct` | heritability of direct genetic effects, from sibships | experimental |
 
-`bash example/related_individuals.sh` runs the whole workflow on synthetic sibling pairs, and
-`bash example/direct_effects.sh` runs the direct-effects analysis on synthetic sibships.
+In a clone of the [SUMMIT repository](https://github.com/sriramlab/SUMMIT), `bash example/related_individuals.sh` runs the whole
+workflow on synthetic sibling pairs, and `bash example/direct_effects.sh` runs the direct-effects analysis on synthetic sibships.
 
 ### Inputs
 
@@ -189,10 +193,11 @@ and `--kinship-min`, only pairs above the threshold in that column are used, whe
 relatedness (twice the kinship coefficient). A threshold of 0.0442 on relatedness, or 0.0221 on kinship, keeps
 fourth-degree and closer relatives.
 
-A GRM of LD-pruned SNPs adjusted for the genotype PCs and PC-Relate give practically the same families. KING-robust
-overstates kinship for people of intermediate ancestry and should not define pairs in recently admixed cohorts. Compute
-PCs on unrelated people and project the relatives onto them (PC-AiR). Families then do not form principal components of
-their own.
+`summit relatives find` makes a suitable pair table. Among other methods, PC-Relate and a genomic relatedness matrix (GRM) of
+LD-pruned SNPs adjusted for the genotype principal components (PCs) give practically the same families. KING-robust overstates
+kinship for people of intermediate ancestry and should not be the only criterion in recently admixed cohorts. Compute the PCs used
+as covariates on unrelated people and project the relatives onto them, as the program PC-AiR does. Families then do not form
+principal components of their own.
 
 ### Heritability
 
@@ -234,11 +239,11 @@ pass reads all genotypes and forms projected genotypes only for people in famili
 reading the genotypes, plus the number of related pairs times the number of SNPs. `REL_M` does not depend on allele
 coding.
 
-With `--annot annot.txt`, a partitioning annotation such as SUMMIT's MAF and LD bins, the table also has one
-`REL_M_<class>` column per class for partitioned fits. Run `append` with the same `--annot`, and each SNP gets its
-class's value. When the LD scores come from the GWAS sample, one value per trait gives the same point estimates as
-per-SNP values, for the whole model and for each class. Only the jackknife changes, because each deleted block then
-removes a share of the total in proportion to its SNPs (weighted by `V`). In UK Biobank simulations this moved standard
+With `--annot annot.txt`, an annotation that puts each SNP in one class, such as the bins of minor-allele frequency (MAF) and LD
+of [LD scores](LD-scores.md), the table also has one `REL_M_<class>` column per class for partitioned fits. Run `append` with the
+same `--annot`, and each SNP gets its class's value. When the LD scores come from the GWAS sample, one value per trait gives the
+same point estimates as per-SNP values, for the whole model and for each class. Only the jackknife changes, because each deleted
+block then removes a share of the total in proportion to its SNPs (weighted by `V`). In UK Biobank simulations this moved standard
 errors by less than 0.1% on average ([Simulations](#simulations)).
 
 `--per-snp` also writes the exact per-SNP values, `rel/study.tsv.gz` (`CHR SNP BP A1 A2` and one `REL_M_<phenotype>`
@@ -249,8 +254,8 @@ and reveals little about any one pair. Per-SNP values computed from few pairs ca
 genotypes and phenotypes. Keep `--per-snp` output in the secure environment where it was computed.
 
 When a summary-statistics file has a `REL_M` column, the fit subtracts it from each SNP's HE-scale moment. Annotations,
-partitioned models and both jackknife designs, 200 SNP blocks and whole chromosomes (`--njack`), work unchanged. The log reports `c_rel`, the mean of `REL_M`
-over SNPs, and the number of distinct `REL_M` values. SNPs with a missing `REL_M` are dropped. The fast batch modes
+partitioned models and both jackknife designs, 200 SNP blocks and whole chromosomes (`--njack`), work unchanged. The log gives the
+number of distinct `REL_M` values, which is 1 for a constant column. SNPs with a missing `REL_M` are dropped. The fast batch modes
 `--h2-batch-fast` and `--rg-manifest-fast` ([Batch analyses](Batch-analyses.md)) do not accept these columns.
 
 A study that releases summary statistics can add the constant `REL_M` column itself, as it adds `COV_RANK`
@@ -294,10 +299,10 @@ phenotypes. It needs no change for relatives. `--pheno-rg` gives one phenotype f
 the trait in the last column. `--pheno-rg-cov` gives the covariate file of each
 GWAS. `--overlap-covariance-rg` gives the value directly instead.
 
-Two phenotypes measured in different complete-case samples are each projected and normalized in their own sample, as
-in their GWAS. `REL_M12` then sums over related pairs with one member in each sample, with weights `sqrt(V_a V_b)`,
-where `V_a` and `V_b` are the SNP's variance weights in the two samples. The same genotype pass computes it for every
-pair of phenotypes. Its cost grows with the square of the number of phenotypes times the number of related pairs. In the EUR cohort below (40 phenotypes in 33
+Two phenotypes measured in different complete-case samples are each projected and normalized in their own sample, as in their
+GWAS. `REL_M12` then sums over related pairs with one member in each sample, with weights `sqrt(V_a V_b)`, where `V_a` and `V_b`
+are the SNP's variance weights in the two samples. The same genotype pass computes it for every pair of phenotypes. Its cost grows
+with the square of the number of phenotypes times the number of related pairs. In the EUR cohort below (40 phenotypes in 33
 complete-case samples, 4,216 pairs) the pass took 35 minutes on 16 cores.
 
 For many pairs, give `summit fit relatives` an rg manifest
@@ -347,11 +352,11 @@ the delta method (`delta`). SUMMIT stops with a message if any of these is missi
 in the same people. For phenotypes in different complete-case samples the related-pair step writes no `REL_S12`, and
 their rg is fitted from a run without `--inbreeding`.
 
-`--per-snp` works with `--inbreeding` too. The run's `rel_m.tsv` and `rel_m12.tsv` hold the values, and `append` and
-`cross-m12` read them next to the per-SNP table. The `--inbreeding` values are defined with the `V` weights. LDSC
-weighting ([`--weight-mode ldsc`](Commands-and-options.md#ldsc-weighting)) uses LD scores without a `V` column, and
-SUMMIT refuses the combination. A mean shift with inbreeding (inbreeding depression) is handled by adding an inbreeding coefficient to the covariates of the GWAS,
-the related-pair step and the LD scores.
+`--per-snp` works with `--inbreeding` too. The run's `rel_m.tsv` and `rel_m12.tsv` hold the values, and `append` and `cross-m12`
+read them next to the per-SNP table. The `--inbreeding` values are defined with the `V` weights. LDSC weighting
+([`--weight-mode ldsc`](Commands-and-options.md#ldsc-weighting)) uses LD scores without a `V` column, and SUMMIT refuses the
+combination. A mean shift with inbreeding (inbreeding depression) is handled by adding an inbreeding coefficient to the covariates
+of the GWAS, the related-pair step and the LD scores.
 
 The `--inbreeding` values are one number per phenotype (and class). They give exact point estimates but leave the
 deleted block's diagonal terms in every jackknife replicate. In UK Biobank cohorts, with 8 MAF and LD bins and 200
@@ -463,25 +468,25 @@ summit fit direct --geno siblings --sibships sibships.tsv --annot siblings.annot
   --within-covar age,sex,age_sex,age2,age2_sex --grm grm/siblings --out results/direct
 ```
 
-`sibships.tsv` has columns `IID SIBSHIP FAMILY` (sibship and extended-family labels) for the siblings in
-`siblings.bed`. `siblings.annot.tsv.gz` partitions the SNPs of `siblings.bim` into classes. It has a `SNP` column and
-one 0/1 column per class, each SNP in exactly one class, such as the MAF and LD bins of [LD scores](LD-scores.md). The phenotype file may also hold people who are not siblings. SUMMIT uses everyone in it with complete
-covariates for the scale only. Both heritabilities are shares of the phenotype's variance after the covariates,
-computed in these people. `--covar` gives every covariate of the population analysis. `--within-covar` names the
-columns of `--covar` that are regressed out before centering within sibships. `covariates.tsv` must already hold them,
-here age, sex, their product, age squared and its product with sex. Leave genotype PCs out of this list,
-because siblings differ in their PCs by Mendelian segregation.
+`sibships.tsv` has columns `IID SIBSHIP FAMILY` (sibship and extended-family labels) for the siblings in `siblings.bed`.
+`siblings.annot.tsv.gz` partitions the SNPs of `siblings.bim` into classes. It has a `SNP` column and one 0/1 column per class,
+each SNP in exactly one class, such as the MAF and LD bins of [LD scores](LD-scores.md). The phenotype file may also hold people
+who are not siblings. SUMMIT uses everyone in it with complete covariates for the scale only. Both heritabilities are shares of
+the phenotype's variance after the covariates, computed in these people. `--covar` gives every covariate of the population
+analysis. `--within-covar` names the columns of `--covar` that are regressed out before centering within sibships.
+`covariates.tsv` must already hold them, here age, sex, their product, age squared and its product with sex. Leave genotype PCs
+out of this list, because siblings differ in their PCs by Mendelian segregation.
 
 `results/direct.direct.tsv` has one row per phenotype with columns `trait`, `n_members`, `n_sibships`, `h2_direct`,
-`h2_direct_se`, `h2_population`, `h2_population_se`, `difference`, `difference_se`, `ratio`, `ratio_se` and `var_full`
-(the phenotype's variance after the covariates, the scale of both heritabilities), then `h2_direct_<class>` for each
-annotation class. The direct-effect heritability is `h2_direct`. Its standard error comes from a jackknife over 200
-contiguous SNP blocks (`--nblocks`). A jackknife over groups of families would count the products of pairs of families
-twice and overstate this standard error. `h2_population` is the population heritability of the same siblings. The
-standard errors of the population heritability, the difference and the ratio come from a jackknife over 200 groups of
-whole extended families, each group weighted by its number of people. This jackknife may overstate them in the same way, and that has not been checked. The difference combines assortative mating, effects of parental genotypes and population structure, and
-does not separate them. Sibling effects make the estimate target the variance of direct minus sibling effects, as in
-sibling GWAS.
+`h2_direct_se`, `h2_population`, `h2_population_se`, `difference`, `difference_se`, `ratio`, `ratio_se` and `var_full` (the
+phenotype's variance after the covariates, the scale of both heritabilities), then `h2_direct_<class>` for each annotation class.
+The direct-effect heritability is `h2_direct`. Its standard error comes from a jackknife over 200 contiguous SNP blocks
+(`--nblocks`). A jackknife over groups of families would count the products of pairs of families twice and overstate this standard
+error. `h2_population` is the population heritability of the same siblings. The standard errors of the population heritability,
+the difference and the ratio come from a jackknife over 200 groups of whole extended families, each group weighted by its number
+of people. This jackknife may overstate them in the same way, and that has not been checked. The difference combines assortative
+mating, effects of parental genotypes and population structure, and does not separate them. Sibling effects make the estimate
+target the variance of direct minus sibling effects, as in sibling GWAS.
 
 The command computes one N × N GRM per annotation class of the siblings, with N the number of siblings, and keeps them
 in `--grm`. Later runs with the same siblings, genotype file and number of SNPs in each class reuse them, and other
@@ -536,19 +541,21 @@ Keeping everyone made the estimates more precise. The sampling variance of the u
 these cohorts 17%, 13% and 10% of people were outside the unrelated subset. Panel B shows the power to detect
 heritability at the 5% level implied by each analysis's sampling variance.
 
-The simulations used per-SNP `REL_M`. Refitting every pair-excluded analysis with one value per trait (the default)
-left the h² and rg estimates unchanged. It moved the jackknife standard errors by +0.01% to +0.09% on average (0.993
-to 1.009 times the per-SNP standard error in individual fits) and left coverage unchanged in every cohort and
-scenario. The genetic-covariance standard errors moved by +0.08% to +0.10%.
+The figures show fits with per-SNP `REL_M` (`--per-snp`). One value per trait, the default, gave the same h² and rg
+estimates and the same coverage in every cohort and scenario. The jackknife standard errors were 0.01% to 0.09% larger
+on average (0.993 to 1.009 times the per-SNP standard error in individual fits), and those of the genetic covariance
+0.08% to 0.10% larger.
 
 In AFR, the same pair-excluded analysis with ordinary LD scores (`--snp-var-weights-off`) underestimated h² by 0.010
 to 0.023, because the PCs explain part of the genotype variance ([LD scores](LD-scores.md)).
 
-The simulation and plotting scripts are in `benchmarks/related_individuals/`.
+The simulation and plotting scripts are in
+[`benchmarks/related_individuals/`](https://github.com/sriramlab/SUMMIT/tree/main/benchmarks/related_individuals) of the SUMMIT
+repository.
 
 ## Interpretation
 
-The estimate is the SNP heritability of the SNPs in the GRM, the quantity SUMMIT estimates in unrelated samples. Any
+The estimate is the heritability explained by the SNPs of the genotype files, the quantity SUMMIT estimates in unrelated samples. Any
 covariance between relatives from shared environment or untagged variants is removed with their pairs. Pairs below
 the kinship threshold remain. Their contribution scales with their squared relatedness and is small for distant
 relatives.

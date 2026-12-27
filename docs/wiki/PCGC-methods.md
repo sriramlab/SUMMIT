@@ -23,7 +23,8 @@ z_i = (y_i-p_i) / sqrt[p_i (1-p_i)]
 d_i = normal_pdf(normal_quantile(k_i)) sqrt[p_i (1-p_i)] / [k_i (1-k_i)]
 ```
 
-Here p_i is the probability that person i is a case in the sample, z_i the
+Here a is the ratio of the sampling probabilities of a control and a case,
+p_i is the probability that person i is a case in the sample, z_i the
 standardized case–control residual and d_i the risk sensitivity. d_i is the
 derivative of p_i with respect to the liability, divided by √(p_i(1 − p_i)).
 
@@ -183,11 +184,12 @@ estimates are kept.
 
 ## Limits of inverse weighting
 
-At the null, `Var(z/d | C, sampled) = 1/d(C)^2`. Strong continuous risk
-factors can make inverse weighting unstable or give it infinite variance.
-Take a normal population covariate C with risk predictor `eta = gamma*C - t`,
-where t is the liability threshold. The integrand of the second moment in
-the lower tail is then proportional to
+Let C be a risk covariate. Without genetic effects,
+`Var(z/d | C, sampled) = 1/d(C)^2`. Strong continuous risk factors can make
+inverse weighting unstable or give it infinite variance. Suppose that C is
+normal in the population, with risk predictor `eta = gamma*C - t`, where t is
+the liability threshold. The integrand of the second moment in the lower tail
+is then proportional to
 
 ```text
 exp[((gamma^2-1)*C^2 - 2*gamma*t*C + t^2)/2] / |gamma*C-t|.

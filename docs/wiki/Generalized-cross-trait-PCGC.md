@@ -107,9 +107,8 @@ retrospective case–control studies of a rare disease, supplied risks, even
 the true population risks, rejected null within-trait context covariances in
 8.1% to 9.2% of replicates at the 5% level. Fitted risks gave 4.3% to 4.8%.
 The excess acts like variation of the sample shared by all SNP blocks. The
-block jackknife omits it, and fitting the risk model removes it. Centering
-the responses of supplied risks on the risk-weighted contexts removed only
-part of it. Supplied risks in that design are therefore refused unless the
+block jackknife omits it, and fitting the risk model removes it. Supplied
+risks in that design are therefore refused unless the
 trait sets `"allow_uncalibrated_supplied_risks": true`. The fit then marks
 that trait's within-trait intervals uncalibrated. This also applies to
 heterogeneous liability SDs, which need supplied risks. When sampling does
@@ -417,23 +416,23 @@ rejection rate of true null components at the 5% level.
 | rare binary outcomes, 128 blocks | 32,768 | 1,024–8,192 | 91.6–95.3% |
 | continuous, mixed and binary pairs, LD groups of four SNPs, two annotations | 8,192 | 4,096 | 94–96% |
 | rare binary outcomes, additive genetic variances 0.36 and 0.30 | 32,768 | 4,096 | within-trait components down to 87.9%; cross-trait 94.2–95.2% |
-| shared contexts, strong genetic covariance, residual correlation 0.8 | | | coefficients 94–96%; rare-outcome correlations often had weak or undefined denominators |
-| eight annotations, no cross-trait covariance | | | null rejection 4.5–6.3% |
-| a biomarker and a binary threshold of it | | | components 93.8–95.4%; correlation at its boundary value 1, 96.9% |
+| shared contexts, strong genetic covariance, residual correlation 0.8 | n/a | n/a | coefficients 94–96%; rare-outcome correlations often had weak or undefined denominators |
+| eight annotations, no cross-trait covariance | n/a | n/a | null rejection 4.5–6.3% |
+| a biomarker and a binary threshold of it | n/a | n/a | components 93.8–95.4%; correlation at its boundary value 1, 96.9% |
 | eight annotations with different Ω | 32,768 | 4,096–8,192 | components 93.6–95.4%; correlations 94.5–95.1% |
 | retrospective case–control, fitted risks with contexts, 128 blocks | 2,048 per cohort | 256 | null rejection 4.8% (rare) and 4.5% (common); coverage 93.8–95.8% |
 | the same with supplied true risks | 2,048 per cohort | 256 | null rejection 8.7% (rare) and 5.3% (common) |
 | random vectors redrawn, binary pairs, 32 and 128 vectors | 2,048 | 512 | reported reference variance 0.94–1.03 times the observed |
 
-Blank sizes were not recorded with the results. Unless stated, the binary
-simulations used supplied risks and exact references. They did not check arbitrary prevalence, effect size, LD or
-nuisance estimation. In the retrospective case–control design, the
-calibration flag marks the rare-disease within-trait components (ĥ·N/M about
-1.0 to 1.2), although their fitted-risk intervals were calibrated. The flag
-follows the derivation for unascertained samples and is conservative there.
-The genome-wide array setting has not been simulated. There the effective
-number of independent SNPs is much smaller than M, which raises the effective
-ĥ·N/M.
+Sizes given as n/a are not available. Unless stated, the binary simulations
+used supplied risks and exact reference moments. They do not cover every
+prevalence, effect size, LD pattern or risk model. In the retrospective
+case–control design, the calibration flag marks the rare-disease within-trait
+components (ĥ·N/M about 1.0 to 1.2), although their intervals with fitted
+risks were calibrated. The flag follows the derivation for unascertained
+samples and is conservative there. The genome-wide array setting has not been
+simulated. There the effective number of independent SNPs is much smaller than
+M, which raises the effective ĥ·N/M.
 
 ## Computation
 

@@ -8,7 +8,7 @@ The chromosome estimator computes LD between pairs of SNPs within each chromosom
 chromosomes in a single genome-wide fit. It estimates one covariance matrix of genetic effects across contexts per
 annotation. The reference moments, computed from genotypes, and each trait's moments use the same people, genotype
 scaling, context basis and fixed effects. A shared reference can be transferred to one trait's own moments with
-`transferred_chromosome_equations` (see below).
+`transferred_chromosome_equations` ([below](#transferring-a-shared-reference-to-a-trait)).
 
 ## Normalization and approximation
 
@@ -35,8 +35,9 @@ BED using `variant_start` and `annotations.shape[0]`, or from a chromosome BED w
 passes over that interval. Before it runs, check that the SNPs belong to the chromosome and that the reference and the
 traits share the same sample and SNP identifiers.
 
-Supplying the traits' `phenotypes`, after the covariates are regressed out and scaled, and a `residual_basis`
-computes trait summaries in the same passes. Set `num_traits` and `num_residual_components` of
+Give the executor the traits' `phenotypes`, residualized on the covariates and scaled, and a `residual_basis`, and it
+computes the trait moments in the same passes. Add `publish_component_kernel_diagonal=True`, because the reduction
+below needs each person's kernel diagonals. They are participant-level. Set `num_traits` and `num_residual_components` of
 `GeneralizedGxEPlanInputs` (module `summit.ldscore.generalized_gxe_variant`) to match. Sharing this reference across
 traits requires identical sample and design definitions.
 
@@ -51,22 +52,32 @@ unpartitioned model. The fit recomputes annotation masses from the combined mome
 estimates from the same genotype passes.
 
 SNP-block deletion removes the deleted block's SNPs from the scored SNPs. Their LD with the remaining SNPs stays, so
-the deleted Gram divides its rows by the retained annotation masses and its columns by the full masses
-([Methods](Methods.md#generalized-per-snp-reference-ld-scores)). The random-vector summaries of all reference SNPs stay
-fixed. This is an approximate jackknife. It leaves out the
+the Gram matrix of a deletion, the matrix of reference moments, divides its rows by the retained annotation masses
+and its columns by the full masses ([Methods](Methods.md#generalized-per-snp-reference-ld-scores)). The
+random-vector summaries of all reference SNPs stay fixed. This is an approximate jackknife. It leaves out the
 variation of the random vectors and cross-chromosome LD. When the moments record the SNPs of each block
-(`block_variant_counts` of `ChromosomeMoments`), the jackknife weights each block by them, as the h2 and rg fits do;
-moments written without them give every block the same weight.
+(`block_variant_counts` of `ChromosomeMoments`, which `reduce_chromosome_result` stores), the jackknife weights each
+block by them, as `summit fit` does for h² and rg. Without them every block gets the same weight.
 
 ## Transferring a shared reference to a trait
 
-`transferred_chromosome_equations` keeps the trait's own score, trace and residual moments and transfers the reference
-genetic Gram to the trait's people ([Methods](Methods.md#reference-transfer-and-fitting)) as
-`T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + kron(L, X_S - s X_R)`. The symbols follow Methods, with H
-the projection terms, 1 the K x K matrix of ones and L the retained blocks' LD values divided by the retained masses
-on the row side and the full masses on the column side.
+`transferred_chromosome_equations` keeps the trait's own score, trace and residual moments and transfers the reference's
+genetic Gram matrix T_R to the trait's people ([Methods](Methods.md#reference-transfer-and-fitting)). For a trait
+measured in some of the reference's people the transferred matrix is
 
-For a reference whose per-person component diagonals were saved, one call does both parts.
+```text
+T_S = D_S + kron(1, H_S) + s (T_R - D_R - kron(1, H_R)) + kron(L, X_S - s X_R).
+```
+
+The subscript R stands for the reference's people and S for the trait's. D is the same-person part, the terms that
+pair each person with themselves. H holds the terms that the projection on the covariates adds to pairs of different
+people (Π in Methods), and 1 is the K x K matrix of ones for K annotations. X holds the products of contexts summed
+over pairs of different people, after the projection (Ξ in Methods), and s = X_S[0,0]/X_R[0,0]. L holds the LD
+values of the retained blocks, divided by the retained masses on the row side and the full masses on the column
+side. For a trait measured in other people the reference's Gram matrix enters only through L, and T_S = D_S +
+kron(1, H_S) + kron(L, X_S).
+
+For a trait measured in some of the reference's people, one call does the same-person and the different-person part.
 
 ```python
 from summit.ldscore.generalized_gxe_chromosome import (
@@ -80,12 +91,16 @@ equations = transferred_chromosome_equations(
 ```
 
 `reference_chunks` and `trait_chunks` are the reduced chromosome results of the reference and the trait, and
-`deleted` lists the jackknife blocks to delete. `diagonals` maps each chromosome to its `C x N_R` component diagonal,
-normalized by the genome-wide annotation masses. The reference writes it as `global_kernel_diagonal` in its auxiliary
-file `reference_aux.npz`. `phi` is the reference basis and `rows` are the trait's people as reference sample indices.
-`fixed` and `fixed_rows` are the orthonormal covariate bases of the reference and of the trait's people, which give
-the projection terms; without them (`for_study(rows)`) the fit keeps the composition correction alone and warns.
-`moments` are the reference and trait residual moments, `residual_names` and `expected_chromosomes`.
+`deleted` lists the jackknife blocks to delete. `diagonals` maps each chromosome to its `C x N_R` matrix of kernel
+diagonals, with one row per component (a pair of context columns in one annotation) and one column per person of the
+reference. The executor returns them as `component_kernel_diagonal`, divided by the chromosome's own annotation
+masses. Multiply the rows of each annotation by its mass on the chromosome over its genome-wide mass before the
+call, and give an annotation that is absent on the chromosome rows of zeros. `phi` is the reference basis and `rows`
+are the trait's people as reference sample indices. `fixed` and `fixed_rows` are the orthonormal covariate bases of
+the reference and of the trait's people, which give the projection terms. Without them (`for_study(rows)`) the fit
+corrects only for the trait's contexts, the `composition_corrected` form of [Multiple
+environments](Multiple-environments.md#transferring-the-reference-to-the-traits-people), and warns. `moments` are
+the reference and trait residual moments, `residual_names` and `expected_chromosomes`.
 `own_row_transported_equations` wraps the last two steps for a single system. The genome-wide D_R and D_S use the
 summed diagonals. They therefore include cross-chromosome products.
 
@@ -105,16 +120,18 @@ The pieces can also be passed separately.
   `context_fourth_moments` in the `common` record of the trait.
 
 Without these inputs a part is scaled by sample size alone, and SUMMIT warns when the two sample sizes differ. That
-scaling is biased when missingness depends on the contexts. Without the projection moments the different-person part
-keeps the composition correction alone, and SUMMIT warns when the trait's people are not the reference's. Pass `same_person_transport="scaled_legacy"` or
-`different_person_transport="scaled_legacy"` to request it on purpose. The returned equations record both choices.
-Deletions reuse the full study same-person term. The correction drops the deleted blocks' LD values and divides by
-the retained masses on the row side and the full masses on the column side. Each deleted system is the fit on the
-SNPs outside the deleted block, with the retained SNPs on its rows and every SNP on its columns, so it is not
-symmetric, and its residual rows keep the full traces
-([Methods](Methods.md#fits-on-some-of-the-snps)). `deletion_normalization="full_source"` averages the two
-orientations, as fits on 19 and 20 December 2026 did, and `"retained"` reproduces fits made before 19 December 2026,
-which used the retained masses on both sides. The fit records the choice in `uncertainty["deletion_normalization"]`.
+scaling is biased when missingness depends on the contexts. Pass `same_person_transport="scaled_legacy"` or
+`different_person_transport="scaled_legacy"` to request it on purpose. Without the projection moments the
+different-person part takes the `composition_corrected` form, and SUMMIT warns when the trait's people are not the
+reference's. The returned equations record both choices.
+
+Deletions reuse the full same-person term of the trait's people. Each deleted system is the fit on the SNPs outside
+the deleted block, with the retained SNPs on its rows and every SNP on its columns. It is therefore not symmetric, and
+its residual rows keep the full traces ([Methods](Methods.md#fits-on-some-of-the-snps)). The option
+`deletion_normalization` changes this for comparisons. `"full_source"` averages the matrix with its transpose, which
+overstates the jackknife variance with several annotations. `"retained"` divides both sides by the retained masses,
+which biases every replicate. Keep the default, `"target_source"`. The fit records the choice in
+`uncertainty["deletion_normalization"]`.
 
 ### Fitting with standard errors
 
@@ -126,7 +143,7 @@ from summit.ldscore.generalized_gxe_chromosome import (
     chromosome_paired_contrast, fit_transferred_chromosome_models)
 
 fits = fit_transferred_chromosome_models(
-    reference_chunks, trait_chunks, transport=transport, study_rows=rows,
+    reference_chunks, trait_chunks, transport=transport, study_rows=rows, study_fixed_basis=fixed_rows,
     models={"full": all_coefficients, "single_age": kept_for_age}, **moments)
 amplification = lambda om: om.sum(axis=0)[0, 1] / om.sum(axis=0)[0, 0]
 fits["full"].derived(amplification)            # estimate, jackknife and added variance
@@ -142,12 +159,15 @@ entries, reference context moments) and the trait's own context moments are enou
 By default the standard errors add the between-block signal covariance to the jackknife
 ([Methods](Methods.md#between-block-signal-covariance)). It is evaluated once, at the estimate of the model that keeps
 every genetic component. All models share it, and paired contrasts include the cross term.
-`standard_errors="jackknife"` keeps the jackknife alone.
+`standard_errors="jackknife"` keeps the jackknife alone. The N×E coefficients, the residual terms other than the
+constant, get no standard error here, because they need sums over people that this route does not compute. The standard
+errors also leave out the error of the random vectors. The fit of
+[Multiple environments](Multiple-environments.md#outputs-and-standard-errors) includes both.
 
 ## Annotation-dependent prediction
 
-The prediction interface accepts `AnnotationDesign` and `AnnotationPrior`, which let the prior variance of each SNP's
-effects depend on its annotations.
+The [prediction API](PGS-API.md) accepts `AnnotationDesign` and `AnnotationPrior`, which let the prior variance of each
+SNP's effects depend on its annotations.
 
 ```python
 from summit.prediction import AnnotationDesign, AnnotationPrior
@@ -155,7 +175,7 @@ from summit.prediction import AnnotationDesign, AnnotationPrior
 design = AnnotationDesign(
     weights=annotations,              # M by K, nonnegative; overlap allowed
     names=annotation_names,
-    variant_identity=trait.scale.variant_identity,
+    variant_identity=scale.variant_identity,  # genotype scale of the training SNPs
 )
 prior = AnnotationPrior(design, covariances)  # K by Q by Q, each PSD
 candidate = prior.candidate(
@@ -163,6 +183,11 @@ candidate = prior.candidate(
     {"source": "discovery-only covariance estimates"},
 )
 ```
+
+`annotations` has one row per training SNP, in their order, and one column per annotation. `scale` is the
+[genotype scale](PGS-API.md#genotype-scale) of these SNPs. `covariances` holds one Q x Q covariance matrix of the
+context effects per annotation, each positive semidefinite (PSD), and `residual_variances` one residual variance per
+training person. The first and last arguments of `candidate` are its name and a record of its source.
 
 The prior covariance of SNP j is `Lambda[j] = sum_k A[j,k] Omega[k] / M[k]`, written Λ_j/M on
 [Mixture priors](Mixture-priors.md). Homogeneous and annotated candidates can share genotype
@@ -176,7 +201,7 @@ For `summit pgs`, write a design with `write_annotation_design(path, design)`. T
 `operation: "annotation"`, `annotation_design` (a path relative to the fit specification), `covariances` (K by Q by Q)
 and a nonempty `provenance`, a description of where the covariances came from. The usual context and
 residual specifications still apply. Candidate construction does not estimate the annotation covariances or select
-hyperparameters. Estimate the covariances on the training people only, for example with a partitioned fit of the
+tuning parameters. Estimate the covariances on the training people only, for example with a partitioned fit of the
 chromosome estimator above, and choose among candidates on separate tuning people.
 
 With overlap, Omega[k] is a conditional covariance contribution. The covariance of a set J of variants is

@@ -21,11 +21,10 @@ differently from X's BMI response with Y's age response, and `Omega_XY` need
 not be symmetric. Reversing the trait pair transposes it. Each SNP class has
 its own matrix.
 
-The model is experimental. No command fits it. The test suite checks its
-moments and its solver against direct in-memory calculations on small
-simulated data. The
-agreement between its reference modes has been examined in one cohort, and the
-calibration of its standard errors in other sampling designs is untested.
+The model is experimental, and it is fitted in Python, since no command fits
+it. The test suite checks its moments and its solver against direct in-memory
+calculations on small simulated data. The calibration of its standard errors
+has not been established for general sampling designs.
 
 ## A small example
 
@@ -91,8 +90,8 @@ standard errors.
 
 In a cohort the moments come from a chromosome reference
 ([Chromosome LD](Chromosome-LD-and-annotation-prediction.md)) and one pass
-over the study genotypes. No complete cohort example is documented. The
-functions involved are the following.
+over the study genotypes. This page lists the functions of each step and has
+no complete example for a cohort.
 
 | Step | Function | Module | What it does |
 |---|---|---|---|

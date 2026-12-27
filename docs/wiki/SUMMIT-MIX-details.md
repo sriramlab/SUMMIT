@@ -80,14 +80,15 @@ the genome build of the cohort and of the summary statistics. Use the cohort's S
   (`--window-kb`, default 3,000), with the moments that give each covariance's sampling variance. For about 400,000
   array SNPs and two sources it is about 4 GB.
 
-Panels drawn from a biobank have a little admixture between the sources, and their members include cryptic relatives.
-The `clean` step measures both with the cohort's estimators, run on each panel without covariates. It removes a panel's
-admixture LD when its kernel at zero distance is at least 3 jackknife standard errors above zero. It also records the
-panel's own background term. Compose removes that term inside the band. Run it on every reference. `--from-fits` applies the
-fits of a cleaned reference to a converted or subset copy made from the same panels, where the panel genotypes are not
-available. The reference holds only panel aggregates and can be shared with the analysts. The `clean` step writes the
-cleaned files into a staging folder inside `--out` and moves them into place when all are written. A run that stops
-therefore leaves no partly cleaned reference, and the same command can be run again with `--overwrite`.
+Panels drawn from a biobank have a little admixture between the sources, and their members include cryptic
+relatives. The `clean` step measures both with the estimators used for the cohort, run on each panel without
+covariates. It removes a panel's admixture LD when its kernel at zero distance is at least 3 jackknife standard
+errors above zero. It also records the panel's own background term. Compose removes that term inside the band. Run
+it on every reference. `--from-fits` applies the fits of a cleaned reference to a converted or subset copy made from
+the same panels, where the panel genotypes are not available. The reference holds only panel aggregates and can be
+shared with the analysts. The `clean` step writes the cleaned files into a staging folder inside `--out` and moves
+them into place when all are written. A run that stops therefore leaves no partly cleaned reference, and the same
+command can be run again with `--overwrite`.
 
 **Panel choice.** Each source needs a panel whose LD is that of the source. In All of Us, the choice of source panels
 moved the heritability ratio of curve mode by at most 0.017 at array SNPs. Used directly as reference LD scores, the
@@ -221,7 +222,8 @@ published value with `--ancestry-sd`; otherwise compose uses the value that m an
 (2 m (1 − m) − κ_res(0))/4. Assortative mating makes this value too small. Date mode has no background term and no cell
 matrix.
 
-**Several sources.** `--sources AFR,EUR,NAT` composes three or more sources (the last is the baseline). Give the same
+**Several sources.** `--sources AFR,EUR,NAT` composes three or more sources (the last is the baseline). The names are
+those of the reference's panels, and NAT stands here for an Indigenous American source. Give the same
 `--sources` to the `release` (or `curve`), `compose` and `sample-factors` steps and to `summit ldmatrix admixed`. The
 `panel` and `clean` steps take the panels' `--names`. `derive` keeps the sources of the reference named in `--known`
 (all by default). `--mean-ancestry` and `--kappa0` replace the values from the standard errors.
@@ -282,13 +284,14 @@ by at least 50 people.
 
 ## The sample statistic
 
-Under random mating each person's genotype variance follows their global ancestry. In real samples the covariates' hat
-values and, in first-generation groups, the parents' ancestries also matter, most in samples of a few hundred
-people. The sample statistic measures this on the GWAS sample with its covariates. It is estimated separately on the odd and
-the even chromosomes, and this cancels each person's noise. It records the same-person LD mass observed between
-chromosomes, and compose scales its same-person term to match that mass. It also records the mean and standard
-deviation of the covariates' hat values. Date mode composes the same-person term under random mating. That term was 5% to 6% larger
-than with the statistic in the two UK Biobank samples and 26% to 31% larger in a multiracial group of 2,248 All of Us
+Under random mating each person's genotype variance follows their global ancestry. In real samples the leverages of
+the covariates (the hat values h_ii, the diagonal of the covariates' projection matrix) and, in first-generation
+groups, the parents' ancestries also matter, most in samples of a few hundred people. The sample statistic measures
+this on the GWAS sample with its covariates. It is estimated separately on the odd and the even chromosomes, and
+this cancels each person's noise. It records the same-person LD mass observed between chromosomes, and compose
+scales its same-person term to match that mass. It also records the mean and standard deviation of the covariates'
+hat values. Date mode composes the same-person term under random mating. That term was 5% to 6% larger than with the
+statistic in the two UK Biobank samples and 26% to 31% larger in a multiracial group of 2,248 All of Us
 participants.
 
 `sample-factors` makes the statistic alone, for example for one trait's people; give it another `--out` than the
@@ -332,7 +335,7 @@ the track steps are listed under [Correlation of effects across local ancestries
 | `partners_reference` | compose | The LD scores take every reference variant of the annotation as a partner, an unsupported setting; `summit fit` refuses them. | Compose again with the default settings. |
 | `missing_genotypes` | curve | More than 5% of the genotype calls are missing; they are imputed with the SNP's mean. | Filter SNPs on missingness before the release. |
 | `sample_factors_not_made` | curve | No sample statistic could be made (SNPs on one chromosome). | Make the release on SNPs of two or more chromosomes. |
-| `relative_pair_summaries_omitted` | curve | Fewer than 20 related pairs were listed, so the curve records no summary over them (their mean relatedness, sum of g² or profile). The pairs still keep each family within one half of the cell matrix, and the background term is unaffected. | Nothing. |
+| `relative_pair_summaries_omitted` | curve | Fewer than 20 related pairs were listed, so the curve records no summary over them (their mean relatedness, sum of squared relatedness or profile by distance). The pairs still keep each family within one half of the cell matrix, and the background term is unaffected. | Nothing. |
 
 ## Sources without a panel
 
@@ -429,9 +432,8 @@ same columns of any first fit, in `fm/region1_s2.s2.json`.
 summit ldmatrix admixed --step variance --matrix fm/region1 --posterior fm/region1.posterior1.tsv --out fm/region1_s2
 ```
 
- At strongly differentiated loci with very
-strong signals, and at loci that define how the sample was selected, composed matrices carry error beyond this
-prediction.
+At strongly differentiated loci with very strong signals, and at loci that define how the sample was selected,
+composed matrices carry error beyond this prediction.
 
 ## Correlation of effects across local ancestries
 

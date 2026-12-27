@@ -47,13 +47,12 @@ through their sums within the jackknife blocks. By default the reference step
 adds each SNP's scores to the sums of its block as it computes them and never
 holds the per-SNP scores, so the reference takes about 77 MB in this case
 (200 blocks, set with `--njack`) and the plan peaks at about 37 GB.
-`--per-variant-panel` keeps the per-SNP scores as well, about 44 GB for one
-value per SNP, pair of basis columns and component, and raises the peak to
-about 69 GB. Keep them for [composable
+`--per-variant-panel` keeps the per-SNP scores as well and raises the peak to
+about 69 GB. They take about 44 GB here, one value for each SNP, pair of basis
+columns and component. A component is one pair of basis columns in one SNP
+class. Keep the per-SNP scores for [composable
 references](#reusing-annotation-columns), which always store them, or when a
-later analysis reads the per-SNP scores themselves. `--omit-per-variant-panel`,
-which earlier versions needed to leave them out, is still accepted and changes
-nothing.
+later analysis reads the scores themselves.
 
 The largest product of the reference step, of the genotypes with the random
 vectors, runs in single precision by default, over blocks of people
@@ -244,13 +243,10 @@ fit = fit_generalized_gxe_variant_model_v1(reference, trait, trait_selector="ldl
 `trait_selector` takes a trait name saved in the summary. The fit checks that
 the two files agree in the number of SNPs, the components, the residual terms,
 the annotation masses and the jackknife blocks, and it uses the blocks saved
-with the reference. Both files sum the annotation weights of each class
-exactly, so the masses agree to the last bit for fractional weights, such as
-continuous annotations, as well as for 0/1 memberships. A reference with
-fractional weights built before this rule does not fit with a newer trait
-summary, and the fit asks for the older file to be rebuilt. It does not check that both files use the same exposures,
-fixed effects and genotype scaling, which the steps that write them must
-share. A reference can be reused for every trait measured in its people with
+with the reference. The annotation mass of a class is the sum of its SNP
+weights, which may be fractional. The fit does not check that both files use
+the same exposures, fixed effects and genotype scaling, which the steps that
+write them must share. A reference can be reused for every trait measured in its people with
 the same scaling, exposures and fixed effects. For binary traits,
 `summit fit binary gxe` also saves separate reference and trait files,
 `.binary.ldscores.npz` and `.binary.sumstats.npz`, and fits a trait summary
@@ -316,10 +312,10 @@ label per block. Merging is exact, because it adds the stored block sums.
 `restrict_generalized_gxe_reference_targets_v1(reference, exclude_snps=...)`
 and `merge_generalized_gxe_reference_blocks_v1(reference, "chromosome")`
 (module `summit.ldscore.generalized_gxe_variant_layer`) return the restricted
-or merged reference, which can be written and reused like any other. A fit
-without these options is unchanged. How the reference sums of the kept SNPs
-are formed, and why their normal equations are not symmetric, is described in
-[Methods](Methods.md#fits-on-some-of-the-snps).
+or merged reference, which can be written and reused like any other.
+[Methods](Methods.md#fits-on-some-of-the-snps) describes how the reference
+sums of the kept SNPs are formed and why their normal equations are not
+symmetric.
 
 ## Outputs and standard errors
 
@@ -363,33 +359,34 @@ term computed from three small sums per trait that `run_trait_batch` stores
 ([Methods](Methods.md#person-level-variance)). It costs under 1% of the trait
 pass. `person_level="auto"` (the default) adds it when the trait summary has
 the sums, `"on"` requires them and `"off"` leaves the term out. Without it, the
-N×E coefficients have no standard error or P value, and the fit warns. Trait
-statistics computed inside the reference step (the fused route) do not have the
-sums.
+N×E coefficients have no standard error or P value, and the fit warns. The
+trait statistics of the [chromosome
+estimator](Chromosome-LD-and-annotation-prediction.md) do not have the sums.
 
-The realized genetic variance also enters the normalization `yᵀy` and the
-residual moments along with the genetic moments, which none of these terms
-see. It lowers the true variance of `omega_00`, the residual constant and the
-intercept-by-exposure residual terms, slightly at N/M_e near 1 (−3% of the
-variance) and by about 16% at N/M_e near 5 with h² = 0.25, as in UK Biobank
-array data. The fit adds a normalization term for it from the reference's
-three-person LD moments ([Methods](Methods.md#normalization-term)).
-It is optional: `normalization_term="off"` (the default) leaves it out, and
-these standard errors are then somewhat conservative at biobank scale.
-`"auto"` adds it when the reference has the three-person moments (references
-built with `third_moments=True`, for samples of one ancestry) and `"on"`
-requires it. The fit also reports effective degrees of
-freedom for t intervals in `raw_degrees_of_freedom`.
+The genetic variance realized in a sample enters the genetic moments, and also
+the normalization `yᵀy` and the residual moments. The terms above ignore this
+link. It lowers the true variance of ω_00 (the first entry of Ω), of the
+residual constant and of the intercept-by-exposure residual terms. The
+reduction depends on N/M_e, with M_e the effective number of independent SNPs.
+It is about 3% of the variance at N/M_e near 1, and about 16% at N/M_e near 5
+with h² = 0.25, values typical of UK Biobank array data. An optional
+normalization term accounts for it, computed from the reference's three-person
+LD moments ([Methods](Methods.md#normalization-term)).
+`normalization_term="off"` (the default) leaves it out, and these standard
+errors are then somewhat conservative at biobank scale. `"auto"` adds it when
+the reference has the three-person moments, which `run_reference` stores with
+`third_moments=True` and which suit samples of one ancestry. `"on"` requires
+it. The fit also reports effective degrees of freedom for t intervals in
+`raw_degrees_of_freedom`.
 
 The reference uses the same random vectors in every jackknife replicate, so
 the jackknife also misses the error that the random vectors add. When the
 reference saved the numerators of each random vector, the default, the fit
 estimates that error by deleting one random vector at a time
 ([Methods](Methods.md#random-vector-variance)) and adds it to the covariance
-(`probe_covariance="auto"`; `"on"` requires the numerators and `"off"` gives
-the standard errors of earlier versions). A reference without the numerators
-leaves the standard errors as before, and the fit records that. When this
-error exceeds 10% of the variance of a G×E coefficient, the fit says so with a
+(`probe_covariance="auto"`; `"on"` requires the numerators and `"off"` leaves
+the term out). With a reference without the numerators, the standard errors do
+not include this error, and the fit records that. When this error exceeds 10% of the variance of a G×E coefficient, the fit says so with a
 `ProbeNoiseWarning`; a reference with more random vectors reduces it. The
 error is largest for exposures with heavy tails, and the reference step warns
 (`HeavyTailedContextWarning`) when a standardized exposure φ has E[φ⁴] above 5.
@@ -432,7 +429,9 @@ for name, f in [("a_1", amplification(1)), ("S_11", heterogeneity(1)),
 names to matrices, for example `{"crossblock": fit.raw_crossblock_covariance,
 "person_level": fit.raw_person_level_covariance, "probe":
 fit.raw_probe_covariance}`, and returns the jackknife part as
-`jackknife_variance` and each added part in `added_variances`. A fit saved for
+`jackknife_variance` and each added part in `added_variances`. When the
+jackknife blocks differ in size by more than one SNP, also give it
+`block_sizes=reference.artifact.group_variant_counts`. A fit saved for
 [`summit propagate`](Propagate.md#example) keeps the between-block term when
 `fit.raw_crossblock_covariance` is saved with it as `crossblock_covariance`.
 
@@ -470,26 +469,27 @@ part in `fit.manifest` as `same_person_transport` and
 |---|---|---|
 | `summary` | recomputed from the projected moments of both groups of people (`projection_moment_difference`) | the reference's LD with the trait's exposures and covariates (`factorized`) |
 | `summary` or `composable`, fit with `study_rows=rows` | exact for `composable`, from each person's stored values (`own_rows_exact`), else as above | as above, plus the reference's departure from it for the pairs of people the two share (`projection_corrected`) |
-| built before 20 December 2026, with exposure moments | recomputed from the fourth moments of both groups of people (`fourth_moment_difference`) | corrected for the trait's exposures only (`composition_corrected`), with a warning |
+| without projection moments, with second and fourth moments of the exposures | recomputed from the fourth moments of both groups of people (`fourth_moment_difference`) | corrected for the trait's exposures only (`composition_corrected`), with a warning |
 | without fourth moments | scaled by sample size, with a warning | scaled by sample size, with a warning |
 
 `rows` are the trait's people as indices into the reference's people, as in
 `fit_generalized_gxe_variant_model_v1(reference, trait, study_rows=rows)`.
-A reference fitted to its own trait summaries keeps its own Gram exactly. For a
-trait measured in other people the different-person part takes only the
-reference's LD scalars, which come from its intercept-pair entries; its other
-entries would add only noise, the fluctuation of the reference's own pairs of
-people and the noise of its random probes, which is large in references of a
-few thousand people
+A reference fitted to traits measured in all of its people keeps its own
+cross-products exactly. For a trait measured in other people, the
+different-person part uses only the reference's LD scalars. These hold one
+number for each jackknife block and pair of SNP classes, from the entries that
+pair the intercept with itself. The other entries would add only noise, the
+fluctuation of the reference's own pairs of people and the error of its random
+vectors, which is large in references of a few thousand people
 ([Methods](Methods.md#covariate-projection)).
 The terms scaled by sample size are biased when whether a person is measured
-depends on the exposures. The composition correction alone is biased when the
+depends on the exposures. The `composition_corrected` form is biased when the
 trait's people differ from the reference's in number or covariates, most of
 all for a small reference.
 
-A reference or trait summary written before 20 December 2026 gains the
-projection moments without reading genotypes again, from the basis and the
-orthonormal covariate basis it was computed with:
+A reference or trait summary without projection moments can gain them without
+another pass over the genotypes, from the basis and the orthonormal covariate
+basis it was computed with.
 
 ```python
 from dataclasses import replace
@@ -575,8 +575,8 @@ same chromosome. It fits the joint and restricted models on the same jackknife
 blocks, with one shared between-block term, and `chromosome_paired_contrast`
 gives the standard error of a joint-minus-single difference. The code below
 uses `basis_names`, `annotation_names` and `residual_names` from above, and
-the chromosome inputs `reference_chunks`, `trait_chunks`, `transport`, `rows`
-and `moments` built as on that page.
+the chromosome inputs `reference_chunks`, `trait_chunks`, `transport`, `rows`,
+`fixed_rows` and `moments` built as on that page.
 
 ```python
 from summit.context.spec import ContextComponentIndex, ContextPairIndex
@@ -592,7 +592,7 @@ def single(k):
     return np.array(genetic + list(range(n_genetic, total)))
 
 fits = fit_transferred_chromosome_models(
-    reference_chunks, trait_chunks, transport=transport, study_rows=rows,
+    reference_chunks, trait_chunks, transport=transport, study_rows=rows, study_fixed_basis=fixed_rows,
     models={"joint": np.arange(total), "single_1": single(1)}, **moments)
 a1 = lambda om: om.sum(axis=0)[0, 1] / om.sum(axis=0)[0, 0]
 fits["joint"].derived(a1)

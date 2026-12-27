@@ -1,16 +1,12 @@
 # `summit sumstats`
 
-`summit sumstats` computes GWAS summary statistics of many traits in one pass over
-PLINK 1 genotype files (`.bed`, `.bim`, `.fam`) or PLINK 2 files (`.pgen`, `.pvar`,
-`.psam`), whose genotypes it reads as hard calls. For each trait it uses the people
-with a value for that trait and for every covariate, and leaves out a covariate
-that is constant among them. The linear-regression estimates equal those of plink2
-`--glm`, with missing genotype calls left out variant by variant. The output is a
-directory of aggregate statistics that
-[`summit fit`](Heritability-and-genetic-correlation.md) reads directly. It also
-holds the overlapping covariance of every pair of traits, the value that genetic
-correlation needs. On a synthetic benchmark it ran faster than plink2 and regenie
-([Benchmarks](Benchmarks.md#gwas-summary-statistics)).
+`summit sumstats` computes GWAS summary statistics of many traits in one pass over PLINK 1 genotype files (`.bed`, `.bim`, `.fam`)
+or PLINK 2 files (`.pgen`, `.pvar`, `.psam`). It reads the genotypes as hard calls, with each dosage rounded to the nearest
+genotype. For each trait it uses the people with a value for that trait and for every covariate, and leaves out a covariate that
+is constant among them. The linear-regression estimates equal those of plink2 `--glm`, with missing genotype calls left out
+variant by variant. The output is a directory of aggregate statistics that [`summit fit`](Heritability-and-genetic-correlation.md)
+reads directly. It also holds the overlapping covariance of every pair of traits, the value that genetic correlation needs. On a
+synthetic benchmark it ran faster than plink2 and regenie ([Benchmarks](Benchmarks.md#gwas-summary-statistics)).
 
 | Keyword | Makes | Status |
 |---|---|---|
@@ -21,6 +17,7 @@ correlation needs. On a synthetic benchmark it ran faster than plink2 and regeni
 | `longitudinal` | GWAS of the level of a trait and of its change within people, from a table of repeated readings ([Longitudinal traits](Longitudinal-traits.md)) | experimental |
 | `genes` | tests of rare variants gene by gene, also after `binary` ([Rare variants](Rare-variants.md)) | experimental |
 | `relatives` | the related pairs' part of the statistics of a GWAS made with another program ([Related individuals](Related-individuals.md#summary-statistics-from-other-programs)) | validated |
+| `mixed` | statistics of BOLT-LMM, REGENIE and similar programs, scaled for `summit fit` ([Input files](Input-files.md#statistics-of-mixed-model-programs)) | experimental |
 | `ancestry` | effects estimated separately for the alleles inherited from each source population of an admixed sample ([Local ancestry](Local-ancestry.md)) | experimental |
 
 `summit sumstats ancestry` reads phased PGEN files with local-ancestry calls. It and
@@ -72,11 +69,6 @@ When those people make up a whole category of a covariate, such as one genotypin
 batch, the indicator of that category no longer varies. SUMMIT then leaves it out
 for that variant, and the standard error counts the covariates that remain.
 
-Versions 1.1.0 and 1.2.0 did not do this. At such a variant, the linear estimates
-were either empty or wrong. Repeat a GWAS made with those versions if it used
-categorical covariates and some variants have no calls in a whole category. Other
-variants are not affected, and neither are the logistic tests of binary traits.
-
 ## Splitting a run into parts
 
 On a cluster, a large GWAS can run as N separate jobs. `--part K/N` computes the
@@ -96,8 +88,9 @@ summit sumstats --merge --out gwas/diseases
 The joined output holds the same numbers, to the last bit, as one run over every
 variant, provided the parts use the same block size, number of threads and device. Each
 part also fits the null models of the binary traits, which takes little time next
-to the variants. With related people, make their table first (`summit relatives find`) and give it to every part, since `--pairs auto` would
-repeat the search in each. `--merge` takes no data options, and it stops with the reason when
+to the variants. With related people, make the table of pairs first
+([`summit relatives find`](Related-individuals.md)) and give it to every part, since `--pairs auto`
+would repeat the search in each. `--merge` takes no data options, and it stops with the reason when
 a part is missing, failed, or was made from other inputs.
 
 ## Running on GPUs
@@ -136,10 +129,10 @@ the liability scale with case-control ascertainment, use PCGC
 synthetic data of 50,000 people with six traits of 1% to 50% cases. Its score
 statistics agreed with regenie's to within 1.2e-5 in z, and its saddlepoint P
 values to within 4e-5 in log10 P. Its Firth odds ratios agreed with those of plink2 to
-within 0.003 standard errors on the log scale for six traits in a cohort of several hundred thousand people. The SE
-that goes with them is the one for which BETA / SE gives the likelihood-ratio P value, so it
-can differ by a percent or so from the SE of plink2. The calibration of the P values
-under the null at low case fractions has not been checked by simulation.
+within 0.003 standard errors on the log scale for six traits in a cohort of several hundred
+thousand people. The SE of a Firth fit is the one for which BETA / SE gives the
+likelihood-ratio P value, so it can differ by about one percent from the SE of plink2. The
+calibration of the P values under the null at low case fractions has not been checked by simulation.
 
 ## Output
 
@@ -152,9 +145,13 @@ under the null at low case fractions has not been checked by simulation.
 | `beta.npy`, `se.npy`, `af.npy`, `n.npy` | linear-regression estimates, standard errors, A1 frequencies and sample sizes (traits × variants) |
 | `overlap_c.npy`, `overlap_n.npy` | the overlapping covariance of every pair of traits and the number of people with both (traits × traits) |
 | `related_c.npy` | with `--pairs`, the related pairs' part of the products of every pair of traits, which `summit fit` leaves out (traits × traits) |
-| `logistic_z.npy`, `logistic_p.npy`, `logistic_u.npy`, `logistic_info.npy` | with `binary`, the score test (binary traits × variants) |
+| `overlap_left.npy` | in `PREFIX.loco.sumstats/` of a run with `--loco`, what is left of each overlapping covariance after the predictors, by chromosome |
+| `logistic_z.npy`, `logistic_p.npy`, `logistic_u.npy`, `logistic_info.npy` | with `binary`, the score test: z, P value, score and the variance of the score (binary traits × variants) |
 | `firth.tsv` | with `binary`, the Firth estimates |
 | `text/TRAIT.tsv.zst` | with `--text`, one table per trait (`.tsv.gz` when the Python package zstandard is missing) |
+
+With `--loco`, a second directory `PREFIX.loco.sumstats/` holds the same files for the tests after the
+predictors. The logistic score tests and Firth estimates are then in the second directory only.
 
 The log `PREFIX.log` and the run record `PREFIX.run.json`
 ([Reports](Reports.md#run-records)) sit next to the directory. Other commands read
@@ -171,9 +168,13 @@ odds-ratio scale, Z the score statistic, P its calibrated P value, and FIRTH and
 P_FIRTH for the Firth fits. Where no Firth fit was made, BETA is the one-step
 estimate U/I with standard error 1/√I, where U is the score and I its variance.
 These logistic estimates are on the log odds scale. For h² and rg, fit the linear
-estimates stored in the directory. After a run with `--pairs` the tables also have the columns `REL_M` and `REL_F`, by which `summit fit`
-leaves the related pairs out of h². An rg needs the directory. The tables of statistics made after a whole-genome predictor have these two columns and
-`LOCO`, which is `PAIRS` when related people are allowed for and `Y` when they are not. `summit fit` allows for both.
+estimates stored in the directory.
+
+After a run with `--pairs` the tables also have the columns `REL_M` and `REL_F`, by which
+`summit fit` leaves the related pairs out of h². For rg after such a run, give `summit fit` the directory.
+The tables of `PREFIX.loco.sumstats/` have these two columns and `LOCO`, which is `PAIRS` when the run
+allowed for related people and `Y` when it did not. `summit fit` reads them and allows for the
+predictors and the related pairs.
 
 ## The stored overlapping covariance
 

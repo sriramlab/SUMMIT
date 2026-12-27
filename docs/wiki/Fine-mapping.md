@@ -20,9 +20,15 @@ summit finemap --ld fm/region1 --prior h2/fit.ldl.jack \
 ```
 
 The first command writes the LD matrix of the region and the association
-statistics of the same people ([`summit ldmatrix`](LD-matrices.md)). The second
-is the heritability fit of the trait over the genome, which only has to be run
-once for all regions. The last one fits the region.
+statistics of the same people ([`summit ldmatrix`](LD-matrices.md)), from the
+genotypes of chromosome 6, the phenotypes and the covariates. The second is the
+heritability fit of the trait over the genome, which only has to be run once for
+all regions. It reads the genome-wide GWAS of the same people
+([`summit sumstats`](Summary-statistics.md)), here `out/gwas.sumstats`, the LD
+scores of the SNP classes ([`summit ldscore`](LD-scores.md)), here `ld/baseline`,
+and the annotation files that define the classes, one per chromosome, with `@` for
+the chromosome number ([Input files](Input-files.md#ld-scores-and-annotations)). The
+last command fits the region.
 
 ## The heritability fit as a prior
 
@@ -38,9 +44,9 @@ ways.
 - Every variant also has a small effect, with the variance that the heritability
   predicts for it. One factor scales these variances to what the region shows. In a
   large GWAS many small effects otherwise look like a few large ones. In simulations
-  with 20,000 people and small effects at the predicted level, 88% of the credible
-  sets of the model without small effects contained a causal variant, against all 92 sets
-  of the model with them. `--background off` leaves the small effects out.
+  with 20,000 people and small effects at the predicted level, all 92 credible sets of
+  the model with small effects contained a causal variant, and 88% of the sets of the
+  model without them did. `--background off` leaves the small effects out.
 
 The SNP classes have to be those of the LD scores of the fit. A fit with one class
 needs no `--annot`. It gives every variant the same prior probability and adds the
@@ -56,9 +62,10 @@ others of the same people, such as a `summit sumstats` output. The command stops
 the sample sizes differ by more than 1%, or when the statistics disagree with those of
 the matrix's own people.
 
-Statistics made with `summit sumstats --pairs` or `--loco` work with the same matrix. They record how much the relatives raised the noise and
-how much of the trait's variance the predictors took out, and the command allows for both. The predictors of `--loco` leave out the
-chromosome of the region, so its signals stay, and the smaller noise gives smaller credible sets.
+Statistics made with `summit sumstats --pairs` ([Related individuals](Related-individuals.md)) or `--loco`
+([Whole-genome predictors](Whole-genome-predictors.md)) work with the same matrix. They record how much the relatives raised the
+noise and how much of the trait's variance the predictors took out, and the command allows for both. The predictors of `--loco` leave
+out the chromosome of the region, so its signals stay, and the smaller noise gives smaller credible sets.
 
 `--reference-ld` declares a matrix from other people, for example a reference panel or
 the output of `summit ldmatrix admixed --error-variance`. The region is then fitted

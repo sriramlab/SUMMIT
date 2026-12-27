@@ -121,10 +121,10 @@ weights. Causal variants are much denser than GWAS SNPs. At an LD score equal to
 SNP's own term, the genetic part of z1·z2 is therefore close to zero, and the
 fitted line at that point estimates the overlapping covariance.
 
-The line is fitted with LDSC-style weights estimated once on the full sample and
-reused in every jackknife replicate (`--overlap-covariance-weight-mode ldsc`, the
+The line is fitted with the weights of LD score regression (LDSC), estimated once on the full
+sample and reused in every jackknife replicate (`--overlap-covariance-weight-mode ldsc`, the
 default). `--overlap-covariance-weight-mode score` uses 1/l weights. SUMMIT also
-falls back to these weights when the LDSC-style iteration fails. The estimate
+falls back to these weights when the iteration that sets the LDSC weights fails. The estimate
 assumes the GWAS SNPs are a sparse set of tag SNPs, such as array SNPs, HapMap3
 SNPs or an LD-pruned set. For dense imputed SNPs, supply the value with
 `--pheno-rg` or `--overlap-covariance-rg`.
@@ -156,9 +156,11 @@ summit fit --sumstats gwas/traits.sumstats --ldscores ld/reference --matrix --ou
 `--matrix` estimates h² of each trait and rg of every pair. It takes one
 `summit sumstats` output, of which `--trait` picks some traits, or several
 `--sumstats` files. With `--matrix`, `--out` names a directory. It holds the table
-`manifest.results.tsv`, with one row per pair, both h², the overlapping covariance,
-the genetic covariance, rg and their standard errors. It also holds one log per
-pair and `batch.log`. Next to the directory, `OUT.pairs.tsv` lists the pairs and
+`manifest.results.tsv`, with one row per pair. The columns `h2_trait1` and `h2_trait2`
+hold both h², `overlap_covariance` the overlapping covariance, `gamma_g_total` the genetic
+covariance and `rg_total` rg. Each has its standard error in a column that ends in `_se`,
+and `gamma_g__NAME` and `rg__NAME` give the values of the SNP class NAME. The directory also
+holds one log per pair and `batch.log`. Next to the directory, `OUT.pairs.tsv` lists the pairs and
 `OUT.run.json` records the run ([Reports](Reports.md#run-records)).
 
 `--write-model` adds `OUT.model.npz`, the genetic covariance matrix G of the traits
@@ -182,18 +184,20 @@ summit report results/traits.model.npz --function "d=G['ldl','hdl']-G['ldl','tg'
 summit fit --geno cohort --pheno pheno.tsv --covar covar.tsv --out results/cohort
 ```
 
-Given PLINK 1 genotypes and phenotypes, `summit fit` runs `summit ldscore` with the
-same covariates (`OUT.ld.*`), then `summit sumstats` (`OUT.gwas.sumstats`), then h²
-of each trait (`OUT.results.tsv`). This form accepts `--covar`, `--trait`, `--annot`,
-`--matrix` for genetic correlations, `--njack`, `--seed`, `--threads`,
-`--memory-gib`, `--overwrite`, `--quiet` and the other
-[running options](Commands-and-options.md#running-options). With `--pairs FILE` or `--pairs auto` it leaves related pairs out ([Related individuals](Related-individuals.md)). It refuses `--keep`,
-because the LD scores use everyone in `--geno`. It also refuses the options that
-other forms pass to their steps, such as `--overlap-covariance-rg`
-([Options of the previous form](Commands-and-options.md#options-of-the-previous-form)).
-For those, run `summit ldscore`, `summit sumstats` and `summit fit` one by one. `summit fit relatives` does not start from genotypes. The
-command stops when outputs with the same prefix exist, unless `--overwrite` is
-given.
+Given PLINK 1 genotypes and phenotypes, `summit fit` runs `summit ldscore` with
+the same covariates (`OUT.ld.*`), then `summit sumstats` (`OUT.gwas.sumstats`),
+then h² of each trait (`OUT.results.tsv`). This form accepts `--covar`,
+`--trait`, `--annot`, `--matrix` for genetic correlations, `--njack`, `--seed`,
+`--threads`, `--memory-gib`, `--overwrite`, `--quiet` and the other [running
+options](Commands-and-options.md#running-options). With `--pairs FILE` or
+`--pairs auto` it leaves related pairs out ([Related
+individuals](Related-individuals.md)). It refuses `--keep`, because the LD
+scores use everyone in `--geno`. It also refuses the options that other forms
+pass to their steps, such as `--overlap-covariance-rg` ([Options of the previous
+form](Commands-and-options.md#options-of-the-previous-form)). For those, run
+`summit ldscore`, `summit sumstats` and `summit fit` one by one.
+`summit fit relatives` does not start from genotypes. The command stops when
+outputs with the same prefix exist, unless `--overwrite` is given.
 
 ## Allele alignment
 

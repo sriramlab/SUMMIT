@@ -8,7 +8,8 @@ gene–environment interaction. These figures contain aggregate estimates only.
 SUM-RHE, the heritability method underlying SUMMIT, was applied to 291,273
 unrelated white British participants and 454,207 common array SNPs. The figure
 shows 15 traits selected by the largest SUM-RHE estimate-to-standard-error
-ratios. SUM-RHE estimates closely follow those from individual-level RHE.
+ratios. SUM-RHE estimates closely follow those of randomized Haseman–Elston
+regression (RHE), which needs individual-level data.
 
 ![Published heritability estimates for 15 UK Biobank traits, comparing SUM-RHE, RHE, LDSC, and SumHer.](assets/sum-rhe-published-ukb.jpg)
 
@@ -40,8 +41,8 @@ without the `V` column of SNP-variance weights
 ([`summit ldscore`](LD-scores.md#covariates-and-snp-variance-weights)). The weights
 matter most in the admixed AFR cohort. In simulations on its genotypes with 10
 principal components as covariates, LD scores without the weights estimated an h²
-of 0.5 at about 0.48. Current estimates in that cohort are therefore expected to
-be slightly higher than those shown.
+of 0.5 at about 0.48. With the weights, which `summit ldscore --covar` writes by
+default, estimates in that cohort are expected to be slightly higher than those shown.
 
 For commands, see [`summit fit`](Heritability-and-genetic-correlation.md).
 

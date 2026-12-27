@@ -78,8 +78,8 @@ def validate_third_moments(layer_record: Mapping[str, Any] | None, arrays: Mappi
     record = None if layer_record is None else layer_record.get("third_moments")
     if present and present != set(THIRD_MOMENT_ARRAY_NAMES):
         if set(THIRD_MOMENT_ARRAY_NAMES) - present == {"third_moment_probe_deleted"}:
-            raise ValueError("generalized reference third moments lack their delete-one-probe sums (a development "
-                             "build of 20 December 2026); rebuild the reference")
+            raise ValueError("generalized reference third moments lack the sums that leave out one random "
+                             "vector; rebuild the reference")
         raise ValueError("generalized reference third moments are incomplete")
     if bool(present) != (record is not None):
         raise ValueError("generalized reference third moments and their record disagree")

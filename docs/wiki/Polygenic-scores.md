@@ -26,12 +26,14 @@ posterior mean of every b_j ([Methods](Methods.md#pgs-posterior-mean)). One
 run can do this for several traits and several candidate priors Λ, and they
 share the genotype reads.
 
-The candidates are derived from one Q × Q matrix Ω, an estimate of M times
-the covariance of each b_j. Ω usually comes from a SUMMIT-GxE fit of the same
-trait in the discovery people
-([Context recipe and prior](#context-recipe-and-prior)).
-[Mixture priors](Mixture-priors.md) replaces the normal prior by a mixture of
-two normal distributions.
+The candidates are derived from one Q × Q matrix Ω, an estimate of M times the
+covariance of each b_j. Ω usually comes from a fit of SUMMIT-GxE, the joint G×E
+model of several contexts ([G×E
+models](GxE-models.md#summit-gxe-many-exposures)), to the same trait in the
+discovery people, the sample whose genotypes and phenotypes train the score
+([Context recipe and prior](#context-recipe-and-prior)). [Mixture
+priors](Mixture-priors.md) replaces the normal prior by a mixture of two normal
+distributions.
 
 Fitting needs discovery genotypes and phenotypes. The Python function
 `select_and_calibrate` chooses among the candidates in a separate calibration

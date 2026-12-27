@@ -81,8 +81,7 @@ def _fit_parts(fit: Any) -> dict:
         if normalization_record.get("status") == "not_available":
             notes.append("the fit's standard errors leave out the normalization term, so those of the additive "
                          "and residual variances are too large when the sample is large against the number of "
-                         "effective SNPs; references built with third moments (variant layer, December 2026) "
-                         "give it")
+                         "effective SNPs; references built with third moments (third_moments=True) give it")
         added = {}
         if applied:
             added["crossblock"] = np.asarray(fit.raw_crossblock_covariance)

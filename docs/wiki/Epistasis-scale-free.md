@@ -7,7 +7,7 @@ or remove it. `summit epistasis --step scale-free` tests a focal context
 against the polygenic background. The focal context is a SNP, or any classes
 of people defined by genotype, such as tertiles of a polygenic score built
 from a set of SNPs. The background is a weighted set of SNPs on other
-chromosomes. The statistics are null under mechanisms that act only on the
+chromosomes, called a trans background. The statistics are null under mechanisms that act only on the
 scale, either exactly or to first order.
 
 The step also reports its statistics on the pooled rank scale, for
@@ -121,10 +121,10 @@ estimates a first-order term that is zero under the null. That estimate is
 noisy and makes the SE heavy-tailed, and with G = 30 its variance estimate
 was negative in 15-20% of simulated null replicates.
 
-In 666 dosage columns computed from UK Biobank genotypes and phenotypes, the
+In 666 `gy` columns computed from UK Biobank genotypes and phenotypes, the
 null-restricted SE agreed with the analytic value 2v²τ₂/(n(n − 1)) to 0.4%.
 The interquartile range of their ratio was 1.000 to 1.008. Here n is the
-number of people and v the variance of the dosage column. The background
+number of people and v the variance of the `gy` column. The background
 relatedness matrix is A = X diag(w) Xᵀ / W, and τ₂ is the mean of A_ii'² over
 pairs of distinct people. The ratio of the full Hoeffding SE to the
 null-restricted SE had interquartile range 0.91 to 1.07.
@@ -135,7 +135,7 @@ not degenerate at their null, and their z score uses the larger of the
 Hoeffding and jackknife SEs. `rho` = 1 lies on the Cauchy–Schwarz boundary,
 where the first-order term of the delta method vanishes, and its Hoeffding SE
 alone is unreliable there. In null simulations the z of `rho` with the larger
-SE was calibrated in every scenario. `relative_dosage` uses the
+SE was calibrated. `relative_dosage` uses the
 null-restricted SE, like `dosage`. The default is G = 200, the value used in
 the calibration below.
 
@@ -356,12 +356,13 @@ under a stated scale null.
 - the robustness radius R* with its lower bound R*_lo.
 
 R* compares the cumulative distribution functions F of y on the pooled-rank
-scale in the four cells of x and z homozygotes. Let D(t) = F₂₂(t) − F₀₂(t) −
-F₂₀(t) + F₀₀(t), and let P and N be the areas of its positive and negative
+scale in the four cells of x and z homozygotes, or of carriers and
+noncarriers when one of these cells has fewer than 500 people. Let
+D(t) = F₂₂(t) − F₀₂(t) − F₂₀(t) + F₀₀(t), and let P and N be the areas of its positive and negative
 parts. A monotone rescaling whose slope varies at most R-fold can remove the
 mean interaction only if R ≥ R* = max(P/N, N/P). R*_lo is a lower bound for
-R* from a simultaneous bootstrap band for D at level 1 − α/2, a sup-t band
-that covers the whole curve at once. An infinite R*_lo means that D has one
+R* from a simultaneous bootstrap band for D at level 1 − α/2 with α = 0.05, a
+sup-t band that covers the whole curve at once. An infinite R*_lo means that D has one
 sign, a qualitative interaction.
 
 Fixed-scale HC3 product tests are included for comparison. An interaction

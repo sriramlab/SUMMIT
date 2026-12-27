@@ -131,8 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument(
         "--same-person-control-variate", action=argparse.BooleanOptionalAction, default=None,
         help=("Subtract from every random-vector numerator its same-person part and add back its exact mean; on by "
-              "default with the symmetric target layout (--no-same-person-control-variate for references as built "
-              "before 21 December 2026)."),
+              "default with the symmetric target layout. --no-same-person-control-variate leaves it out."),
     )
     plan.add_argument(
         "--third-moments", action="store_true",

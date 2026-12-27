@@ -109,17 +109,11 @@ Preparation writes two NumPy archives with the prefix
 | `results/disease_gxe.moments.binary.sumstats.npz` | per-SNP products of the trait scores for each context pair, population moments of the contexts, and any summaries for the optional standard errors |
 
 Both the reference moments and the trait score products (`rhs_rows`) have
-the terms of each person with themselves removed. The files keep the context
-and annotation dimensions. They record the variant order, alleles, context
-names, and the sample, risk, genotype-scale and liability-scale definitions.
-They hold no rows or identifiers of participants.
-
-The terms of each person with themselves are removed per SNP in the analyzed
-people. PCGC therefore never scales a reference matrix of such terms by
-sample size. The correction of those terms used for transferred quantitative
-fits ([Methods](Methods.md#reference-transfer-and-fitting)) is not needed
-here. `pcgc-ld` likewise forms its context factor from the study's own
-contexts.
+the terms of each person with themselves removed, for each SNP in the analyzed
+people. The files keep the context and annotation dimensions. They record the
+variant order, alleles, context names, and the sample, risk, genotype-scale
+and liability-scale definitions. They hold no rows or identifiers of
+participants.
 
 Add `--annot annotations.tsv` for partitioned estimates, in the layout of
 [Binary traits](Binary-traits-and-PCGC.md#inputs). Changes to risks,
@@ -144,8 +138,9 @@ values, each with a new output prefix. Preparation sums the reference moments
 within 200 contiguous blocks of SNPs, or the number given by
 `--binary-ld-blocks`, so their size does not grow with the number of SNPs. A
 fit uses these blocks or, with a smaller `--njack`, groups of consecutive
-ones. Files written by earlier versions hold the moments of every SNP and
-still work with any `--njack`. The
+ones. Files that hold the moments of every SNP work with any `--njack`. The
+Python functions [below](#computation-and-python-api) write such files by
+default. The
 [input guide](Input-files.md#files-used-for-inference) compares the file
 formats across workflows.
 
@@ -190,7 +185,8 @@ The risk-sensitivity basis of `pcgc-basis` and the context basis have
 separate roles. `pcgc-ld` reads the independent reference sample from
 `--binary-reference-geno` and needs `--binary-ld-factorization`. This flag
 declares that risk weights, contexts and genotypes factorize in pairs of
-people, a stronger assumption than for additive `pcgc-ld`. With
+people, a stronger assumption than for additive `pcgc-ld`. The products of
+contexts are computed in the study's own people. With
 genotype-PC adjustment, `pcgc-ld` also needs a table of the same PCs for the
 reference people, given with `--binary-reference-covariates`.
 
@@ -231,15 +227,15 @@ participant make block equations covary.
   cases and within controls;
 - risk and context weights shared by all blocks.
 
-Their share grows with N/M, the number of people per SNP. The variance ratio
-below is the reported variance of an estimate divided by its variance across
-simulated replicates. In a simulated rare disease (K = 0.02, h² = 0.36), the
-jackknife alone gave 82% coverage for a null additive-by-context covariance
-at N/M = 32. Its variance ratio was 0.65 at N/M = 8 and 0.83 at N/M = 2. At
-array scale the jackknife was calibrated. This held at N/M = 0.75 with
-simulated genotypes and with phenotypes simulated on UK Biobank genotypes
-(N = 337,845, M = 448,562). Near K = 0.5 the jackknife was slightly
-conservative.
+Their share of the variance grows with N/M, the number of people per SNP. The
+variance ratio below is the reported variance of an estimate divided by its
+variance across simulated replicates. In a simulated rare disease (prevalence
+K = 0.02, liability heritability h² = 0.36), the jackknife alone gave 82%
+coverage for a null additive-by-context covariance at N/M = 32. Its variance
+ratio was 0.65 at N/M = 8 and 0.83 at N/M = 2. At array scale the jackknife
+was calibrated. This held at N/M = 0.75 with simulated genotypes and with
+phenotypes simulated on UK Biobank genotypes (N = 337,845, M = 448,562). Near
+K = 0.5 the jackknife was slightly conservative.
 
 An optional correction adds the covariance that the jackknife omits. For N/M
 of about 8 or more, add `--binary-crossblock-blocks 200` to the preparation.

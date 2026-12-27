@@ -59,8 +59,10 @@ Edit user and method guides in `docs/wiki`; these are also the GitHub Wiki
 sources. Use links to other wiki pages for guide navigation. The documentation
 index is [docs/README.md](docs/README.md).
 Keep one current guide for each topic and update links when removing an obsolete
-page. Document inputs, commands, outputs, and scientific assumptions. Keep
-development logs and machine-specific job histories out of user guides.
+page. Document inputs, commands, outputs, and scientific assumptions. Describe
+what the current version does. Corrected errors and changes between versions
+belong in the release notes. Keep development logs and machine-specific job
+histories out of user guides.
 
 Before publishing, run `python scripts/check_repository_content.py`.
 Tests and examples must use synthetic or published aggregate data.

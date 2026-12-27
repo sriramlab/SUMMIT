@@ -79,10 +79,11 @@ mode the traits' own fits use.
 
 Z summaries are per-SNP sums `Z[j,a,f] = sum_i G_ij phi_ia U_if` over the
 reference's people, where `U` is the orthonormal basis of the fixed effects.
-`summit reference zpass` computes them from genotypes for one chromosome of a
-chromosome reference, and `summit reference zpass --help` lists its inputs. It
-is a command of the previous form with no equivalent in the new command
-layout ([Previous commands](Previous-commands.md)).
+Only the mode `legacy_transport_exact` needs them, and the default mode does
+not. `summit reference zpass` computes them from genotypes for one chromosome
+of a chromosome reference stored as a folder with a manifest
+(`MANIFEST.json`) and one subfolder per chromosome. No SUMMIT command writes
+that folder. `summit reference zpass --help` lists the inputs.
 
 Z summaries correct the reconstructed ordered moments exactly for a single
 annotation, including a weighted one, and not for pairs of different

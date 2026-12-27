@@ -20,8 +20,8 @@ SDK and deployment target.
 
 ## Install with conda
 
-SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and Apple Silicon). Bioconda can be
-behind the latest release on GitHub, which you can [install from source](#install-from-source). Create an environment with the Bioconda package as
+SUMMIT is available from Bioconda for Linux (x86-64) and macOS (Intel and Apple Silicon). Bioconda can be behind the latest
+release on GitHub, which you can [install from source](#install-from-source). Create an environment with the Bioconda package as
 follows.
 
 ```bash
@@ -30,18 +30,21 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.6.0, which keeps [related individuals](Related-individuals.md) in every analysis with one option,
-`--pairs`. Version 1.5.0 added [whole-genome predictors](Whole-genome-predictors.md) for association tests.
-Version 1.4.0 added the analysis of [rare variants](Rare-variants.md) gene by gene.
-Version 1.3.0 runs GWAS and the statistics of the one-context G×E model on
-[GPUs](#gpus), computes one-context G×E references with compiled code by default
-([G×E models](GxE-models.md#compiled-code-and-numpy)), and corrects the covariance of the readings in
-[longitudinal traits](Longitudinal-traits.md#the-covariance-in-versions-120-and-121). Version 1.2.1 corrected an error in
-the linear GWAS ([Summary statistics](Summary-statistics.md#missing-calls-and-covariates)). Version 1.2.0 added
-[fine-mapping](Fine-mapping.md), LD matrices from genotypes, [longitudinal traits](Longitudinal-traits.md) and
-[GPUs](#gpus). Version 1.1.0 introduced the commands on these pages
-(`summit ldscore`, `summit sumstats`, `summit fit` and the others). Version 1.0.1 and earlier run the command lines of
-the previous form, which [Previous commands](Previous-commands.md) lists next to their new form.
+These pages describe version 1.6.0. An older installation lacks what later versions added.
+
+| Version | Added |
+| --- | --- |
+| 1.6.0 | the option `--pairs` for samples with [related individuals](Related-individuals.md), `summit relatives find`, `summit sumstats mixed` for [statistics of mixed-model programs](Input-files.md#statistics-of-mixed-model-programs), and [G×E after whole-genome predictors](GxE-models.md#after-whole-genome-predictors) |
+| 1.5.0 | [whole-genome predictors](Whole-genome-predictors.md), `summit pgs loco` and `summit sumstats --loco` |
+| 1.4.0 | [rare variants](Rare-variants.md) gene by gene, the keyword `genes` |
+| 1.3.0 | `--device` for GWAS and for the statistics of the one-context G×E model ([GPUs](#gpus)) |
+| 1.2.0 | [`summit finemap`](Fine-mapping.md), [`summit ldmatrix`](LD-matrices.md) from the genotypes of the GWAS, [longitudinal traits](Longitudinal-traits.md), and `--device` for LD scores |
+| 1.1.0 | the commands `summit ldscore`, `summit sumstats`, `summit fit` and the others of these pages |
+
+Version 1.0.1 and earlier run only the command lines of the previous form, which
+[Previous commands](Previous-commands.md) lists next to their new form.
+The notes of each [release](https://github.com/sriramlab/SUMMIT/tags) list the changes and the results of older versions that
+should be computed again.
 
 The package contains the compiled modules, built for Python 3.11 and 3.12 against OpenBLAS, and needs no compiler.
 Install from source (below) for development or for other Python versions. Source builds run on any CPU of the
@@ -95,18 +98,21 @@ summit sumstats --help
 summit fit --help
 ```
 
-A release tarball has no Git history, so pass the release commit and the digest of its source files in `CMAKE_ARGS`,
-as `-DGWLDCORE_SOURCE_COMMIT=COMMIT -DGWLDCORE_SOURCE_TREE_SHA256=DIGEST`. Without them the G×E reference of several
-contexts refuses the build, because it records which source made each reference.
+The G×E model of [several contexts](Multiple-environments.md) records which source made each reference, and refuses a build
+whose source is unknown. A build from a clean Git clone knows its source. A release tarball has no Git history. For this model,
+build from a clone, or pass the commit of the release and the digest of its source files in `CMAKE_ARGS`, as
+`-DGWLDCORE_SOURCE_COMMIT=COMMIT -DGWLDCORE_SOURCE_TREE_SHA256=DIGEST`. In a build from a clone,
+`summit.gxeldcore.build_info()` gives both values as `source_commit` and `source_tree_sha256`.
 
 Pip alone, without Conda, also installs SUMMIT, but the NumPy and SciPy packages from PyPI each carry their own
-OpenBLAS. Heritability, genetic correlation, GWAS and the one-context G×E model then run, the last with NumPy in
-place of its faster compiled code, while the reference step of the G×E model of several contexts refuses to start.
-Both need one BLAS library shared by the whole process. Use Conda for the model of several contexts. A pip build needs a system OpenBLAS (`apt install libopenblas-dev`, `dnf install
-openblas-devel` or `brew install openblas`) or a `BLA_VENDOR` in `CMAKE_ARGS`.
+OpenBLAS. The compiled G×E code needs one BLAS library shared by the whole process. In such an installation heritability,
+genetic correlation and GWAS run as usual, the one-context G×E model runs with slower NumPy code, and the reference step of
+the G×E model of several contexts refuses to start. Use Conda for the last. A pip build needs a system OpenBLAS
+(`apt install libopenblas-dev`, `dnf install openblas-devel` or `brew install openblas`) or a `BLA_VENDOR` in `CMAKE_ARGS`.
 
 `summit COMMAND --help` lists the keywords, steps and options most analyses need. `summit COMMAND --help-all` adds the
-options of the steps that the command runs, and `summit --help-flags` lists every option of the previous form.
+options of the steps that the command runs. `summit ldmatrix`, `summit finemap` and `summit report` list all of their options
+with `--help`. `summit --help-flags` lists every option of the previous form.
 [Quick start](Quick-start.md) runs a first analysis on synthetic data.
 
 ## GPUs
@@ -119,22 +125,22 @@ python -m pip install "cupy-cuda12x[ctk]"
 summit ldscore --geno ref/geno --device cuda --out ld/ref
 ```
 
-`--device cuda` uses every GPU the job can see, `--device cuda:0,1` the ones listed, and `--device auto` uses GPUs when
-there are any. The default is `cpu`. A command that is given `cuda` stops when no GPU can be used. The products are
-computed in exact integer arithmetic, so CPU and GPU results agree to rounding. Each GPU product is checked against
-sums taken directly from the genotype codes, recomputed once if a check fails, and the run stops if it fails again.
-`--device` is an option of `summit sumstats`, `summit ldscore`, `summit ldscore gxe` and `summit sumstats gxe`, and of
-`summit ldmatrix` and `summit finemap`, which use one GPU. Both genotype steps of SUMMIT-GxE with several contexts take it
-too ([Multiple environments](Multiple-environments.md)). With `summit fit --geno` it applies to the LD scores and the
-summary statistics. The other steps run on the CPU, among them windowed LD scores, the PCGC estimators for binary traits
-and epistasis. GPUs read hard calls, so LD scores from PGEN dosages stay on the CPU as well.
+`--device cuda` uses every GPU the job can see, `--device cuda:0,1` the ones listed, and `--device auto` uses GPUs when there are
+any. The default is `cpu`. A command that is given `cuda` stops when no GPU can be used. The products are computed in exact
+integer arithmetic, so CPU and GPU results agree to rounding. Each GPU product is checked against sums taken directly from the
+genotype codes, recomputed once if a check fails, and the run stops if it fails again. `--device` is an option of
+`summit sumstats`, `summit ldscore`, `summit ldscore gxe` and `summit sumstats gxe`, and of `summit ldmatrix`, `summit finemap`
+and `summit pgs loco`, which use one GPU. Both genotype steps of SUMMIT-GxE, the G×E model of several contexts, take it too
+([Multiple environments](Multiple-environments.md)). With `summit fit --geno` it applies to the LD scores and the summary
+statistics. The other steps run on the CPU, among them windowed LD scores, the PCGC estimators for binary traits and epistasis.
+GPUs read hard calls, so LD scores from PGEN dosages stay on the CPU as well.
 
 ## Tested environments and hardware
 
 LD-score, heritability and genetic-correlation analyses run on ordinary CPUs. No GPU or other special hardware is
-needed, and [GPUs](#gpus) speed up some steps. Memory and runtime grow with the number of samples, SNPs and annotations, and with the number of random
-vectors of the LD-score estimator ([LD scores](LD-scores.md#genome-wide-ld-scores)). The synthetic examples of
-[Quick start](Quick-start.md) run on a desktop.
+needed, and [GPUs](#gpus) speed up some steps. Memory and runtime grow with the number of samples, SNPs and annotations, and
+with the number of random vectors of the LD-score estimator ([LD scores](LD-scores.md#genome-wide-ld-scores)). The synthetic
+examples of [Quick start](Quick-start.md) run on a desktop.
 
 | System | Verification |
 | --- | --- |
@@ -148,13 +154,13 @@ vectors of the LD-score estimator ([LD scores](LD-scores.md#genome-wide-ld-score
 
 The Debian examples were checked with Python 3.12.12, NumPy 2.3.5, pandas 2.3.3, SciPy 1.16.3, bed-reader 1.0.0,
 pgenlib 0.94.1, psutil 7.1.3, threadpoolctl 3.6.0, tqdm 4.67.1 and OpenBLAS 0.3.34. The build used GCC 12.2.0, CMake
-4.1.2, Ninja 1.13.1, nanobind 2.12.0 and scikit-build-core 0.11.6. These are tested versions. pandas 3.1.2, NumPy 2.5.5 and
-bed-reader 1.3.0 were also tested. The supported dependency ranges are in `environment.yml` and `pyproject.toml`.
+4.1.2, Ninja 1.13.1, nanobind 2.12.0 and scikit-build-core 0.11.6. The tests also pass with pandas 3.1.2, NumPy 2.5.5 and
+bed-reader 1.3.0. The supported dependency ranges are in `environment.yml` and `pyproject.toml`.
 
 On these machines, compilers and BLAS libraries, the same inputs gave LD scores that agreed to about 1e-15 relative and
-fits that agreed to the printed digits. G×E references of several contexts built on different machines can be
-combined. Build references meant to be combined with `target_precision="fp64"`, because only OpenBLAS builds have the
-single-precision product.
+fits that agreed to the printed digits. G×E references of several contexts can be computed in parts on different machines and
+then combined. Compute such parts with `target_precision="fp64"` ([Multiple environments](Multiple-environments.md#running-summit-gxe)),
+because only OpenBLAS builds have the single-precision product.
 
 Allow a few minutes for the SUMMIT build after the compiler and dependencies are installed. A build took about 100
 seconds with two build workers on an AMD EPYC 7501 Linux system. Creating the Conda environment and downloading its
@@ -172,8 +178,8 @@ Name the BLAS library with `BLA_VENDOR` in `CMAKE_ARGS` when the environment's c
 | `Generic` | the reference BLAS; `libcblas` is added when the library lacks the C interface |
 
 The reference step of the G×E model of several contexts needs a BLAS that NumPy shares and that `threadpoolctl` can
-identify, so it does not run with the reference BLAS. Fits run BLIS on one thread, because threaded BLIS made their
-small solves very slow. GCC 11 to 16 and clang 18 build SUMMIT. Intel icpx 2026.2 builds it with MKL; the build adds
+identify, so it does not run with the reference BLAS. Fits run BLIS on one thread, because threaded BLIS is very slow for their
+small solves. GCC 11 to 16 and clang 18 build SUMMIT. Intel icpx 2026.2 builds it with MKL; the build adds
 `-fp-model=precise`, compiles OpenMP with `-fopenmp` and keeps the compiler's runtime folder in the modules' search
 path, so they load after `module unload intel`.
 
@@ -193,15 +199,15 @@ describe the library with the settings below.
 
 The standard build checks each large matrix product with a checksum and repeats a product that fails the check
 (`GXELDCORE_GEMM_CHECKSUM`, on by default). A BLIS build leaves the checksum off unless `GXELDCORE_GEMM_CHECKSUM=ON` is
-added. Polygenic-score fits with annotation priors need it on, because tests of BLIS without the checksum found
-occasional differences in these products
-([Annotation-dependent prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
+added. We recommend adding it. The checksum detects a wrong product, and polygenic-score fits with annotation priors
+([Annotation-dependent prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction))
+refuse to run without it.
 
-The reference step of SUMMIT-GxE runs its largest product in single precision
-only in the standard OpenBLAS build with the checksum
-([Multiple environments](Multiple-environments.md#running-summit-gxe)). BLIS,
-MKL and other builds run it in double precision, which takes about 1.6 to 1.8
-times as long at the scale of UK Biobank.
+The reference step of SUMMIT-GxE, the G×E model of several contexts, runs its
+largest product in single precision only in the standard OpenBLAS build with
+the checksum ([Multiple environments](Multiple-environments.md#running-summit-gxe)).
+BLIS, MKL and other builds run it in double precision, which takes about 1.6 to
+1.8 times as long in a cohort of several hundred thousand people.
 `summit.gxeldcore.build_info()["generalized_target_precisions"]` lists the
 precisions that a build has.
 

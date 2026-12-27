@@ -49,7 +49,7 @@ fit includes N×E.
 
 | Option | Input |
 |---|---|
-| `--geno` | PLINK 1 genotypes, given as the prefix of the `.bed`, `.bim` and `.fam` files |
+| `--geno` | genotypes, given as the prefix of PLINK 1 files (`.bed`, `.bim`, `.fam`). `summit ldscore gxe` also reads PGEN files on Linux ([Input files](Input-files.md#genotypes)) |
 | `--contexts` | a table with `FID IID` and one or more numeric context columns |
 | `--context` | optional, singular: the columns of the `--contexts` table to use, separated by commas. `summit fit gxe` takes exactly one, and needs it when the reference has several contexts |
 | `--covar` | a table with `FID IID` and one column per covariate; SUMMIT adds the intercept and the context's main effect itself, and a covariate with the name and the values of the context counts once |
@@ -61,12 +61,11 @@ trait must be measured in all of them. [A different study
 cohort](#a-different-study-cohort) covers traits measured in fewer people or
 in another cohort.
 
-With related people in the sample, give `summit sumstats gxe` the option `--pairs`, as a table of the related pairs or as
-`auto` to find them from the genotypes. The fit then leaves these pairs out ([Related
-individuals](Related-individuals.md)). This matters for G×E more than for h². Relatives share contexts, and a shared
-environment that acts through a shared context looks like G×E. Give `summit ldscore gxe` the same
-table when the reference serves traits measured in some of its people or in another cohort. The reference then records its own related pairs,
-which takes one more pass over the genotypes.
+With related people in the sample, give `summit sumstats gxe` the option `--pairs`, as a table of the related pairs or as `auto`
+to find them from the genotypes. The fit then leaves these pairs out ([Related individuals](Related-individuals.md)). This matters
+for G×E more than for h². Relatives share contexts, and a shared environment that acts through a shared context looks like G×E.
+Give `summit ldscore gxe` the same table when the reference serves traits measured in some of its people or in another cohort. The
+reference then records its own related pairs, which takes one more pass over the genotypes.
 
 ### Worked example
 
@@ -162,10 +161,10 @@ With the same `--seed` and random vectors, the two give the same LD scores up to
 and two threads, the compiled code took 20 seconds and 0.3 GiB of memory, against 50
 seconds and 0.55 GiB for NumPy. The gain is larger in large cohorts.
 
-Up to version 1.2.1 the default was NumPy with `spherical` vectors. To repeat such a run
-with its seed, add `--gxe-native-backend python --rand-dist spherical`. Both kinds of vectors
-give unbiased LD scores, and scores from different vectors differ only by the random error
-that `--nvecs` controls.
+`--rand-dist` sets the distribution of the random vectors. Every choice gives unbiased LD
+scores, and scores from different vectors differ only by the random error that `--nvecs`
+controls. To repeat a run, keep the seed, the distribution, the block size and the code
+(compiled or NumPy) the same.
 
 ### Trait statistics: `summit sumstats gxe`
 
@@ -186,13 +185,14 @@ different quantity, and the fit rejects such files.
 
 #### After whole-genome predictors
 
-`--loco PREFIX` takes the predictors of [`summit pgs loco`](Whole-genome-predictors.md), made with the same people, traits and covariates. Each trait then
-gets a second set of files, `SCORES.loco.TRAIT.*`, whose scores leave out what the other chromosomes predict of the trait. The example continues the one above.
-`summit fit gxe --sumstats SCORES.loco.TRAIT` fits them in the same way. The additive effects of the other
-chromosomes are noise for G×E, so its standard errors fall by roughly the share of the trait's variance that the predictors explain, and by less when the variance of
-the trait changes with the context. When the genetic values of different chromosomes are correlated, as with assortative mating, G and G×E are smaller than
-without predictors, as for [h²](Whole-genome-predictors.md#example). Their ratio stays the same if effects grow with the
-context in proportion ([Methods](Methods.md#whole-genome-predictors)).
+`--loco PREFIX` takes the predictors of [`summit pgs loco`](Whole-genome-predictors.md), made with the same people, traits and
+covariates. Each trait then gets a second set of files, `SCORES.loco.TRAIT.*`, whose scores leave out what the other chromosomes
+predict of the trait. `summit fit gxe --sumstats SCORES.loco.TRAIT` fits them in the same way. The additive effects of the other
+chromosomes are noise for G×E, so its standard errors fall by roughly the share of the trait's variance that the predictors explain,
+and by less when the variance of the trait changes with the context. When the genetic values of different chromosomes are correlated,
+as with assortative mating, G and G×E are smaller than without predictors, as for [h²](Whole-genome-predictors.md#example). Their
+ratio stays the same if all effects grow with the context in the same proportion ([Methods](Methods.md#whole-genome-predictors)).
+The commands below use the files of the [worked example](#worked-example).
 
 ```bash
 summit pgs loco --geno data/small --pheno data/traits.tsv --covar data/small.cov --seed 1 --out pred/traits
@@ -201,8 +201,9 @@ summit sumstats gxe --ldscores gxe/ref --geno data/small --contexts data/small.e
 summit fit gxe --ldscores gxe/ref --sumstats gxe/after.loco.trait_a --njack 20 --out gxe/trait_a_after
 ```
 
-With relatives in the sample, give `--pairs` to `summit pgs loco`. This step then takes the pairs from the predictors. The option needs the default
-scaling, and it is not available for a different study cohort.
+With relatives in the sample, give `--pairs` to `summit pgs loco`. `summit sumstats gxe` then takes the pairs from the predictors.
+`--loco` needs the default scaling of the reference ([Alternative scaling](#alternative-scaling)), and it is not available for a
+[different study cohort](#a-different-study-cohort).
 
 ### The fit: `summit fit gxe`
 
@@ -244,20 +245,15 @@ the term by scoring two weighted copies of each trait in the same pass over the
 genotypes (`--nxe-se`, default `auto`). This adds little time for a few traits
 and up to about half the run time for hundreds of traits in a biobank, where
 `--nxe-se off` skips it. Without the term, the N×E row has no standard error or
-P value, and the fit says why. Each block's genetic moments also contain
-products of its genetic values with those of every other block, which the
-jackknife sees only in part. The fit adds the between-block signal term of
-SUMMIT-GxE for them ([Methods](Methods.md#between-block-signal-covariance)),
-from the per-block LD scalars the reference already carries and the power sums
-of the context. It adds about 7% to the variance of G in simulations with
-n = 6,000, and `--crossblock-se off` leaves it out. Fits made before 19
-December 2026 lacked it, and their G and h² standard errors were 2–4% too
-small once the person-level term was added. With the term, the root mean
-square standard error over the empirical SD of G, across eight simulated scenarios
-(1,600 replicates each) was 0.995 with 200 blocks and 1.01 with chromosome
-blocks. Fits made before the person-level term
-had standard errors that were too large for G and G×E with the chromosome
-jackknife and too small for N×E.
+P value, and the fit says why.
+
+Each block's genetic moments also contain products of its genetic values with those of every other block, which the jackknife sees
+only in part. The fit adds a between-block term for them ([Methods](Methods.md#between-block-signal-covariance)), which it
+computes from the reference and the trait files. This term adds about 7% to the variance of the estimate of G in simulations with
+n = 6,000, and `--crossblock-se off` leaves it out. With both terms, the ratio of the root mean square standard error of G to the
+empirical SD of its estimates, across eight simulated scenarios (1,600 replicates each), was 0.995 with 200 blocks and 1.01 with
+chromosome blocks.
+
 A fit whose normal equations are rank deficient, or have a condition number
 above `--gxe-max-condition` (default 1e12), stops with an error. Each run fits
 one trait and reads only the saved reference and trait files. Every command
@@ -319,8 +315,9 @@ By default each adjusted genotype and genotype-by-context column is rescaled
 to squared norm N − F. N is the number of people, and F is the number of
 linearly independent adjustment columns among the intercept, the context and
 the covariates. `--gxe-kernel-mode raw_projected --gxe-genotype-scale hwe` in
-`summit ldscore gxe` instead keeps the norms of HWE-scaled genotypes after
-adjustment, the kernel of GENIE
+`summit ldscore gxe` instead scales each genotype by its standard deviation
+under Hardy–Weinberg equilibrium (HWE), √(2f(1 − f)) for allele frequency f, and
+keeps the norms that remain after adjustment, as in the kernel of GENIE
 ([Pazokitoroudi et al., AJHG 2024](https://doi.org/10.1016/j.ajhg.2024.05.015)).
 The components then measure variance on the scale of HWE-standardized
 genotypes, and their values differ from those of the default. The trait step

@@ -1,5 +1,8 @@
 # Commands and options
 
+This page lists the commands of SUMMIT and their options, for looking them up. The
+analysis guides, linked in the table of commands, have worked examples.
+
 A SUMMIT command line reads `summit COMMAND [KEYWORD ...] --option value ...`.
 Keywords name parts of the model ([Home](Home.md#keywords-options-and-status)).
 Options name data and settings. The options in the tables Data options,
@@ -47,6 +50,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--ldscores PATH` | LD scores from `summit ldscore`, as a file name or, for genome-wide LD scores, as the `--out` prefix |
 | `--sumstats FILE ...` | summary statistics, as text tables or as `PREFIX.sumstats:TRAIT` |
 | `--pairs FILE`, `--pairs auto` | related pairs in the sample, `IID1 IID2` with a column of kinship or relatedness and optional `FID1 FID2`; `auto` finds them from the genotypes and writes `OUT.relatives.tsv` ([Related individuals](Related-individuals.md)) |
+| `--loco PREFIX` | predictors from `summit pgs loco`, for the tests of `summit sumstats`, `summit sumstats binary` and `summit sumstats gxe` ([Whole-genome predictors](Whole-genome-predictors.md)) |
 | `--config FILE` | JSON file listing the inputs of a step (`summit ldscore binary`, `summit pgs`) |
 | `--weights DIR` | polygenic-score weights from `summit pgs` |
 
@@ -56,10 +60,10 @@ the previous form ([below](#options-of-the-previous-form)).
 |---|---|
 | `--method NAME` | estimator of `summit fit binary`, `pcgc` (default), `liability`, `pcgc-inverse`, `pcgc-basis` or `pcgc-ld` ([PCGC methods](PCGC-methods.md)) |
 | `--matrix` | in `summit fit`, h² of each trait and rg of every pair ([`summit fit`](Heritability-and-genetic-correlation.md#many-traits)) |
-| `--write-model` | also write the estimates and their jackknife replicates as `OUT.model.npz`, in `summit fit --matrix` and `summit fit gxe` ([Reports](Reports.md#model-files)) |
+| `--write-model` | also write the estimates and their jackknife replicates as `OUT.model.npz`, in `summit fit --matrix`, `summit fit gxe` and `summit fit genes` ([Reports](Reports.md#model-files)) |
 | `--njack N` | number of jackknife blocks (default 200; `chr` for `summit fit gxe`), or `chr` for one block per chromosome |
-| `--nxe-se auto\|on\|off` | person-level term of the standard errors of N×E in `summit sumstats gxe` and `summit fit gxe` (default `auto`); `off` skips the two weighted copies of each trait and leaves the N×E standard errors blank ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
-| `--crossblock-se auto\|on\|off` | between-block signal term of the standard errors of `summit fit gxe` (default `auto`: added when the reference carries its per-block LD scalars; `off` keeps the SNP-block jackknife alone) ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
+| `--nxe-se auto\|on\|off` | in `summit sumstats gxe` and `summit fit gxe`, the [person-level term](Methods.md#person-level-variance) of the standard errors of N×E, the residual variance that depends on the context (default `auto`); `off` saves the time of two more phenotypes per trait and leaves the N×E standard errors blank ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
+| `--crossblock-se auto\|on\|off` | in `summit fit gxe`, the part of the standard errors that comes from products of the genetic values of different SNP blocks ([Methods](Methods.md#between-block-signal-covariance)); `auto` (default) adds it when the LD scores hold the sums by block that it needs, and `off` keeps the jackknife over SNP blocks alone |
 | `--seed N` | random seed |
 | `--block-size N` | variants per genotype block |
 | `--device NAME` | where genotype products run, `cpu` (default), `cuda`, `cuda:0,1` or `auto` ([GPUs](Installation.md#gpus)) |
@@ -221,7 +225,7 @@ These apply to `summit fit` without a keyword or with `relatives`, including the
 | `--allow-neg-enr` | Reports enrichment when total h² is zero or negative. By default enrichment is NaN wherever total h² is not positive, in the full fit or in a jackknife replicate. Negative enrichment with a positive total is reported either way. |
 | `--clip-nonfinite-vals` | Sets non-finite per-annotation h², tau and tau* values to 0 instead of NaN. Tau is the h² of an annotation per unit of annotation value, and tau* is tau times the annotation's standard deviation divided by the mean h² per SNP; the log of a partitioned fit reports tau. It also switches the jackknife from omitting non-finite replicates (the default) to propagating them. One such replicate then makes that SE NaN. With `--weight-mode ldsc` it also sets non-finite enrichment and total h² to 0. |
 | `--jack-mode` | Center of the jackknife SE, `mean` (default, the block-size-weighted mean of the pseudovalues), `median` (their median) or `full` (the full-sample estimate). It changes SEs only; estimates are always the full-sample values. G×E fits do not use it. |
-| `--overlap-covariance-chisq-thr` | Leaves out of the summary-only overlap-covariance fit any SNP whose χ² for either trait, or the absolute product of its two z-scores, exceeds the threshold. Give a number, `auto` or `none` (the default). `auto` sets the threshold to the larger of 80 and 0.001 Nmax, where Nmax is the larger sample size of the two traits. It acts after `--max-chisq` and only when SUMMIT estimates the overlap covariance. |
+| `--overlap-covariance-chisq-thr` | Acts when SUMMIT estimates the overlapping covariance of two traits from their summary statistics ([Genetic correlation](Heritability-and-genetic-correlation.md#genetic-correlation)). Leaves out of that fit any SNP whose χ² for either trait, or the absolute product of its two z-scores, exceeds the threshold. Give a number, `auto` or `none` (the default). `auto` sets the threshold to the larger of 80 and 0.001 Nmax, where Nmax is the larger sample size of the two traits. It acts after `--max-chisq`. |
 | `--bim` | A `.bim` file whose SNP order gives the rows of an annotation matrix without `CHR`, `BP` and `SNP` columns ([Input files](Input-files.md#ld-scores-and-annotations)). Without it such rows follow the LD-score file. It is ignored for annotation files with these columns and for a path that does not end in `.bim`. |
 | `--verbose` | `0` (default), `1`, `2` or `max` (the same as `2`); `--verbose` alone means `1`. Level 1 logs every parsed option and fuller χ² diagnostics with the ten largest values. At this level, rg runs also log stage timings and LD-score runs log their progress. Level 2 also writes the `--write-jack` file and, where it is available, the `--write-normeq` file. |
 | `--write-jack` | Writes the jackknife replicates, without other verbose output, to `<out>.<phen>.jack` for h², `<out>.rg.jack` for rg and one `.rg.jack` file per pair in rg manifest mode. The last row is the full-sample fit. |
@@ -233,11 +237,16 @@ These apply to `summit fit` without a keyword or with `relatives`, including the
 
 ### LDSC weighting
 
-These apply only with `--weight-mode ldsc` in regular h², rg and rg manifest runs ([Methods](Methods.md)). With the default HE weighting, `--ldscores-w` and `--ldsc-m` stop with an error and the IRWLS settings are unused.
+These apply only with `--weight-mode ldsc`, the weighting of LD score regression, in
+regular h², rg and rg manifest runs
+([Methods](Methods.md#h-and-rg-from-summary-statistics)). Its weights are updated by
+iteratively reweighted least squares (IRWLS). With the default weighting of
+Haseman-Elston (HE) regression, `--ldscores-w` and `--ldsc-m` stop with an error and
+the IRWLS settings are unused.
 
 | Option | Meaning |
 |---|---|
-| `--ldscores-w` | One-column LD-score file for the LDSC overcounting weight. The default is the total of the primary LD scores. SNPs missing from the file are left out of the fit. For rg it also weights the summary-only overlap-covariance fit under the default `--overlap-covariance-weight-mode ldsc`. |
+| `--ldscores-w` | One-column LD-score file for the weight that corrects for counting SNPs in LD several times. The default is the total of the LD scores in `--ldscores`. SNPs missing from the file are left out of the fit. For rg it also weights the fit that estimates the overlapping covariance from summary statistics, under the default `--overlap-covariance-weight-mode ldsc`. |
 | `--ldsc-m` | LDSC `.l2.M` file of annotation sizes; with `@` the chromosome files are summed. By default M is the column sums of the full `--annot` file, or without `--annot` the number of SNPs in the LD-score file. With `--annot` the file must match those sums and serves as a check; without it, it sets M of a one-column fit. |
 | `--ldsc-irwls-iters` | Number of IRWLS weight updates in each LDSC fit, including every jackknife refit (default 3, at least 1). |
 | `--ldsc-irwls-tol` | Stops IRWLS early once the largest coefficient change is at most this value times max(1, largest coefficient). The default 0 always runs `--ldsc-irwls-iters` updates. |
@@ -255,7 +264,15 @@ See [Batch analyses](Batch-analyses.md#many-heritability-estimates).
 
 ### rg manifests
 
-`summit --make-rg-manifest PATH` builds a manifest for [rg manifest mode](Batch-analyses.md#many-genetic-correlations) from participant-level phenotypes. It has no new form. Each pair's `overlap_covariance` is the value `--pheno-rg` computes, from phenotypes residualized on an intercept and their own covariates. The mode runs alone, without `--h2`, `--rg`, `--geno` or `--ldscores`, and still needs `--out` for its log. The manifest has the columns `phen1 phen2 sumstats1 sumstats2 overlap_covariance cov_rank1 cov_rank2 n_overlap` and the phenotype and covariate paths used; `cov_rank` is the number of independent covariates.
+`summit --make-rg-manifest PATH` builds a manifest for [rg manifest
+mode](Batch-analyses.md#many-genetic-correlations) from participant-level
+phenotypes. It has no new form. Each pair's `overlap_covariance` is the value
+`--pheno-rg` computes, from phenotypes residualized on an intercept and their own
+covariates. The mode runs alone, without `--h2`, `--rg`, `--geno` or `--ldscores`,
+and still needs `--out` for its log. The manifest has the columns
+`phen1 phen2 sumstats1 sumstats2 overlap_covariance cov_rank1 cov_rank2 n_overlap`
+and the phenotype and covariate paths used; `cov_rank` is the number of independent
+covariates.
 
 | Option | Meaning |
 |---|---|
@@ -289,10 +306,10 @@ See [G×E models](GxE-models.md), and for PCGC [Generalized G×E PCGC](Generaliz
 | Option | Meaning |
 |---|---|
 | `--gxe-max-condition` | Largest condition number accepted for the normal equations of a G×E fit in `summit fit gxe` and `summit --gxe-fit-batch` (default 1e12). A full fit or jackknife replicate above it, or of deficient rank, stops the run. |
+| `--allow-ill-conditioned-gxe` | Fits normal equations that `--gxe-max-condition` would refuse, by a minimum-norm least-squares (pseudoinverse) solve, and records `"identifiable": false` in `.gxe.fit.json`. |
 | `--gxe-native-backend` | What computes a one-context G×E reference on the CPU. `auto` (default) uses the compiled code wherever it can and NumPy elsewhere, `direct` only the compiled code, and `python` only NumPy ([G×E models](GxE-models.md#compiled-code-and-numpy)). |
 | `--binary-ld-blocks N` | In `summit fit binary gxe --geno`, the number of contiguous SNP blocks within which the reference moments are summed (default 200, or that of `--binary-crossblock-blocks`). It is the largest `--njack` that a later fit of the moments can use ([Generalized G×E PCGC](Generalized-GxE-PCGC.md#fit-the-saved-moments)). |
 | `--binary-crossblock-blocks N` | In `summit fit binary gxe --geno`, also stores sums over participants, without any participant rows. From them the fit adds the covariance between SNP blocks that arises because every block uses the same participants. It helps only when people outnumber SNPs about 8 to 1 or more. Fit with the same block count by leaving out `--njack` ([Generalized G×E PCGC](Generalized-GxE-PCGC.md#standard-errors)). |
-| `--allow-ill-conditioned-gxe` | Fits such systems anyway by a minimum-norm least-squares (pseudoinverse) solve and records `"identifiable": false` in `.gxe.fit.json`. |
 | `--gxe-missing-values` | Comma-separated tokens read as missing in the context, covariate and phenotype files of `summit ldscore gxe` and `summit sumstats gxe` (default `-9,NA,NaN,nan,.,None,null`). `summit ldscore gxe` drops people with a missing value. `summit sumstats gxe` stops instead, because its traits must be complete for everyone in the sample of the LD scores. |
 | `--gxe-parallel-environment-groups` | For `summit ldscore gxe` with several context columns, `2` splits the columns between two worker processes, each pinned with `taskset` to physical cores of one CPU socket and bound to that socket's NUMA memory, and `1` runs one group. `auto` (default) splits only with `--gxe-native-backend direct`, at least four context columns, two sockets with at least eight allowed physical cores each, and at least 32 threads (`--threads`, or all those cores). `2` stops with an error when these are not met. |
 | `--gxe-explicit-openmp-placement` | For `summit ldscore gxe` with several context columns in one group, runs the computation in a fresh worker process pinned to `--threads` physical cores of one socket in the launch CPU mask, with explicit OpenMP thread placement and NUMA memory binding. It requires `--gxe-native-backend direct`, `--gxe-parallel-environment-groups 1` and `--threads`, and stops if no socket has enough allowed cores. |
@@ -300,7 +317,12 @@ See [G×E models](GxE-models.md), and for PCGC [Generalized G×E PCGC](Generaliz
 
 ### CPU and memory placement
 
-SUMMIT runs on the CPUs it was launched with, as set by `taskset` or a job scheduler. The options below apply to `summit ldscore` and `summit fit` without a keyword or with `relatives` or `gxe`, which pass them to their steps unchanged. Binary PCGC runs and the other older subcommands do not use them. `summit pgs` takes options of the same names with other values, `--numa-mode none` (default) or `membind`, and `--numa-nodes`.
+SUMMIT runs on the CPUs it was launched with, as set by `taskset` or a job
+scheduler. The options below apply to `summit ldscore` and `summit fit` without a
+keyword or with `relatives` or `gxe`, which pass them to their steps unchanged.
+Binary PCGC runs and the other older subcommands do not use them. `summit pgs` takes
+options of the same names with other values, `--numa-mode none` (default) or
+`membind`, and `--numa-nodes`.
 
 | Option | Meaning |
 |---|---|
