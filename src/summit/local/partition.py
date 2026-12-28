@@ -7,7 +7,7 @@ most of any long stretch without variants, so that a region can go across it. Th
 
     sum over cuts of (LD across the cut) / (its median over all places) + SPREAD * sum over regions of (length / target)^2,
 
-with every region between SMALLEST and LARGEST times the target length. Without the second term the longest regions always win.
+with every region between SMALLEST and LARGEST times the target length and no region of more than MOST_VARIANTS variants. Without the second term the longest regions always win.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ MAX_SPAN = 2_000_000
 SMALLEST, LARGEST, SPREAD = 0.4, 10.0, 0.5           # SPREAD alone keeps regions short where the LD allows it
 EMPTY = 0.05                                         # most that a gap between two variants adds to the length, per target
 FAR = 0.01                                           # r^2 of a pair of distant variants that counts as LD
-FEWEST_VARIANTS = 20
+FEWEST_VARIANTS, MOST_VARIANTS = 20, 20_000          # of a region; its eigenvectors take time with the cube of their number
 PLACES = 400                                         # candidate cuts per target length
 TARGET = 1_000_000
 
@@ -95,10 +95,11 @@ def cut(bp: np.ndarray, crossing: np.ndarray, target: int = TARGET) -> np.ndarra
     price = np.r_[0.0, crossing[places[1:-1]] / max(float(np.median(crossing[allowed])), 1e-12), 0.0]
     best, back = np.full(places.size, np.inf), np.zeros(places.size, dtype=np.int64)
     best[0] = 0.0
-    for limit in (LARGEST, np.inf):                  # few variants can make LARGEST impossible
+    for limit, most in ((LARGEST, MOST_VARIANTS), (np.inf, np.inf)):                   # few variants can make LARGEST impossible
         for j in range(1, places.size):
             size = where[j] - where[:j]
-            ok = (size >= SMALLEST * target) & (size <= limit * target) & (places[j] - places[:j] >= FEWEST_VARIANTS)
+            number = places[j] - places[:j]
+            ok = (size >= SMALLEST * target) & (size <= limit * target) & (number >= FEWEST_VARIANTS) & (number <= most)
             value = np.where(ok, best[:j] + SPREAD * (size / target) ** 2, np.inf)
             back[j] = int(np.argmin(value))
             best[j] = value[back[j]] + price[j]
@@ -126,6 +127,7 @@ def regions(reader, bim: pd.DataFrame, *, target: int = TARGET, chromosomes=None
         for a, b in zip(first, last):
             rows.append([name, int(bp[a]), int(bp[b]), str(len(rows) + 1), float(crossing[a] / middle)])
         if log:
-            log.info(f"chromosome {name}: {first.size} regions of {bp.size} variants; the LD across the borders is "
+            log.info(f"chromosome {name}: {first.size} regions of {bp.size} variants, at most {(last - first).max() + 1} in one; the LD "
+                     "across the borders is "
                      f"{np.mean(crossing[first[1:]]) / middle if first.size > 1 else 0:.2f} of its median over all places")
     return pd.DataFrame(rows, columns=["CHR", "START", "END", "REGION", "ACROSS"])
