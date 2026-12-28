@@ -126,6 +126,30 @@ def test_sizes_are_learned_from_many_regions():
     assert 40 < middle < 200
 
 
+def test_the_learned_prior_has_the_highest_likelihood_among_those_in_order():
+    rng = np.random.default_rng(12)
+    exists = np.array([0.2, 0.05, 0.3, 0.1, 0.02, 0.02, 0.01, 0.01])      # not in order: the constraint matters
+    evidence = [np.where(rng.random(8)[:, None] < exists[:, None], rng.gamma(2.0, 2.0, (8, 9)), -rng.gamma(2.0, 1.0, (8, 9)))[..., None]
+                for _ in range(400)]
+    start = signals.Prior.start(1)
+    found = start.learn(evidence, rounds=5000)
+    assert (np.diff(found.exists[:, 0]) <= 0).all()
+
+    def likelihood(q, w):
+        table = np.stack(evidence)[..., 0]
+        return np.log(q[None] * (np.exp(table) @ w) + 1 - q[None]).sum()
+    best, before = likelihood(found.exists[:, 0], found.sizes[:, 0]), -np.inf
+    for rounds in (1, 2, 4, 8, 16):
+        step = start.learn(evidence, rounds=rounds)
+        now = likelihood(step.exists[:, 0], step.sizes[:, 0])
+        assert now >= before - 1e-9
+        before = now
+    for _ in range(300):                                                 # nothing nearby is better
+        q = np.clip(np.sort(found.exists[:, 0] + rng.normal(0, 0.02, 8))[::-1], 1e-6, 1 - 1e-6)
+        w = np.maximum(found.sizes[:, 0] + rng.normal(0, 0.02, 9), 1e-6)
+        assert likelihood(q, w / w.sum()) < best + 1e-3
+
+
 def _draw(rng, values, S, C, small, strong):
     """strong: list of (variant, sizes by trait)."""
     P = len(C)

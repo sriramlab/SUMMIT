@@ -110,12 +110,23 @@ class Prior:
             real = part.sum(axis=1)
             q1 = np.clip(np.bincount(place[first], real[first], EFFECTS) / regions, 1e-6, 1.0 - 1e-6)
             w1 = np.maximum(part.sum(axis=0) / max(real.sum(), 1e-300), 1e-6)
-            q1, w1 = np.minimum.accumulate(q1), w1 / w1.sum()
+            q1, w1 = _decreasing(q1), w1 / w1.sum()
             settled = max(np.abs(q1 - q).max(), (np.abs(w1 - w) * q1.sum()).max()) < 1e-6
             q, w = q1, w1
             if settled:
                 break
         return q, w
+
+
+def _decreasing(q: np.ndarray) -> np.ndarray:
+    """The values that do not increase and are closest to q; for shares of the same number of regions also the most likely ones."""
+    if (np.diff(q) <= 0.0).all():
+        return q
+    at, sums = np.arange(q.size), np.concatenate([[0.0], np.cumsum(q)])
+    length = at[None] - at[:, None] + 1              # of the stretch from the row to the column
+    mean = np.where(length > 0, sums[1:][None] - sums[:-1][:, None], -np.inf) / np.maximum(length, 1)
+    highest = np.maximum.accumulate(mean[:, ::-1], axis=1)[:, ::-1]
+    return np.minimum.accumulate(highest, axis=0)[at, at]
 
 
 def fit(S, u, D, prior: Prior, *, start: Signals | None = None, unsure: bool = False, xp=np) -> Signals:
