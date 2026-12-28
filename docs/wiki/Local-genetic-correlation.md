@@ -35,7 +35,7 @@ the next region, and for regions further away the LD of the variants that it rea
 The matrix should come from the people of the GWAS and use its covariates. A trait that only some of these people have can use the
 same files. The fit adds the error that the difference between the two groups of people causes, which matters near very
 strong signals. With `--reference-ld` the LD comes from other people, such as a reference panel. That
-error is then larger, and the panel should have the same ancestry as the GWAS and many thousands of people.
+error is then larger. The panel should have the same ancestry as the GWAS and at least about 5,000 people.
 
 All variants are used, however rare. A region of p variants takes about 4p² bytes, and the time grows
 with the number of people and with p². The genome can be split into parts that run side by side or on different machines and write into

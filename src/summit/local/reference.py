@@ -117,28 +117,29 @@ def unpack(upper: np.ndarray, p: int) -> np.ndarray:
     return R
 
 
-def decompose(R: np.ndarray, smallest: float = MIN_VALUE, xp=np) -> tuple[np.ndarray, np.ndarray]:
-    """Eigenvalues of at least `smallest`, largest first, and their eigenvectors."""
+def decompose(R: np.ndarray, smallest: float = MIN_VALUE, xp=np) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Eigenvalues of at least `smallest`, largest first, their eigenvectors, and the other eigenvalues."""
     if xp is np:
         from scipy.linalg import eigh
-        values, vectors = eigh(R.astype(np.float64), driver="evr", subset_by_value=(smallest, np.inf), overwrite_a=True,
-                               check_finite=False)
+        values, vectors = eigh(R.astype(np.float64), driver="evr", overwrite_a=True, check_finite=False)
     else:
         values, vectors = xp.linalg.eigh(xp.asarray(R, dtype=xp.float64))
-        keep = values >= smallest
-        values, vectors = values[keep].get(), vectors[:, keep].get()
-    return values[::-1].copy(), vectors[:, ::-1].astype(np.float32)
+        values = values.get()
+    few = int(np.searchsorted(values, smallest))
+    vectors = vectors[:, few:] if xp is np else vectors[:, few:].get()
+    return values[few:][::-1].copy(), vectors[:, ::-1].astype(np.float32), np.maximum(values[:few][::-1], 0.0)
 
 
 def _text(values) -> np.ndarray:
     return np.asarray(values, dtype=str).astype(bytes)
 
 
-def _write(path: Path, found: LoadedVariants, R, values, vectors, outside, following: dict) -> None:
+def _write(path: Path, found: LoadedVariants, R, values, vectors, small, outside, following: dict) -> None:
     v = found.variants
     arrays = dict(snp=_text(v.SNP), chr=_text(v.CHR), bp=v.BP.to_numpy(np.int64), counted=_text(v.COUNTED), other=_text(v.OTHER),
                   freq=v.FREQ.to_numpy(np.float64), mac=v.MAC.to_numpy(np.int64), called=v.CALLED.to_numpy(np.int64),
-                  row=found.positions, left=v.LEFT.to_numpy(np.float64), upper=pack(R), values=values, vectors=vectors, outside=outside)
+                  row=found.positions, left=v.LEFT.to_numpy(np.float64), upper=pack(R), values=values, vectors=vectors, small=small,
+                  outside=outside)
     for distance, (rows, columns, correlations) in following.items():
         arrays[f"after-{distance}"] = np.rint(correlations / STEP).astype(np.int16)
         if distance > 1:
@@ -247,7 +248,7 @@ def write_regions(path: Path, reader: RegionReader, members: list[np.ndarray], n
             if pair not in crossed:
                 a, b = map(some, pair, links.variants(*pair))
                 crossed[pair] = a.positions, b.positions, reader.correlation(a, b)
-        values, vectors = decompose(R, xp=xp)
+        values, vectors, small = decompose(R, xp=xp)
         outside = np.zeros(values.size)
         for k in before:
             _, own, across = crossed[k, number]
@@ -255,7 +256,7 @@ def write_regions(path: Path, reader: RegionReader, members: list[np.ndarray], n
         for k in after:
             own, _, across = crossed[number, k]
             outside += np.square(across.T @ vectors[np.searchsorted(here.positions, own)], dtype=np.float64).sum(axis=0)
-        _write(region_file(path, number), here, R, values, vectors, outside / values,
+        _write(region_file(path, number), here, R, values, vectors, small, outside / values,
                {k - number: crossed[number, k] for k in after})
         written += 1
         if log:
@@ -266,29 +267,23 @@ def write_regions(path: Path, reader: RegionReader, members: list[np.ndarray], n
 
 # ---------------------------------------------------------------- LD of other people
 
-def _tail(top: float, count: int, total: float) -> np.ndarray:
-    """`count` eigenvalues that go on below `top` in equal ratios and add up to `total`."""
-    if count < 1 or total <= 0.0 or top * count <= total:
-        return np.full(max(count, 0), max(total, 0.0) / max(count, 1))
-    steps, low, high = np.arange(1, count + 1), -60.0, 0.0
-    for _ in range(60):
-        middle = (low + high) / 2
-        low, high = (middle, high) if top * np.exp(middle * steps).sum() < total else (low, middle)
-    return top * np.exp(low * steps)
+def population(values: np.ndarray, small: np.ndarray, outside: np.ndarray, around: int, people: int) -> tuple[np.ndarray, np.ndarray]:
+    """(values, outside) that the LD R of the population has in the directions v in which the LD of `people` people has these. small: the
+    panel's other eigenvalues.
 
-
-def population(values: np.ndarray, outside: np.ndarray, variants: int, around: int, people: int) -> tuple[np.ndarray, np.ndarray]:
-    """(values, outside) that the LD R of the population has in the directions v in which the LD of `people` people has these.
-
-    A panel's eigenvalues are those of its own sample: v'Rv is smaller than the largest ones and larger than the smallest. With h(w) the sum
-    of l / (l - w - i w / sqrt(people)) over all eigenvalues l of the panel and q = 1 / (1 - h / people), v'Rv is w |q|^2 (Ledoit and Peche 2011),
-    and in the same way |Rv|^2 / v'Rv = variants / people + w (2 Re q - 1). What this has beyond v'Rv, small effects of the region add to the
-    noise of a direction as those beyond its borders do. Sampling adds 1 / people to |R_out v|^2 / w for each of the `around` variants there."""
-    every = np.r_[values, _tail(values.min(), variants - values.size, variants - values.sum())]
-    h = (every / (every - (values * (1.0 + 1j / np.sqrt(people)))[:, None])).sum(axis=1)
-    q = 1.0 / (1.0 - h / people)
+    A panel's eigenvalues are those of its own sample: v'Rv is smaller than the largest ones and larger than the smallest. With h the sum of
+    l / (l - w) over all eigenvalues l of the panel and q = 1 / (1 - h / people), v'Rv is w |q|^2 (Ledoit and Peche 2011), and in the same
+    way |Rv|^2 / v'Rv = variants / people + w (2 Re q - 1). What this has beyond v'Rv, small effects of the region add to the noise of a
+    direction as those beyond its borders do. h is wanted just above the real axis, where w itself is one of the l. It is taken at the
+    distances 1 and 2 times w / sqrt(people) and extrapolated to 0. Sampling adds about 1 / people to |R_out v|^2 / w for each of the
+    `around` variants there."""
+    every, q = np.r_[values, small], np.empty(values.size, dtype=complex)
+    for a in range(0, values.size, 256):
+        w = values[a: a + 256, None]
+        near, far = ((every / (every - w * (1.0 + 1j * times / np.sqrt(people)))).sum(axis=1) for times in (1.0, 2.0))
+        q[a: a + 256] = 1.0 / (1.0 - (2.0 * near - far) / people)
     size = np.abs(q) ** 2
-    return values * size, (outside - around / people) * size + variants / people - values * np.abs(1.0 - q) ** 2
+    return values * size, (outside - around / people) * size + every.size / people - values * np.abs(1.0 - q) ** 2
 
 
 # ---------------------------------------------------------------- reading
@@ -306,12 +301,16 @@ class Region:
     def __len__(self) -> int:
         return len(self.vectors)
 
+    @property
+    def low(self) -> float:
+        """What a direction that is not kept has for an eigenvalue, on average."""
+        variants, kept = self.vectors.shape
+        return max(variants - float(self.values.sum()), 0.0) / max(variants - kept, 1)
+
     def matrix(self) -> np.ndarray:
         if self.of_others:                           # a panel's own matrix fits its sample, not that of the statistics
-            M, K = self.vectors.shape
-            low = max(M - self.values.sum(), 0.0) / max(M - K, 1)          # the same in all directions that are not kept
-            R = (self.vectors * (self.values - low).astype(np.float32)) @ self.vectors.T
-            R[np.diag_indices(M)] += np.float32(low)
+            R = (self.vectors * (self.values - self.low).astype(np.float32)) @ self.vectors.T
+            R[np.diag_indices(len(self))] += np.float32(self.low)
             return R
         with np.load(self.file) as stored:
             return unpack(stored["upper"], len(self))
@@ -403,7 +402,7 @@ class Reference:
     def region(self, number: int) -> Region:
         file = region_file(self.path, number)
         with np.load(file) as z:
-            values, vectors, outside = z["values"], z["vectors"], z["outside"]
+            values, vectors, outside, small = z["values"], z["vectors"], z["outside"], z["small"] if self.of_others else None
         if self.of_others:
-            values, outside = population(values, outside, len(vectors), int(self.around()[number]), self.people)
+            values, outside = population(values, small, outside, int(self.around()[number]), self.people)
         return Region(number, values, vectors, outside, file, self.of_others)

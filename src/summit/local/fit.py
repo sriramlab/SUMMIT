@@ -20,6 +20,7 @@ from .reference import Reference, ReferenceError
 OUTPUTS = (".local_rg.tsv", ".local_h2.tsv", ".local.json")
 H2_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT", "VARIANTS", "DIRECTIONS", "H2", "SE", "STRONG", "SIGNALS"]
 RG_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT1", "TRAIT2", "COV", "SE", "P", "RG", "RG_LOW", "RG_HIGH", "COV_ALL", "SE_ALL"]
+FEW_PEOPLE = 2000                                    # whose LD is a poor guide to that of others
 
 
 @dataclass
@@ -89,6 +90,9 @@ def run_fit(args) -> dict:
     with RunLog(args.out + ".local", command="fit", argv=args.argv, quiet=args.quiet) as log:
         reference = Reference(args.ld, of_others=args.reference_ld)
         log.info(f"{len(reference)} regions, LD of {reference.people} people")
+        if args.reference_ld and reference.people < FEW_PEOPLE:
+            log.warn(f"{reference.people} people show the LD of others roughly, and the standard errors here are too small; use the LD of "
+                     "several thousand people")
         found = read_statistics(reference, sources, other_people=args.reference_ld, keep_ambiguous=not args.reference_ld, log=log)
         genome = Genome(reference, found.z, ld_error=ld_error(found.people, reference.people, args.reference_ld), threads=_threads(),
                         xp=_arrays(args.device), folder=os.path.dirname(os.path.abspath(args.out)), log=log)

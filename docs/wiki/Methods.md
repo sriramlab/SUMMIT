@@ -1582,7 +1582,8 @@ Cov(b_ik, b_jk) = λ_k σ_ij,     Cov(e_ik, e_jk) = c_ij + o_k s_ij
 with independent directions k. `β_i` are the strong effects, `b_i` holds the small effects of all variants, whose covariance per
 variant is `σ` in this region and `s` on average over the genome, and `c` is the noise that the traits share through common people.
 `o_k` is what small effects outside the region add through LD, `|R_out v_k|²/λ_k`. The local covariance of traits i and
-j is the covariance of their genetic values from the variants of the region. In units of the statistics it is `β_i'Rβ_j + σ_ij Σλ_k`.
+j is the covariance of their genetic values from the variants of the region. In units of the statistics it is `β_i'Rβ_j + σ_ij p`,
+with p the number of variants of the region, which all its eigenvalues add up to.
 
 **Strong effects.** `β_i` is a sum of single effects ([SuSiE](https://doi.org/10.1111/rssb.12388)), each at one variant with
 equal probability or nowhere. The size of an effect has a normal distribution whose variance is one of nine values from 20 to about 30,000 (the
@@ -1608,7 +1609,7 @@ g_ij = m_i'u_j + m_j'u_i - m_i'm_j - c_ij (d_i + d_j - t_ij)
 ```
 
 The error of `g_ij` contains the errors of the two fits only as their product, so it does not have the shrinkage of the fits. `COV` is `g_ij` plus
-`σ_ij` times the part of `Σλ_k` that the fits do not hold. For one trait the strong part is `2m_i'u_i - m_i'm_i` less the posterior variance.
+`σ_ij` times the part of p that the fits do not hold. For one trait the strong part is `2m_i'u_i - m_i'm_i` less the posterior variance.
 
 **Its variance.** For a fit that depends on the statistics of its own trait only, Stein's identity gives the variance of each half and their covariance,
 
@@ -1662,7 +1663,8 @@ The first term acts as noise in all directions of the region and enters `c`. The
 Strong effects of other regions that are taken out of a region's statistics leave the same noise there, with `β'Rβ` of their own region.
 
 The eigenvalues `λ̂_k` of the LD of other people are those of their sample. The variance `v̂_k'Rv̂_k` that a statistic has in one of its directions `v̂_k` is smaller than the
-largest eigenvalues and larger than the smallest. With `p` variants in the region, `h_k = Σ_l λ̂_l/(λ̂_l - λ̂_k - iλ̂_k/√N)` over all eigenvalues and `q_k = 1/(1 - h_k/N)`,
+largest eigenvalues and larger than the smallest. With `h_k(t) = Σ_l λ̂_l/(λ̂_l - λ̂_k - itλ̂_k/√N)` over all eigenvalues of the region, also those below 0.1, and `q_k = 1/(1 - h_k/N)`, where
+`h_k = 2h_k(1) - h_k(2)` extrapolates to t = 0,
 
 ```text
 v̂_k'Rv̂_k                = λ̂_k |q_k|²
@@ -1671,8 +1673,10 @@ v̂_k'R²v̂_k / v̂_k'Rv̂_k    = p/N + λ̂_k (2 Re q_k - 1)
 
 The first line is the result of [Ledoit and Péché](https://doi.org/10.1007/s00440-010-0298-3), and the second follows from the same resolvent. With `--reference-ld` the fit uses `v̂_k'Rv̂_k` for the
 eigenvalue. The excess of the second line over it is the variance that the small effects of the region add in directions where a model with the panel's eigenvectors does not
-expect them. It is added to that of the small effects beyond the borders. This in turn is `|R_o v̂_k|²/v̂_k'Rv̂_k` with `R_o` the LD with the variants around, which
-the sampling of the panel raises by `1/N` for each of them, and this part is subtracted.
+expect them. It is added to that of the small effects beyond the borders. This in turn is `|R_o v̂_k|²/v̂_k'Rv̂_k` with `R_o` the LD with the variants around. The panel gives
+`|R_o v̂_k|²/λ̂_k`, which its sampling raises by at most `1/N` for each of these variants. This part is subtracted and the rest multiplied by `|q_k|²`. The directions `v̂_k` are not quite
+independent for the noise of the statistics, and the standard errors do not allow for that. In simulated regions of 2,000 to 3,500 variants they were too small by 2 to 4% with
+the LD of 5,000 people and by 20% with that of 500.
 
 **Missing statistics.** A statistic that is missing gets its expectation given those of the other variants of the region, plus a draw of the noise that it would have beyond that.
 With a the variants that have statistics, m those that do not, and `C` the noise covariance of the traits,
@@ -1681,9 +1685,13 @@ With a the variants that have statistics, m those that do not, and `C` the noise
 z_m = R_ma R_aa^(-1) z_a + e,    Cov(e) = (R_mm - R_ma R_aa^(-1) R_am) ⊗ C
 ```
 
-The noise of all variants then has the covariance `R ⊗ C`, as if none were missing. Without the draw it would be smaller in the directions with small eigenvalues, and the
-difference would be taken for heritability. The statistics that are there stay as they are, and the strength of a strong effect at one of these variants depends on its own statistic only. The draws come from a
-fixed seed. `C` comes from a first look at all regions that allows for the noise that the missing ones lack.
+The noise of a trait then has the covariance `R`, as if none were missing. Without the draw it would be smaller in the directions with small eigenvalues, and the
+difference would be taken for heritability. The statistics that are there stay as they are. The draws come from a
+fixed seed. `C` comes from a first look at all regions that allows for the noise that the missing ones lack. For the inverse, 0.003 is added to the diagonal of `R`.
+
+Traits that miss different variants share less noise than `C` in the directions with small eigenvalues, and the small effects of the variants show less there in any trait with missing ones. Both
+shares are measured. In each region 100 made-up sets of noise and of small effects are filled in with the pattern of each trait, and the mean products of two patterns, within
+classes of the eigenvalue, give the part of `c_ij` and of `λ_k σ_ij` that the two traits have in common. The model uses these in the place of `c_ij` and `λ_k σ_ij`.
 
 **The cuts.** `summit ldmatrix local` chooses the cuts of a chromosome by dynamic programming. The cost of a cut is the sum of r² between variants on its
 two sides divided by the median of this sum over all places, where variants more than 2 Mb apart count when they are in LD as defined under the next heading, and the cost of a region is half its squared length in units of `--region-size`.

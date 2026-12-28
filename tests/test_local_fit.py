@@ -8,6 +8,7 @@ import pytest
 
 from gwas_helpers import write_bed
 from summit.local import estimates, reference
+from summit.local.estimates import BOUNDS
 
 REGIONS, SIZE, PEOPLE = 16, 50, 4000
 SHARED, APART, BORDER = 3, 6, 10                     # regions with a shared variant, with two variants, and before a border signal
@@ -126,11 +127,13 @@ def test_filled_in_statistics_have_the_noise_of_all_directions(study):
     known = np.arange(800) != 7
     _, (missing,) = work.first_look([2])
     assert missing[7] == 1.0 and missing[known] == pytest.approx(1 / 3, abs=0.02)
-    first_time, there, _ = work._filled(2, region)               # the expectation has less noise, mostly where the eigenvalues are small
-    variance = np.square(work._directions(region, first_time)[:, known]).mean(axis=1)
-    np.testing.assert_allclose(variance, there[:, 0], atol=0.25)
-    assert variance[-20:].mean() < 0.85
-    work.fill_in(noise, [2])
+    first_time, which, shares, _ = work._filled(2, region)       # the expectation has less noise, mostly where the eigenvalues are small
+    variance, place = np.square(work._directions(region, first_time)[:, known]).mean(axis=1), np.digitize(region.values + region.outside, BOUNDS)
+    said = shares.among(which).noise[place, 0, 0]
+    np.testing.assert_allclose(variance, said, atol=0.3)
+    assert variance.mean() == pytest.approx(said.mean(), abs=0.02) and variance[-20:].mean() < 0.85
+    (_, which, shares), = work.fill_in(noise, [2])
+    np.testing.assert_array_equal(shares.noise[:, which[0], which[0]], 1.0)
     after = work._statistics(2)
     stay = np.isfinite(given)
     assert np.isfinite(after).all() and np.array_equal(after[stay], given[stay])
@@ -139,6 +142,57 @@ def test_filled_in_statistics_have_the_noise_of_all_directions(study):
     np.testing.assert_allclose(np.square(u[:, known]).mean(axis=1), 1.0, atol=0.25)
     assert np.square(u[-20:, known]).mean() == pytest.approx(1.0, abs=0.03)
     assert (u[:, 8::2] * u[:, 9::2]).mean() == pytest.approx(0.6, abs=0.03)
+
+
+def test_traits_that_miss_different_variants_share_what_is_said(study):
+    """400 pairs of traits, each trait without the statistics of another third or tenth of the variants: noise with the correlation 0.6
+    (region 2), and the same small effects for both without noise (region 5)."""
+    from summit.local.genome import Work
+    ld, rng = reference.Reference(study[0] / "ld"), np.random.default_rng(32)
+    first, pair = ld.first_variants(), np.linalg.cholesky([[1.0, 0.6], [0.6, 1.0]])
+    z = np.zeros((first[-1], 800), dtype=np.float32)
+    for r in (2, 5):
+        w, v = np.linalg.eigh(ld.region(r).matrix().astype(float))
+        both = rng.standard_normal((2, w.size, 400))
+        root = v * np.sqrt(np.maximum(w, 0.0))
+        z[first[r]: first[r + 1], ::2] = root @ both[0] if r == 2 else root @ (root.T @ both[0])
+        z[first[r]: first[r + 1], 1::2] = root @ (pair[1, 0] * both[0] + pair[1, 1] * both[1]) if r == 2 else z[first[r]: first[r + 1], ::2]
+        z[first[r]: first[r + 1]][1::3, ::2] = np.nan
+        z[first[r]: first[r + 1]][5::10, 1::2] = np.nan
+    work = Work(ld, z, first, None)
+    for r, shared, of in ((2, 0.6, "noise"), (5, 1.0, "small")):
+        # the draw belongs to the noise: small effects are seen without it
+        z[first[r]: first[r + 1]], which, shares, _ = work._filled(r, ld.region(r), None if of == "small" else np.kron(np.eye(400), pair @ pair.T))
+        region = ld.region(r)
+        u, said = work._directions(region, work._statistics(r)), getattr(shares.among(which), of)
+        place, scale = np.digitize(region.values + region.outside, BOUNDS), 1.0 if of == "noise" else region.values
+        for i, j in ((0, 1), (0, 0), (1, 1)):
+            found = (u[:, i::2] * u[:, j::2]).mean(axis=1) / scale / (shared if i != j else 1.0)
+            count = np.bincount(place)
+            assert np.abs(np.bincount(place, found - said[place, i, j])[count > 3] / count[count > 3]).max() < 0.15
+            assert found.mean() == pytest.approx(said[place, i, j].mean(), abs=0.03)
+            if i != j:
+                assert found[-20:].mean() < 0.8
+
+
+def test_small_effects_count_for_all_variants_of_a_region(study, monkeypatch):
+    """Also for what the directions with small eigenvalues have, which are left out."""
+    from dataclasses import replace
+    from summit.local.genome import Parameters, Work
+    from summit.local.signals import Prior
+    whole = reference.Reference.region
+    monkeypatch.setattr(reference.Reference, "region", lambda self, r: replace(
+        whole(self, r), values=whole(self, r).values[:30], vectors=whole(self, r).vectors[:, :30], outside=whole(self, r).outside[:30]))
+    for of_others in (False, True):
+        ld = reference.Reference(study[0] / "ld", of_others=of_others)
+        z = np.random.default_rng(33).standard_normal((ld.first_variants()[-1], 2)).astype(np.float32)
+        ones, small = np.ones((2, 2)), np.array([[0.02, 0.01], [0.01, 0.03]])
+        p = Parameters(np.eye(2), small, 0.0 * small, Prior.start(2), 0.0 * small)
+        p.laws = estimates.Law(np.diag(small), np.zeros((2, 1)), np.ones((2, 1)))
+        (_, _, e, _, directions), = Work(ld, z, ld.first_variants(), None).estimate(
+            p, [(3, small, 0.0 * ones, np.diag(small), np.array([True, True]), None, None, [])])
+        assert directions == 30 and len(ld.region(3)) == 50
+        np.testing.assert_allclose(np.diag(e.value - e.strong), np.diag(small) * len(ld.region(3)), rtol=1e-6)
 
 
 def test_the_outputs_can_be_described_and_checked(study, tmp_path, capsys):

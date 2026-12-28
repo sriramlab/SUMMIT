@@ -31,7 +31,8 @@ CHUNK = 8                                            # regions that go to a work
 MOVED, MOST_PASSES = 0.05, 30                        # squared standard errors by which the effects of a region still move; passes over them
 GROWN = 2.0                                          # times the largest statistics around: more than taking out the effects of others gives
 KEEP = 0.02                                          # effects less likely than this start anew in the next round
-RIDGE = 1e-3                                         # on the LD, when statistics that are missing are filled in
+RIDGE = 3e-3                                         # on the LD, when statistics that are missing are filled in (LD is stored in steps)
+MADE_UP = 100                                        # sets of statistics that show what filling in does
 FEW_DIRECTIONS = 20_000
 MOST_MISSING = 0.5                                   # share of a region's variants without statistics that leaves a trait out
 
@@ -109,39 +110,54 @@ class Work:
     def _directions(self, region: Region, z: np.ndarray) -> np.ndarray:
         return (region.vectors.T @ z).astype(np.float64) / np.sqrt(region.values)[:, None]
 
-    def _filled(self, r: int, region: Region, noise: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(statistics, directions x traits, traits). Statistics that are missing get their expectation given the others, and with
-        `noise`, the noise covariance C of the traits, a draw of the noise that they would have beyond it. All directions then have the noise
-        C, as when nothing is missing, and the statistics that are there do not change. The second result is the share of the noise that each
-        direction has without the draw, and the third the share of the statistics that is missing. A trait that misses more than
-        MOST_MISSING gets zeros."""
+    def _filled(self, r: int, region: Region, noise: np.ndarray | None = None) -> tuple:
+        """(statistics, traits that miss the same variants, Shares among these groups, share of the statistics that each trait misses).
+
+        Statistics that are missing get their expectation given the others, and with `noise`, the noise covariance C of the traits, a draw
+        of the noise that they would have beyond it. The noise of a trait then is what it would be with nothing missing, and the statistics
+        that are there do not change. Two traits that miss different variants share less noise than C in directions with small eigenvalues,
+        and small effects show less there. Made-up noise and small effects, filled in the same way, give both shares. A trait that misses
+        more than MOST_MISSING gets zeros. The second and third result are None when nothing is missing."""
         z = self._statistics(r).copy()
         absent = np.isnan(z)
-        there = np.ones((region.values.size, self.traits))
         if not absent.any():
-            return z, there, np.zeros(self.traits)
+            return z, None, None, np.zeros(self.traits)
         from scipy.linalg import cholesky, solve_triangular
-        R, S = region.matrix().astype(np.float64), region.vectors * np.sqrt(region.values)
+        rng, R = np.random.default_rng([31, r]), region.matrix().astype(np.float64)
         if noise is not None:
             size, axes = np.linalg.eigh(noise)
-            draw = np.random.default_rng([31, r]).standard_normal(z.shape) @ (axes * np.sqrt(np.maximum(size, 0.0))).T
-        patterns, which = np.unique(absent, axis=1, return_inverse=True)
-        for k, gone in enumerate(patterns.T):
+            draw = rng.standard_normal(z.shape) @ (axes * np.sqrt(np.maximum(size, 0.0))).T
+        groups, which = np.unique(absent, axis=1, return_inverse=True)
+        V, root_of = region.vectors.astype(np.float64), np.sqrt(region.values)[:, None]
+        made = rng.standard_normal((len(z), MADE_UP))
+        along = V.T @ made
+        beyond, more = made - V @ along, rng.standard_normal(made.shape)
+        plain = np.hstack([V @ (root_of * along) + np.sqrt(region.low) * beyond, V @ (root_of ** 2 * along) + region.low * beyond])
+        lost = np.zeros((2, groups.shape[1], region.values.size, MADE_UP))      # of the made-up noise and small effects, by group
+        for k, gone in enumerate(groups.T):
             traits = np.flatnonzero(which.ravel() == k)
             if gone.mean() > MOST_MISSING:
-                z[:, traits] = there[:, traits] = 0.0
+                z[:, traits], lost[:, k] = 0.0, np.nan
             elif gone.any():
                 root = cholesky(R[np.ix_(~gone, ~gone)] + RIDGE * np.eye(int((~gone).sum())), lower=True)
                 half = lambda b: solve_triangular(root, b, lower=True)
                 known = half(R[np.ix_(~gone, gone)])
-                given = known.T @ half(z[np.ix_(~gone, traits)].astype(np.float64))
-                if noise is None:
-                    there[:, traits] = np.minimum(np.square(half(S[~gone])).sum(axis=0), 1.0)[:, None]
-                else:
-                    own = R[np.ix_(gone, gone)] - known.T @ known + RIDGE * np.eye(int(gone.sum()))
-                    given += cholesky(own, lower=True) @ draw[np.ix_(gone, traits)]
-                z[np.ix_(gone, traits)] = given
-        return z, there, absent.mean(axis=0)
+                given = known.T @ half(np.hstack([z[np.ix_(~gone, traits)].astype(np.float64), plain[~gone]]))
+                if noise is not None:
+                    own = cholesky(R[np.ix_(gone, gone)] - known.T @ known + RIDGE * np.eye(int(gone.sum())), lower=True)
+                    given[:, :traits.size] += own @ draw[np.ix_(gone, traits)]
+                    given[:, traits.size: traits.size + MADE_UP] += own @ more[gone]
+                z[np.ix_(gone, traits)] = given[:, :traits.size]
+                less = V[gone].T @ (plain[gone] - given[:, traits.size:])
+                lost[:, k] = less[:, :MADE_UP] / root_of, less[:, MADE_UP:] / root_of ** 2
+        # with a the made-up part of a direction and l_i what it loses in group i, the mean of (a - l_i)(a - l_j) where that of a a is 1
+        shares = [1.0 - np.einsum("kt,ikt->ki", along, l)[:, :, None] / MADE_UP - np.einsum("kt,ikt->ki", along, l)[:, None] / MADE_UP
+                  + np.einsum("ikt,jkt->kij", l, l) / MADE_UP for l in lost]
+        if noise is not None:                        # each group has the variance 1, so only the distance of two matters
+            squares = np.einsum("ikt,jkt->kij", lost[0], lost[0]) / MADE_UP
+            own = np.einsum("kii->ki", squares)
+            shares[0] = 1.0 - 0.5 * (own[:, :, None] + own[:, None] - 2.0 * squares)
+        return z, which.ravel(), estimates.Shares.of(*np.nan_to_num(shares), region.values + region.outside), absent.mean(axis=0)
 
     def _without_others(self, r: int, others: list) -> tuple[np.ndarray, bool]:
         """others: (region, Kept) of the regions in LD with r whose strong effects are taken out. Statistics can only grow much from this
@@ -163,18 +179,21 @@ class Work:
         moments, missing = estimates.Moments(self.traits), []
         for r in regions:
             region = self.reference.region(r)
-            z, there, absent = self._filled(r, region)
-            moments.add(self._directions(region, z), None, region.values, region.outside, there=there, known=absent <= MOST_MISSING)
+            z, which, shares, absent = self._filled(r, region)
+            moments.add(self._directions(region, z), None, region.values, region.outside,
+                        shares=None if shares is None else shares.among(which), known=absent <= MOST_MISSING)
             missing.append(absent)
         return moments, missing
 
     def fill_in(self, noise: np.ndarray, regions) -> list:
-        """Give the statistics that are missing in these regions a value (see _filled) from here on."""
+        """Give the statistics that are missing in these regions a value from here on: (region, groups of traits, Shares), see _filled."""
+        out = []
         for r in regions:
-            self._statistics(r)[:] = self._filled(r, self.reference.region(r), noise)[0]
-        return []
+            self._statistics(r)[:], *found, _ = self._filled(r, self.reference.region(r), noise)
+            out.append((r, *found))
+        return out
 
-    def _fit(self, r: int, p: Parameters, small, known, kept, others, unsure: bool = False):
+    def _fit(self, r: int, p: Parameters, small, known, filled, kept, others, unsure: bool = False):
         region, xp = self.reference.region(r), self.xp
         S = region.vectors * np.sqrt(region.values).astype(np.float32)
         z, grown = self._without_others(r, others)
@@ -192,17 +211,18 @@ class Work:
         found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.effects, start=start, unsure=unsure,
                             xp=xp).on_host()
         moved = np.inf if grown else float(((found.total - before) ** 2 / D).sum(axis=0).max())
-        return region, u, C, found, estimates.Spent.of(found, S, D), moved
+        shares = None if filled is None else filled[1].among(filled[0])
+        return region, u, C, found, estimates.Spent.of(found, S, D), moved, shares
 
     def learn(self, p: Parameters, jobs) -> tuple:
-        """One round for the regions of `jobs`, each (region, the variances of its small effects, which traits are known there, Kept,
-        regions in LD with it)."""
+        """One round for the regions of `jobs`, each (region, the variances of its small effects, which traits are known there, what
+        `fill_in` gives, Kept, regions in LD with it)."""
         moments, out = estimates.Moments(self.traits), []
-        for r, small, known, *kept in jobs:
-            region, u, C, found, spent, moved = self._fit(r, p, small, known, *kept)
+        for r, small, known, *more in jobs:
+            region, u, C, found, spent, moved, shares = self._fit(r, p, small, known, *more)
             x = u - found.total
-            moments.add(x, spent, region.values, region.outside, C, p.small, extra=C - p.noise, known=known)
-            own = estimates.regional(x, spent, region.values, region.outside, C, p.small)
+            moments.add(x, spent, region.values, region.outside, C, p.small, extra=C - p.noise, shares=shares, known=known)
+            own = estimates.regional(x, spent, region.values, region.outside, C, p.small, shares=shares)
             out.append((r, Kept.of(found), moved, own, found.evidence))
         return moments, out
 
@@ -210,7 +230,7 @@ class Work:
         """The effects of the regions of `jobs` (as in `learn`) given those of the others: (region, Kept, how far they moved)."""
         out = []
         for r, *job in jobs:
-            _, _, _, found, _, moved = self._fit(r, p, *job)
+            _, _, _, found, _, moved, _ = self._fit(r, p, *job)
             out.append((r, Kept.of(found), moved))
         return out
 
@@ -219,10 +239,10 @@ class Work:
         `learn`)."""
         out = []
         for r, small, doubt, *job in jobs:
-            region, u, C, found, spent, _ = self._fit(r, p, *job, unsure=True)
-            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small, found.total)
+            region, u, C, found, spent, _, shares = self._fit(r, p, *job, unsure=True)
+            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small, found.total, shares)
             e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, doubt, own, p.between, p.laws,
-                                   self.ld_error)
+                                   self.ld_error, len(region), shares)
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
         return out
 
@@ -285,6 +305,7 @@ class Genome:
             turn[r] = next(k for k in range(len(taken) + 1) if k not in taken)
         self.turns = [np.flatnonzero(turn == k).tolist() for k in range(turn.max() + 1)]
         self.known = np.ones((self.regions, self.traits), dtype=bool)          # enough of the region has statistics of the trait
+        self.filled: list[tuple | None] = [None] * self.regions                # what Work.fill_in gives
         self.kept: list[Kept | None] = [None] * self.regions
         self.parted: list[int] = []                  # regions that are fitted without those around them (see _part)
         self.parameters: Parameters | None = None
@@ -312,7 +333,7 @@ class Genome:
                 yield run
 
     def _job(self, r: int, *own, alone: bool = False) -> tuple:
-        return (r, *own, self.known[r], self.kept[r], [] if alone else [(n, self.kept[n]) for n in self.others[r]])
+        return (r, *own, self.known[r], self.filled[r], self.kept[r], [] if alone else [(n, self.kept[n]) for n in self.others[r]])
 
     def fit(self):
         """Learn the parameters, and yield (region, Estimates, signals per trait, directions) of each region."""
@@ -328,8 +349,9 @@ class Genome:
                 self.log.warn(f"the regions have {directions} directions in all; the noise and the small effects are learned from "
                               "them, and that takes the whole genome")
             C, S, S_variance = moments.line()
-            for _ in run("fill_in", (C,), [r for r in range(R) if missing[r].any()]):
-                pass
+            for done in run("fill_in", (C,), [r for r in range(R) if missing[r].any()]):
+                for r, *self.filled[r] in done:
+                    pass
             self.parameters = Parameters(C, S, S_variance, signals.Prior.start(P), np.zeros((P, P)))
             small, moved = np.repeat(np.diag(S)[None], R, axis=0), np.zeros(R)
             for number in range(1, MOST_ROUNDS + 1):
