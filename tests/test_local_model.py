@@ -1,6 +1,7 @@
 """The regional model of summit fit local: strong effects, genome-wide parameters and the estimates of a pair."""
 import numpy as np
 import pytest
+from scipy import stats
 
 from summit.finemap import effects as single
 from summit.local import estimates, signals
@@ -70,6 +71,18 @@ def test_traits_together_or_one_at_a_time_and_going_on_from_an_earlier_fit():
     assert again.sweeps - whole.sweeps <= 2 and np.allclose(again.total, whole.total, atol=0.05)
 
 
+def test_degrees_of_freedom_that_two_fits_share():
+    values, S = _region(5)
+    rng = np.random.default_rng(6)
+    u = rng.standard_normal((values.size, 3)) + np.outer(S[30], [6.0, 8.0, 0.0]) + np.outer(S[5], [5.0, 0.0, 6.0])
+    f = signals.fit(S, u, np.ones_like(u), signals.start_sizes(3))
+    R, P = S @ S.T, []
+    for t in range(3):
+        P.append(sum(np.diag(f.second[l, :, t]) - np.outer(f.mean[l, :, t], f.mean[l, :, t]) for l in range(len(f.mean))))
+    dense = np.array([[np.trace(a @ R @ b @ R) for b in P] for a in P])
+    np.testing.assert_allclose(f.together(S), dense, atol=2e-2 * dense.max())
+
+
 def test_sizes_are_learned_from_many_regions():
     values, S = _region(7)
     rng = np.random.default_rng(8)
@@ -107,7 +120,7 @@ def test_the_genome_wide_line_gives_back_noise_and_small_effects():
         values, S = _region(r % 12 + 20)
         u, _ = _draw(rng, values, S, C, small, [])
         half = estimates.Moments(2)
-        half.add(u, None, values)
+        half.add(u, None, values, np.zeros_like(values))
         moments.merge(half)
     got_C, got_S, _ = moments.line()
     assert np.allclose(got_C, C, atol=0.05) and np.allclose(got_S, small, atol=0.02)
@@ -128,8 +141,9 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
         u, truth = _draw(rng, values, S, C, small, strong)
         D = estimates.noise_of(values, outside, C, small, small)
         f = signals.fit(S, u, D, w)
-        own = estimates.regional(u - f.total, f.spread, values, outside, C, small, small)
-        e = estimates.estimate(u, D, f, values, outside, C, small, small, own, between, weight)
+        spent = estimates.Spent.of(f, S, D)
+        own = estimates.regional(u - f.total, spent, values, outside, C, small)
+        e = estimates.estimate(u, f, spent, values, outside, C, small, small, own, between, weight)
         error.append(e.value - truth)
         variance.append(e.variance)
         wide.append(e.everywhere - truth)
@@ -138,3 +152,43 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
     assert (np.abs(error.mean(axis=0)) < 4 * spread / np.sqrt(150) + 0.5).all()
     assert np.allclose(spread / np.sqrt(variance.mean(axis=0)), 1.0, atol=0.2)
     assert (spread < wide.std(axis=0)).all()
+
+
+def test_the_score_has_the_tails_of_a_sum_of_products():
+    rng = np.random.default_rng(14)
+    a, n, rho, normal = np.array([[3.0], [2.0], [0.5]]), np.array([[1.0], [1.0], [20.0]]), 0.6, 2.0
+    draws = np.sqrt(normal) * rng.standard_normal(2_000_000)
+    for one, times in zip(a[:, 0], n[:, 0].astype(int)):
+        for _ in range(times):
+            y = rng.standard_normal(draws.size)
+            draws += one * (y * (rho * y + np.sqrt(1 - rho ** 2) * rng.standard_normal(draws.size)) - rho)
+    for level in (1e-4, 1e-2, 0.2, 0.45, 0.55, 0.8, 0.99, 0.9999):
+        x = np.quantile(draws, 1 - level)
+        r = estimates._saddlepoint(np.array([x]), np.array([normal]), a, np.full((3, 1), rho), n)[0]
+        assert stats.norm.sf(r) == pytest.approx(level, rel=0.12 if level < 1e-3 else 0.05)
+
+
+@pytest.mark.parametrize("size", [0.0, 3.5])
+def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
+    """The hardest case for a fit: a weak signal in one trait at most, and noise that the two traits share."""
+    C = np.array([[1.0, 0.6], [0.6, 1.0]])
+    rng, values_s = np.random.default_rng(15), _region(16, variants=150, people=2000)
+    values, S = values_s
+    draws, small, zero = 6000, np.zeros((2, 2)), np.zeros_like(values)
+    noise = rng.standard_normal((values.size, 2, draws)).transpose(0, 2, 1) @ np.linalg.cholesky(C).T
+    one = noise[..., 0] + np.outer(S[40], np.full(draws, size))
+    w = np.zeros((1 + signals.SIZES.size, 1))
+    w[0], w[1] = 0.9, 0.1
+    D = np.ones((values.size, 1))
+    scores = []
+    for k in range(draws // 60):                     # traits side by side are independent draws of the first or the second trait
+        at = slice(60 * k, 60 * (k + 1))
+        u = np.concatenate([one[:, at], noise[:, at, 1]], axis=1)
+        f = signals.fit(S, u, np.repeat(D, 120, axis=1), np.repeat(w, 120, axis=1))
+        big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
+        spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
+        none = np.zeros((120, 120))
+        e = estimates.estimate(u, f, spent, values, zero, big, none, none, (none, none + 1.0), none, none)
+        scores.append(e.score[np.arange(60), np.arange(60, 120)])
+    p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
+    assert np.mean(p < 0.05) < 0.065 and np.mean(p < 1e-3) < 0.003

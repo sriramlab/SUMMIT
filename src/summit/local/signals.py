@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-SIZES = 8.0 * 2.5 ** np.arange(10)                   # variances of an effect; the noise of a statistic is about 1. Smaller ones
+SIZES = 20.0 * 2.5 ** np.arange(9)                   # variances of an effect; the noise of a statistic is about 1. Smaller ones
                                                      # cannot be told from the many small effects, which have their own variance
 EFFECTS = 8                                          # of a trait at first; doubled while the last one is likely to be real
 MOST_EFFECTS = 64
@@ -42,6 +42,19 @@ class Signals:
             return self
         return Signals(*(getattr(self, name).get() for name in ("probability", "mean", "second", "fitted", "evidence", "spread")),
                        self.sweeps)
+
+    def together(self, S: np.ndarray) -> np.ndarray:
+        """traits x traits: tr(P_i R P_j R), P the posterior covariance of a trait's effects and R = SS' the LD: the degrees of
+        freedom that the fits of two traits spend on the same directions."""
+        second = self.second.sum(axis=0, dtype=np.float64)
+        rows = np.flatnonzero(second.max(axis=1) > 1e-4)
+        L, K, T = self.fitted.shape
+        fitted = self.fitted.transpose(1, 2, 0).reshape(K, T * L).astype(np.float64)
+        X, second = S[rows].astype(np.float64), second[rows]
+        means = np.square(X @ fitted).reshape(rows.size, T, L).sum(axis=2)
+        cross = second.T @ means
+        return (second.T @ (np.square(X @ X.T) @ second) - cross - cross.T
+                + np.square(fitted.T @ fitted).reshape(T, L, T, L).sum(axis=(1, 3)))
 
     @property
     def total(self):

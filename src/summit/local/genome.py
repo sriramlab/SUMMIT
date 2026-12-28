@@ -134,7 +134,7 @@ class Work:
         for r in regions:
             region = self.reference.region(r)
             missing.append(self._fill(r, region))
-            moments.add(self._directions(region, self._statistics(r)), None, region.values + region.outside, estimates.TRIM)
+            moments.add(self._directions(region, self._statistics(r)), None, region.values, region.outside)
         return moments, missing
 
     def _fit(self, r: int, p: Parameters, small, kept, before, after):
@@ -145,16 +145,16 @@ class Work:
         D = estimates.noise_of(region.values, region.outside, C, p.small, small)
         found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.sizes,
                             start=None if kept is None else kept.start(S, self.traits), xp=xp).on_host()
-        return region, u, C, D, found
+        return region, u, C, found, estimates.Spent.of(found, S, D)
 
     def learn(self, p: Parameters, jobs) -> tuple:
         """One round for the regions of `jobs`, each (region, its small effects, Kept, neighbour before, neighbour after)."""
         moments, out = estimates.Moments(self.traits), []
         for r, small, *kept in jobs:
-            region, u, C, _, found = self._fit(r, p, small, *kept)
+            region, u, C, found, spent = self._fit(r, p, small, *kept)
             x = u - found.total
-            moments.add(x, found.spread, region.values + region.outside, extra=C - p.noise)
-            own = estimates.regional(x, found.spread, region.values, region.outside, C, p.small)
+            moments.add(x, spent, region.values, region.outside, C, p.small, extra=C - p.noise)
+            own = estimates.regional(x, spent, region.values, region.outside, C, p.small)
             out.append((r, Kept.of(found), own, found.evidence))
         return moments, out
 
@@ -162,9 +162,9 @@ class Work:
         """The estimates of the regions of `jobs`, each (region, weight of its own small effects, and as in `learn`)."""
         out = []
         for r, weight, small, *kept in jobs:
-            region, u, C, D, found = self._fit(r, p, small, *kept)
-            own = estimates.regional(u - found.total, found.spread, region.values, region.outside, C, p.small, small)
-            e = estimates.estimate(u, D, found, region.values, region.outside, C, p.small, small, own, p.between, weight,
+            region, u, C, found, spent = self._fit(r, p, small, *kept)
+            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small)
+            e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, own, p.between, weight,
                                    p.small_variance)
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
         return out

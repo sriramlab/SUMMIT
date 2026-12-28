@@ -136,7 +136,6 @@ def tables(reference: Reference, found: Statistics, genome: Genome, local: list)
         return h2[H2_COLUMNS], pd.DataFrame(columns=RG_COLUMNS)
     pick = lambda name: every[name][:, i, j]
     scale, ok = unit[:, i] * unit[:, j], known[:, i] & known[:, j]
-    z = pick("test") / np.sqrt(np.maximum(pick("test_variance"), 1e-300))
     V = np.empty((R, i.size, 3, 3))
     V[..., 0, 0], V[..., 1, 1], V[..., 2, 2] = every["variance"][:, i, i], every["variance"][:, j, j], pick("variance")
     V[..., 0, 1] = V[..., 1, 0] = pick("variances_together")
@@ -147,7 +146,7 @@ def tables(reference: Reference, found: Statistics, genome: Genome, local: list)
     names = np.array(found.traits, dtype=object)
     rg = where(i.size).assign(
         TRAIT1=np.tile(names[i], R), TRAIT2=np.tile(names[j], R), COV=blank(pick("value") / scale, ok),
-        SE=blank(np.sqrt(pick("variance")) / scale, ok), P=blank(2.0 * stats.norm.sf(np.abs(z)), ok), RG=np.where(ok.ravel(), r, np.nan),
+        SE=blank(np.sqrt(pick("variance")) / scale, ok), P=blank(2.0 * stats.norm.sf(np.abs(pick("score"))), ok), RG=np.where(ok.ravel(), r, np.nan),
         RG_LOW=np.where(ok.ravel(), low, np.nan), RG_HIGH=np.where(ok.ravel(), high, np.nan),
         COV_ALL=blank(pick("everywhere") / scale, ok), SE_ALL=blank(np.sqrt(pick("everywhere_variance")) / scale, ok))
     return h2[H2_COLUMNS], rg[RG_COLUMNS]
