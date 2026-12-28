@@ -40,7 +40,7 @@ scores.
 
 ## The three phenotypes
 
-A person's trait at time t is modelled as a level, a change per unit of time counted
+A person's trait at time t is modeled as a level, a change per unit of time counted
 from the person's first reading, fluctuations that fade over time, and the noise of
 a reading. The level and the change both have a genetic part and a part that genotypes
 do not explain. `TRAIT_level` is the level at the first reading, `TRAIT_change` is the

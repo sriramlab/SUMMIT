@@ -41,8 +41,8 @@ is a mask by itself. Any set of variants can take the place of a gene, such as t
 enhancer. No file with a list of genes is needed.
 
 A set of variants is defined by a gene, a mask and a limit of the minor-allele frequency, and every
-combination is analysed. `--max-af` gives the limits, by default 0.01 and 0.001. The frequency is that among the people
-analysed. A missing genotype call counts as no minor allele. The options for traits,
+combination is analyzed. `--max-af` gives the limits, by default 0.01 and 0.001. The frequency is that among the people
+analyzed. A missing genotype call counts as no minor allele. The options for traits,
 covariates and people are those of [`summit sumstats`](Summary-statistics.md#options).
 
 ## Tests
@@ -99,7 +99,7 @@ different variants of the same gene, so a gene enters only when no single varian
 | `ALLELES` | minor alleles of the mask per person |
 | `WITH_PAIRS` | variance of the burdens of the genes that enter, as a share of that of all genes |
 | `H2`, `SE`, `Z`, `P` | variance that the burdens explain, as a share of the variance of the trait after its covariates |
-| `SE_JACKKNIFE` | a second standard error, from a jackknife over blocks of 25 neighbouring genes |
+| `SE_JACKKNIFE` | a second standard error, from a jackknife over blocks of 25 neighboring genes |
 
 `SE` says how much the estimate would vary in other people with the same genes. The jackknife treats the genes as
 a sample too. The two are close when many genes contribute. When `SE_JACKKNIFE` is much larger, a few genes
@@ -109,7 +109,7 @@ The variance is that of the burdens, the part that comes from the mean effect of
 alleles. Differences between the effects of the variants of a gene add variance that is not
 included. The default limit of the frequency is 0.001, because more frequent variants are
 correlated with common variants. `--max-af` chooses among the limits of the first step. A 0/1 trait
-is analysed on the observed 0/1 scale. SUMMIT does not convert the result to the liability scale, because the
+is analyzed on the observed 0/1 scale. SUMMIT does not convert the result to the liability scale, because the
 usual conversion assumes small effects and fails for rare variants with large ones.
 
 With `--matrix`, `OUT.rg.tsv` has the covariance that the burdens explain (`GCOV`) and the genetic correlation (`RG`) of every

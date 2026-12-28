@@ -21,6 +21,7 @@ Start with [Installation](wiki/Installation.md) and [Quick start](wiki/Quick-sta
 - [Quantile genetics](wiki/Quantile-genetics.md)
 - [Longitudinal traits](wiki/Longitudinal-traits.md)
 - [Rare variants](wiki/Rare-variants.md)
+- [Local genetic correlation](wiki/Local-genetic-correlation.md)
 - [Whole-genome predictors](wiki/Whole-genome-predictors.md)
 - [Binary traits](wiki/Binary-traits-and-PCGC.md)
 - [Related individuals](wiki/Related-individuals.md)

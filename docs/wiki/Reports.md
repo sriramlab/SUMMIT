@@ -165,7 +165,7 @@ weighted by block size. When the model holds added covariance terms C, such as
 the between-block, person-level and random-vector terms of a G×E fit, the
 variance also includes gᵀCg for each of them, where g is the gradient of the
 function in the model's parameters. The model lists them under `also added to
-the jackknife`, and its standard errors are then labelled `se (jackknife +
+the jackknife`, and its standard errors are then labeled `se (jackknife +
 added)`. The P value and the interval use Student t with one degree
 of freedom fewer than the effective number of blocks.
 

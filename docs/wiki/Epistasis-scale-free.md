@@ -274,7 +274,7 @@ concatenate their `results.tsv`.
   "genotypes": {"geno": "cohort.bed"},
   "samples": "analysis_samples.tsv",
   "phenotypes": {"file": "phenotypes.tsv", "columns": ["TG", "ALT"], "positive": ["TG", "ALT"]},
-  "covariates": {"file": "covariates.tsv", "columns": ["age", "sex", "PC1"], "categorical": ["centre"]},
+  "covariates": {"file": "covariates.tsv", "columns": ["age", "sex", "PC1"], "categorical": ["center"]},
   "strata": {"file": "phenotypes.tsv", "column": "sex"},
   "contexts": [
     {"name": "rs964184", "variant": "rs964184", "min_minor_homozygotes": 300},

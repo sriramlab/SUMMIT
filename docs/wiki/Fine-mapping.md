@@ -39,7 +39,7 @@ ways.
 - Variants in SNP classes with more heritability are more likely to carry a large
   effect. The enrichments are estimated from the rest of the genome, because the
   jackknife blocks that overlap the region are left out, and they are shrunk
-  towards 1 according to their uncertainty. No variant gets less than 0.05 of the
+  toward 1 according to their uncertainty. No variant gets less than 0.05 of the
   average probability. The column `PIP_FLAT` holds the PIPs without this preference.
 - Every variant also has a small effect, with the variance that the heritability
   predicts for it. One factor scales these variances to what the region shows. In a

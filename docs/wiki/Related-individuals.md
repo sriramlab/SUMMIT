@@ -93,7 +93,7 @@ noise.
 
 **h², rg and G×E.** These estimates come from products over pairs of people. The listed pairs are left out of all of them, so
 nothing that relatives share enters the estimates. For G×E this includes a shared environment that acts through a context that
-relatives share, such as a diet or a neighbourhood. In simulated sibships with such an effect and no G×E, `summit fit gxe`
+relatives share, such as a diet or a neighborhood. In simulated sibships with such an effect and no G×E, `summit fit gxe`
 estimated a G×E variance of 0.144 on average without `--pairs` and 0.003 with it, in units of the trait's variance.
 
 Give `summit fit` the output of `summit sumstats` itself, as `gwas/study.sumstats:height`. The tables of `--text` have the corrected
