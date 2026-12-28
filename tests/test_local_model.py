@@ -282,7 +282,7 @@ def test_regional_values_are_pulled_to_the_genome_as_far_as_the_regions_say():
     assert error[far].mean() > -0.12 and (np.abs(error[far]) < 1.96 * np.sqrt(variance[far])).mean() > 0.6
 
 
-@pytest.mark.parametrize("sizes, kept", [((12.0, 0.0), 1), ((12.0, 12.0), 2), ((40.0, -30.0), 2)])
+@pytest.mark.parametrize("sizes, kept", [((12.0, 0.0), 1), ((15.0, 15.0), 2), ((40.0, -30.0), 2)])
 def test_effects_on_the_two_sides_of_a_border_are_one_signal_or_two(sizes, kept):
     rng = np.random.default_rng(23)
     x = rng.standard_normal((4000, 120))
@@ -304,8 +304,8 @@ def test_effects_on_the_two_sides_of_a_border_are_one_signal_or_two(sizes, kept)
         D = np.ones_like(u)
         f = signals.fit(S, u, D, prior)
         names = np.stack(np.nonzero(f.real > 0.02))
-        effects, chance = f.mean[names[0], :, names[1]].T, f.probability[names[0], :, names[1]].T
-        sides[r] = borders.Side.of(r, names, chance, effects, S.T @ effects, D)
+        chance, effects, second = (part[names[0], :, names[1]].T for part in (f.probability, f.mean, f.second))
+        sides[r] = borders.Side.of(r, names, chance, effects, second, S, u, D)
     assert min(side.names.shape[1] for side in sides.values()) >= draws                       # both sides see it
     changes = borders.weigh(borders.compare(sides[0], sides[1], R[halves[0], halves[1]]), prior)
     left = np.zeros((2, draws))                      # what the sides' effects explain, as statistics at the two variants

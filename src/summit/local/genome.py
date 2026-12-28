@@ -205,13 +205,12 @@ class Work:
 
     def _side(self, r: int, kept: Kept, p: Parameters) -> borders.Side:
         names, column = np.unique(np.stack([kept.at[0], kept.at[2]]), axis=1, return_inverse=True)
-        variants = int(self.first[r + 1] - self.first[r])
-        chance, effects = np.zeros((2, variants, names.shape[1]), dtype=np.float32)
-        chance[kept.at[1], column.ravel()], effects[kept.at[1], column.ravel()] = kept.entries[0], kept.entries[1]
         region = self.reference.region(r)
-        fitted = (region.vectors * np.sqrt(region.values).astype(np.float32)).T @ effects
-        D = estimates.noise_of(region.values, region.outside, p.noise, p.small, np.diag(p.small))
-        return borders.Side.of(r, names, chance, effects, fitted, D)
+        parts = np.zeros((3, len(region.vectors), names.shape[1]), dtype=np.float32)
+        parts[:, kept.at[1], column.ravel()] = kept.entries
+        return borders.Side.of(r, names, *parts, region.vectors * np.sqrt(region.values).astype(np.float32),
+                               self._directions(region, self._statistics(r)),
+                               estimates.noise_of(region.values, region.outside, p.noise, p.small, np.diag(p.small)))
 
 
 _WORK: Work | None = None                            # of a worker process

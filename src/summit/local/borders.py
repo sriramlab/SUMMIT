@@ -4,7 +4,7 @@ Before the regions know of each other, a signal near a border has an effect in i
 one in the other region as well. Two real signals in LD, one on each side, look much the same. The data of both sides
 together tell the two cases apart: with the fitted statistics of the effects as directions in one space, the statistics of each side
 give the projection on its own directions, and what an effect explains beyond the others is a chi-square statistic with one
-degree of freedom. The effects in LD across a border are taken in one by one, the one that explains most first, and one in LD with
+degree of freedom, whose noise includes what is not known about the variants of the others. The effects in LD across a border are taken in one by one, the one that explains most first, and one in LD with
 those taken already stays if its odds, from the prior of a further effect and the sizes learned for the trait, are above 1. The sizes
 of all that stay are then those of the joint fit. The other effects of the regions stay as they are.
 """
@@ -17,6 +17,7 @@ import numpy as np
 from . import signals
 
 SAME_SIGNAL = 0.1                                    # squared correlation across a border from which two effects may be one signal
+SAME_PLACE = 0.95                                    # squared correlation with the others from which an effect cannot be told from them
 RIDGE = 1e-6
 
 
@@ -27,17 +28,24 @@ class Side:
     names: np.ndarray                                # (effect, trait) x effects
     effects: np.ndarray                              # variants x effects: posterior means
     fitted: np.ndarray                               # directions x effects
-    noise: np.ndarray                                # variance of the statistic along each fitted direction
+    seen: np.ndarray                                 # the region's statistic along each fitted direction
+    noise: np.ndarray                                # its variance
+    astray: np.ndarray                               # mean square of the effect outside its fitted direction, from the variants it may be at
     place: np.ndarray                                # log share of the region's variants that the effect may be at
     likely: np.ndarray                               # whether the effect is more likely to exist than not
 
     @classmethod
-    def of(cls, region: int, names, chance, effects, fitted, D) -> "Side":
-        """chance, effects: variants x effects; fitted: directions x effects; D: directions x traits."""
+    def of(cls, region: int, names, chance, effects, second, S, u, D) -> "Side":
+        """chance, effects, second: variants x effects, the probabilities and first two moments; S, u, D: as in signals.fit."""
+        fitted = S.T @ effects
         square = np.square(fitted, dtype=np.float64)
-        noise = (square * D[:, names[1]]).sum(axis=0) / np.maximum(square.sum(axis=0), 1e-300)
-        places = np.square(chance.sum(axis=0, dtype=np.float64)) / np.maximum(np.square(chance, dtype=np.float64).sum(axis=0), 1e-300)
-        return cls(region, names, effects, fitted, noise, np.log(places / len(chance)), chance.sum(axis=0) > 0.5)
+        length = np.sqrt(np.maximum(square.sum(axis=0), 1e-300))
+        along = np.square((S @ fitted) / length, dtype=np.float64)
+        return cls(region, names, effects, fitted, (fitted * u[:, names[1]]).sum(axis=0) / length,
+                   (square * D[:, names[1]]).sum(axis=0) / length ** 2,
+                   (second * np.maximum(np.square(S, dtype=np.float64).sum(axis=1)[:, None] - along, 0.0)).sum(axis=0),
+                   np.log(np.square(chance.sum(axis=0, dtype=np.float64)) / np.maximum(np.square(chance, dtype=np.float64).sum(axis=0), 1e-300)
+                          / len(chance)), chance.sum(axis=0) > 0.5)
 
 
 @dataclass
@@ -47,9 +55,7 @@ class Contact:
     regions: tuple[int, int]
     numbers: tuple[np.ndarray, np.ndarray]           # of the effects within their regions
     products: np.ndarray                             # of the fitted statistics, both regions' effects x both regions' effects
-    noise: np.ndarray
-    place: np.ndarray
-    likely: np.ndarray
+    each: np.ndarray                                 # seen, noise, astray, place and likely of these effects
     doubtful: np.ndarray                             # which effects are in LD with one of the other region
 
 
@@ -66,8 +72,9 @@ def compare(one: Side, two: Side, across: np.ndarray) -> list[Contact]:
         within = [side.fitted[:, at].astype(np.float64).T @ side.fitted[:, at] for side, at in ((one, a), (two, b))]
         mixed = cross[np.ix_(a, b)]
         out.append(Contact(int(trait), (one.region, two.region), (one.names[0, a], two.names[0, b]),
-                           np.block([[within[0], mixed], [mixed.T, within[1]]]), np.r_[one.noise[a], two.noise[b]],
-                           np.r_[one.place[a], two.place[b]], np.r_[one.likely[a], two.likely[b]],
+                           np.block([[within[0], mixed], [mixed.T, within[1]]]),
+                           np.array([np.r_[getattr(one, name)[a], getattr(two, name)[b]]
+                                     for name in ("seen", "noise", "astray", "place", "likely")]),
                            np.r_[same[np.ix_(a, b)].any(axis=1), same[np.ix_(a, b)].any(axis=0)]))
     return out
 
@@ -91,30 +98,33 @@ def _group(contacts: list[Contact], exists: np.ndarray, sizes: np.ndarray) -> di
     names = sorted({(r, int(l)) for c in contacts for r, numbers in zip(c.regions, c.numbers) for l in numbers})
     place = {name: k for k, name in enumerate(names)}
     G = np.zeros((len(names),) * 2)
-    noise, prior = np.ones(len(names)), np.zeros(len(names))
-    doubtful, likely = np.zeros((2, len(names)), dtype=bool)
+    each, doubtful = np.zeros((5, len(names))), np.zeros(len(names), dtype=bool)
     for c in contacts:
         at = np.array([place[r, int(l)] for r, numbers in zip(c.regions, c.numbers) for l in numbers])
-        G[np.ix_(at, at)], noise[at], prior[at], likely[at] = c.products, c.noise, c.place, c.likely
+        G[np.ix_(at, at)], each[:, at] = c.products, c.each
         doubtful[at] |= c.doubtful
+    seen, noise, astray, prior, likely = *each[:4], each[4] > 0
     region = np.array([r for r, _ in names])
     out = {names[i]: 0.0 for i in np.flatnonzero(doubtful)}      # one that is not likely starts anew without its neighbours
     open_, stay = list(np.flatnonzero(doubtful & likely)), []
     length = np.sqrt(np.maximum(np.diag(G), 1e-300))
-    same = (region[:, None] == region[None]) & (doubtful & likely)[None]
-    y = np.where(same, G, 0.0).sum(axis=1) / length  # the region's statistic along each effect, less the effects that are not in doubt
+    settled = (region[:, None] == region[None]) & ~(doubtful & likely)[None]
+    y = seen - np.where(settled, G, 0.0).sum(axis=1) / length      # without the region's effects that are not in doubt
     U = G / np.outer(length, length)
     U[np.diag_indices(len(U))] = 1.0 + RIDGE
     certain = region[~doubtful & likely]
     while open_:
         known = np.linalg.solve(U[np.ix_(stay, stay)], np.c_[y[stay], U[np.ix_(stay, open_)]]) if stay else np.zeros((0, len(open_) + 1))
         left = 1.0 - (U[np.ix_(stay, open_)] * known[:, 1:]).sum(axis=0)                # share of its direction that is its own
-        gain = np.square(y[open_] - U[np.ix_(open_, stay)] @ known[:, 0]) / np.maximum(left, RIDGE) / noise[open_]
+        error = noise[open_] + np.square(U[np.ix_(open_, stay)]) @ astray[stay] / np.maximum(left, RIDGE)
+        gain = np.square(y[open_] - U[np.ix_(open_, stay)] @ known[:, 0]) / np.maximum(left, RIDGE) / error
         k = int(np.argmax(gain))
         i = open_.pop(k)
+        if left[k] < 1.0 - SAME_PLACE:
+            continue
         if left[k] < 1.0 - SAME_SIGNAL:
             number = min(int(np.sum(certain == region[i]) + np.sum(region[stay] == region[i])), signals.EFFECTS - 1)
-            size = signals.SIZES * max(left[k], 0.0) / noise[i]
+            size = signals.SIZES * left[k] / error[k]
             value = np.log(sizes) - 0.5 * np.log1p(size) + 0.5 * gain[k] * size / (1.0 + size)
             odds = np.log(exists[number]) - np.log1p(-exists[number]) + prior[i] + np.logaddexp.reduce(value)
             if odds < 0.0:
