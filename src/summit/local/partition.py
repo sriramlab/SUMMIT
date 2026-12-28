@@ -39,7 +39,8 @@ def linked(R: np.ndarray, first, second, people: int) -> np.ndarray:
 
     For common variants the latter means r^2 > 2 CHANCE / people. Rare ones correlate as soon as two people happen to carry both.
     By Bennett's inequality for the sum over people of the products of the two counts, which has the variance V and mostly steps
-    of 1, a deviation t has a probability of at most exp(-V h(t / V)), h(u) = (1 + u) log(1 + u) - u."""
+    of 1, a deviation t has a probability of at most exp(-V h(t / V)), h(u) = (1 + u) log(1 + u) - u. Very rare variants with carriers of
+    two copies have larger steps, and a few more pairs of them pass than should; to keep LD that is due to chance does no harm."""
     out = np.square(R) > FAR
     i, j = np.nonzero(out)
     spread = [(v.MAC * (1.0 - v.MAC / (2.0 * v.CALLED))).to_numpy(np.float64) for v in (first.variants, second.variants)]
