@@ -1660,6 +1660,11 @@ the region is scaled by the smaller of the two traits' factors.
 two sides divided by the median of this sum over all places, and the cost of a region is half its squared length in units of `--region-size`.
 Regions have at least 0.4 times this length and at most 10 times, with no more than 20,000 variants. Few are longer than 3 times, where the LD is strong all along a stretch, as around some centromeres. A gap without variants counts for at most 0.05 of the length.
 
+**LD between regions.** The LD of two regions next to each other is stored whole. Of regions further apart only the variants in LD with one in the other region
+are, and the search ends at the first region without any. Two variants more than 2 Mb or one region apart are in LD when r² is above 0.01 and chance would
+give such a correlation less than once in e²⁰ pairs. This is judged in 10,000 of the people with [Bennett's inequality](https://doi.org/10.1080/01621459.1962.10482149). For common variants the
+second condition is weaker than the first. Rare variants reach r² = 0.01 as soon as a few people happen to carry both, and for them it decides.
+
 ## Whole-genome predictors
 
 `summit pgs loco` ([Whole-genome predictors](Whole-genome-predictors.md)) fits, for every trait `y` scaled to variance 1 after its

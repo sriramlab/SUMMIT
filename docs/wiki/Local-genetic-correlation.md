@@ -30,7 +30,7 @@ sample, whatever the traits. The second is the GWAS of all traits in the same pe
 cuts where the LD between the two sides is small and makes regions of about 1 Mb (`--region-size`).
 `--regions FILE` takes the regions from a table with the columns `CHR`, `START` and `END` instead, for example
 published LD blocks. LD does not stop at a cut, so each file also has the correlations with
-the next region, and with regions further away where the LD reaches them, as it does around some centromeres.
+the next region, and for regions further away the LD of the variants that it reaches, as it does around some centromeres and between rare variants on the same haplotype.
 
 The matrix should come from the people of the GWAS and use its covariates. A trait that only some of these people have can use the
 same files. The fit adds the error that the difference between the two groups of people causes, which matters near very
