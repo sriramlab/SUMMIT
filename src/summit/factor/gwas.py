@@ -111,7 +111,7 @@ def adjusted(path: str, text: str, log=None) -> Factors:
     if np.linalg.eigvalsh(m.G[1:, 1:])[0] <= 0 or not left > 2.0 * se[-1]:
         raise FactorError(f"--adjust {text!r}: the heritability of {traits[0]} given the others, {left:.3g} (SE {se[-1]:.2g}), is not clearly above 0")
     if log is not None:
-        log.info(f"{name.strip()} = {traits[0]} - " + " - ".join(f"{b:.3f} (SE {e:.3f}) x {t}" for t, b, e in zip(traits[1:], slopes, se)).replace("- -", "+ ") +
+        log.info(f"{name.strip()} = {traits[0]}" + "".join(f" {'-' if b > 0 else '+'} {abs(b):.3f} (SE {e:.3f}) x {t}" for t, b, e in zip(traits[1:], slopes, se)) +
                  f", genetic values of standardized traits; {left / m.G[0, 0]:.0%} of the heritability of {traits[0]} remains")
     L = loadings(m.G, left)
     return Factors([name.strip(), *traits[1:]], traits, L, _variance(L, np.stack([loadings(G, max(v, 0.0)) for G, (_, v) in zip(m.replicates, each)]), m.sizes),

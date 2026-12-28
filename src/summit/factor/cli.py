@@ -56,7 +56,7 @@ def _fit(args) -> int:
         raise core_cli.CommandError("give --factors N for factors on which every trait loads, or --factor NAME=TRAIT,... for each factor of your own")
     if args.uncorrelated and not args.factor:
         raise core_cli.CommandError("--uncorrelated goes with --factor")
-    runtime.configure_threads(args.threads)
+    runtime.configure_threads(1)                     # the matrices are small, and more threads slow the fits down
     core_cli.output_parent_ok(args.out)
     run_fit(args)
     return 0

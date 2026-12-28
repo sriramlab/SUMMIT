@@ -134,13 +134,20 @@ def fit(G: np.ndarray, variance: np.ndarray, design: Design, start: np.ndarray |
     return Fitted(design, found.x * into, 2.0 * float(found.cost), found.jac)
 
 
-def _steps(residual, slope, t: np.ndarray, most: int = 25):
+def _steps(residual, slope, t: np.ndarray, most: int = 60):
     """(t, residuals, derivatives) after Gauss-Newton steps from t; None when they do not settle, or the first one is large."""
     r = residual(t)
     for k in range(most):
         J = slope(t)
-        step, _, rank, _ = np.linalg.lstsq(J, -r, rcond=1e-9)
-        if rank < len(t) or np.abs(step).max() > 0.2:
+        size = np.linalg.norm(J, axis=0)
+        if not np.all(size > 0):
+            return None
+        scaled = J / size
+        try:                                         # the solution is where J'r = 0, so that the products only have to give a good step
+            step = np.linalg.solve(scaled.T @ scaled, -(scaled.T @ r)) / size
+        except np.linalg.LinAlgError:
+            return None
+        if not np.abs(step).max() < 0.2:
             return None
         t = t + step
         r = residual(t)

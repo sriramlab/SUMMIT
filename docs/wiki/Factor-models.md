@@ -42,7 +42,9 @@ factors can be correlated with each other ([Methods](Methods.md#factor-models)).
   that each trait has large loadings on few of them. They are called `F1`, `F2` and so on.
 - **Number of factors.** `--factors 1-4` compares the models with one to four factors and writes only the table
   of their fit. The column `GAIN` is the decrease in prediction error for blocks of the genome that were not used
-  in the fit. One more factor is supported when `GAIN` exceeds twice its standard error `GAIN_SE`.
+  in the fit. One more factor is supported when `GAIN` exceeds twice its standard error `GAIN_SE`. The column
+  `IMPROPER` lists the traits whose specific variance is estimated below 0. This occurs when the model has too
+  many factors, or when two traits are nearly the same (`--same`).
 - **Two measures of one trait.** `--same TRAIT,TRAIT` allows two traits to share more than the factors, as
   systolic and diastolic blood pressure do. Without it, such a pair can form a factor of its own.
 
@@ -69,6 +71,9 @@ approximate, and the P value of the test of fit is too often small. This occurs 
 cholesterol. In large samples, the test also rejects models that differ little from the data. The residual
 genetic correlations show the size of the misfit, and they should be reported with the test.
 
+The fit uses one core and takes seconds. The association statistics of three factors from 13 traits and
+450,000 variants take less than a minute.
+
 ## Association statistics of the factors
 
 `OUT.sumstats` is an output of [`summit sumstats`](Summary-statistics.md) with the factors as its traits, and all
@@ -88,8 +93,10 @@ trait at this variant (`Z_TRAIT`) and the largest absolute statistic of the trai
 **Association with a factor.** A variant with a strong effect on a single trait is also associated with the
 factors of that trait, because the statistic of a factor is a weighted sum over its traits. Such a variant has a
 large `P_WITHOUT_ONE`. A small `P_WITHOUT_ONE` shows that at least two traits are associated with the variant,
-and we recommend requiring it for variants that are reported as associated with a factor. Traits of a `--same`
-pair are left out together.
+and we recommend requiring `P_WITHOUT_ONE` < 5 × 10⁻⁸ for variants that are reported as associated with a
+factor. A correction for only the number of regions in `OUT.hits.tsv` is too lenient, because these regions
+were selected with a statistic that uses mostly the same traits
+([Methods](Methods.md#factor-models)). Traits of a `--same` pair are left out together.
 
 **Heterogeneity.** A small `P_HETEROGENEITY` shows that the effects of the variant on the traits differ from
 those expected if it acted through the factors only. The test assumes that the LD is the same in all cohorts.

@@ -157,6 +157,10 @@ class Solution:
         value = self.fitted.loss * effective / mean
         return dict(df=df, effective_df=float(effective), chi2=float(value), p=float(chi2.sf(value, effective)))
 
+    def improper(self) -> list:
+        """The traits whose specific variance is estimated below 0."""
+        return [t for t, v in zip(self.matrix.traits, np.diag(self.at_full["specific"])) if v < 0]
+
     def misfit(self) -> dict:
         """The residual genetic correlations: the largest with its pair and error, and their root mean square less what errors add."""
         i, j = np.triu_indices(len(self.matrix.traits), 1)
@@ -256,7 +260,7 @@ def fit_row(s: Solution, before: Solution | None) -> dict:
     test, off = s.test(), s.misfit()
     row = dict(FACTORS=s.design.factors, PARAMETERS=s.design.parameters, DF=test["df"], CHI2=test["chi2"], EFFECTIVE_DF=test["effective_df"], P=test["p"],
                RESIDUAL_RMS=off["rms"], RESIDUAL_LARGEST=off["largest"], RESIDUAL_SE=off["largest_se"], RESIDUAL_PAIR=",".join(off["pair"]),
-               GAIN=None, GAIN_SE=None)
+               IMPROPER=",".join(s.improper()) or None, GAIN=None, GAIN_SE=None)
     if before is not None:
         w, gain = s.matrix.sizes, before.prediction() - s.prediction()
         mean = float(w @ gain)
@@ -316,7 +320,7 @@ def report(s: Solution, row: dict, log) -> None:
     for a, b in zip(*np.triu_indices(F, 1)):
         log.info(f"genetic correlation of {s.factors[a]} and {s.factors[b]}: {full['correlations'][a, b]:.3f}"
                  + ("" if s.design.exploratory else f" (SE {se[a, b]:.3f})"))
-    over = [t for t, v in zip(m.traits, np.diag(full["specific"])) if v < 0]
+    over = s.improper()
     if over:
         log.warn(f"the factors explain more than the heritability of {', '.join(over)} (the specific variance is below 0); another number of "
                  "factors, or --same for traits that measure the same thing, may fit better")

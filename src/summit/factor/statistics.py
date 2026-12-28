@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import chi2
 
+SMALL = 1e-3                                         # of the noise of a trait: a smaller part from the errors of the loadings is left out
 LOST = 1e-6                                          # of the information on a factor that has to remain beside the others, and without a trait
 
 
@@ -122,22 +123,26 @@ def _through_others(f: np.ndarray | None, W: np.ndarray, L_variance: np.ndarray 
 
 def heterogeneity(b: np.ndarray, se: np.ndarray, C: np.ndarray, L: np.ndarray, L_variance: np.ndarray | None) -> np.ndarray:
     """P value of Q, the generalized least-squares distance of the effects from L f, with one degree of freedom for each trait less one
-    for each factor. The errors of the loadings add f'Var(L)f to the noise, with the squares of f less their own variance."""
+    for each factor. The errors of the loadings add f'Var(L)f to the noise, with the squares of f less their own variance. Most variants
+    have effects too small for this term to matter, and it is computed where it reaches SMALL of the noise of some trait."""
     K, F = L.shape
     if K <= F:
         return np.full(len(b), np.nan)
     z, X = b / se, L[None] / se[:, :, None]
-    noise = np.broadcast_to(C, (len(b), K, K))
+    solve = np.linalg.inv(C)
+    XC = np.einsum("vaf,ab->vbf", X, solve, optimize=True)
+    inner, cross = np.einsum("vbf,vbg->vfg", XC, X, optimize=True), np.einsum("vbf,vb->vf", XC, z)
+    f = np.linalg.solve(inner, cross[:, :, None])[:, :, 0]
+    Q = np.einsum("va,va->v", z @ solve, z) - np.einsum("vf,vf->v", cross, f)
     if L_variance is not None:
-        solved = np.linalg.solve(C, X)
-        inner = np.linalg.inv(np.einsum("vaf,vag->vfg", X, solved))
-        f = np.einsum("vfg,vg->vf", inner, np.einsum("vaf,va->vf", solved, z))
-        square = np.einsum("vf,vg->vfg", f, f)
-        true = np.maximum(np.einsum("vff->vf", square) - np.einsum("vff->vf", inner), 0.0)
-        shrink = np.sqrt(true / np.maximum(np.einsum("vff->vf", square), 1e-300))
-        square = square * shrink[:, :, None] * shrink[:, None]
-        noise = noise + np.einsum("vfg,afbg->vab", square, L_variance.reshape(K, F, K, F)) / (se[:, :, None] * se[:, None])
-    solved = np.linalg.solve(noise, np.concatenate([X, z[:, :, None]], axis=2))
-    inner, cross = np.einsum("vaf,vag->vfg", X, solved[:, :, :F]), np.einsum("vaf,va->vf", X, solved[:, :, F])
-    Q = np.einsum("va,va->v", z, solved[:, :, F]) - np.einsum("vf,vf->v", cross, np.linalg.solve(inner, cross[:, :, None])[:, :, 0])
+        V = L_variance.reshape(K, F, K, F)
+        size = np.maximum(np.square(f) - np.einsum("vff->vf", np.linalg.inv(inner)), 0.0)
+        f = f * np.sqrt(size / np.maximum(np.square(f), 1e-300))
+        added = np.einsum("vf,vg,afag->va", f, f, V, optimize=True) / np.square(se)
+        some = np.flatnonzero(added.max(axis=1) > SMALL)
+        f, z, X, se = f[some], z[some], X[some], se[some]
+        noise = C + np.einsum("vf,vg,afbg->vab", f, f, V, optimize=True) / (se[:, :, None] * se[:, None])
+        solved = np.linalg.solve(noise, np.concatenate([X, z[:, :, None]], axis=2))
+        inner, cross = np.einsum("vaf,vag->vfg", X, solved[:, :, :F]), np.einsum("vaf,va->vf", X, solved[:, :, F])
+        Q[some] = np.einsum("va,va->v", z, solved[:, :, F]) - np.einsum("vf,vf->v", cross, np.linalg.solve(inner, cross[:, :, None])[:, :, 0])
     return chi2.sf(Q, K - F)

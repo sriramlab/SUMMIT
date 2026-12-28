@@ -1868,7 +1868,11 @@ resulting P values is reported. If the variant affects at most one trait directl
 trait has mean 0 when the variant has no effect on the factor. Because the largest P value is at least the P
 value of this statistic, it is below a threshold no more often than the threshold allows, whatever the size of
 the effect on the single trait. When the remaining traits do not determine a factor, its P value without the
-trait is 1.
+trait is 1. This property refers to all variants. Among variants selected because the P value of the factor is
+below 5 × 10⁻⁸, errors that increased the statistic of the factor have often also increased the statistic
+without the trait. In simulations of variants with an effect on one of 4 or 10 traits, the proportion of the
+selected variants with a P value without one trait below 0.0002 was about 1 to 11 times this value. None of the
+5 million selected variants had a P value without one trait below 5 × 10⁻⁸.
 
 **Heterogeneity.** The test statistic is the squared distance of `b` from the nearest vector of the form `L f`,
 
