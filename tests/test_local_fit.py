@@ -110,6 +110,24 @@ def test_variants_without_statistics_are_filled_in(study, result, tmp_path):
     assert (np.abs(whole.H2.to_numpy() - h2.H2) < 2.5 * h2.SE + 2e-3).all()
 
 
+def test_filled_in_statistics_leave_less_noise(study):
+    """Noise alone in 400 traits: the share of it that is left after a third of the variants lose their statistics."""
+    from summit.local.genome import Work
+    ld, rng = reference.Reference(study[0] / "ld"), np.random.default_rng(31)
+    first, region = ld.first_variants(), ld.region(2)
+    z = np.zeros((first[-1], 400), dtype=np.float32)
+    w, v = np.linalg.eigh(region.matrix().astype(float))
+    z[first[2]: first[3]] = (v * np.sqrt(np.maximum(w, 0.0))) @ rng.standard_normal((w.size, 400))
+    z[first[2]: first[3]][::3] = np.nan
+    z[first[2]: first[3], 7] = np.nan
+    work = Work(ld, z, first, None)
+    missing, seen = work._fill(2, region)
+    u = work._directions(region, work._statistics(2))
+    others = np.arange(400) != 7
+    assert np.square(u[:, others]).mean() == pytest.approx(seen[0], abs=0.03) and seen[0] < 0.95
+    assert missing[7] == 1.0 and seen[7] == 0.0 and not u[:, 7].any()
+
+
 def test_the_outputs_can_be_described_and_checked(study, tmp_path, capsys):
     fit(study[0], tmp_path / "d")
     assert summit("report", tmp_path / "d.local.json") == 0
