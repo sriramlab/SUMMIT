@@ -253,8 +253,8 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, ow
                      np.maximum(everywhere_variance, n * (np.outer(f, f) + flat ** 2) * 0.5), with_first, variances_together)
 
 
-GRID = np.linspace(-1.0, 1.0, 101)
 WITHIN = 3.841                                       # 95% point of chi-square with one degree of freedom
+RATIOS = np.linspace(0.0, 1.0, 33)                   # of the possible range of the ratio of two variances (log scale)
 
 
 def correlation(first, second, both, V) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -262,66 +262,69 @@ def correlation(first, second, both, V) -> tuple[np.ndarray, np.ndarray, np.ndar
 
     V (pairs x 3 x 3) is the covariance of the errors of the three. A correlation is in the interval when some pair of variances
     makes the three estimates likely together. Where the data allow one of the variances to be 0 every correlation is, and
-    nothing is reported (NaN)."""
+    nothing is reported (NaN).
+
+    With x the estimates and P the inverse of V, the variances and the covariance are v = scale (1/t, t, rho), t the square root of
+    their ratio. Over the scale the distance is least at x'Px - (x'Pv)^2 / v'Pv (x'Pv > 0), so that for one t the interval lies
+    between the roots of a quadratic equation in rho. The interval is the union over t."""
     x = np.stack([first, second, both], axis=-1)
     d = np.sqrt(np.maximum(np.einsum("...ii->...i", V), 1e-12))
     W = np.clip(np.nan_to_num(V / (d[..., None] * d[..., None, :])), -1.0, 1.0)
     W[..., range(3), range(3)] = 1.0
     size, axes = np.linalg.eigh(W)                   # the errors can be nearly collinear
-    W = (axes * np.maximum(size, 0.02)[..., None, :]) @ np.swapaxes(axes, -1, -2)
-    L = np.linalg.inv(np.linalg.cholesky(W)) / d[..., None, :]
-
-    def distance(a, b, rho):
-        away = x - np.stack([a * a, b * b, rho * a * b], axis=-1)
-        r = np.einsum("...ij,...j->...i", L, away)
-        return r, (r * r).sum(axis=-1)
-
-    def fitted(rho, a, b, only=None):
-        """Smallest distance over the two standard deviations a and b (Levenberg-Marquardt)."""
-        damp = np.full(a.shape, 1e-2)
-        r, q = distance(a, b, rho)
-        for _ in range(25):
-            zero = np.zeros_like(a)
-            J = -np.einsum("...ij,...jk->...ik", L, np.stack([np.stack([2 * a, zero, rho * b], -1),
-                                                              np.stack([zero, 2 * b, rho * a], -1)], -1))
-            if only is not None:
-                J[..., 1 - only] = 0.0
-            H, g = np.einsum("...ji,...jk->...ik", J, J), np.einsum("...ji,...j->...i", J, r)
-            H = H + (damp[..., None] * np.maximum(np.einsum("...ii->...i", H), 1e-9))[..., None] * np.eye(2)
-            if only is not None:
-                H[..., 1 - only, 1 - only] = 1.0
-            step = np.linalg.solve(H, g[..., None])[..., 0]
-            a1, b1 = np.maximum(a - step[..., 0], 0.0), np.maximum(b - step[..., 1], 0.0)
-            r1, q1 = distance(a1, b1, rho)
-            better = q1 < q
-            a, b, q = np.where(better, a1, a), np.where(better, b1, b), np.where(better, q1, q)
-            r = np.where(better[..., None], r1, r)
-            damp = np.where(better, damp * 0.2, damp * 8.0)
-        return q
-
-    a, b = np.sqrt(np.maximum(first, 0.05 * d[..., 0])), np.sqrt(np.maximum(second, 0.05 * d[..., 1]))
-    none = np.zeros_like(a)
-    known = np.minimum(fitted(none, a, none, 0), fitted(none, none, b, 1)) > WITHIN
-    out = np.full((3, a.size), np.nan)
+    P = (axes / np.maximum(size, 0.02)[..., None, :]) @ np.swapaxes(axes, -1, -2)
+    y = x / d
+    Py = np.einsum("...ij,...j->...i", P, y)
+    needed = (y * Py).sum(axis=-1) - WITHIN          # of (x'Pv)^2 / v'Pv
+    reach = lambda k: (Py[..., k] > 0) & (Py[..., k] ** 2 >= needed * P[..., k, k])
+    known = (needed > 0) & ~reach(0) & ~reach(1) & (y[..., 0] > 0) & (y[..., 1] > 0)
+    out = np.full((3, len(x)), np.nan)
     at = np.flatnonzero(known)
     if at.size:
-        x, L, a, b = x[at], L[at], a[at], b[at]
-        q = np.stack([fitted(np.full(at.size, rho), a, b) for rho in GRID])
-        out[0, at] = np.clip(x[:, 2] / np.sqrt(np.maximum(x[:, 0] * x[:, 1], 1e-300)), -1.0, 1.0)
-        within = q <= np.maximum(WITHIN, q.min(axis=0) + 1e-9)
-        out[1, at], out[2, at] = _edges(q, within)
+        P, Py, needed, d = P[at], Py[at], needed[at], d[at]
+        unit = d[:, 2] / np.sqrt(d[:, 0] * d[:, 1])  # of a correlation, when each estimate counts in its standard errors
+        out[0, at] = np.clip(both[at] / np.sqrt(np.maximum(first[at] * second[at], 1e-300)), -1.0, 1.0)
+        # neither variance can lie further from its estimate than 1.96 standard errors
+        most, least = y[at, :2] + np.sqrt(WITHIN), np.maximum(y[at, :2] - np.sqrt(WITHIN), 0.01)
+        ends = 0.5 * np.log(least[:, 1] / most[:, 0]), 0.5 * np.log(most[:, 1] / least[:, 0])
+        middle = np.clip(0.5 * np.log(np.maximum(y[at, 1], 0.01) / np.maximum(y[at, 0], 0.01)), *ends)
+        out[1, at] = -_farthest(P, Py, needed, unit, ends, middle, -1.0)
+        out[2, at] = _farthest(P, Py, needed, unit, ends, middle, 1.0)
+        empty = np.isinf(out[2, at]) | np.isinf(out[1, at])                  # the estimates themselves are far beyond 1 or -1
+        out[1:, at[empty]] = np.sign(both[at[empty]])
     return out[0], out[1], out[2]
 
 
-def _edges(q, within):
-    """The first and last grid values within, moved to where the distance crosses the limit."""
-    n, k = GRID.size, np.arange(q.shape[1])
-    low, high = within.argmax(axis=0), n - 1 - within[::-1].argmax(axis=0)
+def _farthest(P, Py, needed, unit, ends, middle, side: float) -> np.ndarray:
+    """The largest correlation (side 1), or minus the smallest one (side -1), that belongs to the interval at any ratio."""
+    P13, P23, Py3 = side * P[:, 0, 2], side * P[:, 1, 2], side * Py[:, 2]
 
-    def cross(inside, outside):
-        ok = (outside >= 0) & (outside < n)
-        o = np.clip(outside, 0, n - 1)
-        share = np.clip((WITHIN - q[inside, k]) / np.maximum(q[o, k] - q[inside, k], 1e-12), 0.0, 1.0)
-        return GRID[inside] + np.where(ok, share * (GRID[o] - GRID[inside]), 0.0)
+    def highest(log_t):
+        t = np.exp(log_t)
+        a0, b0 = Py[:, 0] / t + Py[:, 1] * t, P[:, 0, 0] / t ** 2 + 2.0 * P[:, 0, 1] + P[:, 1, 1] * t ** 2
+        q2, q1, q0 = Py3 ** 2 - needed * P[:, 2, 2], a0 * Py3 - needed * (P13 / t + P23 * t), a0 ** 2 - needed * b0
+        root = np.sqrt(np.maximum(q1 * q1 - q2 * q0, 0.0))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            one, two = (-q1 - root) / q2, (-q1 + root) / q2
+        low, high = np.minimum(one, two), np.maximum(one, two)
+        ray = q2 >= 0                                # one side of the cone without an end
+        up = Py3 > 0
+        low, high = np.where(ray, np.where(up, high, -np.inf), low), np.where(ray, np.where(up, np.inf, low), high)
+        inside = np.where(ray, True, (q1 * q1 >= q2 * q0) & (a0 + 0.5 * (one + two) * Py3 > 0))
+        top = np.minimum(high, 1.0 / unit)
+        return np.where(inside & (top >= np.maximum(low, -1.0 / unit)), top, -np.inf)
 
-    return cross(low, low - 1), cross(high, high + 1)
+    best, at = highest(middle), middle
+    for share in RATIOS:
+        log_t = ends[0] + share * (ends[1] - ends[0])
+        value = highest(log_t)
+        better = value > best
+        best, at = np.where(better, value, best), np.where(better, log_t, at)
+    step = RATIOS[1] * (ends[1] - ends[0])
+    for _ in range(4):
+        centre, step = at, step / 4.0
+        for k in (-3, -2, -1, 1, 2, 3):
+            value = highest(centre + k * step)
+            better = value > best
+            best, at = np.where(better, value, best), np.where(better, centre + k * step, at)
+    return best * unit

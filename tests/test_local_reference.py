@@ -72,9 +72,9 @@ def test_the_reference_is_the_dense_one(cohort, tmp_path):
                                    atol=1e-5)
         near = np.concatenate([members[j] for j in (k - 1, k + 1) if 0 <= j < 3 and k < 3] or [np.empty(0, int)])
         np.testing.assert_allclose(region.outside, np.square(R[np.ix_(near, here)] @ region.vectors).sum(axis=0) / region.values, atol=1e-4)
-        assert (found.neighbour(k) is None) == (k in (2, 3))
-        if found.neighbour(k) is not None:
-            np.testing.assert_allclose(found.across(k), R[np.ix_(here, members[k + 1])], atol=2e-5)
+        assert list(found.after(k)) == ([] if k in (2, 3) else [k + 1])
+        for n in found.after(k):
+            np.testing.assert_allclose(found.across(k, n), R[np.ix_(here, members[n])], atol=2e-5)
 
 
 def test_parts_and_a_stopped_run_give_the_same_files(cohort, tmp_path):
@@ -134,8 +134,9 @@ def test_ld_across_a_cut_is_the_sum_of_squares(cohort):
     with RegionReader(data) as reader:
         crossing = partition.across(reader, here, position[here], width=64, span=300_000)
     square = np.square(X[:, here].T @ X[:, here])
+    far = (np.abs(position[here][:, None] - position[here]) > 300_000) & (square < partition.far(len(X)))
     square -= (1.0 - square) / (len(X) - 4)
-    square[np.abs(position[here][:, None] - position[here]) > 300_000] = 0.0
+    square[far] = 0.0
     dense = np.array([square[:s, s:].sum() for s in range(here.size)])
     np.testing.assert_allclose(crossing, np.maximum(dense, 0.0), atol=1e-3)
 
@@ -144,3 +145,31 @@ def test_every_variant_has_one_region():
     bim = pd.DataFrame({"CHR": ["1"] * 6 + ["3"], "POS": [5, 10, 14, 17, 20, 99, 7]})
     table = pd.DataFrame({"CHR": ["1", "1"], "START": [8, 20], "END": [12, 30], "REGION": ["a", "b"]})
     assert reference.assign(bim, table).tolist() == [0, 0, 0, 1, 1, 1, -1]
+
+
+def test_a_region_goes_across_a_gap_without_variants():
+    bp = np.r_[np.arange(300), 5000 + np.arange(300)] * 10_000        # 3 Mb of variants, 47 Mb without, 3 Mb of variants
+    crossing = np.full(600, 1.0)
+    crossing[250:351] = 40.0                                          # LD that reaches over the gap
+    first = partition.cut(bp, crossing, 1_000_000)
+    assert not ((first >= 250) & (first <= 350)).any() and first.size >= 4
+
+
+def test_ld_that_reaches_further_than_the_next_region_is_kept(tmp_path):
+    rng = np.random.default_rng(4)
+    n, shared = 600, rng.standard_normal((600, 2))
+    G = np.zeros((n, 160))
+    for j in range(160):
+        load = 0.9 if 30 <= j < 110 else 0.0         # regions of 40 variants; the second lies inside this block
+        G[:, j] = (load * shared + np.sqrt(1 - load ** 2) * rng.standard_normal((n, 2)) > 0).sum(axis=1)
+    write_bed(tmp_path / "g", G, chrom=np.ones(160, int), pos=1000 * np.arange(1, 161))
+    pd.DataFrame({"CHR": 1, "START": 1000 * (40 * np.arange(4) + 1), "END": 40_000 * np.arange(1, 5)}).to_csv(
+        tmp_path / "regions.txt", sep="\t", index=False)
+    assert summit("local", "matrix", "--geno", tmp_path / "g", "--regions", tmp_path / "regions.txt", "--out", tmp_path / "r", "--quiet") == 0
+    found = reference.Reference(tmp_path / "r")
+    assert [list(found.after(k)) for k in range(4)] == [[1, 2], [2], [3], []]
+    R = np.corrcoef(G, rowvar=False)
+    np.testing.assert_allclose(found.across(0, 2), R[:40, 80:120], atol=2e-5)
+    region = found.region(2)
+    near = np.r_[np.arange(80), np.arange(120, 160)]
+    np.testing.assert_allclose(region.outside, np.square(R[np.ix_(near, np.arange(80, 120))] @ region.vectors).sum(axis=0) / region.values, rtol=1e-4)

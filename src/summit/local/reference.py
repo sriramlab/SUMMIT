@@ -7,11 +7,12 @@ PREFIX.ldregions/ holds
     upper          the correlations above the diagonal, row by row, in units of 1 / 32767;
     values, vectors    the eigenvalues of at least MIN_VALUE and their eigenvectors (variants x directions);
     outside        for each of these directions v with eigenvalue w, |R_out v|^2 / w: the variance that small effects of
-                   the variants of the two neighbouring regions give its whitened statistic, for a variance of 1 each;
-    next           the correlations with the variants of the next region of the chromosome (absent for the last one).
+                   the variants of the regions before and after give its whitened statistic, for a variance of 1 each;
+    after-1, after-2, ...    the correlations with the variants of the next region of the chromosome (absent for the last one),
+                   and with those of the regions after it as far as the LD reaches.
 
-LD does not stop at the border of a region. `next` lets the fit take the signals of a region out of its neighbours, so
-that each is counted once, and `outside` holds what the small effects beyond the border add.
+LD does not stop at the border of a region. `after` lets the fit take the signals of a region out of the others, so that
+each is counted once, and `outside` holds what the small effects beyond the borders add.
 
 Every file is written whole, so a run that stopped goes on where it was, and several jobs can fill one directory.
 """
@@ -28,6 +29,7 @@ import pandas as pd
 from ..core import io as core_io
 from ..core.genotype import GenotypeError
 from ..finemap.matrix import LoadedVariants, RegionReader
+from . import partition
 
 KIND, SCHEMA, SUFFIX = "ldregions", 1, ".ldregions"
 MIN_VALUE = 0.1                                      # every variant keeps 90% of its variance or more
@@ -129,13 +131,13 @@ def _text(values) -> np.ndarray:
     return np.asarray(values, dtype=str).astype(bytes)
 
 
-def _write(path: Path, found: LoadedVariants, R, values, vectors, outside, following) -> None:
+def _write(path: Path, found: LoadedVariants, R, values, vectors, outside, following: list) -> None:
     v = found.variants
     arrays = dict(snp=_text(v.SNP), chr=_text(v.CHR), bp=v.BP.to_numpy(np.int64), counted=_text(v.COUNTED), other=_text(v.OTHER),
                   freq=v.FREQ.to_numpy(np.float64), mac=v.MAC.to_numpy(np.int64), called=v.CALLED.to_numpy(np.int64),
                   left=v.LEFT.to_numpy(np.float64), upper=pack(R), values=values, vectors=vectors, outside=outside)
-    if following is not None:
-        arrays["next"] = np.rint(following / STEP).astype(np.int16)
+    for distance, correlations in enumerate(following, start=1):
+        arrays[f"after-{distance}"] = np.rint(correlations / STEP).astype(np.int16)
     with core_io.atomic_path(path) as temporary:
         with open(temporary, "wb") as handle:
             np.savez(handle, **arrays)
@@ -146,41 +148,79 @@ def complete(path: Path) -> bool:
     return path.is_file() and zipfile.is_zipfile(path)
 
 
-def write_regions(path: Path, reader: RegionReader, members: list[np.ndarray], numbers, neighbours, *, xp=np, log=None) -> int:
-    """Write the regions `numbers` (ascending; positions in `members`, the .bim rows of each region). `neighbours` gives the
-    region after each one on its chromosome, or None. Returns the number written; those already there are left alone."""
-    before = {after: number for number, after in enumerate(neighbours) if after is not None}
+class Links:
+    """Which regions have LD with each other: neighbours, and regions further apart when any two of their variants do, or when those
+    in between do. `screen` is a reader of some of the people, which is enough to tell; see partition.far."""
+
+    def __init__(self, screen: RegionReader, members: list[np.ndarray], chromosome) -> None:
+        self.screen, self.members, self.chromosome = screen, members, np.asarray(chromosome).astype(str)
+        self.held, self.known = {}, {}
+
+    def _linked(self, one: int, two: int) -> bool:
+        if two == one + 1:
+            return True
+        if (one, two) not in self.known:
+            for k in [k for k in self.held if k < one - 1]:
+                del self.held[k]
+            for k in (one, two):
+                if k not in self.held:
+                    self.held[k] = self.screen.load(self.members[k])
+            a, b = self.held[one], self.held[two]
+            strongest = np.abs(self.screen.correlation(a, b)).max() if len(a) and len(b) else 0.0
+            self.known[one, two] = bool(strongest ** 2 > partition.far(self.screen.n))
+        return self.known[one, two]
+
+    def after(self, number: int) -> list[int]:
+        """The regions after `number` that have LD with it, in order."""
+        out, k = [], number + 1
+        while k < len(self.members) and self.chromosome[k] == self.chromosome[number] and self._linked(number, k):
+            out.append(k)
+            k += 1
+        return out
+
+    def before(self, number: int) -> list[int]:
+        out, k = [], number - 1
+        while k >= 0 and self.chromosome[k] == self.chromosome[number] and number in self.after(k):
+            out.append(k)
+            k -= 1
+        return out
+
+
+def write_regions(path: Path, reader: RegionReader, members: list[np.ndarray], numbers, links: Links, *, xp=np, log=None) -> int:
+    """Write the regions `numbers` (ascending; positions in `members`, the .bim rows of each region). Returns the number written;
+    those already there are left alone."""
     held: dict[int, LoadedVariants] = {}
-    crossed: dict[int, np.ndarray] = {}              # by the first of the two regions
+    crossed: dict[tuple, np.ndarray] = {}
     written = 0
     for count, number in enumerate(numbers, start=1):
         if complete(region_file(path, number)):
             continue
-        previous, after = before.get(number), neighbours[number]
-        for old in [k for k in held if k not in (previous, number, after)]:
+        before, after = links.before(number), links.after(number)
+        for old in [k for k in held if k not in (*before, number, *after)]:
             del held[old]
-        for old in [k for k in crossed if k not in (previous, number)]:
+        for old in [pair for pair in crossed if not (number in pair or pair[0] > number)]:
             del crossed[old]
-        for k in (previous, number, after):
-            if k is not None and k not in held:
+        for k in (*before, number, *after):
+            if k not in held:
                 held[k] = reader.load(members[k])
         here = held[number]
         if len(here) < FEWEST:
             raise GenotypeError(f"region {number + 1} has {len(here)} variant(s) with variation; join it to a neighbour")
         R = reader.correlation(here)
-        for one, two in ((previous, number), (number, after)):
-            if one is not None and two is not None and one not in crossed:
-                crossed[one] = reader.correlation(held[one], held[two])
+        for pair in [(k, number) for k in before] + [(number, k) for k in after]:
+            if pair not in crossed:
+                crossed[pair] = reader.correlation(held[pair[0]], held[pair[1]])
         values, vectors = decompose(R, xp=xp)
         outside = np.zeros(values.size)
-        if previous is not None:
-            outside += np.square(crossed[previous] @ vectors, dtype=np.float64).sum(axis=0)
-        if after is not None:
-            outside += np.square(crossed[number].T @ vectors, dtype=np.float64).sum(axis=0)
-        _write(region_file(path, number), here, R, values, vectors, outside / values, crossed.get(number) if after is not None else None)
+        for k in before:
+            outside += np.square(crossed[k, number] @ vectors, dtype=np.float64).sum(axis=0)
+        for k in after:
+            outside += np.square(crossed[number, k].T @ vectors, dtype=np.float64).sum(axis=0)
+        _write(region_file(path, number), here, R, values, vectors, outside / values, [crossed[number, k] for k in after])
         written += 1
         if log:
-            log.info(f"region {number + 1}: {len(here)} variants, {values.size} directions ({count} of {len(numbers)})")
+            log.info(f"region {number + 1}: {len(here)} variants, {values.size} directions ({count} of {len(numbers)})"
+                     + (f"; LD with the {len(after)} regions after it" if len(after) > 1 else ""))
     return written
 
 
@@ -203,9 +243,10 @@ class Region:
             return unpack(stored["upper"], len(self))
 
 
-def _length(path: Path) -> int:
+def _extent(path: Path) -> tuple[int, int]:
+    """(variants of a region, regions after it whose LD with it is stored)."""
     with np.load(path) as z:
-        return z["bp"].size
+        return z["bp"].size, sum(name.startswith("after-") for name in z.files)
 
 
 class Reference:
@@ -218,7 +259,7 @@ class Reference:
         if self.manifest.get("summit_file") != KIND or int(self.manifest.get("schema", -1)) != SCHEMA:
             raise ReferenceError(f"{self.path} is not a reference of summit ldmatrix local that this version reads")
         self.regions = pd.DataFrame(self.manifest["regions"])
-        self._first = None
+        self._extents = None
         absent = [k + 1 for k in range(len(self.regions)) if not region_file(self.path, k).is_file()]
         if absent:
             raise ReferenceError(f"{self.path}: {len(absent)} of {len(self.regions)} regions are missing (the first is "
@@ -231,10 +272,14 @@ class Reference:
     def __len__(self) -> int:
         return len(self.regions)
 
-    def neighbour(self, number: int) -> int | None:
-        """The region after `number` on its chromosome."""
-        after = number + 1
-        return after if after < len(self) and self.regions.CHR.iloc[after] == self.regions.CHR.iloc[number] else None
+    def _extent(self) -> np.ndarray:
+        if self._extents is None:
+            self._extents = np.array([_extent(region_file(self.path, k)) for k in range(len(self))])
+        return self._extents
+
+    def after(self, number: int) -> range:
+        """The regions after `number` whose LD with it is known."""
+        return range(number + 1, number + 1 + int(self._extent()[number, 1]))
 
     def all_variants(self) -> pd.DataFrame:
         """The variants of all regions, in order."""
@@ -242,14 +287,12 @@ class Reference:
 
     def first_variants(self) -> np.ndarray:
         """Row of all_variants() at which each region starts, and the end."""
-        if self._first is None:
-            self._first = np.cumsum([0] + [_length(region_file(self.path, k)) for k in range(len(self))])
-        return self._first
+        return np.r_[0, np.cumsum(self._extent()[:, 0])]
 
-    def across(self, number: int) -> np.ndarray:
-        """Correlations of the variants of a region with those of the next one."""
-        with np.load(region_file(self.path, number)) as stored:
-            return stored["next"].astype(np.float32) * np.float32(STEP)
+    def across(self, one: int, two: int) -> np.ndarray:
+        """Correlations of the variants of region `one` with those of `two`, one of after(one)."""
+        with np.load(region_file(self.path, one)) as stored:
+            return stored[f"after-{two - one}"].astype(np.float32) * np.float32(STEP)
 
     def variants(self, number: int) -> pd.DataFrame:
         with np.load(region_file(self.path, number)) as z:

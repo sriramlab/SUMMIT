@@ -1,8 +1,9 @@
 """Regions that cut a chromosome where the LD across the cut is small.
 
-The LD across a cut is the sum of r^2 over the pairs of variants on its two sides, up to MAX_SPAN base pairs apart, less what
-unlinked variants have by chance. It comes from every variant and at most PEOPLE people: a sum over that many pairs needs no more.
-The cuts minimize, by dynamic programming,
+The LD across a cut is the sum of r^2 over the pairs of variants on its two sides, less what unlinked variants have by chance.
+Pairs more than MAX_SPAN base pairs apart count where they have LD that chance cannot explain, as around the centromeres. The sum
+comes from every variant and at most PEOPLE people: a sum over that many pairs needs no more. The length of a region leaves out
+most of any long stretch without variants, so that a region can go across it. The cuts minimize, by dynamic programming,
 
     sum over cuts of (LD across the cut) / (its median over all places) + SPREAD * sum over regions of (length / target)^2,
 
@@ -17,7 +18,9 @@ import pandas as pd
 
 PEOPLE = 10_000
 MAX_SPAN = 2_000_000
-SMALLEST, LARGEST, SPREAD = 0.4, 2.5, 0.5
+SMALLEST, LARGEST, SPREAD = 0.4, 4.0, 0.5
+EMPTY = 0.05                                         # most that a gap between two variants adds to the length, per target
+FAR = 0.01                                           # r^2 of a pair of distant variants that counts as LD
 FEWEST_VARIANTS = 20
 PLACES = 400                                         # candidate cuts per target length
 TARGET = 1_000_000
@@ -30,11 +33,16 @@ def subset(cohort, people: int = PEOPLE):
     return replace(cohort, rows=cohort.rows[np.linspace(0, cohort.rows.size - 1, people).astype(np.int64)])
 
 
+def far(people: int) -> float:
+    """The r^2 from which two distant variants are in LD; no pair of millions gets there by chance."""
+    return max(FAR, 40.0 / people)
+
+
 def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int = 2048, span: int = MAX_SPAN) -> np.ndarray:
     """LD across the cut before each of the variants (0 for the first)."""
     step = np.zeros(positions.size + 1)              # what entering a variant adds to the sum
     free = 1.0 / (reader.n - reader.c - 1)
-    held = {}
+    held, strong = {}, far(reader.n)
     tiles = [np.arange(a, min(positions.size, a + width)) for a in range(0, positions.size, width)]
     lookup = {row: k for k, row in enumerate(positions)}
 
@@ -48,16 +56,20 @@ def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int = 2048, 
         for k in [k for k in held if k < i]:
             del held[k]
         first, here = load(i)
+        going = True                                 # LD between the first tile and the one before still reaches beyond the span
         for k in range(i, len(tiles)):
-            if bp[tiles[k][0]] - bp[tiles[i][-1]] > span:
+            if bp[tiles[k][0]] - bp[tiles[i][-1]] > span and not going:
                 break
             second, there = load(k)
             if not len(first) or not len(second):
                 continue
             R = reader.correlation(first) if k == i else reader.correlation(first, second)
             square = np.square(R, dtype=np.float64)
+            distant = (bp[there][None] - bp[here][:, None]) > span
+            linked = square > strong
+            going = bool((distant & linked).any()) if distant.any() else True
             square -= (1.0 - square) * free
-            square[(bp[there][None] - bp[here][:, None]) > span] = 0.0
+            square[distant & ~linked] = 0.0
             if k == i:
                 square = np.triu(square, 1)
             np.add.at(step, here + 1, square.sum(axis=1))        # the pair counts from just after the first ...
@@ -67,7 +79,8 @@ def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int = 2048, 
 
 def cut(bp: np.ndarray, crossing: np.ndarray, target: int = TARGET) -> np.ndarray:
     """Indices of the first variant of each region."""
-    length = float(bp[-1] - bp[0]) + 1.0
+    bp = np.cumsum(np.r_[0, np.minimum(np.diff(bp), int(EMPTY * target))])
+    length = float(bp[-1]) + 1.0
     if length <= target * SMALLEST * 2 or bp.size < 2 * FEWEST_VARIANTS:
         return np.array([0])
     # the best place in every small stretch of the chromosome is a candidate; two variants at one position stay together
@@ -80,7 +93,7 @@ def cut(bp: np.ndarray, crossing: np.ndarray, target: int = TARGET) -> np.ndarra
     price = np.r_[0.0, crossing[places[1:-1]] / max(float(np.median(crossing[allowed])), 1e-12), 0.0]
     best, back = np.full(places.size, np.inf), np.zeros(places.size, dtype=np.int64)
     best[0] = 0.0
-    for limit in (LARGEST, np.inf):                  # a long stretch without variants can make LARGEST impossible
+    for limit in (LARGEST, np.inf):                  # few variants can make LARGEST impossible
         for j in range(1, places.size):
             size = where[j] - where[:j]
             ok = (size >= SMALLEST * target) & (size <= limit * target) & (places[j] - places[:j] >= FEWEST_VARIANTS)

@@ -46,15 +46,18 @@ class Signals:
     def together(self, S: np.ndarray) -> np.ndarray:
         """traits x traits: tr(P_i R P_j R), P the posterior covariance of a trait's effects and R = SS' the LD: the degrees of
         freedom that the fits of two traits spend on the same directions."""
+        L, K, T = self.fitted.shape
         second = self.second.sum(axis=0, dtype=np.float64)
         rows = np.flatnonzero(second.max(axis=1) > 1e-4)
-        L, K, T = self.fitted.shape
-        fitted = self.fitted.transpose(1, 2, 0).reshape(K, T * L).astype(np.float64)
+        fitted = self.fitted.transpose(2, 0, 1).reshape(T * L, K)
+        used = np.flatnonzero((fitted ** 2).sum(axis=1) > 1e-6)
+        fitted, trait = fitted[used].astype(np.float64), used // L
         X, second = S[rows].astype(np.float64), second[rows]
-        means = np.square(X @ fitted).reshape(rows.size, T, L).sum(axis=2)
-        cross = second.T @ means
+        by_trait = np.zeros((used.size, T))
+        by_trait[np.arange(used.size), trait] = 1.0
+        cross = second.T @ (np.square(X @ fitted.T) @ by_trait)
         return (second.T @ (np.square(X @ X.T) @ second) - cross - cross.T
-                + np.square(fitted.T @ fitted).reshape(T, L, T, L).sum(axis=(1, 3)))
+                + by_trait.T @ (np.square(fitted @ fitted.T) @ by_trait))
 
     @property
     def total(self):

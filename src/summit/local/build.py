@@ -1,6 +1,8 @@
 """summit ldmatrix local: write the LD of every region."""
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import numpy as np
 import pandas as pd
 
@@ -46,10 +48,10 @@ def run_matrix(args) -> None:
             _cut(args, path, cohort, device, log)
             return
         with RegionReader(cohort, device=device, log=log) as reader:
-            _write(args, path, given, reader, part, device, log)
+            _write(args, path, cohort, given, reader, part, device, log)
 
 
-def _write(args, path, given, reader, part, device, log) -> None:
+def _write(args, path, cohort, given, reader, part, device, log) -> None:
     table = _regions(args, path, given, reader, device, log)
     numbers = _part(table, *(part or (1, 1)))
     largest = int((table.STOP - table.FIRST).iloc[numbers].max())
@@ -61,7 +63,10 @@ def _write(args, path, given, reader, part, device, log) -> None:
         import cupy as xp
         xp.cuda.Device(int(device.partition(":")[2])).use()
     members = [np.arange(a, b) for a, b in zip(table.FIRST, table.STOP)]
-    written = reference.write_regions(path, reader, members, numbers, _following(table), xp=xp, log=log)
+    some = partition.subset(cohort)
+    with RegionReader(some, device=device) if some is not cohort else nullcontext(reader) as screen:
+        links = reference.Links(screen, members, table.CHR)
+        written = reference.write_regions(path, reader, members, numbers, links, xp=xp, log=log)
     log.info(f"{written} region(s) written and {len(numbers) - written} already there, in {path}")
 
 
@@ -118,11 +123,6 @@ def _rows(bim: pd.DataFrame, given: pd.DataFrame) -> pd.DataFrame:
         raise ReferenceError("no region holds two variants of --geno; check the chromosome names and the genome build")
     table["CHR"] = canonical_chromosome(table.CHR)
     return table[["REGION", "CHR", "START", "END", "FIRST", "STOP"]]
-
-
-def _following(table: pd.DataFrame) -> list:
-    same = table.CHR.to_numpy()[1:] == table.CHR.to_numpy()[:-1]
-    return [k + 1 if k < len(same) and same[k] else None for k in range(len(table))]
 
 
 def _part(table: pd.DataFrame, k: int, n: int) -> np.ndarray:

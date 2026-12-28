@@ -147,3 +147,29 @@ def test_correlation_intervals_cover():
     assert np.nanmax(np.abs(np.r_[low, high, estimate])) <= 1.0
     nothing = estimates.correlation(np.array([5.0]), np.array([4.0]), np.array([3.0]), V[None])
     assert np.isnan(nothing).all()
+
+
+def test_a_signal_in_ld_with_several_regions_counts_once(tmp_path):
+    """Cuts inside a block of strong LD: every region of it sees the signal, and the rounds must not build it up."""
+    rng = np.random.default_rng(8)
+    sizes = [50] * 8 + [12, 12, 12, 12] + [50] * 8
+    G = np.zeros((PEOPLE, sum(sizes)))
+    for _ in range(2):
+        x = rng.standard_normal(PEOPLE)
+        for j in range(G.shape[1]):
+            r = 0.998 if 400 <= j < 448 else 0.9
+            x = r * x + np.sqrt(1 - r * r) * rng.standard_normal(PEOPLE)
+            G[:, j] += x > 0.3
+    effect = 0.35 * (G[:, 424] - G[:, 424].mean()) / G[:, 424].std()
+    y = effect + rng.standard_normal(PEOPLE)
+    write_bed(tmp_path / "g", G, chrom=np.ones(G.shape[1], int), pos=1000 * (1 + np.arange(G.shape[1])))
+    pd.DataFrame({"FID": [f"fp{i}" for i in range(PEOPLE)], "IID": [f"p{i}" for i in range(PEOPLE)], "a": y,
+                  "b": rng.standard_normal(PEOPLE)}).to_csv(tmp_path / "pheno.tsv", sep="\t", index=False)
+    stop = 1000 * np.cumsum(sizes)
+    pd.DataFrame({"CHR": 1, "START": np.r_[0, stop[:-1]] + 1, "END": stop}).to_csv(tmp_path / "regions.txt", sep="\t", index=False)
+    assert summit("sumstats", "--geno", tmp_path / "g", "--pheno", tmp_path / "pheno.tsv", "--out", tmp_path / "gwas", "--quiet") == 0
+    assert summit("ldmatrix", "local", "--geno", tmp_path / "g", "--regions", tmp_path / "regions.txt", "--out", tmp_path / "ld", "--quiet") == 0
+    assert len(reference.Reference(tmp_path / "ld").after(8)) >= 3
+    _, h2, _ = fit(tmp_path, tmp_path / "x")
+    block = h2[(h2.TRAIT == "a") & h2.REGION.isin([9, 10, 11, 12])]
+    assert abs(block.STRONG.sum() - effect.var() / y.var()) < 0.03 and block.SIGNALS.sum() < 2.5
