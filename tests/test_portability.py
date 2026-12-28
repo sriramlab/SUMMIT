@@ -181,7 +181,7 @@ def test_numactl_reexecution_keeps_its_own_log(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("SUMMIT_NUMACTL_WRAPPED", raising=False)
     monkeypatch.delenv("SUMMIT_CHECKED_OUT", raising=False)
     out = str(tmp_path / "ref")
-    ctx = SimpleNamespace(args=SimpleNamespace(out=out, overwrite=False), step=SimpleNamespace(replaces=True))
+    ctx = SimpleNamespace(args=SimpleNamespace(out=out, overwrite=False), step=SimpleNamespace(replaces=True, resumes=False))
     assert translate.existing_outputs_error(ctx) is None         # the first process passes the check
     (tmp_path / "ref.gxe.log").write_text("[io] ...\n")         # and opens its log before the engine re-executes
     assert "already start with" in translate.existing_outputs_error(ctx)
@@ -203,7 +203,7 @@ def test_inputs_that_start_with_the_output_prefix_are_never_offered_for_overwrit
         (tmp_path / name).write_text("")
     def told(**options):
         return translate.existing_outputs_error(SimpleNamespace(args=SimpleNamespace(out=out, overwrite=False, **options),
-                                                                step=SimpleNamespace(replaces=True)))
+                                                                step=SimpleNamespace(replaces=True, resumes=False)))
     for options, first in ((dict(geno=out), "study.bed"), (dict(geno=None, contexts=out + ".contexts.tsv"), "study.contexts.tsv")):
         text = told(**options)
         assert "1 input file(s)" in text and first in text and "--overwrite" not in text
