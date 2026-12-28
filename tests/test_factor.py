@@ -359,6 +359,56 @@ def test_the_routes_from_summary_statistics_to_factors(tmp_path, capsys):
         assert message in capsys.readouterr().err
 
 
+def test_one_trait_given_others(gwas, tmp_path, capsys):
+    tmp = gwas["tmp"]
+    run = ["sumstats", "factor", "--model", tmp / "g.model.npz", "--sumstats", tmp / "pairs.sumstats", "--quiet"]
+    _run(*run, "--adjust", "rest=a,b,c", "--out", tmp_path / "r")
+    ours = Bundle(tmp_path / "r.sumstats")
+    G = read_model(tmp / "g.model.npz")
+    G = G.group_values(G.genetic_covariance()[0])[:3, :3]
+    slopes = np.linalg.solve(G[1:, 1:], G[1:, 0])
+    left = np.sqrt(G[0, 0] - slopes @ G[1:, 0])
+    weights = ours.manifest["factor"]["weights"]
+    assert list(weights) == ["rest"]
+    np.testing.assert_allclose([weights["rest"][t] for t in "abc"], np.append(1, -slopes) / left, rtol=1e-6)
+    names, gwas["names"] = gwas["names"], ["a", "b", "c"]
+    gwas["people"].assign(F=_index(gwas, ours, "rest")).to_csv(tmp_path / "index.tsv", sep="\t", index=False)
+    gwas["names"] = names
+    run_sumstats(**gwas["base"], pheno=str(tmp_path / "index.tsv"), out=str(tmp_path / "i"), pairs=str(tmp / "pairs.tsv"))
+    direct = Bundle(tmp_path / "i.sumstats")
+    np.testing.assert_allclose(ours.array("beta"), direct.array("beta"), rtol=2e-3, atol=2e-5)
+    ratio = np.array(ours.array("se") / direct.array("se"))
+    assert abs(np.median(ratio) - 1) < 0.01 and (ratio > 0.95).all()             # larger where the errors of the slopes matter
+    # Without the statistics of one of the others, a variant has no statistic.
+    frame = Bundle(tmp / "pairs.sumstats").linear_frame("b").iloc[30:]
+    frame.to_csv(tmp_path / "b.tsv", sep="\t", index=False, float_format="%.10g")
+    _run(*run[:4], "--sumstats", f"{tmp / 'pairs.sumstats'}:a", f"b={tmp_path / 'b.tsv'}", f"{tmp / 'pairs.sumstats'}:c", "--quiet", "--keep-ambiguous",
+         "--adjust", "rest=a,b,c", "--out", tmp_path / "m")
+    beta = np.array(Bundle(tmp_path / "m.sumstats").array("beta")[0])
+    assert np.isnan(beta[:30]).all() and np.isfinite(beta[30:]).all() and (np.array(Bundle(tmp_path / "m.sumstats").array("n")[0, :30]) == 0).all()
+    assert "P_WITHOUT_ONE" not in ours.frame("rest") and "WITHOUT" not in pd.read_csv(tmp_path / "r.hits.tsv", sep="\t")
+    _run("report", ours.path)
+    for argv, message in ((["--adjust", "a=a,b"], "with a new NAME"), (["--adjust", "x=a"], "NAME=TRAIT,OTHER"), (["--adjust", "x=a,q"], "no trait q"), ([], "needs --sumstats"),
+                          (["--adjust", "x=a,b", "--factor", tmp / "f"], "needs --sumstats"), (["--adjust", "x=a,b", "--leave-out", "b"], "--leave-out goes with")):
+        _run(*run, *argv, "--out", tmp_path / "z", status=2)
+        assert message in capsys.readouterr().err, argv
+
+
+def test_errors_of_the_loadings_on_other_factors_enter_the_standard_errors():
+    rng, V = np.random.default_rng(6), np.diag(np.where((LOADINGS != 0).ravel(), 0.02 ** 2, 0.0))
+    C, se = np.full((8, 8), 0.3) + 0.7 * np.eye(8), np.full((250, 8), 1 / np.sqrt(3e5))
+    f = np.array([0.0, 0.45])                                                    # the second factor, at 100 standard errors
+    share = {"ignored": [], "used": []}
+    for k in range(200):
+        b = f @ LOADINGS.T + se * (rng.standard_normal((250, 8)) @ np.linalg.cholesky(C).T)
+        wrong = LOADINGS + rng.normal(0, 0.02, LOADINGS.shape) * (LOADINGS != 0)
+        w = statistics.weights(wrong, np.diag(SPECIFIC), C / 3e5, 1 / 5e4, [[k] for k in range(8)])
+        for name, v in (("ignored", None), ("used", V)):
+            found = statistics.combine(b, se, C, w, wrong, v)
+            share[name].append((np.abs(found.effect[:, 0] / found.se[:, 0]) > 1.96).mean())
+    assert np.mean(share["ignored"]) > 0.12 and np.mean(share["used"]) < 0.08
+
+
 def test_messages_of_the_statistics(gwas, tmp_path, capsys):
     tmp = gwas["tmp"]
     _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", f"{tmp / 'plain.sumstats'}:a", "--out", tmp_path / "x", "--quiet", status=2)

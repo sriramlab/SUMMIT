@@ -7,7 +7,8 @@ those on single traits, with covariance k S over the variants. The estimate of f
     W = O^-1 L (L' O^-1 L)^-1,     O = N + k S,
 
 for the standard errors of a typical variant, and one W serves the whole genome. Since W'L = 1, the statistic of a factor does not
-respond to effects through the other factors. Its variance is W'N W, with the standard errors of the variant itself.
+respond to effects through the other factors. Its variance is W'N W, with the standard errors of the variant itself, and what an
+error of the loadings on the other factors lets through of the variant's effects on those.
 
 Two more numbers say what an association means.
 
@@ -23,7 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.stats import chi2
 
-LOST = 1e-6                                          # of the information on a factor that has to remain without a trait
+LOST = 1e-6                                          # of the information on a factor that has to remain beside the others, and without a trait
 
 
 @dataclass
@@ -47,7 +48,8 @@ def weights(L: np.ndarray, S: np.ndarray, noise: np.ndarray, k: float, groups: l
 
 
 def _joint(L: np.ndarray, O: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(W, information on each factor beyond the others). A factor that the traits do not determine has no weights."""
+    """(W, information on each factor beyond the others). A factor that the traits do not determine, or do not tell apart from the
+    others, has no weights (NaN)."""
     solved = np.linalg.solve(O, L)
     inner = L.T @ solved
     size = np.sqrt(np.maximum(np.diag(inner), 0.0))
@@ -60,7 +62,8 @@ def _joint(L: np.ndarray, O: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     values, vectors = np.linalg.eigh(inner / np.outer(size, size))
     values = np.maximum(values, 1e-14)
     inverse = (vectors / values) @ vectors.T / np.outer(size, size)
-    return solved @ inverse, 1.0 / np.diag(inverse)
+    information = 1.0 / np.diag(inverse)
+    return np.where(information > LOST * size ** 2, solved @ inverse, np.nan), information
 
 
 @dataclass
@@ -75,11 +78,17 @@ class Found:
 def combine(b: np.ndarray, se: np.ndarray, C: np.ndarray, w: Weights, L: np.ndarray, L_variance: np.ndarray | None) -> Found:
     """Statistics of the factors for variants with effects b and standard errors se (variants x traits). L_variance: covariance of the
     loadings (traits x factors, traits x factors)."""
-    effect, error = _statistic(b, se, C, w.all)
+    effect, error = b @ w.all, noise_variance(se, C, w.all)
+    # The effects through the other factors, with squares less their own noise.
+    f = None
+    if L_variance is not None and L.shape[1] > 1:
+        f = np.nan_to_num(effect * np.sqrt(np.maximum(1.0 - error / np.maximum(np.square(effect), 1e-300), 0.0)))
+    error = np.sqrt(error + _through_others(f, w.all, L_variance))
     z = effect / error
     without, left_out = np.full(z.shape, np.inf), np.zeros(z.shape, dtype=np.int16)
     for g, W in enumerate(w.without):
-        value, spread = _statistic(b, se, C, np.nan_to_num(W))
+        used = np.nan_to_num(W)
+        value, spread = b @ used, np.sqrt(noise_variance(se, C, used) + _through_others(f, used, L_variance))
         with np.errstate(invalid="ignore", divide="ignore"):
             other = np.where(np.isnan(W).any(axis=0), 0.0, value / spread)
         nearer = np.abs(other) < np.abs(without)
@@ -96,8 +105,19 @@ def noise_variance(se: np.ndarray, C: np.ndarray, W: np.ndarray) -> np.ndarray:
     return out
 
 
-def _statistic(b, se, C, W) -> tuple[np.ndarray, np.ndarray]:
-    return b @ W, np.sqrt(noise_variance(se, C, W))
+def _through_others(f: np.ndarray | None, W: np.ndarray, L_variance: np.ndarray | None) -> np.ndarray | float:
+    """The variance of W'(error of L)f that comes from the other factors, variants x factors. The error of a factor's own loadings
+    scales its statistic and does not change the test."""
+    if f is None:
+        return 0.0
+    K, F = W.shape
+    V = L_variance.reshape(K, F, K, F)
+    out = np.empty(f.shape)
+    for own in range(F):
+        others = np.delete(np.arange(F), own)
+        inner = np.einsum("a,b,agbh->gh", W[:, own], W[:, own], V)[np.ix_(others, others)]
+        out[:, own] = np.einsum("vg,vg->v", f[:, others] @ inner, f[:, others])
+    return out
 
 
 def heterogeneity(b: np.ndarray, se: np.ndarray, C: np.ndarray, L: np.ndarray, L_variance: np.ndarray | None) -> np.ndarray:

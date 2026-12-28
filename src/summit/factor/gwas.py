@@ -19,6 +19,7 @@ from ..core import cli as core_cli
 from ..core import io as core_io
 from ..core import variants as core_variants
 from ..core.genotype import canonical_chromosome, chromosome_group
+from ..core.jackknife import delete_one_se
 from ..core.log import RunLog
 from ..core.model import Model, model_path, read_model
 from ..finemap import statistics as sources_mod
@@ -44,6 +45,15 @@ class Factors:
     h2: np.ndarray
     together: list                                   # pairs of traits that share more than the factors
     noise: np.ndarray | None
+    shown: tuple = ()                                # the factors to write, by default all
+
+    def __post_init__(self) -> None:
+        self.shown = self.shown or tuple(range(len(self.names)))
+
+    @property
+    def tested(self) -> bool:
+        """Whether more traits than factors are there, so that a trait can be left out and the model compared with a variant's effects."""
+        return len(self.traits) > len(self.names)
 
     @property
     def groups(self) -> list:
@@ -63,7 +73,47 @@ class Factors:
         return Factors(self.names, [self.traits[k] for k in keep], self.loadings[keep], self.loading_variance[np.ix_(flat, flat)],
                        self.specific[np.ix_(keep, keep)], self.h2[keep],
                        [(new[a], new[b]) for a, b in self.together if a in new and b in new],
-                       None if self.noise is None else self.noise[np.ix_(keep, keep)])
+                       None if self.noise is None else self.noise[np.ix_(keep, keep)], self.shown)
+
+
+def _variance(L: np.ndarray, each: np.ndarray, sizes: np.ndarray) -> np.ndarray:
+    """The jackknife covariance of the loadings, flattened, from those without each block."""
+    from ..core.jackknife import block_contributions
+    parts = block_contributions(L.ravel(), each.reshape(len(each), -1), sizes)[1]
+    return parts.T @ parts
+
+
+def adjusted(path: str, text: str, log=None) -> Factors:
+    """NAME=TRAIT,OTHER,...: the genetic values of TRAIT that a regression on those of the others leaves, as a factor of its own beside
+    one factor for each other trait. The matrix then holds exactly, without specific variance."""
+    from .fit import check_heritability, read_matrix
+    name, sep, listed = text.partition("=")
+    traits = core_cli.split_list([listed]) or []
+    if not (sep and name.strip()) or len(traits) < 2 or len(set(traits)) < len(traits) or name.strip() in traits:
+        raise FactorError(f"--adjust {text!r}: write NAME=TRAIT,OTHER,... for TRAIT given the other traits, with a new NAME")
+    m = read_matrix(path, traits, least=2)
+    if log is not None:
+        check_heritability(m, log)
+
+    def split(G: np.ndarray) -> tuple[np.ndarray, float]:
+        slopes = np.linalg.solve(G[1:, 1:], G[1:, 0])
+        return slopes, float(G[0, 0] - slopes @ G[1:, 0])
+
+    def loadings(G: np.ndarray, left: float) -> np.ndarray:
+        L, size = np.zeros_like(G), np.sqrt(np.diag(G)[1:])
+        L[1:, 1:], L[0, 1:], L[0, 0] = np.diag(size), split(G)[0] * size, np.sqrt(left)
+        return L
+    slopes, left = split(m.G)
+    each = [split(G) for G in m.replicates]
+    se = delete_one_se(np.append(slopes, left), np.array([np.append(*e) for e in each]), m.sizes)
+    if np.linalg.eigvalsh(m.G[1:, 1:])[0] <= 0 or not left > 2.0 * se[-1]:
+        raise FactorError(f"--adjust {text!r}: the heritability of {traits[0]} given the others, {left:.3g} (SE {se[-1]:.2g}), is not clearly above 0")
+    if log is not None:
+        log.info(f"{name.strip()} = {traits[0]} - " + " - ".join(f"{b:.3f} (SE {e:.3f}) x {t}" for t, b, e in zip(traits[1:], slopes, se)).replace("- -", "+ ") +
+                 f", genetic values of standardized traits; {left / m.G[0, 0]:.0%} of the heritability of {traits[0]} remains")
+    L = loadings(m.G, left)
+    return Factors([name.strip(), *traits[1:]], traits, L, _variance(L, np.stack([loadings(G, max(v, 0.0)) for G, (_, v) in zip(m.replicates, each)]), m.sizes),
+                   np.zeros_like(m.G), np.diag(m.G).copy(), [], m.noise, shown=(0,))
 
 
 def read_factors(path: str) -> Factors:
@@ -77,13 +127,11 @@ def read_factors(path: str) -> Factors:
     size = np.sqrt(array("h2", m.estimate))
     whole = lambda theta: array("loading", theta, 0.0) * np.sqrt(array("h2", theta))[:, None]
     L = whole(m.estimate)
-    each = np.stack([whole(r) for r in m.replicates]).reshape(m.n_blocks, -1)
-    from ..core.jackknife import block_contributions
-    parts = block_contributions(L.ravel(), each, m.block_weights)[1]
+    each = np.stack([whole(r) for r in m.replicates])
     specific = array("specific", m.estimate, 0.0) * np.outer(size, size)
     values, vectors = np.linalg.eigh(specific)       # block diagonal: single traits and the pairs of --same
     specific = (vectors * np.maximum(values, 0.0)) @ vectors.T
-    return Factors(list(names), list(traits), L, parts.T @ parts, specific, size ** 2, [tuple(p) for p in m.extra["together"].tolist()],
+    return Factors(list(names), list(traits), L, _variance(L, each, m.block_weights), specific, size ** 2, [tuple(p) for p in m.extra["together"].tolist()],
                    m.extra.get("overlap_covariance"))
 
 
@@ -225,7 +273,7 @@ class Sources:
 
 # ------------------------------------------------------------------------------------------------------- the run
 def run_gwas(args) -> None:
-    factors = read_factors(args.factor)
+    factors = adjusted(args.model, args.adjust) if args.adjust else read_factors(args.factor)
     leave = core_cli.split_list(args.leave_out) or []
     absent = [t for t in leave if t not in factors.traits]
     if absent:
@@ -237,11 +285,13 @@ def run_gwas(args) -> None:
         if os.path.exists(path) and not args.overwrite:
             raise FileExistsError(f"{path} already exists; pass --overwrite to replace it")
     if args.dry_run:
-        core_cli.print_plan([f"summit sumstats factor: {', '.join(factors.names)} from {len(factors.traits)} traits ({', '.join(factors.traits)})",
+        core_cli.print_plan([f"summit sumstats factor: {', '.join(factors.names[f] for f in factors.shown)} from {len(factors.traits)} traits ({', '.join(factors.traits)})",
                              f"  writes {final} and {hits}"])
         return
     from ..commands.registry import route_status
     with RunLog(args.out, command="sumstats", argv=args.argv, quiet=args.quiet) as log:
+        if args.adjust:
+            adjusted(args.model, args.adjust, log)
         s = Sources(args.sumstats, factors, args.keep_ambiguous, log)
         M, F, K = len(s.variants), len(factors.names), len(factors.traits)
         present = np.isfinite(s.effect)
@@ -260,7 +310,6 @@ def run_gwas(args) -> None:
             log.info(f"{int((~present).any(axis=0).sum())} variants lack some of the traits and use the others")
         out = {name: np.full((F, M), np.nan) for name in ("beta", "se", "z1", "n")}
         left_out, heterogeneity = np.full((F, M), -1, np.int16), np.full(M, np.nan)
-        base = plain * np.outer(typical, typical)
         full = None
         for p, on in enumerate(patterns):
             keep = np.flatnonzero(on)
@@ -271,7 +320,8 @@ def run_gwas(args) -> None:
             w = statistics.weights(part.loadings, part.specific, mean_noise[np.ix_(keep, keep)] * np.outer(D, D), k_variant, part.groups)
             if on.all():
                 full = w.all
-                _describe(factors, w, log)
+                if factors.tested:
+                    _describe(factors, w, log)
             covariance = plain[np.ix_(keep, keep)]
             size = np.einsum("af,ab,bf->f", w.all, covariance, w.all)
             for name, rows in chromosomes:
@@ -287,11 +337,15 @@ def run_gwas(args) -> None:
                     left_out[:, at], heterogeneity[at] = first[found.left_out].T, found.heterogeneity
         if full is None:
             raise FactorError("no variant has the statistics of every trait")
-        entry = _arrays(s, factors, full, plain, noises, typical)
+        shown = list(factors.shown)
+        names, full = [factors.names[f] for f in shown], full[:, shown]
+        out, left_out, F = {name: values[shown] for name, values in out.items()}, left_out[shown], len(shown)
+        entry = _arrays(s, names, full, plain, noises)
+        further = (("p_without_one", 2.0 * norm.sf(np.abs(out["z1"])), np.float64), ("without", left_out, np.int16),
+                   ("p_heterogeneity", heterogeneity[None], np.float64)) if factors.tested else ()
         with core_io.staged_directory(final, overwrite=args.overwrite) as stage:
             for name, values, kind in (("beta", out["beta"], np.float32), ("se", out["se"], np.float32), ("af", np.broadcast_to(s.af, (F, M)), np.float32),
-                                       ("n", np.rint(np.nan_to_num(out["n"])), np.int32), ("p_without_one", 2.0 * norm.sf(np.abs(out["z1"])), np.float64),
-                                       ("without", left_out, np.int16), ("p_heterogeneity", heterogeneity[None], np.float64)):
+                                       ("n", np.rint(np.nan_to_num(out["n"])), np.int32), *further):
                 np.save(stage / f"{name}.npy", np.asarray(values, dtype=kind))
             for name, values in entry["arrays"].items():
                 np.save(stage / f"{name}.npy", values)
@@ -302,15 +356,16 @@ def run_gwas(args) -> None:
                 genotypes={"variants": M}, variants_sha256=core_variants.fingerprint(variants), people_analysed=int(s.n.max()),
                 effect_allele="A1 of variants.tsv", covariates=[], logistic=None, **entry["fields"],
                 columns={"P_WITHOUT_ONE": {"array": "p_without_one"}, "WITHOUT": {"array": "without", "labels": factors.traits},
-                         "P_HETEROGENEITY": {"array": "p_heterogeneity"}},
-                factor={"model": os.path.basename(args.factor), "traits": factors.traits, "left_out": leave,
-                        "weights": {name: dict(zip(factors.traits, map(float, full[:, f]))) for f, name in enumerate(factors.names)}}))
+                         "P_HETEROGENEITY": {"array": "p_heterogeneity"}} if factors.tested else {},
+                factor={"model": os.path.basename(args.model if args.adjust else args.factor), "traits": factors.traits, "left_out": leave, "adjust": args.adjust,
+                        "weights": {name: dict(zip(factors.traits, map(float, full[:, f]))) for f, name in enumerate(names)}}))
         b = Bundle(final)
         table = hit_table(b, s)
         core_io.atomic_write_text(hits, table.to_csv(sep="\t", index=False, na_rep="NA", float_format="%.6g"))
-        for name in factors.names:
+        for name in names:
             mine = table[table.FACTOR == name]
-            log.info(f"{name}: {len(mine)} region(s) with P < {SIGNIFICANT:g}, {int((mine.P_WITHOUT_ONE < SIGNIFICANT).sum())} of them also without any one trait")
+            log.info(f"{name}: {len(mine)} region(s) with P < {SIGNIFICANT:g}" +
+                     (f", {int((mine.P_WITHOUT_ONE < SIGNIFICANT).sum())} of them also without any one trait" if factors.tested else ""))
         if args.text:
             for name in b.traits:
                 bundle_mod.write_text(b, name, final / "text")
@@ -325,10 +380,9 @@ def _describe(factors: Factors, w: statistics.Weights, log) -> None:
                      "it on two traits")
 
 
-def _arrays(s: Sources, factors: Factors, W: np.ndarray, plain: np.ndarray, noises: dict, typical: np.ndarray) -> dict:
+def _arrays(s: Sources, names: list, W: np.ndarray, plain: np.ndarray, noises: dict) -> dict:
     """What the output says about the factors as traits: the variance and people of the index of each, their overlapping covariances, and
     what related people and predictors do to them, as in a run of summit sumstats on the indices."""
-    names, F = factors.names, len(factors.names)
     n = np.array([np.median(row[row > 0]) for row in s.n])
     base = W.T @ (plain / np.sqrt(np.outer(n, n))) @ W
     size = np.sqrt(np.diag(base))
@@ -375,7 +429,7 @@ def hit_table(b: Bundle, s: Sources) -> pd.DataFrame:
                 row[f"Z_{trait}"] = z[near == lead][0]
                 row[f"MAX_Z_{trait}"] = np.nanmax(np.abs(z)) if np.isfinite(z).any() else np.nan
             rows.append(row)
-    columns = ["FACTOR", "CHR", "POS", "SNP", "A1", "A2", "AF1", "N", "BETA", "SE", "P", "P_WITHOUT_ONE", "WITHOUT", "P_HETEROGENEITY",
+    columns = ["FACTOR", "CHR", "POS", "SNP", "A1", "A2", "AF1", "N", "BETA", "SE", "P", *b.manifest["columns"],
                *(f"{c}_{t}" for t in s.traits for c in ("Z", "MAX_Z"))]
     return pd.DataFrame(rows, columns=columns)
 

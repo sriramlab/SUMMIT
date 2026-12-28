@@ -52,7 +52,7 @@ class Matrix:
         return diagonal.max(axis=0) / diagonal.sum(axis=0)
 
 
-def read_matrix(path: str, wanted=None) -> Matrix:
+def read_matrix(path: str, wanted=None, least: int = 3) -> Matrix:
     source = read_model(path)
     name, group = source.genetic_covariance()
     if len(group.axes) != 2 or group.axes[0] != group.axes[1]:
@@ -65,7 +65,7 @@ def read_matrix(path: str, wanted=None) -> Matrix:
     at = np.ix_(keep, keep)
     G, replicates = group.values(source.estimate)[at], group.values(source.replicates)[(slice(None), *at)]
     traits = [traits[k] for k in keep]
-    if len(traits) < 3:
+    if len(traits) < least:
         raise FactorError(f"a factor model needs at least three traits, and {path} gives {len(traits)}")
     missing = [f"{traits[i]} and {traits[j]}" for i, j in zip(*np.triu_indices(len(traits)))
                if not (np.isfinite(G[i, j]) and np.isfinite(replicates[:, i, j]).all())]
