@@ -160,15 +160,15 @@ class Genome:
         region, u, C, _, found = self._fit(r, small, neighbours)
         x, moments = u - found.total, estimates.Moments(self.traits)
         moments.add(x, found.spread, region.values + region.outside, extra=C - self.parameters.noise)
-        own = estimates.regional(x, found.spread, region.values, region.outside, C, self.parameters.small, small)
+        own = estimates.regional(x, found.spread, region.values, region.outside, C, self.parameters.small)
         return moments, own, found.evidence
 
     def _estimate(self, r: int, small: np.ndarray, weight: np.ndarray):
         region, u, C, D, found = self._fit(r, small, True)
         p = self.parameters
-        own, own_variance = estimates.regional(u - found.total, found.spread, region.values, region.outside, C, p.small, small)
-        return estimates.estimate(u, D, found, region.values, region.outside, C, p.small, small, own, own_variance, p.between,
-                                  weight, p.small_variance), found.real.sum(axis=0), region.values.size
+        own = estimates.regional(u - found.total, found.spread, region.values, region.outside, C, p.small, small)
+        return estimates.estimate(u, D, found, region.values, region.outside, C, p.small, small, own, p.between, weight,
+                                  p.small_variance), found.real.sum(axis=0), region.values.size
 
     # ------------------------------------------------------------ all regions
 

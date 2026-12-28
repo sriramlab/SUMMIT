@@ -40,7 +40,7 @@ def study(tmp_path_factory):
     pd.DataFrame({"CHR": 1, "START": 1000 * (SIZE * np.arange(REGIONS) + 1), "END": 1000 * SIZE * np.arange(1, REGIONS + 1)}).to_csv(
         path / "regions.txt", sep="\t", index=False)
     assert summit("sumstats", "--geno", path / "g", "--pheno", path / "pheno.tsv", "--out", path / "gwas", "--quiet") == 0
-    assert summit("local", "matrix", "--geno", path / "g", "--regions", path / "regions.txt", "--out", path / "ld", "--quiet") == 0
+    assert summit("ldmatrix", "local", "--geno", path / "g", "--regions", path / "regions.txt", "--out", path / "ld", "--quiet") == 0
     variance = Y.var(axis=0)
     parts = [X[:, r * SIZE: (r + 1) * SIZE] @ effects[r * SIZE: (r + 1) * SIZE] for r in range(REGIONS)]
     truth = np.array([(q - q.mean(0)).T @ (q - q.mean(0)) / PEOPLE / np.sqrt(np.outer(variance, variance)) for q in parts])
@@ -48,7 +48,7 @@ def study(tmp_path_factory):
 
 
 def fit(path, out, *more, sumstats="gwas.sumstats"):
-    assert summit("local", "fit", "--ld", path / "ld", "--sumstats", path / sumstats, "--out", out, "--quiet", *more) == 0
+    assert summit("fit", "local", "--ld", path / "ld", "--sumstats", path / sumstats, "--out", out, "--quiet", *more) == 0
     rg, h2 = (pd.read_csv(f"{out}{name}", sep="\t") for name in (".local_rg.tsv", ".local_h2.tsv"))
     return rg, h2, json.loads(open(f"{out}.local.json").read())
 
@@ -104,6 +104,15 @@ def test_variants_without_statistics_are_filled_in(study, result, tmp_path):
     whole = result[1][result[1].TRAIT == "a"]
     assert np.corrcoef(whole.H2, h2.H2)[0, 1] > 0.98
     assert (np.abs(whole.H2.to_numpy() - h2.H2) < 2.5 * h2.SE + 2e-3).all()
+
+
+def test_the_outputs_can_be_described_and_checked(study, tmp_path, capsys):
+    fit(study[0], tmp_path / "d")
+    assert summit("report", tmp_path / "d.local.json") == 0
+    text = capsys.readouterr().out
+    assert "in 16 regions" in text and "a, b: genetic correlation over all regions" in text
+    assert summit("report", study[0] / "ld") == 0 and "LD of 16 regions, 4000 people" in capsys.readouterr().out
+    assert summit("report", study[0] / "ld", "--release-check") == 0 and summit("report", tmp_path / "d.local.json", "--release-check") == 0
 
 
 def test_ld_of_other_people_needs_a_word(study, tmp_path, capsys):

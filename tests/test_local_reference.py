@@ -96,6 +96,15 @@ def test_parts_and_a_stopped_run_give_the_same_files(cohort, tmp_path):
                     np.testing.assert_allclose(a[name], b[name], rtol=1e-6) if a[name].dtype.kind == "f" else np.testing.assert_array_equal(a[name], b[name])
 
 
+def test_parts_through_the_command(cohort, tmp_path, capsys):
+    path = cohort[0]
+    tokens = ("ldmatrix", "local", "--geno", path / "g", "--covar", path / "covar.tsv", "--regions", path / "regions.txt", "--out",
+              tmp_path / "r", "--quiet")
+    assert summit(*tokens, "--part", "1/2") == 0 and summit(*tokens, "--merge") != 0
+    assert summit(*tokens, "--part", "2/2") == 0 and summit(*tokens, "--merge") == 0
+    assert "is complete: 4 regions" in capsys.readouterr().out
+
+
 def test_other_data_do_not_go_into_the_same_reference(cohort, tmp_path, capsys):
     path = cohort[0]
     assert build(path, tmp_path / "r", "--regions", path / "regions.txt") == 0

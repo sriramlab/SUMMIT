@@ -77,9 +77,10 @@ class Moments:
         return C, S, a / D
 
 
-def regional(x, spread, values, outside, C, S, small) -> tuple[np.ndarray, np.ndarray]:
-    """The covariance of the small effects of one region as its own data give it, and the variance of that estimate. small: the
-    value known so far for this region, by which the variance goes (the weights of the directions go by the genome's S)."""
+def regional(x, spread, values, outside, C, S, small=None):
+    """The covariance of the small effects of one region as its own data give it, and the variance of that estimate if S held here.
+    With `small`, the value to use for this region, also its variance if the traits were unrelated here and their small effects had
+    the variances in `small`. (The first is for `pool`: a variance that grew with the estimate would pull large values down.)"""
     c, s = np.diag(C), np.diag(S)
     P = len(C)
     top, information, spent = np.zeros((3, P, P))
@@ -94,9 +95,11 @@ def regional(x, spread, values, outside, C, S, small) -> tuple[np.ndarray, np.nd
         Y[:, np.arange(P), np.arange(P)] += spread[a: a + step]
         top += (weight * Y).sum(axis=0)
         information += (weight * w[:, None, None]).sum(axis=0)
-        here = c + o[:, None] * s + w[:, None] * np.diag(small)
-        spent += (weight ** 2 * (here[:, :, None] * here[:, None, :] + (noise + w[:, None, None] * small) ** 2)).sum(axis=0)
-    return top / information, spent / information ** 2
+        if small is not None:
+            here = c + o[:, None] * s + w[:, None] * np.diag(small)
+            spent += (weight ** 2 * (here[:, :, None] * here[:, None, :] + noise ** 2)).sum(axis=0)
+    found = top / information, 1.0 / information
+    return found if small is None else (*found, spent / information ** 2)
 
 
 def pool(B: np.ndarray, V: np.ndarray, S: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -131,10 +134,11 @@ class Estimates:
     variances_together: np.ndarray                   # [i, j]: of value[i, i] and value[j, j]
 
 
-def estimate(u, D, signals: Signals, values, outside, C, S, small, own, own_variance, between, weight, slope_variance=0.0) -> Estimates:
-    """All pairs of traits of one region. small: S of this region (pool); own, own_variance: its own value (regional);
-    slope_variance: sampling variance of S (Moments.line)."""
+def estimate(u, D, signals: Signals, values, outside, C, S, small, own, between, weight, slope_variance=0.0) -> Estimates:
+    """All pairs of traits of one region. small: S of this region (pool); own: what `regional` gives with
+    `small`; slope_variance: sampling variance of S (Moments.line)."""
     m, spread = signals.total, signals.spread
+    own, own_variance, unrelated_variance = own
     c, s, r = np.diag(C), np.diag(S), np.diag(small)
     traits = np.arange(len(C))
     total = values.sum()
@@ -152,12 +156,12 @@ def estimate(u, D, signals: Signals, values, outside, C, S, small, own, own_vari
     M, Mo, Mb = m.T @ m, (m * outside[:, None]).T @ m, (m * values[:, None]).T @ m
     cross = lambda a, one, product, share: a[:, None] * one[None] + a[None] * one[:, None] + 2.0 * share * product
     noise = cross(A, c, M, C) + cross(Ao, s, Mo, S)
-    background = cross(Ab, r, Mb, small)
+    background = Ab[:, None] * r[None] + Ab[None] * r[:, None]          # with unrelated small effects
     squares = float((values * values).sum())
     variance = noise + (np.outer(r, r) + small ** 2) * squares + left ** 2 * (1.0 - weight) * (between + slope_variance)
     use = (between + S ** 2) / (between + S ** 2 + own_variance)
     test = strong + left * use * own
-    test_variance = noise + background + (left * use) ** 2 * own_variance
+    test_variance = noise + background + (left * use) ** 2 * unrelated_variance
     wide = values >= 0.5
     v = u[wide]
     n, o = int(wide.sum()), float(outside[wide].sum())

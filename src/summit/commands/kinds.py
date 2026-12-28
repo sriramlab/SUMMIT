@@ -814,6 +814,45 @@ def _show_finemap(d: dict, out) -> int:
     return 0 if all(t["converged"] for t in d["traits"]) else 1
 
 
+def _describe_ldregions(path: Path) -> dict:
+    d = {"path": str(path), "kind": "region", **json.loads((path / "manifest.json").read_text())}
+    d["written"] = sum(1 for _ in path.glob("region-*.npz"))
+    return d
+
+
+def _show_ldregions(d: dict, out) -> int:
+    print(f"{d['path']}: LD of {len(d['regions'])} regions, {d['people']} people", file=out)
+    print(f"made by summit {d['summit_version']}, {d['created']}; {d['covariate_columns']} covariate columns including the "
+          "intercept", file=out)
+    if d["written"] < len(d["regions"]):
+        print(f"{len(d['regions']) - d['written']} region(s) are not written yet", file=out)
+        return 1
+    return 0
+
+
+def _ldregions_rare(path: Path, minimum: int) -> list[Count]:
+    """The variants of all regions with a minor-allele count from 1 to below the minimum."""
+    import numpy as np
+
+    count = 0
+    for file in path.glob("region-*.npz"):
+        with np.load(file) as stored:
+            count += int(((stored["mac"] >= 1) & (stored["mac"] < minimum)).sum())
+    return [Count(f"variants with a minor-allele count from 1 to below {minimum}", count, flag=count > 0)]
+
+
+def _show_local(d: dict, out) -> int:
+    print(f"{d['path']}: local heritability and genetic correlation in {d['regions']} regions, made by summit {d['summit_version']}, "
+          f"{d['created']}", file=out)
+    print(f"LD of {d['people']} people{' (not those of the statistics)' if d['reference_ld'] else ''}: {d['ld']}", file=out)
+    for t, (name, total) in enumerate(d["total_h2"].items()):
+        print(f"{name}: {d['traits'][t]['people']} people, heritability of all regions {total:.3f}, noise {d['noise'][t][t]:.3f}", file=out)
+    for pair in d["totals"]:
+        if pair["correlation"] is not None:
+            print(f"{pair['traits'][0]}, {pair['traits'][1]}: genetic correlation over all regions {pair['correlation']:.3f}", file=out)
+    return 0
+
+
 def _ldmatrix_counts(d: dict) -> list[Count]:
     counts = [Count("people", d["people"])]
     for trait, cases in d.get("cases", {}).items():
@@ -868,6 +907,12 @@ def _register() -> None:
                   _describe_region_file, _show_ldmatrix, counts=_ldmatrix_counts, rare=_region_rare(".snps.tsv")))
     register(Kind("finemap", "fine-mapping of a region (OUT.finemap.json)", _is_json_file(".finemap.json", "finemap"),
                   _describe_region_file, _show_finemap, rare=_region_rare(".pip.tsv")))
+    register(Kind("ldregions", "LD of the regions of a genome (OUT.ldregions)",
+                  lambda p: p.is_dir() and _is_json_file("manifest.json", "ldregions")(p / "manifest.json"), _describe_ldregions,
+                  _show_ldregions, counts=lambda d: [Count("people", d["people"])], rare=_ldregions_rare,
+                  resolve=lambda p: Path(str(p) + ".ldregions")))
+    register(Kind("local", "local heritability and genetic correlation (OUT.local.json)", _is_json_file(".local.json", "local"),
+                  _describe_region_file, _show_local, counts=lambda d: [Count(f"{t['trait']} people", t["people"]) for t in d["traits"]]))
     register(Kind("longitudinal", "record of longitudinal phenotypes (OUT.longitudinal.json)",
                   _is_json_file(".longitudinal.json", "longitudinal"), _describe_longitudinal, _show_longitudinal,
                   counts=_record_counts))

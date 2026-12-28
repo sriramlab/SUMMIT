@@ -92,6 +92,8 @@ OPTION_HELP = {
     "ldscores": dict(help="LD scores made by summit ldscore (a file, or the --out prefix of summit ldscore)"),
     "sumstats": dict(nargs="+", metavar="FILE",
                      help="summary statistics: text tables, or a summit sumstats output as PREFIX.sumstats:TRAIT"),
+    "ld": dict(metavar="PREFIX", help="the LD of the regions: the --out of summit ldmatrix local"),
+    "regions": dict(metavar="FILE", help="regions with the columns CHR, START and END"),
     "pairs": dict(help="related people: a table with IID1 IID2 [FID1 FID2] and KINSHIP or RELATEDNESS, as KING writes it, or auto to "
                        "find them in the genotypes"),
     "loco": dict(metavar="PREFIX", help="the predictors written by summit pgs loco: also score each trait less what the other chromosomes "
