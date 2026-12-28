@@ -27,6 +27,7 @@ from .signals import Signals
 
 BOUNDS = np.exp(np.linspace(np.log(0.1), np.log(1000.0), 46))    # of the eigenvalue classes
 LARGEST, GROUPS = 16, 24                             # directions that enter `score` one by one, and groups of the others
+FEW = 6                                              # directions' worth of products from which `score` uses the sums of squares
 TRIM = 30.0                                          # squared statistics of a direction left out before any fit
 
 
@@ -107,11 +108,12 @@ class Moments:
 
 
 def regional(x, spent: Spent, values, outside, C, S):
-    """The covariance of the small effects of one region as its own data give it, and the variance of that estimate if S held here
-    (for `pool`: a variance that grew with the estimate would pull large values down)."""
+    """The covariance of the small effects of one region as its own data give it, the variance of that estimate if S held here
+    (for `pool`: a variance that grew with the estimate would pull large values down), and [i, j] the sum of squares of trait i with
+    the weights that the products of i and j have, on the same scale (for `score`)."""
     c, s = np.diag(C), np.diag(S)
     P, part = len(C), spent.part * (1.0 - np.eye(len(C)))
-    top, information = np.zeros((2, P, P))
+    top, information, squares = np.zeros((3, P, P))
     step = max(1, (1 << 22) // (P * P))              # directions at a time, for many traits
     for a in range(0, values.size, step):
         w, o, y = values[a: a + step], outside[a: a + step], x[a: a + step]
@@ -123,8 +125,9 @@ def regional(x, spent: Spent, values, outside, C, S):
         Y = y[:, :, None] * y[:, None, :] - noise * (1.0 - part * (df[:, :, None] + df[:, None, :]))
         Y[:, np.arange(P), np.arange(P)] += spent.spread[a: a + step]
         top += (weight * Y).sum(axis=0)
+        squares += np.einsum("kij,ki->ij", weight, y * y + spent.spread[a: a + step])
         information += (weight * w[:, None, None]).sum(axis=0)
-    return top / information, 1.0 / information
+    return top / information, 1.0 / information, squares / information
 
 
 def pool(B: np.ndarray, V: np.ndarray, S: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -140,13 +143,15 @@ def pool(B: np.ndarray, V: np.ndarray, S: np.ndarray) -> tuple[np.ndarray, np.nd
     return between, weight, out
 
 
-def score(value, normal, share, values, outside, C, S, small) -> np.ndarray:
+def score(value, normal, share, squares, values, outside, C, S, small) -> np.ndarray:
     """The standard normal score of `value` when the small effects of the two traits are unrelated in the region.
 
     The value is then a normal part (variance `normal`) and `share` times the estimate of `regional`, a weighted sum of products of
-    two normal variables over the directions. Its tails are heavier than those of a normal law, which matters where the region has
-    few directions that count, so the score is the saddlepoint approximation (r*) of the exact law. The directions with the largest
-    eigenvalues enter one by one and the others in groups of similar ones."""
+    two normal variables over the directions. How far such a sum strays depends on the size of the two factors, which the region
+    itself shows, so the law is the one given the sums of squares of both traits (`squares`, from `regional`), each less its regression
+    on the sum of products: with shared noise a sum of squares moves with the products, and that part says nothing about the scale. A
+    wrong variance of the small effects then matters little. Tail probabilities are saddlepoint approximations (r*). The directions
+    with the largest eigenvalues enter one by one and the others in groups of similar ones."""
     order = np.argsort(-values, kind="stable")
     alone = min(LARGEST, values.size)
     groups = [order[k: k + 1] for k in range(alone)]
@@ -157,38 +162,104 @@ def score(value, normal, share, values, outside, C, S, small) -> np.ndarray:
     c, s, r = np.diag(C), np.diag(S), np.diag(small)
     assumed, here = c + (w + o) * s, c + o * s + w * r
     noise = C[i, j] + o * S[i, j]
+    one, two = here[:, i], here[:, j]
+    noise = np.clip(noise, -0.999 * np.sqrt(one * two), 0.999 * np.sqrt(one * two))
     weight = w / (assumed[:, i] * assumed[:, j] + (noise + w * S[i, j]) ** 2)
-    a = share[i, j] * weight / (n * w * weight).sum(axis=0) * np.sqrt(here[:, i] * here[:, j])
-    rho = np.clip(noise / np.sqrt(here[:, i] * here[:, j]), -0.999, 0.999)
-    out = np.zeros_like(C)
-    out[i, j] = out[j, i] = _saddlepoint(value[i, j], normal[i, j], a, rho, n)
+    a = share[i, j] * weight / (n * w * weight).sum(axis=0)
+    each = n * a * a * (one * two + noise ** 2)      # variance of the products of a group
+    products = each.sum(axis=0)
+    sd = np.sqrt(np.maximum(normal[i, j] + products, 1e-300))
+    a, x = a / sd, value[i, j] / sd + (n * a / sd * noise).sum(axis=0)
+    given = share[i, j] * np.stack([squares[i, j], squares[j, i]]) / sd
+    # the sums of squares say something when there are products to speak of, in more than a few directions
+    enough = (products > 1e-3 * sd ** 2) & (products ** 2 > FEW * (each * each / n).sum(axis=0))
+    out, found = np.zeros_like(C), np.empty(i.size)
+    for at, known in ((np.flatnonzero(enough), True), (np.flatnonzero(~enough), False)):
+        if at.size:
+            found[at] = _saddlepoint(x[at], normal[i, j][at] / sd[at] ** 2, a[:, at], noise[:, at], one[:, at], two[:, at], n,
+                                     given[:, at] if known else None)
+    out[i, j] = out[j, i] = found
     return out
 
 
-def _saddlepoint(x, normal, a, rho, n) -> np.ndarray:
-    """r* of a normal variable with variance `normal` plus the sum over the first axis of a (y1 y2 - rho), n times each, with y1, y2
-    standard normal with correlation rho. Arrays over the last axis."""
-    sd = np.sqrt(np.maximum(normal + (n * a * a * (1.0 + rho * rho)).sum(axis=0), 1e-300))
-    x, a, normal = x / sd, a / sd, normal / sd ** 2
-    p, q = a * (1.0 + rho), a * (1.0 - rho)
-    mean = (n * a * rho).sum(axis=0)
-    high, low = 1.0 / np.maximum(p.max(axis=0), 1e-9), -1.0 / np.maximum(q.max(axis=0), 1e-9)
-    t = np.clip(x, 0.5 * low, 0.5 * high)
-    for _ in range(60):
-        up, down = p / (1.0 - t * p), q / (1.0 + t * q)
-        slope = normal * t + 0.5 * (n * (up - down)).sum(axis=0) - mean - x
-        curve = normal + 0.5 * (n * (up * up + down * down)).sum(axis=0)
-        high, low = np.where(slope > 0, t, high), np.where(slope > 0, low, t)
-        if (np.abs(slope) < 1e-8 * np.sqrt(curve)).all():
-            break
-        new = t - slope / curve
-        t = np.where((new > low) & (new < high), new, 0.5 * (low + high))
-    K = 0.5 * normal * t * t - 0.5 * (n * (np.log1p(-t * p) + np.log1p(t * q))).sum(axis=0) - t * mean
-    r = np.sign(t) * np.sqrt(np.maximum(2.0 * (t * x - K), 0.0))
-    skew = (n * (p ** 3 - q ** 3)).sum(axis=0)
-    near = np.abs(r) < 1e-2
-    r0 = np.where(near, 1.0, r)
-    return np.where(near, r + skew / 6.0, r + np.log(np.where(near, 1.0, t * np.sqrt(curve) / r0)) / r0)
+def _saddlepoint(x, normal, a, noise, one, two, n, given=None) -> np.ndarray:
+    """r* of X = a normal variable (mean 0, variance `normal`) + the sum over the first axis of a y1 y2, n times each, with (y1, y2)
+    normal with variances `one`, `two` and covariance `noise`. given: the sums of a y1^2 and a y2^2, on whose values (less their
+    regression on X) the law is conditional. Arrays over the last axis.
+
+    The cumulant function of (X, sums of squares) at the tilts (t, s1, s2) is that of a normal law in each direction, with
+    precision matrix [[one' - 2 a s1, -(noise' + a t)], [., two' - 2 a s2]]. The conditional law needs its saddlepoint and the one with
+    t = 0 (Skovgaard's double saddlepoint approximation)."""
+    size, free = x.size, [0] if given is None else [0, 1, 2]
+    whole = one * two - noise ** 2
+    p1, p2, q = two / whole, one / whole, noise / whole
+    turn, seen = np.tile(np.eye(3), (size, 1, 1)), np.zeros((size, 3))
+    seen[:, 0] = x
+    if given is not None:
+        spread = normal + (n * a * a * (one * two + noise ** 2)).sum(axis=0)
+        for k, variance in enumerate((one, two)):
+            slope = 2.0 * (n * a * a * variance * noise).sum(axis=0) / spread
+            turn[:, 0, k + 1], seen[:, k + 1] = -slope, given[k] - slope * x
+
+    def tilted(at):
+        t, s1, s2 = np.einsum("pij,pj->pi", turn, at).T
+        return t, p1 - 2.0 * a * s1, p2 - 2.0 * a * s2, q + a * t
+
+    def distance(at):
+        t, b1, b2, g = tilted(at)
+        det = (b1 * b2 - g * g) * whole
+        inside = ((b1 > 0) & (det > 0)).all(axis=0)
+        K = 0.5 * normal * t * t - 0.5 * (n * np.log(np.where(det > 0, det, 1.0))).sum(axis=0)
+        return np.where(inside, K - (at * seen).sum(axis=1), np.inf)
+
+    def slopes(at):
+        t, b1, b2, g = tilted(at)
+        det = b1 * b2 - g * g
+        v1, v2, both, m = b2 / det, b1 / det, g / det, n * a * a
+        first = np.stack([normal * t + (n * a * both).sum(axis=0), (n * a * v1).sum(axis=0), (n * a * v2).sum(axis=0)], axis=-1)
+        second = np.empty((size, 3, 3))
+        for k, l, value in ((0, 0, normal + (m * (v1 * v2 + both ** 2)).sum(axis=0)), (0, 1, 2.0 * (m * v1 * both).sum(axis=0)),
+                            (0, 2, 2.0 * (m * v2 * both).sum(axis=0)), (1, 1, 2.0 * (m * v1 ** 2).sum(axis=0)),
+                            (1, 2, 2.0 * (m * both ** 2).sum(axis=0)), (2, 2, 2.0 * (m * v2 ** 2).sum(axis=0))):
+            second[:, k, l] = second[:, l, k] = value
+        return np.einsum("pji,pj->pi", turn, first) - seen, np.einsum("pji,pjk,pkl->pil", turn, second, turn)
+
+    def lowest(at, free):
+        """Newton's method for the convex function `distance` in the tilts `free`."""
+        here, pick = distance(at), np.ix_(range(size), free, free)
+        for _ in range(50):
+            first, second = slopes(at)
+            first, second = first[:, free], second[pick]
+            unit = np.sqrt(np.einsum("pkk->pk", second))
+            step = np.zeros_like(at)
+            step[:, free] = np.linalg.solve(second / (unit[:, :, None] * unit[:, None]) + 1e-10 * np.eye(len(free)),
+                                            (first / unit)[..., None])[..., 0] / unit
+            gain = (step[:, free] * first).sum(axis=1)
+            moving = gain > 1e-10
+            if not moving.any():
+                break
+            length = moving.astype(float)
+            for _ in range(40):
+                new = at - length[:, None] * step
+                there = distance(new)
+                short = moving & ~(there <= here - 1e-4 * length * gain + 1e-12)
+                if not short.any():
+                    break
+                length[short] *= 0.5
+            at, here = new, there
+        return at, here, slopes(at)[1]
+
+    start, before, ratio = np.zeros((size, 3)), 0.0, 1.0
+    if given is not None:
+        start, before, second = lowest(start, [1, 2])
+        ratio = 1.0 / np.linalg.det(second[:, 1:, 1:])
+    end, after, second = lowest(start, free)
+    t = end[:, 0]
+    r = np.sign(t) * np.sqrt(np.maximum(2.0 * (before - after), 0.0))
+    u = t * np.sqrt(np.linalg.det(second[np.ix_(range(size), free, free)]) * ratio)
+    near = np.abs(r) < 1e-3
+    safe = np.where(near, 1.0, r)
+    return np.where(near, r, safe + np.log(np.where(near, 1.0, u / safe)) / safe)
 
 
 def noise_of(values, outside, C, S, small) -> np.ndarray:
@@ -214,7 +285,7 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, ow
     """All pairs of traits of one region. small: S of this region (pool); own: what `regional` gives; slope_variance: sampling
     variance of S (Moments.line); ld_error: summit.local.fit.ld_error (C has the part of it that is noise in all directions)."""
     m, spread, both = signals.total, spent.spread, spent.both
-    own, own_variance = own
+    own, own_variance, squares = own
     c, s, r = np.diag(C), np.diag(S), np.diag(small)
     traits = np.arange(len(C))
     total = values.sum()
@@ -243,18 +314,18 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, ow
     A, Ao = A + spread.sum(0), Ao + (spread * outside[:, None]).sum(0)
     noise[traits, traits] = 4.0 * c * A + 4.0 * s * Ao + alone + (0.0 if signals.unsure is None else signals.unsure)
     background = Ab[:, None] * r[None] + Ab[None] * r[:, None]          # with unrelated small effects
-    squares = float((values * values).sum())
-    variance = noise + (np.outer(r, r) + small ** 2) * squares + left ** 2 * (1.0 - weight) * (between + slope_variance)
+    size = float((values * values).sum())
+    variance = noise + (np.outer(r, r) + small ** 2) * size + left ** 2 * (1.0 - weight) * (between + slope_variance)
     use = (between + S ** 2) / (between + S ** 2 + own_variance)
-    standard = score(strong + left * use * own, null + background, left * use, values, outside, C, S, small)
+    standard = score(strong + left * use * own, null + background, left * use, squares, values, outside, C, S, small)
     n, o = values.size, float(outside.sum())
     everywhere = u.T @ u - C * n - S * o
     h = np.maximum(np.diag(everywhere), 0.0)
     flat = C + S * o / max(n, 1)
     f = np.diag(flat)
     everywhere_variance = n * (np.outer(f, f) + flat ** 2) + h[:, None] * f[None] + h[None] * f[:, None] + 2.0 * flat * everywhere
-    with_first = 2.0 * (A[:, None] * C + M * c[:, None] + Ao[:, None] * S + Mo * s[:, None] + small * r[:, None] * squares)
-    variances_together = 4.0 * (M * C + Mo * S) + 2.0 * small ** 2 * squares
+    with_first = 2.0 * (A[:, None] * C + M * c[:, None] + Ao[:, None] * S + Mo * s[:, None] + small * r[:, None] * size)
+    variances_together = 4.0 * (M * C + Mo * S) + 2.0 * small ** 2 * size
     return Estimates(value, variance, standard, strong, everywhere,
                      np.maximum(everywhere_variance, n * (np.outer(f, f) + flat ** 2) * 0.5), with_first, variances_together)
 

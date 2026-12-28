@@ -212,8 +212,36 @@ def test_the_score_has_the_tails_of_a_sum_of_products():
             draws += one * (y * (rho * y + np.sqrt(1 - rho ** 2) * rng.standard_normal(draws.size)) - rho)
     for level in (1e-4, 1e-2, 0.2, 0.45, 0.55, 0.8, 0.99, 0.9999):
         x = np.quantile(draws, 1 - level)
-        r = estimates._saddlepoint(np.array([x]), np.array([normal]), a, np.full((3, 1), rho), n)[0]
+        ones = np.ones((3, 1))
+        r = estimates._saddlepoint(np.array([x + (n * a * rho).sum()]), np.array([normal]), a, rho * ones, ones, ones, n)[0]
         assert stats.norm.sf(r) == pytest.approx(level, rel=0.12 if level < 1e-3 else 0.05)
+
+
+@pytest.mark.parametrize("shared", [0.0, 0.6])
+def test_the_score_holds_when_the_variance_of_the_small_effects_is_wrong_and_gains_when_the_region_is_correlated(shared, monkeypatch):
+    """Five pairs of traits at a time; the two of a pair share noise, and small effects when `correlation` is not 0."""
+    values = _region(16)[0]
+    rng, P, small = np.random.default_rng(17), 10, 0.8
+    in_pairs = lambda r: np.eye(P) + r * np.kron(np.eye(P // 2), np.array([[0.0, 1.0], [1.0, 0.0]]))
+    C, none = in_pairs(shared), np.zeros((values.size, P))
+    spent, outside = estimates.Spent(none, none, np.zeros((P, P))), np.zeros(values.size)
+
+    def rates(correlation, assumed):
+        S, out = small * assumed * np.eye(P), []
+        for _ in range(400):
+            y = rng.standard_normal(none.shape) @ np.linalg.cholesky(C).T
+            y += np.sqrt(small * values)[:, None] * (rng.standard_normal(none.shape) @ np.linalg.cholesky(in_pairs(correlation)).T)
+            own, _, squares = estimates.regional(y, spent, values, outside, C, S)
+            found = estimates.score(own, np.zeros((P, P)), np.ones((P, P)), squares, values, outside, C, S, S)
+            out.append(found[np.arange(0, P, 2), np.arange(1, P, 2)])
+        p = 2.0 * stats.norm.sf(np.abs(out))
+        return (p < 0.05).mean(), (p < 0.001).mean()
+    for assumed in (0.5, 2.0):
+        often, seldom = rates(0.0, assumed)
+        assert 0.7 < often / 0.05 < 1.6 and seldom < 0.006
+    found = rates(0.9, 1.0)[1]
+    monkeypatch.setattr(estimates, "FEW", np.inf)    # the plain law of the sum of products
+    assert found > 1.3 * rates(0.9, 1.0)[1]
 
 
 @pytest.mark.parametrize("size", [0.0, 3.5])
@@ -235,7 +263,7 @@ def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
         big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
         spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
         none = np.zeros((120, 120))
-        e = estimates.estimate(u, f, spent, values, zero, big, none, none, (none, none + 1.0), none, none)
+        e = estimates.estimate(u, f, spent, values, zero, big, none, none, (none, none + 1.0, none), none, none)
         scores.append(e.score[np.arange(60), np.arange(60, 120)])
     p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
     assert np.mean(p < 0.05) < 0.065 and np.mean(p < 1e-3) < 0.003

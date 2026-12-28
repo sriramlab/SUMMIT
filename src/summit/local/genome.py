@@ -155,7 +155,7 @@ class Work:
             x = u - found.total
             moments.add(x, spent, region.values, region.outside, C, p.small, extra=C - p.noise)
             own = estimates.regional(x, spent, region.values, region.outside, C, p.small)
-            out.append((r, Kept.of(found), own, found.evidence))
+            out.append((r, Kept.of(found), own[:2], found.evidence))
         return moments, out
 
     def estimate(self, p: Parameters, jobs) -> list:
