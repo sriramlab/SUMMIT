@@ -30,8 +30,9 @@ BOUNDS = np.exp(np.linspace(np.log(0.1), np.log(1000.0), 46))    # of the eigenv
 LARGEST, GROUPS = 16, 24                             # directions that enter `score` one by one, and groups of the others
 FEW = 6                                              # directions' worth of products from which `score` uses the sums of squares
 SPREADS = 4.0 ** np.arange(-2, 5)                    # variances of the regions around the genome that `pool` mixes, in sampling variances
-REFINED = 2.0                                        # `score` allows for the error of the variances beyond this
+REFINED = (1.5, 2.5)                                 # `score` allows for the error of the variances from the first on, fully from the second
 TURNS = 4                                            # of `Pairs.unrelated`
+MOST_LESS = 0.75                                     # share of its variance that the first part of an estimate can lose to the second
 TRIM = 30.0                                          # squared statistics of a direction left out before any fit
 
 
@@ -113,13 +114,17 @@ class Moments:
         return C, S, a / D
 
 
-def regional(x, spent: Spent, values, outside, C, S, test: bool = False):
+def regional(x, spent: Spent, values, outside, C, S, fits=None):
     """The covariance of the small effects of one region as its own data give it, and the variance of that estimate if S held here
-    (for `pool`: a variance that grew with the estimate would pull large values down). With `test` also what `estimate` needs for the P
-    value: [i, j] the sum of squares of trait i with the weights that the products of i and j have, on the same scale."""
+    (for `pool`: a variance that grew with the estimate would pull large values down).
+
+    With the fits m also what `estimate` needs, on the same scale and with W the weights that the products of i and j have here: [i, j]
+    the sum of squares of trait i, and [k, l, i, j], for k = 0 the sum of W m_j x_j and for k = 1 that of W m_i x_j, over the directions
+    as they are (l = 0), times `outside` (1) and times the eigenvalues (2)."""
     c, s = np.diag(C), np.diag(S)
     P, part = len(C), spent.part * (1.0 - np.eye(len(C)))
     top, information, squares = np.zeros((3, P, P))
+    along = np.zeros((2, 3, P, P))
     step = max(1, (1 << 22) // (P * P))              # directions at a time, for many traits
     for a in range(0, values.size, step):
         w, o, y = values[a: a + step], outside[a: a + step], x[a: a + step]
@@ -132,9 +137,14 @@ def regional(x, spent: Spent, values, outside, C, S, test: bool = False):
         Y[:, np.arange(P), np.arange(P)] += spent.spread[a: a + step]
         top += (weight * Y).sum(axis=0)
         information += (weight * w[:, None, None]).sum(axis=0)
-        if test:
+        if fits is not None:
+            m = fits[a: a + step]
             squares += np.einsum("kij,ki->ij", weight, y * y + spent.spread[a: a + step])
-    return (top / information, 1.0 / information) + ((squares / information,) if test else ())
+            for l, times in enumerate((np.ones_like(w), o, w)):
+                part_of = weight * times[:, None, None]
+                along[0, l] += np.einsum("kij,kj->ij", part_of, m * y)
+                along[1, l] += np.einsum("kij,ki,kj->ij", part_of, m, y)
+    return (top / information, 1.0 / information) + (() if fits is None else (squares / information, along / information))
 
 
 @dataclass
@@ -251,7 +261,7 @@ def score(value, null, slope, share, squares, pairs: Pairs, small, error) -> np.
     """The standard normal score of `value` when the small effects of the two traits are unrelated in the region.
 
     The value is then a normal part and `share` times the estimate of `regional`, a weighted sum of products of two normal variables
-    over the directions. The normal part has the variance `null` + slope_i small_ji + slope_j small_ij. How far the sum strays depends
+    over the directions. The normal part has the variance `null` + slope_ij small_ij + slope_ji small_ji. How far the sum strays depends
     on the size of the two factors, which the region itself shows, so the law is the one given the sums of squares of both traits
     (`squares`, from `regional`), each less its regression on the sum of products: with shared noise a sum of squares moves with the
     products, and that part says nothing about the scale. Tail probabilities are saddlepoint approximations (r*).
@@ -263,7 +273,7 @@ def score(value, null, slope, share, squares, pairs: Pairs, small, error) -> np.
     def at(first, second, use):
         one, two, noise = pairs.variances(first, second, use)
         k, l = i[use], j[use]
-        normal, a = null[k, l] + slope[k] * second + slope[l] * first, share[k, l] * pairs.weight[:, use]
+        normal, a = null[k, l] + slope[k, l] * first + slope[l, k] * second, share[k, l] * pairs.weight[:, use]
         each = n * a * a * (one * two + noise ** 2)  # variance of the products of a group
         products = each.sum(axis=0)
         sd = np.sqrt(np.maximum(normal + products, 1e-300))
@@ -279,13 +289,15 @@ def score(value, null, slope, share, squares, pairs: Pairs, small, error) -> np.
         return found
 
     found = at(small[i, j], small[j, i], np.arange(i.size))
-    far = np.flatnonzero(np.abs(found) > REFINED)
+    far = np.flatnonzero(np.abs(found) > REFINED[0])
     if far.size:
         side, k, l, step = np.sign(found[far]), i[far], j[far], 3.0 ** 0.5 * np.array([[1.0], [-1.0], [0.0], [0.0]])
         first, second = small[k, l] + step * error[k, l], small[l, k] + step[::-1] * error[l, k]
         points = at(np.maximum(first, 0.0).ravel(), np.maximum(second, 0.0).ravel(), np.tile(far, 4)).reshape(4, -1)
         logs = np.log([[1 / 3]] + 4 * [[1 / 6]]) + log_ndtr(-side * np.vstack([found[far], points]))
-        found[far] = -side * ndtri_exp(np.minimum(logsumexp(logs, axis=0), -1e-12))
+        averaged = -side * ndtri_exp(np.minimum(logsumexp(logs, axis=0), -1e-12))
+        fully = np.clip((np.abs(found[far]) - REFINED[0]) / (REFINED[1] - REFINED[0]), 0.0, 1.0)
+        found[far] += fully * (averaged - found[far])
     out = np.zeros_like(value)
     out[i, j] = out[j, i] = found
     return out
@@ -395,7 +407,7 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, do
     `regional` gives for a test; between: the mean square of the regions' distances from the centre of all (`Law.spread`); laws: those
     of the variances of the traits; ld_error: summit.local.fit.ld_error (C has the part of it that is noise in all directions)."""
     m, spread, both = signals.total, spent.spread, spent.both
-    own, own_variance, squares = own
+    own, own_variance, squares, along = own
     c, s, r = np.diag(C), np.diag(S), np.maximum(np.diag(small), 0.0)
     traits = np.arange(len(C))
     total = values.sum()
@@ -427,7 +439,14 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, do
     size = float((values * values).sum())
     variance = noise + (np.outer(r, r) + small ** 2) * size + left ** 2 * doubt
     use = (between + S ** 2) / (between + S ** 2 + own_variance)
-    standard = score(strong + left * use * own, null, Ab, left * use, squares, pairs, *pairs.unrelated(own, laws))
+    # Where a fit took only a part of a direction, the rest still points along it, and the products x_i x_j move with the first part of
+    # the estimate: given trait j, the sum over the directions of u_i (m_j + share W x_j) has twice the product of the two in its variance.
+    own_part, mixed = along
+    moves = own_part[0] * c[:, None] + own_part[1] * s[:, None]
+    moves = moves + moves.T + C * (mixed[0] + mixed[0].T) + S * (mixed[1] + mixed[1].T)
+    share = left * use
+    standard = score(strong + share * own, null + np.maximum(2.0 * share * moves, -MOST_LESS * null),
+                     Ab + np.maximum(2.0 * share * own_part[2], -MOST_LESS * Ab), share, squares, pairs, *pairs.unrelated(own, laws))
     n, o = values.size, float(outside.sum())
     everywhere = u.T @ u - C * n - S * o
     h = np.maximum(np.diag(everywhere), 0.0)

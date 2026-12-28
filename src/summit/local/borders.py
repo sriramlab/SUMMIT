@@ -33,6 +33,7 @@ class Side:
     astray: np.ndarray                               # mean square of the effect outside its fitted direction, from the variants it may be at
     place: np.ndarray                                # log share of the region's variants that the effect may be at
     likely: np.ndarray                               # whether the effect is more likely to exist than not
+    support: np.ndarray                              # what the effects of all traits in the same place explain, squared standard errors
 
     @classmethod
     def of(cls, region: int, names, chance, effects, second, S, u, D) -> "Side":
@@ -41,11 +42,13 @@ class Side:
         square = np.square(fitted, dtype=np.float64)
         length = np.sqrt(np.maximum(square.sum(axis=0), 1e-300))
         along = np.square((S @ fitted) / length, dtype=np.float64)
-        return cls(region, names, effects, fitted, (fitted * u[:, names[1]]).sum(axis=0) / length,
-                   (square * D[:, names[1]]).sum(axis=0) / length ** 2,
+        seen, noise = (fitted * u[:, names[1]]).sum(axis=0) / length, (square * D[:, names[1]]).sum(axis=0) / length ** 2
+        likely = chance.sum(axis=0) > 0.5
+        same = np.square((fitted / length).T @ (fitted / length)) > SAME_PLACE
+        return cls(region, names, effects, fitted, seen, noise,
                    (second * np.maximum(np.square(S, dtype=np.float64).sum(axis=1)[:, None] - along, 0.0)).sum(axis=0),
                    np.log(np.square(chance.sum(axis=0, dtype=np.float64)) / np.maximum(np.square(chance, dtype=np.float64).sum(axis=0), 1e-300)
-                          / len(chance)), chance.sum(axis=0) > 0.5)
+                          / len(chance)), likely, same @ (likely * seen ** 2 / noise))
 
 
 @dataclass
@@ -55,7 +58,7 @@ class Contact:
     regions: tuple[int, int]
     numbers: tuple[np.ndarray, np.ndarray]           # of the effects within their regions
     products: np.ndarray                             # of the fitted statistics, both regions' effects x both regions' effects
-    each: np.ndarray                                 # seen, noise, astray, place and likely of these effects
+    each: np.ndarray                                 # seen, noise, astray, place, likely and support of these effects
     doubtful: np.ndarray                             # which effects are in LD with one of the other region
 
 
@@ -74,7 +77,7 @@ def compare(one: Side, two: Side, across: np.ndarray) -> list[Contact]:
         out.append(Contact(int(trait), (one.region, two.region), (one.names[0, a], two.names[0, b]),
                            np.block([[within[0], mixed], [mixed.T, within[1]]]),
                            np.array([np.r_[getattr(one, name)[a], getattr(two, name)[b]]
-                                     for name in ("seen", "noise", "astray", "place", "likely")]),
+                                     for name in ("seen", "noise", "astray", "place", "likely", "support")]),
                            np.r_[same[np.ix_(a, b)].any(axis=1), same[np.ix_(a, b)].any(axis=0)]))
     return out
 
@@ -98,12 +101,12 @@ def _group(contacts: list[Contact], exists: np.ndarray, sizes: np.ndarray) -> di
     names = sorted({(r, int(l)) for c in contacts for r, numbers in zip(c.regions, c.numbers) for l in numbers})
     place = {name: k for k, name in enumerate(names)}
     G = np.zeros((len(names),) * 2)
-    each, doubtful = np.zeros((5, len(names))), np.zeros(len(names), dtype=bool)
+    each, doubtful = np.zeros((6, len(names))), np.zeros(len(names), dtype=bool)
     for c in contacts:
         at = np.array([place[r, int(l)] for r, numbers in zip(c.regions, c.numbers) for l in numbers])
         G[np.ix_(at, at)], each[:, at] = c.products, c.each
         doubtful[at] |= c.doubtful
-    seen, noise, astray, prior, likely = *each[:4], each[4] > 0
+    seen, noise, astray, prior, likely, support = *each[:4], each[4] > 0, each[5]
     region = np.array([r for r, _ in names])
     out = {names[i]: 0.0 for i in np.flatnonzero(doubtful)}      # one that is not likely starts anew without its neighbours
     open_, stay = list(np.flatnonzero(doubtful & likely)), []
@@ -119,6 +122,8 @@ def _group(contacts: list[Contact], exists: np.ndarray, sizes: np.ndarray) -> di
         error = noise[open_] + np.square(U[np.ix_(open_, stay)]) @ astray[stay] / np.maximum(left, RIDGE)
         gain = np.square(y[open_] - U[np.ix_(open_, stay)] @ known[:, 0]) / np.maximum(left, RIDGE) / error
         k = int(np.argmax(gain))
+        # the same place in other regions explains nearly as much, and all traits with an effect there choose together
+        k = max(np.flatnonzero(np.square(U[open_[k], open_]) > SAME_PLACE), key=lambda one: support[open_[one]])
         i = open_.pop(k)
         if left[k] < 1.0 - SAME_PLACE:
             continue

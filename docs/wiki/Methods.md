@@ -1597,8 +1597,9 @@ in all, with the degrees of freedom `d_i = tr J_i`, `J_i = S'P_i S D_i^(-1)` the
 least squares over the genome. The `σ_ij` of a region are estimated in the same way from its own directions and then shrunk towards a common centre. How the regions are spread
 around it is learned for each pair from all regions (EM), as a mixture of normal distributions with one centre. A few regions that
 differ strongly from the rest can keep their own values that way, while the others borrow from the genome. The centre is the one with the largest likelihood, for which the
-shrinkage does not change the sum over the regions of their values divided by their sampling variances. Fits and parameters are updated in turns until
-the parameters settle. Then the regions whose strong effects still change with those of the regions in LD with them are fitted until they stop.
+shrinkage changes little or nothing in the sum over the regions of their values divided by their sampling variances. Fits and parameters are updated in turns until
+the parameters settle. Then the regions whose strong effects still change with those of the regions in LD with them are fitted until they stop, in at most
+30 passes. The log names the regions that have not.
 
 **The estimate.** The covariance of the strong effects is
 
@@ -1620,15 +1621,18 @@ and the product of the errors of the two fits adds `c_ii c_jj t_ij` once more. W
 `tr J_i²` can be much smaller than its expectation, so `c_ij² d_i` is added too. The small effects that the model leaves in the statistics
 enter as noise. The variance of a local heritability also has the posterior variance of `|S'β_i|²` that comes from effects whose existence is in doubt.
 
-**The P value.** The hypothesis is that the strong effects have no covariance and that the small effects of the two traits are unrelated in the region.
+**The P value.** The hypothesis is that the strong effects have no covariance in the region, `β_i'Rβ_j = 0`, and that the small effects of the two traits are unrelated there.
+Two different variants in LD, one for each trait, have a covariance and do not meet it.
 The statistic is `g_ij` plus the region's own estimate of the covariance of the small effects, `Σ_k w_k x_ik x_jk` with its mean under the noise taken off
 and scaled to a covariance, without the share of the genome's `s_ij`. Under the hypothesis `g_ij` is close to normal, and its variance is the one above
-without the terms in `m_i'm_j`, whose expectation is then 0. How far a sum of products strays depends on the size of its factors, which the region shows
+without the terms in `m_i'm_j`, whose expectation is then 0. It is not independent of the sum of products. A fit that takes only a part of what a direction shows
+leaves an `x_j` that still points along `m_j`. Given trait j and with a the scale of the sum, the statistic has the part `Σ_k u_ik (m_jk + a w_k x_jk)`, and the
+variance has twice the product of the two terms as well, `2a Σ_k w_k m_jk x_jk Var(u_ik)`, and the same with the traits exchanged. How far a sum of products strays depends on the size of its factors, which the region shows
 in the sums of squares `Σ_k w_k x_ik²` and `Σ_k w_k x_jk²`. The P value is therefore conditional on these two, each less its regression on the sum of products
 (shared noise moves them together). The law also needs the variance of each trait's small effects in the region. It is the shrunken value for the trait's own
 estimate less the regression of that estimate on the sum of products, so that an excursion of the shared noise is not taken for unrelated effects of both traits. The regression and
-the sampling variance depend on these variances themselves and are computed in turns. P values below about 0.05 are averaged over the distribution of the two variances
-given the data. Where the traits are strongly correlated in the region, the conditional law gives more power than the plain law of the sum. Its tails come from
+the sampling variance depend on these variances themselves and are computed in turns. Small P values are averaged over the distribution of the two variances
+given the data, in full below 0.012, in part up to 0.13 and not at all above. Where the traits are strongly correlated in the region, the conditional law gives more power than the plain law of the sum. Its tails come from
 the double saddlepoint approximation of [Skovgaard](https://doi.org/10.2307/3214212). In a region whose products come from only a few directions
 the plain law is used.
 
@@ -1641,7 +1645,11 @@ LD between the regions. The first round has no other regions to go by, and the s
 statistics are correlated across a border (r² above 0.1) are therefore compared in the joint model of the regions before the second round. The one that
 explains most stays. Another one stays if what it explains beyond those that do makes a further effect more likely than not, given its prior
 probability, the learned sizes and the number of variants it may be at. The sizes of the effects that stay are refitted together. Two signals in LD with r² above 0.95
-across a border count as one.
+across a border count as one. It goes to the side where the effects of all traits in that place explain most together, so that a variant with effects on two traits
+is in the same region for both and their covariance is seen.
+
+Taking out the effects of other regions can make the statistics of a region larger only when the stored LD is not that of one set of people. When the largest statistic of a trait
+grows to more than twice the largest in these regions, the region is fitted without the others, and the log names it.
 
 **LD from other people.** When the LD comes from N people and the statistics from n, the difference `E` between the two LD matrices adds the noise `Eβ_i`. With
 `κ = 1/n - 1/N` when the n people are among the N, and `κ = 1/n + 1/N` when they are others,
@@ -1657,13 +1665,13 @@ theirs, and the region has less noise in all by the factor `tr(R_aa^(-1) S_a S_a
 the region is scaled by the smaller of the two traits' factors.
 
 **The cuts.** `summit ldmatrix local` chooses the cuts of a chromosome by dynamic programming. The cost of a cut is the sum of r² between variants on its
-two sides divided by the median of this sum over all places, and the cost of a region is half its squared length in units of `--region-size`.
+two sides divided by the median of this sum over all places, where variants more than 2 Mb apart count when they are in LD as defined under the next heading, and the cost of a region is half its squared length in units of `--region-size`.
 Regions have at least 0.4 times this length and at most 10 times, with no more than 20,000 variants. Few are longer than 3 times, where the LD is strong all along a stretch, as around some centromeres. A gap without variants counts for at most 0.05 of the length.
 
 **LD between regions.** The LD of two regions next to each other is stored whole. Of regions further apart only the variants in LD with one in the other region
-are, and the search ends at the first region without any. Two variants more than 2 Mb or one region apart are in LD when r² is above 0.01 and chance would
-give such a correlation less than once in e²⁰ pairs. This is judged in 10,000 of the people with [Bennett's inequality](https://doi.org/10.1080/01621459.1962.10482149). For common variants the
-second condition is weaker than the first. Rare variants reach r² = 0.01 as soon as a few people happen to carry both, and for them it decides.
+are. Such LD is looked for between all regions with less than 5 Mb between them, and further away as long as the regions in between have it too. Two distant variants are in LD when r² is above 0.01 and chance would give such a correlation less than once in e²⁰ pairs. This is judged in 10,000 of the
+people with [Bennett's inequality](https://doi.org/10.1080/01621459.1962.10482149). For common variants the second condition is weaker than the first when
+there are more than 4,000 people. Rare variants reach r² = 0.01 as soon as a few people happen to carry both, and for them it decides.
 
 ## Whole-genome predictors
 

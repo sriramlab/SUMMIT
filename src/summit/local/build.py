@@ -65,7 +65,7 @@ def _write(args, path, cohort, given, reader, part, device, log) -> None:
     members = [np.arange(a, b) for a, b in zip(table.FIRST, table.STOP)]
     some = partition.subset(cohort)
     with RegionReader(some, device=device) if some is not cohort else nullcontext(reader) as screen:
-        links = reference.Links(screen, members, table.CHR)
+        links = reference.Links(screen, members, table.CHR, cohort.bim.POS.to_numpy(np.int64))
         written = reference.write_regions(path, reader, members, numbers, links, xp=xp, log=log)
     log.info(f"{written} region(s) written and {len(numbers) - written} already there, in {path}")
 

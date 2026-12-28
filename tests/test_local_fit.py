@@ -196,6 +196,17 @@ def test_a_signal_in_ld_with_several_regions_counts_once(tmp_path):
     block = h2[(h2.TRAIT == "a") & h2.REGION.isin([9, 10, 11, 12])]
     assert abs(block.STRONG.sum() - effect.var() / y.var()) < 0.03 and block.SIGNALS.sum() < 2.5
 
+    # LD that cannot be that of one set of people: the regions next to each other share the signal, and the others do not
+    for k in range(8, 11):
+        file = reference.region_file(reference.directory(tmp_path / "ld"), k)
+        with np.load(file) as stored:
+            kept = {name: stored[name] for name in stored.files if name in ("after-1",) or "-" not in name}
+        np.savez(file, **kept)
+    _, wrong, _ = fit(tmp_path, tmp_path / "wrong")
+    far = ~wrong.REGION.isin(range(8, 14))
+    assert wrong.H2.max() < 1.5 * h2.H2.max() and np.allclose(wrong.H2[far], h2.H2[far], atol=0.003)
+    assert "does not fit the LD within them" in open(tmp_path / "wrong.local.log").read()
+
 
 @pytest.mark.skipif("cuda" not in os.environ.get("SUMMIT_TEST_DEVICE", ""), reason="needs SUMMIT_TEST_DEVICE=cuda")
 def test_a_gpu_gives_the_same_tables(study, result, tmp_path):

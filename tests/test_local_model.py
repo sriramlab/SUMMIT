@@ -195,7 +195,7 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
         D = estimates.noise_of(values, outside, C, small, np.diag(small))
         f = signals.fit(S, u, D, w)
         spent = estimates.Spent.of(f, S, D)
-        own = estimates.regional(u - f.total, spent, values, outside, C, small, test=True)
+        own = estimates.regional(u - f.total, spent, values, outside, C, small, f.total)
         e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none, _same_everywhere(np.diag(small)))
         error.append(e.value - truth)
         variance.append(e.variance)
@@ -236,9 +236,9 @@ def test_the_score_holds_when_the_variance_of_the_small_effects_is_wrong_and_gai
         for _ in range(400):
             y = rng.standard_normal(none.shape) @ np.linalg.cholesky(C).T
             y += np.sqrt(small * values)[:, None] * (rng.standard_normal(none.shape) @ np.linalg.cholesky(in_pairs(correlation)).T)
-            own, _, squares = estimates.regional(y, spent, values, outside, C, S, test=True)
+            own, _, squares, _ = estimates.regional(y, spent, values, outside, C, S, none)
             zero, ones = np.zeros((P, P)), np.ones((P, P))
-            found = estimates.score(own, zero, np.zeros(P), ones, squares, estimates.Pairs.of(values, outside, C, S),
+            found = estimates.score(own, zero, zero, ones, squares, estimates.Pairs.of(values, outside, C, S),
                                     small * assumed * ones, zero)
             out.append(found[np.arange(0, P, 2), np.arange(1, P, 2)])
         p = 2.0 * stats.norm.sf(np.abs(out))
@@ -270,11 +270,31 @@ def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
         big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
         spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
         none = np.zeros((120, 120))
-        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none), none,
+        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none, np.zeros((2, 3, 120, 120))), none,
                                _same_everywhere(np.zeros(120)))
         scores.append(e.score[np.arange(60), np.arange(60, 120)])
     p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
     assert np.mean(p < 0.05) < 0.065 and np.mean(p < 1e-3) < 0.003
+
+
+def test_a_fit_that_took_a_part_of_a_direction_moves_with_the_products():
+    """No noise in common: one trait has many small effects, the other the prior of a trait with strong effects in some regions, but none here.
+    Its weak fits leave most of what they were made from in the rest, which enters the products; these count little here."""
+    values, S = _region(16, variants=300, people=3000)
+    rng, half = np.random.default_rng(25), 40
+    small, zero = np.diag(np.repeat([0.05, 0.2], half)), np.zeros_like(values)
+    prior = signals.Prior(np.repeat(np.c_[0.3 * 0.2 ** np.arange(8.0), np.full(8, 1e-6)], half, axis=1), np.tile(np.where(np.arange(9) == 0, 0.92, 0.01)[:, None], (1, 2 * half)))
+    C, none = np.eye(2 * half), np.zeros((2 * half,) * 2)
+    D, scores = estimates.noise_of(values, zero, C, small, np.diag(small)), []
+    for _ in range(12):
+        u = np.sqrt(D) * rng.standard_normal(D.shape)
+        f = signals.fit(S, u, D, prior)
+        spent = estimates.Spent.of(f, S, D)
+        own = estimates.regional(u - f.total, spent, values, zero, C, small, f.total)
+        e = estimates.estimate(u, f, spent, values, zero, C, small, small, none, own, 0.02 * own[1], _same_everywhere(np.diag(small)))
+        scores.append(e.score[:half, half:].ravel())
+    p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
+    assert 0.03 < (p < 0.05).mean() < 0.06 and (p < 0.001).mean() < 0.002
 
 
 def test_regional_values_are_pulled_to_the_genome_as_far_as_the_regions_say():
@@ -305,7 +325,7 @@ def test_a_chance_excursion_of_shared_noise_is_not_held_against_itself():
     p, root = [], np.linalg.cholesky(C).T
     for _ in range(300):
         u = rng.standard_normal(still.shape) @ root
-        own = estimates.regional(u, spent, values, zero, C, none, test=True)
+        own = estimates.regional(u, spent, values, zero, C, none, still)
         V = own[1]
         law = estimates.Law(np.zeros(P), np.outer(np.diag(V), [0.0, 4.0]), np.tile([0.9, 0.1], (P, 1)))
         small = np.diag(np.maximum(law.given(np.diag(own[0]), np.diag(V))[0], 0.0))
@@ -350,3 +370,34 @@ def test_effects_on_the_two_sides_of_a_border_are_one_signal_or_two(sizes, kept)
             count[trait] += factor != 0.0
     assert np.mean(count == kept) > 0.7
     assert np.allclose(np.median(left, axis=1), sizes, atol=2.5)
+
+
+def test_traits_with_one_variant_in_common_have_it_on_the_same_side_of_a_border():
+    rng, draws = np.random.default_rng(26), 60
+    x = rng.standard_normal((4000, 80))
+    for j in range(35, 45):                          # as good as one variant, on both sides
+        x[:, j] = x[:, 35] + 0.12 * x[:, j] * (j != 35)
+    x = (x - x.mean(0)) / x.std(0)
+    R = x.T @ x / len(x)
+    z = np.outer(R[42], np.repeat([17.0, 12.0], draws)) + np.linalg.cholesky(R) @ rng.standard_normal((80, 2 * draws))
+    prior = signals.Prior(np.repeat(0.2 ** np.arange(1.0, 9.0)[:, None], 2 * draws, axis=1), np.full((9, 2 * draws), 1.0 / 9))
+
+    fits = []
+    for half in (slice(0, 40), slice(40, 80)):
+        values, vectors = np.linalg.eigh(R[half, half])
+        S, u = vectors * np.sqrt(values), vectors.T @ z[half] / np.sqrt(values)[:, None]
+        fits.append((S, u, signals.fit(S, u, np.ones_like(u), prior)))
+    stays = np.zeros((2, 2 * draws))
+    for first in range(draws):                       # a pair of traits at a time
+        sides = []
+        for r, (S, u, f) in enumerate(fits):
+            effect, trait = np.nonzero(f.real > 0.5)
+            two = np.isin(trait, (first, first + draws))
+            effect, trait = effect[two], trait[two]
+            sides.append(borders.Side.of(r, np.stack([effect, trait]), *(part[effect, :, trait].T for part in (f.probability, f.mean, f.second)),
+                                         S, u, np.ones_like(u)))
+        changes = borders.weigh(borders.compare(*sides, R[:40, 40:]), prior)
+        for side in sides:
+            for effect, trait in side.names.T:
+                stays[side.region, trait] += changes.get(side.region, {}).get((effect, trait), 1.0) != 0.0
+    assert (stays.sum(axis=0) == 1).mean() > 0.95 and (stays[1, :draws] == stays[1, draws:]).mean() > 0.95

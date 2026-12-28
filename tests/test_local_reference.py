@@ -200,3 +200,27 @@ def test_rare_variants_that_share_a_few_people_by_chance_do_not_link_regions(tmp
     assert [list(found.after(k)) for k in range(3)] == [[1, 2], [2], []]
     across = found.across(0, 2)
     assert (across != 0).sum() == 1 and across[100, 100] == pytest.approx(np.corrcoef(G[:, 100], G[:, 700])[0, 1], abs=1e-4)
+
+
+def test_ld_that_skips_a_region_is_kept(tmp_path):
+    rng = np.random.default_rng(7)
+    G = rng.binomial(2, 0.4, (800, 250)).astype(float)
+    for region in (1, 4):                            # copies of a variant of the first of six regions, and one far away
+        G[:, 40 * region + 20] = G[:, 10]
+    G[:, 245] = G[:, 10]
+    pos = 1000 * np.arange(1, 251) + np.where(np.arange(250) < 240, 0, reference.REACH)
+    write_bed(tmp_path / "g", G, chrom=np.ones(250, int), pos=pos)
+    first = np.append(40 * np.arange(6), 240)
+    pd.DataFrame({"CHR": 1, "START": pos[first], "END": pos[np.append(first[1:], 250) - 1]}).to_csv(tmp_path / "regions.txt", sep="\t", index=False)
+    common = ("--geno", tmp_path / "g", "--regions", tmp_path / "regions.txt", "--quiet", "--out")
+    assert summit("local", "matrix", *common, tmp_path / "r") == 0
+    found = reference.Reference(tmp_path / "r")
+    assert [found.after(k) for k in range(7)] == [[1, 4], [2, 4], [3], [4], [5, 6], [6], []]
+    across = np.zeros((40, 40))
+    across[10, 20] = 1.0
+    np.testing.assert_allclose(found.across(0, 4), across, atol=1e-6)
+    for part in (3, 1, 2):                           # what is written of a region does not depend on where a run starts
+        assert summit("local", "matrix", *common, tmp_path / "p", "--part", f"{part}/3") == 0
+    for k in range(7):
+        one, two = (np.load(reference.region_file(reference.directory(tmp_path / name), k)) for name in "rp")
+        assert set(one.files) == set(two.files) and all(np.array_equal(one[name], two[name]) for name in one.files)

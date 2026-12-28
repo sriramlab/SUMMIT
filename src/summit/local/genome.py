@@ -29,6 +29,7 @@ from .reference import Reference, Region
 FEWEST_ROUNDS, MOST_ROUNDS = 3, 8
 CHUNK = 8                                            # regions that go to a worker at once
 MOVED, MOST_PASSES = 0.05, 30                        # squared standard errors by which the effects of a region still move; passes over them
+GROWN = 2.0                                          # times the largest statistics around: more than taking out the effects of others gives
 KEEP = 0.02                                          # effects less likely than this start anew in the next round
 RIDGE = 1e-3                                         # on the LD, when statistics that are missing are filled in
 FEW_DIRECTIONS = 20_000
@@ -128,14 +129,20 @@ class Work:
                 seen[traits] = min(np.square(half(S[~gone])).sum() / region.values.size, 1.0)
         return absent.mean(axis=0), seen
 
-    def _without_others(self, r: int, others: list) -> np.ndarray:
-        """others: (region, Kept) of the regions in LD with r whose strong effects are taken out."""
-        z = self._statistics(r)
+    def _without_others(self, r: int, others: list) -> tuple[np.ndarray, bool]:
+        """others: (region, Kept) of the regions in LD with r whose strong effects are taken out. Statistics can only grow much from this
+        when the LD between the regions is not that of one set of people. A trait for which they do keeps its own, and the second
+        value is then True."""
+        z = own = self._statistics(r)
         for other, kept in others:
             if kept.at[0].size:
                 rows, effects = kept.total(self.traits)
                 z = z - (self.reference.across(other, r)[rows].T if other < r else self.reference.across(r, other)[:, rows]) @ effects
-        return z
+        if z is own:
+            return z, False
+        largest = np.max([np.abs(self._statistics(k)).max(axis=0) for k in (r, *(other for other, _ in others))], axis=0)
+        grown = np.abs(z).max(axis=0) > GROWN * largest
+        return np.where(grown, own, z), bool(grown.any())
 
     def first_look(self, regions) -> tuple:
         moments, found = estimates.Moments(self.traits), []
@@ -148,7 +155,8 @@ class Work:
     def _fit(self, r: int, p: Parameters, small, seen, kept, others, unsure: bool = False):
         region, xp = self.reference.region(r), self.xp
         S = region.vectors * np.sqrt(region.values).astype(np.float32)
-        u = self._directions(region, self._without_others(r, others))
+        z, grown = self._without_others(r, others)
+        u = self._directions(region, z)
         start = None if kept is None else kept.start(S, self.traits)
         before = np.zeros_like(u) if kept is None else start.total.astype(np.float64)
         C = p.noise * np.minimum(seen[:, None], seen[None])
@@ -158,7 +166,7 @@ class Work:
         D = estimates.noise_of(region.values, region.outside, C, p.small, small)
         found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.effects, start=start, unsure=unsure,
                             xp=xp).on_host()
-        moved = float(((found.total - before) ** 2 / D).sum(axis=0).max())
+        moved = np.inf if grown else float(((found.total - before) ** 2 / D).sum(axis=0).max())
         return region, u, C, found, estimates.Spent.of(found, S, D), moved
 
     def learn(self, p: Parameters, jobs) -> tuple:
@@ -187,7 +195,7 @@ class Work:
         out = []
         for r, small, doubt, *job in jobs:
             region, u, C, found, spent, _ = self._fit(r, p, *job, unsure=True)
-            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small, test=True)
+            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small, found.total)
             e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, doubt, own, p.between, p.laws,
                                    self.ld_error)
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
@@ -253,6 +261,7 @@ class Genome:
         self.turns = [np.flatnonzero(turn == k).tolist() for k in range(turn.max() + 1)]
         self.missing, self.seen = np.zeros((self.regions, self.traits)), np.ones((self.regions, self.traits))
         self.kept: list[Kept | None] = [None] * self.regions
+        self.parted: list[int] = []                  # regions that are fitted without those around them (see _part)
         self.parameters: Parameters | None = None
 
     @contextmanager
@@ -303,6 +312,7 @@ class Genome:
                         moments.merge(part)
                         for r, self.kept[r], moved[r], (own[r], own_variance[r]), evidence[r] in done:
                             pass
+                    self._part(turn, moved)
                 C, S, S_variance = moments.line()
                 pooled = self._pool(run, own, own_variance, S, [(t, t) for t in range(P)])
                 small = np.stack([np.maximum(pooled[t, t][1], 0.05 * S[t, t]) for t in range(P)], axis=1)
@@ -351,6 +361,17 @@ class Genome:
             self.kept[r].scale(factors)
         return sum(factor == 0.0 for factors in changes.values() for factor in factors.values())
 
+    def _part(self, regions, moved) -> None:
+        """Those of the `regions` whose statistics grew as the effects of the others were taken out start anew without the others, and
+        the others without them: the effects of such regions can build each other up without end."""
+        for r in regions:
+            if np.isinf(moved[r]):
+                for n in self.others[r]:
+                    self.others[n].remove(r)
+                    moved[n] = max(moved[n], 1.0)
+                self.others[r], self.kept[r], moved[r] = [], None, 1.0
+                self.parted.append(r)
+
     def _settle(self, run, small, moved) -> None:
         """Go on with the regions in LD with others whose effects still move."""
         for _ in range(MOST_PASSES):
@@ -362,6 +383,16 @@ class Genome:
                 for done in run("settle", (self.parameters,), [self._job(r, small[r]) for r in turn if r in active]):
                     for r, self.kept[r], moved[r] in done:
                         pass
+                self._part(turn, moved)
+        else:
+            self._warn(np.flatnonzero(moved > MOVED), f"the strong effects still changed after {MOST_PASSES} passes over the regions")
+        self._warn(self.parted, "the LD with the regions around does not fit the LD within them, so the strong effects were fitted without "
+                                "those of the others, and one near a border can count in two regions:")
+
+    def _warn(self, regions, text: str) -> None:
+        if len(regions) and self.log:
+            names = self.reference.regions.REGION.iloc[sorted(regions)]
+            self.log.warn(f"{text} {', '.join(names[:10])}{f' and {len(names) - 10} more' if len(names) > 10 else ''}")
 
 
 def _range(values) -> str:
