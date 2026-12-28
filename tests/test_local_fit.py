@@ -125,6 +125,17 @@ def test_ld_of_other_people_needs_a_word(study, tmp_path, capsys):
     assert summit(*tokens, "--reference-ld") == 0
 
 
+def test_a_trait_with_missing_values_uses_the_same_reference(study, result, tmp_path):
+    pheno = pd.read_csv(study[0] / "pheno.tsv", sep="\t")
+    pheno.loc[np.random.default_rng(4).random(len(pheno)) < 0.1, "a"] = np.nan
+    pheno.to_csv(tmp_path / "pheno.tsv", sep="\t", index=False)
+    assert summit("sumstats", "--geno", study[0] / "g", "--pheno", tmp_path / "pheno.tsv", "--out", tmp_path / "gwas", "--quiet") == 0
+    assert summit("fit", "local", "--ld", study[0] / "ld", "--sumstats", tmp_path / "gwas.sumstats", "--out", tmp_path / "x", "--quiet") == 0
+    h2 = pd.read_csv(tmp_path / "x.local_h2.tsv", sep="\t")
+    a, whole = h2[h2.TRAIT == "a"], result[1][result[1].TRAIT == "a"]
+    assert (np.abs(a.H2.to_numpy() - whole.H2.to_numpy()) < 2.0 * a.SE.to_numpy() + 2e-3).all()
+
+
 def test_correlation_intervals_cover():
     rng = np.random.default_rng(3)
     V = np.array([[100.0, 5.0, 30.0], [5.0, 80.0, 25.0], [30.0, 25.0, 40.0]])

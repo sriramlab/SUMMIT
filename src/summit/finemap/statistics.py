@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -56,38 +55,51 @@ def read_region(prefix: str) -> Region:
     return Region(prefix, variants, R, info, bool(info.get("in_sample")), error)
 
 
-def align_statistics(path: str, variants: pd.DataFrame, *, keep_ambiguous: bool = True) -> tuple[pd.DataFrame, dict]:
+def align_statistics(path: str, variants: pd.DataFrame, *, keep_ambiguous: bool = True, matched: dict | None = None) -> tuple[pd.DataFrame, dict]:
     """The statistics in `path` of the variants (columns SNP, COUNTED, OTHER), for the counted allele: matched by name and
     alleles, the sign turned where the GWAS counts the other allele. Returns a table with ROW (of `variants`), BETA, SE,
     Z = BETA / SE and N in the order of `variants`, and the counts of the matching. The statistics of a summit sumstats output
     are those that it reports, with the columns of summit.gwas.bundle.Bundle.scale: NOISE, SHARE (see
-    summit.finemap.run.finemap_trait) and DEVIATION."""
+    summit.finemap.run.finemap_trait) and DEVIATION.
+
+    `matched` (a dictionary, empty at first) keeps the matching of a summit sumstats output for its other traits."""
     from ..gwas.bundle import Bundle, parse_trait_spec
     from ..sumstats.sumstats import Sumstats
-    spec, more = parse_trait_spec(path), {}
+    spec = parse_trait_spec(path)
     if spec is not None and spec[1] is not None:
-        b = Bundle(spec[0])
-        frame = b.linear_frame(spec[1])
-        frame = frame[np.isfinite(frame.BETA) & np.isfinite(frame.SE)]
-        stats = SimpleNamespace(snps=frame.SNP.to_numpy(), a1=frame.A1.to_numpy(), a2=frame.A2.to_numpy(), beta=frame.BETA.to_numpy(),
-                                se=frame.SE.to_numpy(), n=frame.N.to_numpy(float))
-        more = dict(zip(("NOISE", "SHARE", "DEVIATION"), b.scale(spec[1], frame.CHR.to_numpy())))
+        matched = {} if matched is None else matched
+        key = str(spec[0])
+        if key not in matched:
+            b = Bundle(spec[0])
+            v = b.variants
+            matched[key] = b, *_match(variants, v.SNP.to_numpy(), v.A1, v.A2, keep_ambiguous)
+        b, rows, found, sign, counts = matched[key]
+        t = b.traits.index(spec[1])
+        beta, se, n = (np.asarray(b.array(name)[t], dtype=np.float64)[found] for name in ("beta", "se", "n"))
+        table = pd.DataFrame({"ROW": rows, "BETA": sign * beta, "SE": se, "Z": sign * beta / se, "N": n})
+        for name, values in zip(("NOISE", "SHARE", "DEVIATION"), b.scale(spec[1], b.variants.CHR.to_numpy()[found])):
+            table[name] = values
+        table = table[np.isfinite(table.BETA) & np.isfinite(table.SE)].reset_index(drop=True)
     else:
         stats = Sumstats.from_file(path, name=str(path), compute_diagnostics=False)
-    axis = dict(CHR="0", BP=0)
-    theirs = pd.DataFrame({"SNP": stats.snps, "COUNTED": pd.Series(stats.a1).str.upper().to_numpy(),
-                           "OTHER": pd.Series(stats.a2).str.upper().to_numpy(), **axis})
+        rows, found, sign, counts = _match(variants, stats.snps, stats.a1, stats.a2, keep_ambiguous)
+        beta, se = sign * stats.beta[found], stats.se[found]
+        table = pd.DataFrame({"ROW": rows, "BETA": beta, "SE": se, "Z": beta / se, "N": stats.n[found]})
+    if len(table) < 2:
+        raise RegionError(f"fewer than two of the region's variants are in {path} with matching alleles")
+    return table, dict(counts)
+
+
+def _match(variants: pd.DataFrame, names, first, second, keep_ambiguous: bool):
+    """(rows of `variants`, rows of the statistics, sign for the counted allele, counts of the matching)."""
+    axis, report = dict(CHR="0", BP=0), {}
+    theirs = pd.DataFrame({"SNP": names, "COUNTED": pd.Series(first).str.upper().to_numpy(),
+                           "OTHER": pd.Series(second).str.upper().to_numpy(), **axis})
     ours = pd.DataFrame({"SNP": variants.SNP.astype(str).to_numpy(), "COUNTED": variants.COUNTED.str.upper().to_numpy(),
                          "OTHER": variants.OTHER.str.upper().to_numpy(), **axis})
-    report = {}
     rows, found, flip = match_variants(ours, theirs, how="id", drop_ambiguous=not keep_ambiguous, report=report)
-    if rows.size < 2:
-        raise RegionError(f"fewer than two of the region's variants are in {path} with matching alleles")
     report["n_turned"] = int(flip.sum())
-    sign = np.where(flip, -1.0, 1.0)
-    beta, se = sign * stats.beta[found], stats.se[found]
-    return pd.DataFrame({"ROW": rows, "BETA": beta, "SE": se, "Z": beta / se, "N": stats.n[found],
-                         **{name: values[found] for name, values in more.items()}}), report
+    return rows, found, np.where(flip, -1.0, 1.0), report
 
 
 def trait_tables(region: Region, sumstats: str | None = None, traits=None, *, reference: bool = False,

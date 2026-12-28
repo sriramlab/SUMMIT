@@ -37,8 +37,9 @@ def read_statistics(reference: Reference, sources: dict, *, other_people: bool, 
     first, c = reference.first_variants(), float(reference.manifest["covariate_columns"])
     z = np.full((len(variants), len(sources)), np.nan, dtype=np.float32)
     people, power, records = np.zeros(len(sources)), np.ones((len(reference), len(sources))), []
+    matched: dict = {}
     for t, (name, source) in enumerate(sources.items()):
-        table, counts = align_statistics(source, variants, keep_ambiguous=keep_ambiguous)
+        table, counts = align_statistics(source, variants, keep_ambiguous=keep_ambiguous, matched=matched)
         table = table[np.isfinite(table.Z) & np.isfinite(table.N) & (table.N > c + 1)]
         if not len(table):
             raise ReferenceError(f"{name}: no variant of the reference has a statistic in {source}")
@@ -57,7 +58,7 @@ def read_statistics(reference: Reference, sources: dict, *, other_people: bool, 
         if few > 0.01:
             log.warn(f"{name}: {few:.1%} of the variants have less than {SAME_SAMPLE:.0%} of the largest N; the noise of variants "
                      "measured in different people is less correlated than the LD says")
-        if not other_people and abs(people[t] / reference.people - 1.0) > 0.01:
+        if not other_people and people[t] > 1.001 * reference.people:
             raise ReferenceError(f"{name}: the statistics have N = {people[t]:.0f} and the LD {reference.people} people; make the "
                                  "reference from the people of the GWAS, or say --reference-ld if they are other people")
     return Statistics(list(sources), z, people, power, records)
@@ -89,12 +90,8 @@ def run_fit(args) -> dict:
         reference = Reference(args.ld)
         log.info(f"{len(reference)} regions, LD of {reference.people} people")
         found = read_statistics(reference, sources, other_people=args.reference_ld, keep_ambiguous=not args.reference_ld, log=log)
-        other = None
-        if args.reference_ld:                        # errors of the LD matrix, for each trait's own strong effects
-            least = np.minimum(found.people[:, None], found.people[None])
-            other = 1.0 / reference.people + 1.0 / least
-        genome = Genome(reference, found.z, reference.first_variants(), other_people=other, threads=_threads(), xp=_arrays(args.device),
-                        log=log)
+        genome = Genome(reference, found.z, ld_error=ld_error(found.people, reference.people, args.reference_ld), threads=_threads(),
+                        xp=_arrays(args.device), folder=os.path.dirname(os.path.abspath(args.out)), log=log)
         local = list(genome.fit())
         h2, rg = tables(reference, found, genome, sorted(local, key=lambda item: item[0]))
         for name, table in zip(names, (rg, h2)):
@@ -106,6 +103,16 @@ def run_fit(args) -> dict:
         for name in names:
             log.info(f"wrote {name}")
     return header
+
+
+def ld_error(people: np.ndarray, reference: int, other_people: bool) -> np.ndarray | None:
+    """The noise that differences between the LD of the reference and that of a trait's own people add, per unit of the variance of
+    the strong effects of a region (squared statistic). A trait that is known for n of the reference's N people has 1 / n - 1 / N;
+    with other people it is 1 / n + 1 / N. The errors of two traits are as related as when one trait's people include the other's."""
+    if not other_people and people.min() > 0.999 * reference:
+        return None
+    shared = 1.0 / np.maximum(people[:, None], people[None])
+    return shared + 1.0 / reference if other_people else np.maximum(shared - 1.0 / reference, 0.0)
 
 
 def tables(reference: Reference, found: Statistics, genome: Genome, local: list) -> tuple[pd.DataFrame, pd.DataFrame]:

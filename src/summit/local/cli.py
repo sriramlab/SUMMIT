@@ -30,7 +30,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--sumstats", nargs="+", default=[], metavar="FILE",
                    help="summary statistics: summit sumstats outputs, as PREFIX.sumstats[:TRAIT], or text tables with one trait each")
     f.add_argument("--trait", action="append", metavar="NAME", help="trait(s); repeat or separate with commas (default: all)")
-    f.add_argument("--reference-ld", action="store_true", help="the LD comes from other people than --sumstats")
+    f.add_argument("--reference-ld", action="store_true", help="the LD comes from other people than --sumstats (by default those of --sumstats are among them)")
     f.add_argument("--device", type=device_name, default="cpu", help=DEVICE_HELP)
     f.set_defaults(run=_fit)
     for step in (m, f):

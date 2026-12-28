@@ -12,8 +12,12 @@ taken out, finds it again only if there is evidence for a second effect.
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
+from multiprocessing import get_context
+import os
+import tempfile
 
 import numpy as np
 
@@ -21,6 +25,7 @@ from . import estimates, signals
 from .reference import Reference, Region
 
 FEWEST_ROUNDS, MOST_ROUNDS = 3, 8
+CHUNK = 8                                            # regions that go to a worker at once
 SAME_SIGNAL = 0.1                                    # squared correlation across a border from which two effects are one signal
 KEEP = 0.02                                          # effects less likely than this start anew in the next round
 RIDGE = 1e-3                                         # on the LD, when statistics that are missing are filled in
@@ -32,15 +37,19 @@ MOST_MISSING = 0.5                                   # share of a region's varia
 class Kept:
     """The effects of a region between rounds: the entries (effect, variant, trait) that matter."""
     effects: int
+    variants: int
     at: tuple                                        # effect, variant, trait of each entry
     entries: np.ndarray                              # probability, mean, second (3 x entries)
     evidence: np.ndarray                             # effects x traits: largest log Bayes factor over the sizes
+    held: np.ndarray                                 # traits x traits: products of the fitted means
 
     @classmethod
     def of(cls, s: signals.Signals) -> "Kept":
         real = s.real
         at = np.nonzero((s.probability > signals.SPARSE) & (real[:, None, :] > KEEP))
-        return cls(s.mean.shape[0], at, np.stack([s.probability[at], s.mean[at], s.second[at]]), s.evidence.max(axis=1))
+        total = s.total
+        return cls(*s.mean.shape[:2], at, np.stack([s.probability[at], s.mean[at], s.second[at]]), s.evidence.max(axis=1),
+                   total.T @ total)
 
     def drop(self, effect: int, trait: int) -> None:
         stay = ~((self.at[0] == effect) & (self.at[2] == trait))
@@ -55,7 +64,7 @@ class Kept:
         return signals.Signals(*full, fitted, np.zeros((self.effects, signals.SIZES.size, traits), dtype=S.dtype),
                                np.zeros((S.shape[1], traits), dtype=S.dtype))
 
-    def total(self, variants: int, traits: int) -> tuple[np.ndarray, np.ndarray]:
+    def total(self, traits: int) -> tuple[np.ndarray, np.ndarray]:
         """(variants with an effect, their posterior mean effects on every trait)."""
         rows, place = np.unique(self.at[1], return_inverse=True)
         out = np.zeros((rows.size, traits), dtype=np.float32)
@@ -73,29 +82,15 @@ class Parameters:
     between: np.ndarray                              # variance of the small effects' covariance between regions
 
 
-class Genome:
-    """The statistics `z` (variants of the reference in order x traits, NaN where there is none) of a reference's regions.
-    `other_people`: 1 / people of the reference + 1 / people of the statistics when the reference is of other people."""
+class Work:
+    """The work on single regions, in this process or in a worker. z: variants of the reference in order x traits (an array, or the
+    file that holds it), NaN where there is no statistic; first: the row at which each region starts; ld_error:
+    summit.local.fit.ld_error."""
 
-    def __init__(self, reference: Reference, z: np.ndarray, first: np.ndarray, *, other_people: np.ndarray | None = None,
-                 threads: int = 1, xp=np, log=None) -> None:
-        self.reference, self.z, self.first, self.xp, self.log = reference, z, first, xp, log
-        self.threads = 1 if xp is not np else max(1, threads)
-        self.regions, self.traits = len(reference), z.shape[1]
-        self.after = [reference.neighbour(r) for r in range(self.regions)]
-        self.before = [None] * self.regions
-        place = np.zeros(self.regions, dtype=int)
-        for r, n in enumerate(self.after):
-            if n is not None:
-                self.before[n], place[n] = r, place[r] + 1
-        self.turns = [np.flatnonzero(place % 2 == k) for k in (0, 1)]
-        self.missing = np.zeros((self.regions, self.traits))
-        self.kept: list[Kept | None] = [None] * self.regions
-        self.other_people = other_people
-        self.held = np.zeros((self.regions, self.traits, self.traits))        # m'm of the strong effects, for other_people
-        self.parameters: Parameters | None = None
-
-    # ------------------------------------------------------------ one region
+    def __init__(self, reference: Reference | str, z, first: np.ndarray, ld_error: np.ndarray | None, xp=np) -> None:
+        self.reference = reference if isinstance(reference, Reference) else Reference(reference)
+        self.z = np.load(z, mmap_mode="r+") if isinstance(z, str) else z
+        self.first, self.ld_error, self.xp, self.traits = first, ld_error, xp, self.z.shape[1]
 
     def _statistics(self, r: int) -> np.ndarray:
         return self.z[self.first[r]: self.first[r + 1]]
@@ -103,13 +98,13 @@ class Genome:
     def _directions(self, region: Region, z: np.ndarray) -> np.ndarray:
         return (region.vectors.T @ z).astype(np.float64) / np.sqrt(region.values)[:, None]
 
-    def _fill(self, r: int, region: Region) -> None:
-        """Statistics that are missing get their expectation given the others (the noise has the LD of the reference)."""
+    def _fill(self, r: int, region: Region) -> np.ndarray:
+        """Statistics that are missing get their expectation given the others (the noise has the LD of the reference). Returns the
+        share of each trait's statistics that was missing."""
         z = self._statistics(r)
         absent = np.isnan(z)
-        self.missing[r] = absent.mean(axis=0)
         if not absent.any():
-            return
+            return np.zeros(self.traits)
         from scipy.linalg import cho_factor, cho_solve
         R = region.matrix().astype(np.float64)
         patterns, which = np.unique(absent, axis=1, return_inverse=True)
@@ -120,103 +115,191 @@ class Genome:
             elif gone.any():
                 known = R[np.ix_(~gone, ~gone)] + RIDGE * np.eye(int((~gone).sum()))
                 z[np.ix_(gone, traits)] = R[np.ix_(gone, ~gone)] @ cho_solve(cho_factor(known), z[np.ix_(~gone, traits)])
+        return absent.mean(axis=0)
 
-    def _without_neighbours(self, r: int) -> np.ndarray:
+    def _without_neighbours(self, r: int, before: tuple | None, after: tuple | None) -> np.ndarray:
+        """before, after: (region, Kept) of the neighbours whose strong effects are taken out."""
         z = self._statistics(r)
-        for other, turned in ((self.before[r], True), (self.after[r], False)):
-            if other is None or self.kept[other] is None or not self.kept[other].at[0].size:
+        for side, turned in ((before, True), (after, False)):
+            if side is None or not side[1].at[0].size:
                 continue
-            size = int(self.first[other + 1] - self.first[other])
-            rows, effects = self.kept[other].total(size, self.traits)
+            other, kept = side
+            rows, effects = kept.total(self.traits)
             across = self.reference.across(other if turned else r)
             z = z - (across[rows].T if turned else across[:, rows]) @ effects
         return z
 
-    def _noise(self, r: int) -> np.ndarray:
-        C = self.parameters.noise
-        return C if self.other_people is None else C + self.held[r] * self.other_people
+    def first_look(self, regions) -> tuple:
+        moments, missing = estimates.Moments(self.traits), []
+        for r in regions:
+            region = self.reference.region(r)
+            missing.append(self._fill(r, region))
+            moments.add(self._directions(region, self._statistics(r)), None, region.values + region.outside, estimates.TRIM)
+        return moments, missing
 
-    def _first(self, r: int) -> estimates.Moments:
-        region = self.reference.region(r)
-        self._fill(r, region)
-        out = estimates.Moments(self.traits)
-        out.add(self._directions(region, self._statistics(r)), None, region.values + region.outside, estimates.TRIM)
-        return out
-
-    def _fit(self, r: int, small: np.ndarray, neighbours: bool):
-        region, p, xp = self.reference.region(r), self.parameters, self.xp
+    def _fit(self, r: int, p: Parameters, small, kept, before, after):
+        region, xp = self.reference.region(r), self.xp
         S = region.vectors * np.sqrt(region.values).astype(np.float32)
-        u = self._directions(region, self._without_neighbours(r) if neighbours else self._statistics(r))
-        C = self._noise(r)
+        u = self._directions(region, self._without_neighbours(r, before, after))
+        C = p.noise if self.ld_error is None or kept is None else p.noise + kept.held * self.ld_error
         D = estimates.noise_of(region.values, region.outside, C, p.small, small)
-        start = None if self.kept[r] is None else self.kept[r].start(S, self.traits)
-        found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.sizes, start=start, xp=xp).on_host()
-        self.kept[r] = Kept.of(found)
-        if self.other_people is not None:
-            self.held[r] = found.total.T @ found.total
+        found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.sizes,
+                            start=None if kept is None else kept.start(S, self.traits), xp=xp).on_host()
         return region, u, C, D, found
 
-    def _learn(self, r: int, small: np.ndarray, neighbours: bool):
-        region, u, C, _, found = self._fit(r, small, neighbours)
-        x, moments = u - found.total, estimates.Moments(self.traits)
-        moments.add(x, found.spread, region.values + region.outside, extra=C - self.parameters.noise)
-        own = estimates.regional(x, found.spread, region.values, region.outside, C, self.parameters.small)
-        return moments, own, found.evidence
+    def learn(self, p: Parameters, jobs) -> tuple:
+        """One round for the regions of `jobs`, each (region, its small effects, Kept, neighbour before, neighbour after)."""
+        moments, out = estimates.Moments(self.traits), []
+        for r, small, *kept in jobs:
+            region, u, C, _, found = self._fit(r, p, small, *kept)
+            x = u - found.total
+            moments.add(x, found.spread, region.values + region.outside, extra=C - p.noise)
+            own = estimates.regional(x, found.spread, region.values, region.outside, C, p.small)
+            out.append((r, Kept.of(found), own, found.evidence))
+        return moments, out
 
-    def _estimate(self, r: int, small: np.ndarray, weight: np.ndarray):
-        region, u, C, D, found = self._fit(r, small, True)
-        p = self.parameters
-        own = estimates.regional(u - found.total, found.spread, region.values, region.outside, C, p.small, small)
-        return estimates.estimate(u, D, found, region.values, region.outside, C, p.small, small, own, p.between, weight,
-                                  p.small_variance), found.real.sum(axis=0), region.values.size
+    def estimate(self, p: Parameters, jobs) -> list:
+        """The estimates of the regions of `jobs`, each (region, weight of its own small effects, and as in `learn`)."""
+        out = []
+        for r, weight, small, *kept in jobs:
+            region, u, C, D, found = self._fit(r, p, small, *kept)
+            own = estimates.regional(u - found.total, found.spread, region.values, region.outside, C, p.small, small)
+            e = estimates.estimate(u, D, found, region.values, region.outside, C, p.small, small, own, p.between, weight,
+                                   p.small_variance)
+            out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
+        return out
 
-    # ------------------------------------------------------------ all regions
+    def doubles(self, _, borders) -> list:
+        """The pairs of effects that may be one signal seen from the two sides of a border. borders: (region, Kept, region after it,
+        Kept). Returns ((evidence, region, effect, trait) of the stronger one, the same of the weaker one)."""
+        out = []
+        for r, one, after, two in borders:
+            sides = [self._fitted(r, one), self._fitted(after, two)]
+            (n1, b1, q1), (n2, b2, q2) = sides
+            if not (n1.size and n2.size):
+                continue
+            together = b1.T @ (self.reference.across(r) @ b2)
+            same = (together ** 2 > SAME_SIGNAL * np.outer(q1, q2)) & (n1[1][:, None] == n2[1][None])
+            for i, j in zip(*np.nonzero(same)):
+                a = (float(one.evidence[n1[0, i], n1[1, i]]), r, int(n1[0, i]), int(n1[1, i]))
+                b = (float(two.evidence[n2[0, j], n2[1, j]]), after, int(n2[0, j]), int(n2[1, j]))
+                out.append((a, b) if a[0] >= b[0] else (b, a))
+        return out
 
-    def _map(self, pool, job, order):
-        return zip(order, pool.map(job, order))
+    def _fitted(self, r: int, kept: Kept):
+        """(effect and trait, mean effects of the variants, variance of the fitted statistics) of every effect of a region."""
+        names, column = np.unique(np.stack([kept.at[0], kept.at[2]]), axis=1, return_inverse=True)
+        effects = np.zeros((int(self.first[r + 1] - self.first[r]), names.shape[1]), dtype=np.float32)
+        effects[kept.at[1], column.ravel()] = kept.entries[1]
+        region = self.reference.region(r)
+        return names, effects, np.square((region.vectors * np.sqrt(region.values).astype(np.float32)).T @ effects).sum(axis=0)
+
+
+_WORK: Work | None = None                            # of a worker process
+
+
+def _open(*arguments) -> None:
+    global _WORK
+    from threadpoolctl import threadpool_limits
+    threadpool_limits(1)
+    _WORK = Work(*arguments)
+
+
+def _do(name: str, *arguments):
+    return getattr(_WORK, name)(*arguments)
+
+
+class Genome:
+    """The model of all regions of a reference for the statistics z (see Work). With more than one thread the regions are shared among
+    worker processes; `folder` is where the statistics lie for them while they work."""
+
+    def __init__(self, reference: Reference, z: np.ndarray, *, ld_error: np.ndarray | None = None, threads: int = 1, xp=np,
+                 folder: str | None = None, log=None) -> None:
+        self.reference, self.z, self.log, self.folder = reference, z, log, folder
+        self.first, self.ld_error, self.xp = reference.first_variants(), ld_error, xp
+        self.regions, self.traits = len(reference), z.shape[1]
+        self.threads = 1 if xp is not np else max(1, min(threads, self.regions // CHUNK + 1))
+        self.after = [reference.neighbour(r) for r in range(self.regions)]
+        self.before = [None] * self.regions
+        place = np.zeros(self.regions, dtype=int)
+        for r, n in enumerate(self.after):
+            if n is not None:
+                self.before[n], place[n] = r, place[r] + 1
+        self.turns = [np.flatnonzero(place % 2 == k).tolist() for k in (0, 1)]
+        self.missing = np.zeros((self.regions, self.traits))
+        self.kept: list[Kept | None] = [None] * self.regions
+        self.parameters: Parameters | None = None
+
+    @contextmanager
+    def _workers(self):
+        """run(name of a method of Work, first argument or None, jobs) -> results of the chunks of jobs, in order."""
+        chunks = lambda jobs: [jobs[a: a + CHUNK] for a in range(0, len(jobs), CHUNK)]
+        if self.threads == 1:
+            from threadpoolctl import threadpool_limits
+            work = Work(self.reference, self.z, self.first, self.ld_error, self.xp)
+            with threadpool_limits(1 if self.xp is np else None):
+                yield lambda name, given, jobs: (getattr(work, name)(*given, part) for part in chunks(jobs))
+            return
+        with tempfile.TemporaryDirectory(dir=self.folder, prefix=".summit-local-") as folder:
+            file = os.path.join(folder, "statistics.npy")
+            np.save(file, self.z)
+            with ProcessPoolExecutor(self.threads, mp_context=get_context("spawn"), initializer=_open,
+                                     initargs=(os.fspath(self.reference.path), file, self.first, self.ld_error)) as pool:
+                def run(name, given, jobs):
+                    waiting = [pool.submit(_do, name, *given, part) for part in chunks(jobs)]
+                    return (one.result() for one in waiting)
+                yield run
+
+    def _job(self, r: int, *own, neighbours: bool = True) -> tuple:
+        side = lambda other: (other, self.kept[other]) if neighbours and other is not None else None
+        return (r, *own, self.kept[r], side(self.before[r]), side(self.after[r]))
 
     def fit(self):
         """Learn the parameters, and yield (region, Estimates, signals per trait, directions) of each region."""
-        from threadpoolctl import threadpool_limits
         P, say = self.traits, self.log.info if self.log else (lambda text: None)
-        with threadpool_limits(1 if self.threads > 1 else None, user_api="blas"), ThreadPoolExecutor(self.threads) as pool:
-            moments = estimates.Moments(P)
-            for _, part in self._map(pool, self._first, range(self.regions)):
+        with self._workers() as run:
+            moments, missing = estimates.Moments(P), []
+            for part, absent in run("first_look", (), list(range(self.regions))):
                 moments.merge(part)
+                missing += absent
+            self.missing[:] = missing
             directions = int(moments.count[:, 0, 0].sum())
             if directions < FEW_DIRECTIONS and self.log:
                 self.log.warn(f"the regions have {directions} directions in all; the noise and the small effects are learned from "
                               "them, and that takes the whole genome")
             C, S, S_variance = moments.line()
             self.parameters = Parameters(C, S, S_variance, signals.start_sizes(P), np.zeros((P, P)))
-            small, weight = np.broadcast_to(S, (self.regions, P, P)), np.zeros((self.regions, P, P))
+            small, weight = np.repeat(S[None], self.regions, axis=0), np.zeros((self.regions, P, P))
             for number in range(1, MOST_ROUNDS + 1):
                 before = self.parameters
                 moments, own, own_variance = estimates.Moments(P), *np.zeros((2, self.regions, P, P))
                 evidence = []
-                for turn in self.turns if number > 1 else [np.arange(self.regions)]:
-                    for r, (part, (B, V), found) in self._map(pool, lambda r: self._learn(r, small[r], number > 1), turn):
+                for turn in self.turns if number > 1 else [list(range(self.regions))]:
+                    jobs = [self._job(r, small[r], neighbours=number > 1) for r in turn]
+                    for part, done in run("learn", (before,), jobs):
                         moments.merge(part)
-                        own[r], own_variance[r] = B, V
-                        evidence.append(found)
+                        for r, self.kept[r], (own[r], own_variance[r]), found in done:
+                            evidence.append(found)
                 C, S, S_variance = moments.line()
                 between, weight, small = estimates.pool(own, own_variance, S)
-                sizes = np.stack(list(pool.map(lambda t: _sizes(evidence, before.sizes[:, t], t), range(P))), axis=1)
+                sizes = np.stack([_sizes(evidence, before.sizes[:, t], t) for t in range(P)], axis=1)
                 self.parameters = Parameters(C, S, S_variance, sizes, between)
-                dropped = self._resolve(pool) if number == 1 else 0
+                dropped = self._resolve(run) if number == 1 else 0
                 change = np.abs(C - before.noise).max(), _relative(S, before.small)
                 say(f"round {number}: noise {_range(np.diag(C))}, {(signals.EFFECTS * (1 - sizes[0])).mean():.2f} strong effects per "
                     f"region and trait" + (f", {dropped} seen from two sides of a border" if dropped else ""))
                 if number >= FEWEST_ROUNDS and change[0] < 0.003 and change[1] < 0.02:
                     break
             for turn in self.turns:
-                for r, found in self._map(pool, lambda r: self._estimate(r, small[r], weight[r]), turn):
-                    yield (int(r), *found)
+                jobs = [self._job(r, weight[r], small[r]) for r in turn]
+                for done in run("estimate", (self.parameters,), jobs):
+                    for r, self.kept[r], *found in done:
+                        yield (r, *found)
 
-    def _resolve(self, pool) -> int:
+    def _resolve(self, run) -> int:
         """Drop the weaker of two effects that are one signal seen from the two sides of a border."""
-        borders = [r for r in range(self.regions) if self.after[r] is not None]
-        pairs = [pair for _, found in self._map(pool, self._doubles, borders) for pair in found]
+        borders = [(r, self.kept[r], n, self.kept[n]) for r, n in enumerate(self.after) if n is not None]
+        pairs = [pair for found in run("doubles", (None,), borders) for pair in found]
         gone = set()
         for stronger, weaker in sorted(pairs, key=lambda p: -p[0][0]):
             (_, r1, l1, t), (_, r2, l2, _) = stronger, weaker
@@ -224,28 +307,6 @@ class Genome:
                 gone.add((r2, l2, t))
                 self.kept[r2].drop(l2, t)
         return len(gone)
-
-    def _doubles(self, r: int) -> list:
-        """((evidence, region, effect, trait) of the stronger one, the same of the weaker one) for the border after region r."""
-        sides, after = [], self.after[r]
-        for number in (r, after):
-            k = self.kept[number]
-            names, column = np.unique(np.stack([k.at[0], k.at[2]]), axis=1, return_inverse=True)
-            effects = np.zeros((int(self.first[number + 1] - self.first[number]), names.shape[1]), dtype=np.float32)
-            effects[k.at[1], column.ravel()] = k.entries[1]
-            region = self.reference.region(number)
-            fitted = (region.vectors * np.sqrt(region.values).astype(np.float32)).T @ effects
-            sides.append((names, effects, np.square(fitted).sum(axis=0), k))
-        (n1, b1, q1, k1), (n2, b2, q2, k2) = sides
-        if not (n1.size and n2.size):
-            return []
-        together = b1.T @ (self.reference.across(r) @ b2)
-        out = []
-        for i, j in zip(*np.nonzero((together ** 2 > SAME_SIGNAL * np.outer(q1, q2)) & (n1[1][:, None] == n2[1][None]))):
-            one = (float(k1.evidence[n1[0, i], n1[1, i]]), r, int(n1[0, i]), int(n1[1, i]))
-            two = (float(k2.evidence[n2[0, j], n2[1, j]]), after, int(n2[0, j]), int(n2[1, j]))
-            out.append((one, two) if one[0] >= two[0] else (two, one))
-        return out
 
 
 def _sizes(evidence: list, weights: np.ndarray, t: int) -> np.ndarray:
