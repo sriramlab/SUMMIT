@@ -1594,8 +1594,10 @@ more than 8 effects, up to 64, when all of them are likely to be real.
 the directions, and `x_i = u_i - m_i`. The mean of `x_ik x_jk` is a line in `λ_k` with intercept `c_ij` and slope `s_ij` once what the fits
 took is put back. For one trait that is the posterior variance of `S'β_i`. For two traits it is the noise that the fits hold, `c_ij (d_i + d_j - t_ij)`
 in all, with the degrees of freedom `d_i = tr J_i`, `J_i = S'P_i S D_i^(-1)` the derivative of `m_i` in `u_i`, and `t_ij = tr J_i J_j`. The lines are fitted by weighted
-least squares over the genome. The `σ_ij` of a region are estimated in the same way from its own directions and shrunk to `s_ij`, with the
-variance of `σ_ij` between regions estimated from all of them. Fits and parameters are updated in turns until the parameters settle.
+least squares over the genome. The `σ_ij` of a region are estimated in the same way from its own directions and then shrunk towards `s_ij`. How far regions lie from
+`s_ij` has a distribution of its own for each pair, a mixture of normal distributions around 0 whose weights come from all regions (EM). A few regions that
+differ strongly from the rest can keep their own values that way, while the others borrow from the genome. Fits and parameters are updated in turns until
+the parameters settle. Then the regions whose strong effects still change with those of the regions in LD with them are fitted until they stop.
 
 **The estimate.** The covariance of the strong effects is
 
@@ -1618,24 +1620,42 @@ and the product of the errors of the two fits adds `c_ii c_jj t_ij` once more. W
 enter as noise. The variance of a local heritability also has the posterior variance of `|S'β_i|²` that comes from effects whose existence is in doubt.
 
 **The P value.** The hypothesis is that the strong effects have no covariance and that the small effects of the two traits are unrelated in the region.
-The statistic is `g_ij` plus the region's own estimate of the covariance of the small effects, without the share of the
-genome's `s_ij`. Under the hypothesis this is a normal variable plus a weighted sum of products of two normal variables. The tails of such a sum
-are heavier than those of a normal distribution, so the P value comes from the saddlepoint approximation of its distribution.
+The statistic is `g_ij` plus the region's own estimate of the covariance of the small effects, `Σ_k w_k x_ik x_jk` with its mean under the noise taken off
+and scaled to a covariance, without the share of the genome's `s_ij`. Under the hypothesis `g_ij` is close to normal, and its variance is the one above
+without the terms in `m_i'm_j`, whose expectation is then 0. How far a sum of products strays depends on the size of its factors, which the region shows
+in the sums of squares `Σ_k w_k x_ik²` and `Σ_k w_k x_jk²`. The P value is therefore conditional on these two, each less its regression on the sum of products
+(shared noise moves them together). Under the hypothesis this conditional law hardly depends on the variance of the small effects in the region, which is not
+known well, and where the traits are strongly correlated it gives more power than the plain law of the sum. Its tails come from
+the double saddlepoint approximation of [Skovgaard](https://doi.org/10.2307/3214212). In a region whose products come from only a few directions
+the plain law is used.
 
 **The interval of the correlation.** With `v` the two variances and the covariance, `v̂` their estimates and `W` the covariance matrix of
 the errors, the 95% interval has every correlation `ρ` for which some pair of variances gives `(v̂ - v)'W^(-1)(v̂ - v) ≤ 3.84`. When a variance of 0 is
 among them, every correlation is possible, and none is reported.
 
 **Borders.** The strong effects of a region also show in the statistics of the regions in LD with it. They are taken out there, by the stored
-LD between the regions. The first round has no other regions to go by, and the same signal can appear on both sides of a cut. Of two such effects
-whose fitted statistics are correlated (r² above 0.1), the one that explains less is dropped before the second round.
+LD between the regions. The first round has no other regions to go by, and the same signal can appear on both sides of a cut. Effects whose fitted
+statistics are correlated across a border (r² above 0.1) are therefore compared in the joint model of the regions before the second round. The one that
+explains most stays. Another one stays if what it explains beyond those that do makes a further effect more likely than not, given its prior
+probability, the learned sizes and the number of variants it may be at. The sizes of the effects that stay are refitted together. Two signals in LD with r² above 0.95
+across a border count as one.
 
-**LD from other people.** When the LD comes from N people and the statistics from n, the difference adds noise proportional to the strong effects, `m_i'm_j` times
-`1/n - 1/N` when the n people are among the N, and `1/n + 1/N` when they are others.
+**LD from other people.** When the LD comes from N people and the statistics from n, the difference `E` between the two LD matrices adds the noise `Eβ_i`. With
+`κ = 1/n - 1/N` when the n people are among the N, and `κ = 1/n + 1/N` when they are others,
+
+```text
+Cov(a'Eβ_i, b'Eβ_j) = κ [(a'Rb)(β_i'Rβ_j) + (a'Rβ_j)(b'Rβ_i)]
+```
+
+The first term acts as noise in all directions of the region and enters `c`. The second acts along the effects themselves and enters the variances of the strong parts.
+
+**Missing statistics.** A statistic that is missing gets its expectation given those of the other variants of the region. Its noise is then a combination of
+theirs, and the region has less noise in all by the factor `tr(R_aa^(-1) S_a S_a')/K`, with a the variants that have statistics and K the number of directions. The noise `c_ij` of
+the region is scaled by the smaller of the two traits' factors.
 
 **The cuts.** `summit ldmatrix local` chooses the cuts of a chromosome by dynamic programming. The cost of a cut is the sum of r² between variants on its
 two sides divided by the median of this sum over all places, and the cost of a region is half its squared length in units of `--region-size`.
-Regions have at least 0.4 times this length and, unless the LD is strong all along a stretch, seldom more than 2 or 3 times. A gap without variants counts for at most 0.05 of it.
+Regions have at least 0.4 times this length and at most 10 times, with no more than 20,000 variants. Few are longer than 3 times, where the LD is strong all along a stretch, as around some centromeres. A gap without variants counts for at most 0.05 of the length.
 
 ## Whole-genome predictors
 
