@@ -6,6 +6,7 @@ PREFIX.ldregions/ holds
     snp, chr, bp, counted, other, freq, mac, called, left    its variants, as in summit ldmatrix;
     upper          the correlations above the diagonal, row by row, in units of 1 / 32767;
     values, vectors    the eigenvalues of at least MIN_VALUE and their eigenvectors (variants x directions);
+    small          the eigenvalues below MIN_VALUE, for the fit with the LD of other people;
     outside        for each of these directions v with eigenvalue w, |R_out v|^2 / w: the variance that small effects of
                    the variants of the regions before and after give its whitened statistic, for a variance of 1 each;
     row            their rows in the .bim file;

@@ -1691,7 +1691,8 @@ fixed seed. `C` comes from a first look at all regions that allows for the noise
 
 Traits that miss different variants share less noise than `C` in the directions with small eigenvalues, and the small effects of the variants show less there in any trait with missing ones. Both
 shares are measured. In each region 100 made-up sets of noise and of small effects are filled in with the pattern of each trait, and the mean products of two patterns, within
-classes of the eigenvalue, give the part of `c_ij` and of `λ_k σ_ij` that the two traits have in common. The model uses these in the place of `c_ij` and `λ_k σ_ij`.
+classes of `λ_k + o_k`, give the part of `c_ij` and that of `λ_k σ_ij + o_k s_ij` which the two traits have in common. The model uses these in the place of the whole terms.
+A strong effect at a variant without a statistic is seen only as far as other variants are in LD with it. The estimate lacks the rest, and the standard error does not include it.
 
 **The cuts.** `summit ldmatrix local` chooses the cuts of a chromosome by dynamic programming. The cost of a cut is the sum of r² between variants on its
 two sides divided by the median of this sum over all places, where variants more than 2 Mb apart count when they are in LD as defined under the next heading, and the cost of a region is half its squared length in units of `--region-size`.

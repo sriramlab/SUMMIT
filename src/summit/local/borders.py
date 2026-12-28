@@ -48,7 +48,7 @@ class Side:
         return cls(region, names, effects, fitted, seen, noise,
                    (second * np.maximum(np.square(S, dtype=np.float64).sum(axis=1)[:, None] - along, 0.0)).sum(axis=0),
                    np.log(np.square(chance.sum(axis=0, dtype=np.float64)) / np.maximum(np.square(chance, dtype=np.float64).sum(axis=0), 1e-300)
-                          / len(chance)), likely, same @ (likely * seen ** 2 / noise))
+                          / len(chance)), likely, same @ (likely * seen ** 2 / np.maximum(noise, 1e-300)))
 
 
 @dataclass

@@ -58,7 +58,8 @@ class Spent:
 @dataclass
 class Shares:
     """What two traits have in common in a direction after statistics that were missing were filled in (summit.local.genome.Work): the
-    share of their noise covariance C and that of the covariance of small effects, for each eigenvalue class of BOUNDS."""
+    share of their noise covariance C and that of the covariance of small effects, for each class (BOUNDS) of values + outside. When the
+    variants that one misses are those that the other has, the two shares of the noise can have opposite signs."""
     noise: np.ndarray                                # classes x traits x traits
     small: np.ndarray
 
@@ -68,7 +69,7 @@ class Shares:
         place, out = np.digitize(level, BOUNDS), np.ones((2, BOUNDS.size + 1, *noise.shape[1:]), dtype=np.float32)
         for k in np.unique(place):
             out[:, k] = noise[place == k].mean(axis=0), small[place == k].mean(axis=0)
-        return cls(*np.clip(out, 0.01, 1.0))
+        return cls(np.clip(out[0], -1.0, 1.0), np.clip(out[1], 0.01, 1.0))
 
     def among(self, which: np.ndarray) -> "Shares":
         """For traits of which trait t is like the one at which[t]."""
@@ -76,11 +77,12 @@ class Shares:
 
 
 class Moments:
-    """Sums of products of the traits' statistics by eigenvalue class; adds over regions."""
+    """Sums over the directions of each class of values + outside: of the products of two traits' statistics, of the directions, and of what
+    multiplies C and S in the expected product (`noise` and `small`). They add over regions."""
 
     def __init__(self, traits: int) -> None:
         n = BOUNDS.size + 1
-        self.product, self.count, self.weighted = (np.zeros((n, traits, traits)) for _ in range(3))
+        self.product, self.count, self.noise, self.small = (np.zeros((n, traits, traits)) for _ in range(4))
 
     def add(self, x: np.ndarray, spent: Spent | None, values: np.ndarray, outside: np.ndarray, C=None, S=None, extra=0.0,
             shares: Shares | None = None, known=None) -> None:
@@ -102,30 +104,31 @@ class Moments:
             product = y.T @ y - extra * noise * (b - a)
             if spent is not None:
                 at = order[a:b]
-                lost = C * noise * sum_(spent.df[at].sum(axis=0)) + S * sum_((spent.df[at] * outside[at, None]).sum(axis=0))
+                lost = C * noise * sum_(spent.df[at].sum(axis=0)) + S * small * sum_((spent.df[at] * outside[at, None]).sum(axis=0))
                 product += np.diag(spent.spread[at].sum(axis=0)) + off * spent.part * lost
             self.product[k] += count * product
-            self.count[k] += count * noise * (n.T @ n)
-            self.weighted[k] += count * small * ((n * level[a:b, None]).T @ n)
+            self.count[k] += count * (n.T @ n)
+            self.noise[k] += count * noise * (n.T @ n)
+            self.small[k] += count * small * ((n * level[a:b, None]).T @ n)
 
     def merge(self, other: "Moments") -> None:
-        self.product += other.product
-        self.count += other.count
-        self.weighted += other.weighted
+        for name in ("product", "count", "noise", "small"):
+            getattr(self, name)[:] += getattr(other, name)
 
     def line(self, rounds: int = 20) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(C, S, variance of S): intercept and slope of the mean products in the eigenvalue, weighted by their variance."""
+        """(C, S, variance of S): the mean products as noise C + small S over the classes, weighted by their variance. Where all shares are
+        1 this is a line in the eigenvalue."""
         used = self.count.min(axis=(1, 2)) > 0
-        n, Y = self.count[used], self.product[used] / self.count[used]
-        x = self.weighted[used] / n
+        n = self.count[used]
+        Y, noise, small = self.product[used] / n, self.noise[used] / n, self.small[used] / n
         traits = Y.shape[1]
         C, S = np.eye(traits), np.zeros((traits, traits))
         for _ in range(rounds):
             c, s = np.diag(C), np.maximum(np.diag(S), 0.0)
-            own = c + np.einsum("kii->ki", x) * s
-            w = n / (own[:, :, None] * own[:, None, :] + (C + x * S) ** 2)
-            a, b, d = w.sum(0), (w * x).sum(0), (w * x * x).sum(0)
-            y0, y1 = (w * Y).sum(0), (w * x * Y).sum(0)
+            own = np.einsum("kii->ki", noise) * c + np.einsum("kii->ki", small) * s
+            w = n / (own[:, :, None] * own[:, None, :] + (noise * C + small * S) ** 2)
+            a, b, d = (w * noise * noise).sum(0), (w * noise * small).sum(0), (w * small * small).sum(0)
+            y0, y1 = (w * noise * Y).sum(0), (w * small * Y).sum(0)
             D = a * d - b * b
             C, S = (d * y0 - b * y1) / D, (a * y1 - b * y0) / D
         sd = np.sqrt(np.maximum(np.diag(S), 1e-9))
@@ -149,9 +152,10 @@ def regional(x, spent: Spent, values, outside, C, S, fits=None, shares: Shares |
     place = None if shares is None else np.digitize(values + outside, BOUNDS)
     for a in range(0, values.size, step):
         w, o, y = values[a: a + step], outside[a: a + step], x[a: a + step]
-        own = c + (w + o)[:, None] * s
-        there = w[:, None, None] if shares is None else w[:, None, None] * shares.small[place[a: a + step]]
-        noise = (C if shares is None else C * shares.noise[place[a: a + step]]) + o[:, None, None] * S
+        kept, seen = (1.0, 1.0) if shares is None else (shares.noise[place[a: a + step]], shares.small[place[a: a + step]])
+        there, beyond = w[:, None, None] * seen, o[:, None, None] * seen
+        own = c + np.einsum("kii->ki", there + beyond) * s
+        noise = C * kept + beyond * S
         both = noise + there * S
         weight = there / (own[:, :, None] * own[:, None, :] + both ** 2)
         df = spent.df[a: a + step]
@@ -245,14 +249,14 @@ class Pairs:
         n = np.array([g.size for g in groups], dtype=float)[:, None]
         w, o = (np.array([a[g].mean() for g in groups])[:, None] for a in (values, outside))
         i, j = np.triu_indices(len(C), 1)
-        still = np.diag(C) + o * np.diag(S)
-        kept, own, both = 1.0, w, w                  # of the noise that the two share, and the eigenvalues as their small effects see them
+        kept, own, both = 1.0, 1.0, 1.0              # of the noise that the two share, of the small effects of one, and of those of both
         if shares is not None:
             place, t = np.digitize(values + outside, BOUNDS), np.arange(len(C))
             kept, own, both = (np.stack([a[place[g]].mean(axis=0) for g in groups]) for a in (
                 shares.noise[:, i, j], shares.small[:, t, t], shares.small[:, i, j]))
-            own, both = w * own, w * both
-        assumed, noise = still + own * np.diag(S), C[i, j] * kept + o * S[i, j]
+        still, noise = np.diag(C) + o * own * np.diag(S), C[i, j] * kept + o * both * S[i, j]
+        own, both = w * own, w * both                # the eigenvalues as the small effects see them
+        assumed = still + own * np.diag(S)
         alone, weight = 0.5 * own / assumed ** 2, both / (assumed[:, i] * assumed[:, j] + (noise + both * S[i, j]) ** 2)
         return cls(i, j, n, w, still, noise, alone / (n * own * alone).sum(axis=0), weight / (n * both * weight).sum(axis=0))
 
@@ -440,15 +444,17 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, do
     c, s, r = np.diag(C), np.diag(S), np.maximum(np.diag(small), 0.0)
     traits = np.arange(len(C))
     total = values.sum() if whole is None else float(whole)
-    held, beyond, seen = spent.df.sum(0), (spent.df * outside[:, None]).sum(0), (spent.df * values[:, None]).sum(0)
+    held, seen, n, o = spent.df.sum(0), (spent.df * values[:, None]).sum(0), values.size, float(outside.sum())
     add = lambda a: a[:, None] + a[None]
     product = m.T @ u
-    noise_held, noise_count = add(held), values.size
-    if shares is not None:                           # the same sums, each direction with the share of the noise that the two have there
-        each = shares.noise[np.digitize(values + outside, BOUNDS)]
-        noise_held, noise_count = np.einsum("ki,kij->ij", spent.df, each), each.sum(axis=0)
-        noise_held = noise_held + noise_held.T
-    strong = product + product.T - m.T @ m - spent.part * (C * noise_held + S * add(beyond))
+    # C and S times these: the noise that the fits hold, and all of it
+    fits_hold, all_ = (add(held), add((spent.df * outside[:, None]).sum(0))), (n, o)
+    if shares is not None:                           # the same sums, each direction with what the two traits share there
+        place = np.digitize(values + outside, BOUNDS)
+        each = shares.noise[place], shares.small[place] * outside[:, None, None]
+        fits_hold, all_ = [np.einsum("ki,kij->ij", spent.df, a) for a in each], [a.sum(axis=0) for a in each]
+        fits_hold = [a + a.T for a in fits_hold]
+    strong = product + product.T - m.T @ m - spent.part * (C * fits_hold[0] + S * fits_hold[1])
     left = total - np.minimum(add(seen), 0.9 * total)
     strong[traits, traits] = 2.0 * np.diag(product) - (m * m).sum(0) - spread.sum(0)
     left[traits, traits] = total
@@ -482,8 +488,7 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, do
     share = left * use
     standard = score(strong + share * own, null + np.maximum(2.0 * share * moves, 0.0),
                      Ab + np.maximum(2.0 * share * own_part[2], 0.0), share, squares, pairs, *pairs.unrelated(own, laws))
-    n, o = values.size, float(outside.sum())
-    everywhere = u.T @ u - C * noise_count - S * o
+    everywhere = u.T @ u - C * all_[0] - S * all_[1]
     h = np.maximum(np.diag(everywhere), 0.0)
     flat = C + S * o / max(n, 1)
     f = np.diag(flat)

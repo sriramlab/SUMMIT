@@ -401,3 +401,15 @@ def test_traits_with_one_variant_in_common_have_it_on_the_same_side_of_a_border(
             for effect, trait in side.names.T:
                 stays[side.region, trait] += changes.get(side.region, {}).get((effect, trait), 1.0) != 0.0
     assert (stays.sum(axis=0) == 1).mean() > 0.95 and (stays[1, :draws] == stays[1, draws:]).mean() > 0.95
+
+
+def test_a_trait_without_data_does_not_unsettle_the_border_of_the_others():
+    """Its effects have the size 0; what supports a place is then what the other traits say."""
+    rng = np.random.default_rng(41)
+    S, effects = rng.standard_normal((30, 20)), np.zeros((30, 3))
+    effects[5, :2] = 9.0, 8.0
+    chance = (effects != 0.0).astype(float)
+    chance[7, 2] = 1.0
+    side = borders.Side.of(0, np.array([[0, 0, 0], [0, 1, 2]]), chance, effects, effects ** 2, S, S.T @ effects, np.ones((20, 3)))
+    np.testing.assert_allclose(side.support[:2], (side.seen[:2] ** 2).sum())
+    assert side.support[2] == 0.0

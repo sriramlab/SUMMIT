@@ -20,7 +20,7 @@ from .reference import Reference, ReferenceError
 OUTPUTS = (".local_rg.tsv", ".local_h2.tsv", ".local.json")
 H2_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT", "VARIANTS", "DIRECTIONS", "H2", "SE", "STRONG", "SIGNALS"]
 RG_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT1", "TRAIT2", "COV", "SE", "P", "RG", "RG_LOW", "RG_HIGH", "COV_ALL", "SE_ALL"]
-FEW_PEOPLE = 2000                                    # whose LD is a poor guide to that of others
+FEW_PEOPLE = 5000                                    # whose LD is a poor guide to that of others
 
 
 @dataclass

@@ -175,6 +175,31 @@ def test_traits_that_miss_different_variants_share_what_is_said(study):
                 assert found[-20:].mean() < 0.8
 
 
+@pytest.mark.parametrize("pattern", ["different thirds", "one the odd and one the even variants"])
+def test_the_noise_that_two_traits_share_does_not_depend_on_what_they_miss(study, pattern):
+    """Noise alone in 200 pairs of traits with the correlation 0.6. In the second pattern the filled-in noise of the two has the opposite
+    sign in the directions with small eigenvalues."""
+    from summit.local.genome import Work
+    ld, rng = reference.Reference(study[0] / "ld"), np.random.default_rng(34)
+    first, pair = ld.first_variants(), np.linalg.cholesky([[1.0, 0.6], [0.6, 1.0]])
+    z, n = np.zeros((first[-1], 400), dtype=np.float32), np.arange(first[-1])
+    for r in range(REGIONS):
+        w, v = np.linalg.eigh(ld.region(r).matrix().astype(float))
+        z[first[r]: first[r + 1]] = (v * np.sqrt(np.maximum(w, 0.0))) @ rng.standard_normal((w.size, 400)) @ np.kron(np.eye(200), pair.T)
+    for t in range(2):
+        z[(rng.random(n.size) < 1 / 3) if pattern == "different thirds" else n % 2 == t, t::2] = np.nan
+    work, of_pairs = Work(ld, z, first, None), lambda moments: moments.line()[0][np.arange(0, 400, 2), np.arange(1, 400, 2)].mean()
+    look, _ = work.first_look(list(range(REGIONS)))
+    with_, without = estimates.Moments(400), estimates.Moments(400)
+    for r, which, shares in work.fill_in(look.line()[0], list(range(REGIONS))):
+        region = ld.region(r)
+        u = work._directions(region, work._statistics(r))
+        with_.add(u, None, region.values, region.outside, shares=shares.among(which))
+        without.add(u, None, region.values, region.outside)
+    assert of_pairs(look) == pytest.approx(0.6, abs=0.03) and of_pairs(with_) == pytest.approx(0.6, abs=0.04)
+    assert of_pairs(without) < 0.45
+
+
 def test_small_effects_count_for_all_variants_of_a_region(study, monkeypatch):
     """Also for what the directions with small eigenvalues have, which are left out."""
     from dataclasses import replace
