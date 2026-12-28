@@ -68,10 +68,10 @@ genetic correlation of the trait with the factor, and `SPECIFIC` is the share of
 explains. Exploratory loadings have no standard errors, because their values depend on the rotation.
 
 `LARGEST_BLOCK` is the largest share that one jackknife block contributes to the variance of the heritability
-estimate. When it is above about 0.1, the trait may have a locus with a very strong effect. The standard errors
-are then approximate, and the P value of the test of fit is too often small. This occurs for traits such as LDL
-cholesterol. In large samples, the test also rejects models that differ little from the data. The residual
-genetic correlations show the size of the misfit, and they should be reported with the test.
+estimate. When it is above about 0.1 with 200 blocks, the trait may have a locus with a very strong effect. The
+standard errors are then approximate, and the P value of the test of fit is too often small. This occurs for
+traits such as LDL cholesterol. In large samples, the test also rejects models that differ little from the data.
+The residual genetic correlations show the size of the misfit, and they should be reported with the test.
 
 The fit uses one core and takes seconds. The association statistics of three factors from 13 traits and
 450,000 variants take less than a minute.
@@ -109,7 +109,9 @@ variants of the first file are used, and the others are matched to them by name 
 variants of different files are excluded unless `--keep-ambiguous` is given. The correlation of the noise
 between GWAS with people in common is read from the outputs of `summit sumstats` or, for text tables, from the
 model file. A variant without statistics for some of the traits uses the others. If these do not determine a
-factor, the variant has no statistic for it.
+factor, the variant has no statistic for it. When `--sumstats` contains both outputs of `summit sumstats` and
+text tables, variants that are only in the text tables are left out. When a text table contains a variant name
+several times, only the row with the largest N is used.
 
 ## One trait given others
 

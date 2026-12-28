@@ -144,6 +144,20 @@ def test_traits_of_no_factor_are_not_used(tmp_path):
     assert a.TRAIT.tolist() == TRAITS[:4]
 
 
+@pytest.mark.parametrize("blocks", [22, 60, 200])
+def test_a_dominant_block_is_reported_whatever_the_number_of_blocks(tmp_path, blocks, capsys):
+    G = _matrix(tmp_path, blocks=blocks)
+    fit = ["factor", "fit", *NAMED, "--model"]
+    _run(*fit, tmp_path / "g.model.npz", "--out", tmp_path / "f")
+    assert "jackknife block gives much" not in "".join(capsys.readouterr())
+    replicates = factor_fit.read_matrix(str(tmp_path / "g.model.npz")).replicates.copy()
+    replicates[0, 3, 3] -= 40 * np.abs(replicates[:, 3, 3] - G[3, 3]).max() / np.sqrt(blocks)
+    write_matrix(tmp_path / "one.model.npz", TRAITS, G, replicates, np.eye(8))
+    _run(*fit, tmp_path / "one.model.npz", "--out", tmp_path / "o")
+    text = "".join(capsys.readouterr())
+    assert "much of the variance of the heritability of t3" in text and "(approximate)" in text
+
+
 def test_what_is_refused(tmp_path, capsys):
     _matrix(tmp_path)
     model = tmp_path / "g.model.npz"

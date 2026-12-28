@@ -22,7 +22,6 @@ from . import model as factor_model
 from .model import Design, FactorError
 
 NO_HERITABILITY, WEAK_HERITABILITY = 2.0, 4.0        # estimate over standard error
-ONE_BLOCK = 0.1                                      # share of a trait's jackknife variance from one block that is reported
 OUTPUTS = {"loadings": ".factor.tsv", "fit": ".factor_fit.tsv", "correlations": ".factor_rg.tsv", "residuals": ".factor_residuals.tsv"}
 
 
@@ -46,6 +45,12 @@ class Matrix:
         w = np.delete(self.sizes, b) / (1.0 - self.sizes[b])
         own = np.delete(self.own, b, axis=0)
         return np.einsum("b,bij->ij", w * w / (1.0 - w), np.square(own - np.einsum("b,bij->ij", w, own)))
+
+    @property
+    def usual_block(self) -> float:
+        """The share of one block that chance alone hardly ever exceeds: the largest of B squared normal errors is about 2 log B, and
+        twice that is allowed (0.11 for 200 blocks)."""
+        return 4.0 * np.log(len(self.sizes)) / len(self.sizes)
 
     def largest_block(self) -> np.ndarray:
         """The largest share of one block in the jackknife variance of each trait's heritability."""
@@ -90,7 +95,7 @@ def check_heritability(m: Matrix, log) -> None:
     weak = [t for t, r in zip(m.traits, ratio) if r < WEAK_HERITABILITY]
     if weak:
         log.warn(f"the heritability of {', '.join(weak)} is less than {WEAK_HERITABILITY:.0f} standard errors from 0; the loadings are imprecise")
-    one = [f"{t} ({share:.0%})" for t, share in zip(m.traits, m.largest_block()) if share > ONE_BLOCK]
+    one = [f"{t} ({share:.0%})" for t, share in zip(m.traits, m.largest_block()) if share > m.usual_block]
     if one:
         log.warn(f"one jackknife block gives much of the variance of the heritability of {', '.join(one)}, as when a trait has a very "
                  "strong locus. The P value of the test of fit and the standard errors are then approximate")
@@ -316,7 +321,7 @@ def report(s: Solution, row: dict, log) -> None:
     m, F, full = s.matrix, s.design.factors, s.at_full
     fit_text = "the model has no degree of freedom left, so its fit cannot be tested" if not row["DF"] else \
         f"test of fit: chi-square {row['CHI2']:.1f} with {row['EFFECTIVE_DF']:.1f} effective degrees of freedom ({row['DF']} free entries), P = {show(row['P'])}" + (
-            " (approximate)" if row["LARGEST_BLOCK"] > ONE_BLOCK else "")
+            " (approximate)" if row["LARGEST_BLOCK"] > m.usual_block else "")
     log.info(f"{F} factor(s), {row['PARAMETERS']} parameters; {fit_text}")
     log.info(f"residual genetic correlations: root mean square {row['RESIDUAL_RMS']:.3f}, largest {row['RESIDUAL_LARGEST']:.3f} "
              f"(SE {row['RESIDUAL_SE']:.3f}) between {row['RESIDUAL_PAIR'].replace(',', ' and ')}")
