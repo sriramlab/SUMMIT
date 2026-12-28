@@ -30,10 +30,11 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.6.0. An older installation lacks what later versions added.
+These pages describe version 1.7.0. An older installation lacks what later versions added.
 
 | Version | Added |
 | --- | --- |
+| 1.7.0 | [local heritability and genetic correlation](Local-genetic-correlation.md), `summit ldmatrix local` and `summit fit local` |
 | 1.6.0 | the option `--pairs` for samples with [related individuals](Related-individuals.md), `summit relatives find`, `summit sumstats mixed` for [statistics of mixed-model programs](Input-files.md#statistics-of-mixed-model-programs), and [G×E after whole-genome predictors](GxE-models.md#after-whole-genome-predictors) |
 | 1.5.0 | [whole-genome predictors](Whole-genome-predictors.md), `summit pgs loco` and `summit sumstats --loco` |
 | 1.4.0 | [rare variants](Rare-variants.md) gene by gene, the keyword `genes` |
