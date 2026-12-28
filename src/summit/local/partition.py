@@ -38,8 +38,10 @@ def far(people: int) -> float:
     return max(FAR, 40.0 / people)
 
 
-def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int = 2048, span: int = MAX_SPAN) -> np.ndarray:
-    """LD across the cut before each of the variants (0 for the first)."""
+def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int | None = None, span: int = MAX_SPAN) -> np.ndarray:
+    """LD across the cut before each of the variants (0 for the first). width: variants of a tile, by default as many as a span has."""
+    if width is None:
+        width = int(np.clip(np.median(np.searchsorted(bp, bp + span) - np.arange(bp.size)), 256, 2048))
     step = np.zeros(positions.size + 1)              # what entering a variant adds to the sum
     free = 1.0 / (reader.n - reader.c - 1)
     held, strong = {}, far(reader.n)
