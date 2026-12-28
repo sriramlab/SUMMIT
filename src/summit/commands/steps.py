@@ -32,6 +32,7 @@ class Step:
     build: Callable | None = None           # custom translation: (ctx) -> list of Call
     older: str = ""                         # the older command this step replaces, when it is the flag form
     replaces: bool = True                   # False: the step never replaces existing outputs, so --overwrite is refused
+    resumes: bool = False                   # True: the engine goes on with the files of an earlier run and checks that they fit
     results: tuple[str, ...] = ()           # result tables ("{out}.gxe.results.tsv") that --each concatenates
     split: str = ""                         # the axis --part K/N splits without --each ("" when it cannot); the
                                             # builder reads ctx.args.part, and --out is then OUT.part-K-of-N

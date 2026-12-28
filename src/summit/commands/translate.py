@@ -178,7 +178,8 @@ def plan(ctx: Context, calls: list[Call], state: str, note: str) -> list[str]:
         lines.append(f"  {i}. {call.show()}{label}")
     existing = _existing_outputs(a.out)
     if existing and not a.overwrite:
-        lines.append(f"note: {len(existing)} file(s) already start with {a.out}; the run stops unless --overwrite")
+        lines.append(f"note: {len(existing)} file(s) already start with {a.out}; the run "
+                     + ("goes on with them" if ctx.step.resumes else "stops unless --overwrite"))
     return lines
 
 
@@ -282,7 +283,7 @@ def prepare(ctx: Context) -> list[Call]:
 def existing_outputs_error(ctx: Context) -> str | None:
     """Why the step cannot write under --out (files already there), or None."""
     existing = _existing_outputs(ctx.args.out)
-    if not existing or ctx.args.overwrite:
+    if not existing or ctx.args.overwrite or ctx.step.resumes:
         if ctx.args.out:
             os.environ[_CHECKED_OUT_ENV] = os.path.abspath(ctx.args.out)
         return None

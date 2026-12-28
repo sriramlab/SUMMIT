@@ -35,7 +35,7 @@ def _whole(ctx: Context) -> int:
 route("ldmatrix", "local", {
     "": Step(("local", "matrix"), "the LD of every region of the genome and between neighbours (OUT.ldregions); regions from "
                                   "--regions, or cut where the LD across the cut is small",
-             MATRIX, ("geno", "out"), build=_matrix, split="regions", merge=_whole)},
+             MATRIX, ("geno", "out"), build=_matrix, replaces=False, resumes=True, split="regions", merge=_whole)},
       status=EXPERIMENTAL, note=NOTE)
 route("fit", "local", {
     "": Step(("local", "fit"), "local heritability of every trait and local genetic covariance and correlation of every pair "
