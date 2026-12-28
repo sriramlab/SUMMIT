@@ -4,7 +4,7 @@ import pytest
 from scipy import stats
 
 from summit.finemap import effects as single
-from summit.local import estimates, signals
+from summit.local import borders, estimates, signals
 
 
 def _region(seed, variants=60, people=400, smallest=0.1):
@@ -182,16 +182,16 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
     values, S = _region(13, variants=400, people=3000)
     outside = np.zeros_like(values)
     w = signals.Prior.start(2)
-    between, weight = np.zeros((2, 2)), np.zeros((2, 2))
+    none = np.zeros((2, 2))
     error, variance, wide = [], [], []
     for _ in range(150):
         strong = [(20, np.array([12.0, 9.0]))] if related else [(20, np.array([12.0, 0.0])), (60, np.array([0.0, 9.0]))]
         u, truth = _draw(rng, values, S, C, small, strong)
-        D = estimates.noise_of(values, outside, C, small, small)
+        D = estimates.noise_of(values, outside, C, small, np.diag(small))
         f = signals.fit(S, u, D, w)
         spent = estimates.Spent.of(f, S, D)
         own = estimates.regional(u - f.total, spent, values, outside, C, small)
-        e = estimates.estimate(u, f, spent, values, outside, C, small, small, own, between, weight)
+        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none)
         error.append(e.value - truth)
         variance.append(e.variance)
         wide.append(e.everywhere - truth)
@@ -263,7 +263,57 @@ def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
         big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
         spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
         none = np.zeros((120, 120))
-        e = estimates.estimate(u, f, spent, values, zero, big, none, none, (none, none + 1.0, none), none, none)
+        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none), none)
         scores.append(e.score[np.arange(60), np.arange(60, 120)])
     p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
     assert np.mean(p < 0.05) < 0.065 and np.mean(p < 1e-3) < 0.003
+
+
+def test_regional_values_are_pulled_to_the_genome_as_far_as_the_regions_say():
+    rng = np.random.default_rng(21)
+    V = 0.0057 * rng.gamma(10.0, 0.1, 2200)
+    for truth in (np.zeros(2200), rng.normal(0.0, 0.07, 2200), np.where(rng.random(2200) < 0.03, 0.3, 0.0)):
+        B = 0.1 + truth + rng.normal(0.0, np.sqrt(V))
+        value, variance, weight, between = estimates.pool(B, V, 0.1)
+        error = value - 0.1 - truth
+        assert np.sqrt((error ** 2).mean()) < 0.75 * np.sqrt(V.mean()) and (np.abs(error) < 1.96 * np.sqrt(variance + 1e-5)).mean() > 0.92
+        assert between == pytest.approx((truth ** 2).mean(), abs=0.0025) and (0 <= weight).all() and (weight <= 1).all()
+    far = truth > 0.2                                # one normal law would leave these at a third of their distance
+    assert error[far].mean() > -0.12 and (np.abs(error[far]) < 1.96 * np.sqrt(variance[far])).mean() > 0.6
+
+
+@pytest.mark.parametrize("sizes, kept", [((12.0, 0.0), 1), ((12.0, 12.0), 2), ((40.0, -30.0), 2)])
+def test_effects_on_the_two_sides_of_a_border_are_one_signal_or_two(sizes, kept):
+    rng = np.random.default_rng(23)
+    x = rng.standard_normal((4000, 120))
+    for j in range(1, 120):
+        x[:, j] = 0.9 * x[:, j - 1] + np.sqrt(0.19) * x[:, j]
+    x = (x - x.mean(0)) / x.std(0)
+    R = x.T @ x / len(x)
+    halves, sides = (slice(0, 60), slice(60, 120)), {}
+    root, draws = np.linalg.cholesky(R + 1e-9 * np.eye(120)), 40
+    b = np.zeros(120)
+    b[59], b[61] = sizes                             # the correlation of the two variants is about 0.8
+    z = (R @ b)[:, None] + root @ rng.standard_normal((120, draws))
+    prior = signals.Prior(np.repeat(0.2 ** np.arange(1.0, 9.0)[:, None], draws, axis=1), np.full((9, draws), 1.0 / 9))
+    for r, half in enumerate(halves):
+        values, vectors = np.linalg.eigh(R[half, half])
+        use = values > 0.01
+        S = vectors[:, use] * np.sqrt(values[use])
+        u = vectors[:, use].T @ z[half] / np.sqrt(values[use])[:, None]
+        D = np.ones_like(u)
+        f = signals.fit(S, u, D, prior)
+        names = np.stack(np.nonzero(f.real > 0.02))
+        effects, chance = f.mean[names[0], :, names[1]].T, f.probability[names[0], :, names[1]].T
+        sides[r] = borders.Side.of(r, names, chance, effects, S.T @ effects, D)
+    assert min(side.names.shape[1] for side in sides.values()) >= draws                       # both sides see it
+    changes = borders.weigh(borders.compare(sides[0], sides[1], R[halves[0], halves[1]]), prior)
+    left = np.zeros((2, draws))                      # what the sides' effects explain, as statistics at the two variants
+    count = np.zeros(draws)
+    for r, at in ((0, 59), (1, 1)):
+        for k, (effect, trait) in enumerate(sides[r].names.T):
+            factor = changes.get(r, {}).get((effect, trait), 1.0)
+            left[r, trait] += factor * sides[r].effects[:, k].sum()
+            count[trait] += factor != 0.0
+    assert np.mean(count == kept) > 0.7
+    assert np.allclose(np.median(left, axis=1), sizes, atol=2.5)

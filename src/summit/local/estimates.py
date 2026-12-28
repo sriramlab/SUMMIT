@@ -28,6 +28,7 @@ from .signals import Signals
 BOUNDS = np.exp(np.linspace(np.log(0.1), np.log(1000.0), 46))    # of the eigenvalue classes
 LARGEST, GROUPS = 16, 24                             # directions that enter `score` one by one, and groups of the others
 FEW = 6                                              # directions' worth of products from which `score` uses the sums of squares
+SPREADS = 4.0 ** np.arange(-2, 5)                    # variances of the regions around the genome that `pool` mixes, in sampling variances
 TRIM = 30.0                                          # squared statistics of a direction left out before any fit
 
 
@@ -58,10 +59,11 @@ class Moments:
         n = BOUNDS.size + 1
         self.product, self.count, self.weighted = (np.zeros((n, traits, traits)) for _ in range(3))
 
-    def add(self, x: np.ndarray, spent: Spent | None, values: np.ndarray, outside: np.ndarray, C=None, S=None, extra=0.0) -> None:
+    def add(self, x: np.ndarray, spent: Spent | None, values: np.ndarray, outside: np.ndarray, C=None, S=None, extra=0.0,
+            known=None) -> None:
         """x: directions x traits, the statistics less the strong effects, or before any fit (spent is None, and the largest are
         left out); C, S: the noise and the small effects that the fits were made with; extra: noise that this region has beyond the
-        genome's."""
+        genome's; known: traits that count here."""
         level = values + outside
         order = np.argsort(level, kind="stable")
         place = np.digitize(level[order], BOUNDS)
@@ -69,17 +71,18 @@ class Moments:
         edges = np.flatnonzero(np.r_[True, place[1:] != place[:-1], True])
         keep = (x * x < TRIM).astype(float) if spent is None else np.ones_like(x)
         off = 1.0 - np.eye(x.shape[1])
+        count = 1.0 if known is None else np.outer(known, known).astype(float)
         sum_ = lambda a: a[:, None] + a[None]
         for a, b in zip(edges[:-1], edges[1:]):
             k, y, n = place[a], x[a:b] * keep[a:b], keep[a:b]
-            self.product[k] += y.T @ y - extra * (b - a)
+            product = y.T @ y - extra * (b - a)
             if spent is not None:
                 at = order[a:b]
-                self.product[k][np.diag_indices(x.shape[1])] += spent.spread[at].sum(axis=0)
                 lost = C * sum_(spent.df[at].sum(axis=0)) + S * sum_((spent.df[at] * outside[at, None]).sum(axis=0))
-                self.product[k] += off * spent.part * lost
-            self.count[k] += n.T @ n
-            self.weighted[k] += (n * level[a:b, None]).T @ n
+                product += np.diag(spent.spread[at].sum(axis=0)) + off * spent.part * lost
+            self.product[k] += count * product
+            self.count[k] += count * (n.T @ n)
+            self.weighted[k] += count * ((n * level[a:b, None]).T @ n)
 
     def merge(self, other: "Moments") -> None:
         self.product += other.product
@@ -130,17 +133,31 @@ def regional(x, spent: Spent, values, outside, C, S):
     return top / information, 1.0 / information, squares / information
 
 
-def pool(B: np.ndarray, V: np.ndarray, S: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(how much the small effects' covariance varies between regions; the weight of each region's own value; the covariance to
-    use for each region). B, V: regions x traits x traits from `regional`."""
-    far = (B - S) ** 2
-    far = np.minimum(far, np.maximum(np.quantile(far, 0.99, axis=0), 25.0 * V))    # one region must not set the variation of all
-    between = np.maximum((far - V).mean(axis=0), 0.0)
-    weight = between / (between + V)
-    out = S + weight * (B - S)
-    traits = np.arange(len(S))
-    out[:, traits, traits] = np.maximum(out[:, traits, traits], 0.05 * np.diag(S))
-    return between, weight, out
+def pool(B: np.ndarray, V: np.ndarray, S: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """What the regions' own values B (sampling variances V, from `regional`) say about them together, for one pair of traits: (each
+    region's value, its variance, the weight that B had in it, the mean square of the regions' distances from the genome's S).
+
+    The distances follow a mixture of normal distributions around 0 whose shares are learned from all regions (EM). One normal law
+    would give a few regions that are far from the others the same distrust as noise. The learning starts at that law, so it is
+    left only as far as the regions say."""
+    square = np.square(B - S)
+    clipped = np.minimum(square, np.maximum(np.quantile(square, 0.99), 25.0 * V))    # one region must not set the start
+    scales = np.r_[0.0, np.median(V) * SPREADS]
+    total = scales[:, None] + V
+    fits = -0.5 * (np.log(total) + square / total)
+    fits = np.exp(fits - fits.max(axis=0))
+    share = np.full(scales.size, 0.1 / scales.size)
+    share[np.argmin(np.abs(scales - (clipped - V).mean()))] += 0.9
+    for _ in range(100):
+        part = share[:, None] * fits
+        part /= part.sum(axis=0)
+        share = part.mean(axis=1)
+    part = share[:, None] * fits
+    part /= part.sum(axis=0)
+    weight = scales[:, None] / total
+    moved = weight * (B - S)
+    mean = (part * moved).sum(axis=0)
+    return S + mean, (part * (weight * V + moved ** 2)).sum(axis=0) - mean ** 2, (part * weight).sum(axis=0), float(share @ scales)
 
 
 def score(value, normal, share, squares, values, outside, C, S, small) -> np.ndarray:
@@ -159,7 +176,7 @@ def score(value, normal, share, squares, values, outside, C, S, small) -> np.nda
     n = np.array([g.size for g in groups], dtype=float)[:, None]
     w, o = (np.array([a[g].mean() for g in groups])[:, None] for a in (values, outside))
     i, j = np.triu_indices(len(C), 1)
-    c, s, r = np.diag(C), np.diag(S), np.diag(small)
+    c, s, r = np.diag(C), np.diag(S), np.maximum(np.diag(small), 0.0)
     assumed, here = c + (w + o) * s, c + o * s + w * r
     noise = C[i, j] + o * S[i, j]
     one, two = here[:, i], here[:, j]
@@ -263,8 +280,8 @@ def _saddlepoint(x, normal, a, noise, one, two, n, given=None) -> np.ndarray:
 
 
 def noise_of(values, outside, C, S, small) -> np.ndarray:
-    """directions x traits: the variance of the statistics around the strong effects."""
-    return np.diag(C) + values[:, None] * np.diag(small) + outside[:, None] * np.diag(S)
+    """directions x traits: the variance of the statistics around the strong effects. small: per trait, of this region."""
+    return np.diag(C) + values[:, None] * small + outside[:, None] * np.diag(S)
 
 
 @dataclass
@@ -280,13 +297,13 @@ class Estimates:
     variances_together: np.ndarray                   # [i, j]: of value[i, i] and value[j, j]
 
 
-def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, own, between, weight, slope_variance=0.0,
-             ld_error=None) -> Estimates:
-    """All pairs of traits of one region. small: S of this region (pool); own: what `regional` gives; slope_variance: sampling
-    variance of S (Moments.line); ld_error: summit.local.fit.ld_error (C has the part of it that is noise in all directions)."""
+def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, doubt, own, between, ld_error=None) -> Estimates:
+    """All pairs of traits of one region. small, doubt: the covariance of the region's small effects and its variance; own: what
+    `regional` gives; between: the mean square of the regions' distances from S (`pool`); ld_error: summit.local.fit.ld_error (C has
+    the part of it that is noise in all directions)."""
     m, spread, both = signals.total, spent.spread, spent.both
     own, own_variance, squares = own
-    c, s, r = np.diag(C), np.diag(S), np.diag(small)
+    c, s, r = np.diag(C), np.diag(S), np.maximum(np.diag(small), 0.0)
     traits = np.arange(len(C))
     total = values.sum()
     held, beyond, seen = spent.df.sum(0), (spent.df * outside[:, None]).sum(0), (spent.df * values[:, None]).sum(0)
@@ -315,7 +332,7 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, ow
     noise[traits, traits] = 4.0 * c * A + 4.0 * s * Ao + alone + (0.0 if signals.unsure is None else signals.unsure)
     background = Ab[:, None] * r[None] + Ab[None] * r[:, None]          # with unrelated small effects
     size = float((values * values).sum())
-    variance = noise + (np.outer(r, r) + small ** 2) * size + left ** 2 * (1.0 - weight) * (between + slope_variance)
+    variance = noise + (np.outer(r, r) + small ** 2) * size + left ** 2 * doubt
     use = (between + S ** 2) / (between + S ** 2 + own_variance)
     standard = score(strong + left * use * own, null + background, left * use, squares, values, outside, C, S, small)
     n, o = values.size, float(outside.sum())

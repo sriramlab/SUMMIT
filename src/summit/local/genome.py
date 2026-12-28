@@ -7,9 +7,10 @@ region's statistics first. A round takes turns so that no two regions in LD are 
 of a chromosome go first and those at odd places follow with the new results of the others. The order of the work does not depend
 on the number of threads.
 
-The first round has no other regions to go by, and one signal near a border can show on both sides. Of two such effects whose
-fitted statistics are correlated across the border the one that explains less is dropped, and the next round, with the other one
-taken out, finds it again only if there is evidence for a second effect.
+The first round has no other regions to go by, and one signal near a border can show on both sides. Effects whose fitted
+statistics are correlated across borders are then weighed against each other: the one that explains most stays, and another one stays
+if it explains enough beyond those that do (summit.local.borders). When the parameters have settled, the regions whose effects still
+move with those of the regions next to them are fitted until they do not.
 """
 from __future__ import annotations
 
@@ -22,12 +23,12 @@ import tempfile
 
 import numpy as np
 
-from . import estimates, signals
+from . import borders, estimates, signals
 from .reference import Reference, Region
 
 FEWEST_ROUNDS, MOST_ROUNDS = 3, 8
 CHUNK = 8                                            # regions that go to a worker at once
-SAME_SIGNAL = 0.1                                    # squared correlation across a border from which two effects are one signal
+MOVED, MOST_PASSES = 0.05, 30                        # squared standard errors by which the effects of a region still move; passes over them
 KEEP = 0.02                                          # effects less likely than this start anew in the next round
 RIDGE = 1e-3                                         # on the LD, when statistics that are missing are filled in
 FEW_DIRECTIONS = 20_000
@@ -41,18 +42,20 @@ class Kept:
     variants: int
     at: tuple                                        # effect, variant, trait of each entry
     entries: np.ndarray                              # probability, mean, second (3 x entries)
-    held: np.ndarray                                 # traits x traits: products of the fitted means
 
     @classmethod
     def of(cls, s: signals.Signals) -> "Kept":
         real = s.real
         at = np.nonzero((s.probability > signals.SPARSE) & (real[:, None, :] > KEEP))
-        total = s.total
-        return cls(*s.mean.shape[:2], at, np.stack([s.probability[at], s.mean[at], s.second[at]]), total.T @ total)
+        return cls(*s.mean.shape[:2], at, np.stack([s.probability[at], s.mean[at], s.second[at]]))
 
-    def drop(self, effect: int, trait: int) -> None:
-        stay = ~((self.at[0] == effect) & (self.at[2] == trait))
-        self.at, self.entries = tuple(a[stay] for a in self.at), self.entries[:, stay]
+    def scale(self, factors: dict) -> None:
+        """factors: {(effect, trait): what its size is multiplied by; 0 drops it}."""
+        times = np.ones(self.at[0].size)
+        for (effect, trait), factor in factors.items():
+            times[(self.at[0] == effect) & (self.at[2] == trait)] = factor
+        stay = times != 0.0
+        self.at, self.entries = tuple(a[stay] for a in self.at), (self.entries * np.stack([times != 0.0, times, times ** 2]))[:, stay]
 
     def start(self, S: np.ndarray, traits: int) -> signals.Signals:
         """The effects of each trait, the most likely first: the prior expects them in this order."""
@@ -82,7 +85,7 @@ class Parameters:
     small: np.ndarray                                # S, per variant
     small_variance: np.ndarray
     effects: signals.Prior                           # of the strong effects
-    between: np.ndarray                              # variance of the small effects' covariance between regions
+    between: np.ndarray                              # mean square of the regions' own covariance of small effects around S
 
 
 class Work:
@@ -101,24 +104,28 @@ class Work:
     def _directions(self, region: Region, z: np.ndarray) -> np.ndarray:
         return (region.vectors.T @ z).astype(np.float64) / np.sqrt(region.values)[:, None]
 
-    def _fill(self, r: int, region: Region) -> np.ndarray:
-        """Statistics that are missing get their expectation given the others (the noise has the LD of the reference). Returns the
-        share of each trait's statistics that was missing."""
+    def _fill(self, r: int, region: Region) -> tuple[np.ndarray, np.ndarray]:
+        """Statistics that are missing get their expectation given the others (the noise has the LD of the reference). Returns, per
+        trait, the share of the statistics that was missing, and the share of the noise that is there: the filled ones have none of
+        their own."""
         z = self._statistics(r)
         absent = np.isnan(z)
+        seen = np.ones(self.traits)
         if not absent.any():
-            return np.zeros(self.traits)
-        from scipy.linalg import cho_factor, cho_solve
-        R = region.matrix().astype(np.float64)
+            return np.zeros(self.traits), seen
+        from scipy.linalg import cholesky, solve_triangular
+        R, S = region.matrix().astype(np.float64), region.vectors * np.sqrt(region.values)
         patterns, which = np.unique(absent, axis=1, return_inverse=True)
         for k, gone in enumerate(patterns.T):
             traits = np.flatnonzero(which.ravel() == k)
             if gone.mean() > MOST_MISSING:
-                z[:, traits] = 0.0
+                z[:, traits], seen[traits] = 0.0, 0.0
             elif gone.any():
-                known = R[np.ix_(~gone, ~gone)] + RIDGE * np.eye(int((~gone).sum()))
-                z[np.ix_(gone, traits)] = R[np.ix_(gone, ~gone)] @ cho_solve(cho_factor(known), z[np.ix_(~gone, traits)])
-        return absent.mean(axis=0)
+                root = cholesky(R[np.ix_(~gone, ~gone)] + RIDGE * np.eye(int((~gone).sum())), lower=True)
+                half = lambda b: solve_triangular(root, b, lower=True)
+                z[np.ix_(gone, traits)] = half(R[np.ix_(~gone, gone)]).T @ half(z[np.ix_(~gone, traits)].astype(np.float64))
+                seen[traits] = min(np.square(half(S[~gone])).sum() / region.values.size, 1.0)
+        return absent.mean(axis=0), seen
 
     def _without_others(self, r: int, others: list) -> np.ndarray:
         """others: (region, Kept) of the regions in LD with r whose strong effects are taken out."""
@@ -130,42 +137,57 @@ class Work:
         return z
 
     def first_look(self, regions) -> tuple:
-        moments, missing = estimates.Moments(self.traits), []
+        moments, found = estimates.Moments(self.traits), []
         for r in regions:
             region = self.reference.region(r)
-            missing.append(self._fill(r, region))
-            moments.add(self._directions(region, self._statistics(r)), None, region.values, region.outside)
-        return moments, missing
+            found.append(self._fill(r, region))
+            moments.add(self._directions(region, self._statistics(r)), None, region.values, region.outside, known=found[-1][1] > 0)
+        return moments, found
 
-    def _fit(self, r: int, p: Parameters, small, kept, others, unsure: bool = False):
+    def _fit(self, r: int, p: Parameters, small, seen, kept, others, unsure: bool = False):
         region, xp = self.reference.region(r), self.xp
         S = region.vectors * np.sqrt(region.values).astype(np.float32)
         u = self._directions(region, self._without_others(r, others))
-        C = p.noise if self.ld_error is None or kept is None else p.noise + kept.held * self.ld_error
+        start = None if kept is None else kept.start(S, self.traits)
+        before = np.zeros_like(u) if kept is None else start.total.astype(np.float64)
+        C = p.noise * np.minimum(seen[:, None], seen[None])
+        if self.ld_error is not None:
+            C = C + before.T @ before * self.ld_error
+        C[seen == 0, seen == 0] = 1.0                # a trait that is not known here
         D = estimates.noise_of(region.values, region.outside, C, p.small, small)
-        found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.effects,
-                            start=None if kept is None else kept.start(S, self.traits), unsure=unsure, xp=xp).on_host()
-        return region, u, C, found, estimates.Spent.of(found, S, D)
+        found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.effects, start=start, unsure=unsure,
+                            xp=xp).on_host()
+        moved = float(((found.total - before) ** 2 / D).sum(axis=0).max())
+        return region, u, C, found, estimates.Spent.of(found, S, D), moved
 
     def learn(self, p: Parameters, jobs) -> tuple:
-        """One round for the regions of `jobs`, each (region, its small effects, Kept, regions in LD with it)."""
+        """One round for the regions of `jobs`, each (region, the variances of its small effects, how much of each trait's noise is
+        there, Kept, regions in LD with it)."""
         moments, out = estimates.Moments(self.traits), []
-        for r, small, *kept in jobs:
-            region, u, C, found, spent = self._fit(r, p, small, *kept)
+        for r, small, seen, *kept in jobs:
+            region, u, C, found, spent, moved = self._fit(r, p, small, seen, *kept)
             x = u - found.total
-            moments.add(x, spent, region.values, region.outside, C, p.small, extra=C - p.noise)
+            moments.add(x, spent, region.values, region.outside, C, p.small, extra=C - p.noise, known=seen > 0)
             own = estimates.regional(x, spent, region.values, region.outside, C, p.small)
-            out.append((r, Kept.of(found), own[:2], found.evidence))
+            out.append((r, Kept.of(found), moved, own[:2], found.evidence))
         return moments, out
 
-    def estimate(self, p: Parameters, jobs) -> list:
-        """The estimates of the regions of `jobs`, each (region, weight of its own small effects, and as in `learn`)."""
+    def settle(self, p: Parameters, jobs) -> list:
+        """The effects of the regions of `jobs` (as in `learn`) given those of the others: (region, Kept, how far they moved)."""
         out = []
-        for r, weight, small, *kept in jobs:
-            region, u, C, found, spent = self._fit(r, p, small, *kept, unsure=True)
+        for r, *job in jobs:
+            _, _, _, found, _, moved = self._fit(r, p, *job)
+            out.append((r, Kept.of(found), moved))
+        return out
+
+    def estimate(self, p: Parameters, jobs) -> list:
+        """The estimates of the regions of `jobs`, each (region, covariance of its small effects, the variance of that, and as in
+        `learn`)."""
+        out = []
+        for r, small, doubt, *job in jobs:
+            region, u, C, found, spent, _ = self._fit(r, p, *job, unsure=True)
             own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small)
-            e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, own, p.between, weight,
-                                   p.small_variance, self.ld_error)
+            e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, doubt, own, p.between, self.ld_error)
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
         return out
 
@@ -173,30 +195,23 @@ class Work:
         """The prior of strong effects of each trait: (prior of the last round, evidence of all regions)."""
         return [prior.learn(evidence) for prior, evidence in traits]
 
-    def doubles(self, _, borders) -> list:
-        """The pairs of effects that may be one signal seen from the two sides of a border. borders: (region, Kept, region after it
-        in LD with it, Kept). Returns ((what it explains, region, effect, trait) of the stronger one, the same of the weaker one)."""
-        out = []
-        for r, one, after, two in borders:
-            sides = [self._fitted(r, one), self._fitted(after, two)]
-            (n1, b1, q1), (n2, b2, q2) = sides
-            if not (n1.size and n2.size):
-                continue
-            together = b1.T @ (self.reference.across(r, after) @ b2)
-            same = (together ** 2 > SAME_SIGNAL * np.outer(q1, q2)) & (n1[1][:, None] == n2[1][None])
-            for i, j in zip(*np.nonzero(same)):
-                a = float(q1[i]), r, int(n1[0, i]), int(n1[1, i])
-                b = float(q2[j]), after, int(n2[0, j]), int(n2[1, j])
-                out.append((a, b) if a[0] >= b[0] else (b, a))
-        return out
+    def pool(self, _, pairs) -> list:
+        return [estimates.pool(*pair) for pair in pairs]
 
-    def _fitted(self, r: int, kept: Kept):
-        """(effect and trait, mean effects of the variants, variance of the fitted statistics) of every effect of a region."""
+    def across_borders(self, p: Parameters, jobs) -> list:
+        """What summit.local.borders.weigh needs. jobs: (region, Kept, region after it in LD with it, Kept)."""
+        return [found for r, one, after, two in jobs
+                for found in borders.compare(self._side(r, one, p), self._side(after, two, p), self.reference.across(r, after))]
+
+    def _side(self, r: int, kept: Kept, p: Parameters) -> borders.Side:
         names, column = np.unique(np.stack([kept.at[0], kept.at[2]]), axis=1, return_inverse=True)
-        effects = np.zeros((int(self.first[r + 1] - self.first[r]), names.shape[1]), dtype=np.float32)
-        effects[kept.at[1], column.ravel()] = kept.entries[1]
+        variants = int(self.first[r + 1] - self.first[r])
+        chance, effects = np.zeros((2, variants, names.shape[1]), dtype=np.float32)
+        chance[kept.at[1], column.ravel()], effects[kept.at[1], column.ravel()] = kept.entries[0], kept.entries[1]
         region = self.reference.region(r)
-        return names, effects, np.square((region.vectors * np.sqrt(region.values).astype(np.float32)).T @ effects).sum(axis=0)
+        fitted = (region.vectors * np.sqrt(region.values).astype(np.float32)).T @ effects
+        D = estimates.noise_of(region.values, region.outside, p.noise, p.small, np.diag(p.small))
+        return borders.Side.of(r, names, chance, effects, fitted, D)
 
 
 _WORK: Work | None = None                            # of a worker process
@@ -233,7 +248,7 @@ class Genome:
             taken = {turn[n] for n in self.others[r] if n < r}
             turn[r] = next(k for k in range(len(taken) + 1) if k not in taken)
         self.turns = [np.flatnonzero(turn == k).tolist() for k in range(turn.max() + 1)]
-        self.missing = np.zeros((self.regions, self.traits))
+        self.missing, self.seen = np.zeros((self.regions, self.traits)), np.ones((self.regions, self.traits))
         self.kept: list[Kept | None] = [None] * self.regions
         self.parameters: Parameters | None = None
 
@@ -258,62 +273,91 @@ class Genome:
                 yield run
 
     def _job(self, r: int, *own, alone: bool = False) -> tuple:
-        return (r, *own, self.kept[r], [] if alone else [(n, self.kept[n]) for n in self.others[r]])
+        return (r, *own, self.seen[r], self.kept[r], [] if alone else [(n, self.kept[n]) for n in self.others[r]])
 
     def fit(self):
         """Learn the parameters, and yield (region, Estimates, signals per trait, directions) of each region."""
-        P, say = self.traits, self.log.info if self.log else (lambda text: None)
+        P, R, say = self.traits, self.regions, self.log.info if self.log else (lambda text: None)
         with self._workers() as run:
-            moments, missing = estimates.Moments(P), []
-            for part, absent in run("first_look", (), list(range(self.regions))):
+            moments, found = estimates.Moments(P), []
+            for part, shares in run("first_look", (), list(range(R))):
                 moments.merge(part)
-                missing += absent
-            self.missing[:] = missing
-            directions = int(moments.count[:, 0, 0].sum())
+                found += shares
+            self.missing[:], self.seen[:] = map(np.array, zip(*found))
+            directions = int(moments.count.max(axis=(1, 2)).sum())
             if directions < FEW_DIRECTIONS and self.log:
                 self.log.warn(f"the regions have {directions} directions in all; the noise and the small effects are learned from "
                               "them, and that takes the whole genome")
             C, S, S_variance = moments.line()
             self.parameters = Parameters(C, S, S_variance, signals.Prior.start(P), np.zeros((P, P)))
-            small, weight = np.repeat(S[None], self.regions, axis=0), np.zeros((self.regions, P, P))
+            small, moved = np.repeat(np.diag(S)[None], R, axis=0), np.zeros(R)
             for number in range(1, MOST_ROUNDS + 1):
                 before = self.parameters
-                moments, own, own_variance = estimates.Moments(P), *np.zeros((2, self.regions, P, P))
-                evidence = []
-                for turn in self.turns if number > 1 else [list(range(self.regions))]:
+                moments, own, own_variance, evidence = estimates.Moments(P), *np.zeros((2, R, P, P)), [None] * R
+                for turn in self.turns if number > 1 else [list(range(R))]:
                     jobs = [self._job(r, small[r], alone=number == 1) for r in turn]
                     for part, done in run("learn", (before,), jobs):
                         moments.merge(part)
-                        for r, self.kept[r], (own[r], own_variance[r]), found in done:
-                            evidence.append(found)
+                        for r, self.kept[r], moved[r], (own[r], own_variance[r]), evidence[r] in done:
+                            pass
                 C, S, S_variance = moments.line()
-                between, weight, small = estimates.pool(own, own_variance, S)
-                each = [(before.effects.of([t]), [e[..., [t]] for e in evidence]) for t in range(P)]
+                pooled = self._pool(run, own, own_variance, S, [(t, t) for t in range(P)])
+                small = np.stack([np.maximum(pooled[t, t][0], 0.05 * S[t, t]) for t in range(P)], axis=1)
+                each = [(before.effects.of([t]), [evidence[r][..., [t]] for r in np.flatnonzero(self.seen[:, t])]) for t in range(P)]
                 effects = signals.Prior.join([one for part in run("effects", (None,), each, 1) for one in part])
-                self.parameters = Parameters(C, S, S_variance, effects, between)
-                dropped = self._resolve(run) if number == 1 else 0
+                self.parameters = Parameters(C, S, S_variance, effects, before.between)
+                seen_twice = self._weigh_borders(run) if number == 1 else 0
                 change = np.abs(C - before.noise).max(), (np.abs(S - before.small) / np.sqrt(np.maximum(S_variance, 1e-300))).max()
                 say(f"round {number}: noise {_range(np.diag(C))}, {effects.exists.sum(axis=0).mean():.2f} strong effects per "
-                    f"region and trait" + (f", {dropped} seen from two sides of a border" if dropped else ""))
+                    f"region and trait" + (f", {seen_twice} seen from two sides of a border" if seen_twice else ""))
                 if number >= FEWEST_ROUNDS and change[0] < 0.003 and change[1] < 0.5:
                     break
+            self._settle(run, small, moved)
+            together, doubt, between = np.empty((R, P, P)), np.empty((R, P, P)), np.empty((P, P))
+            for (i, j), (value, variance, weight, spread) in self._pool(run, own, own_variance, S,
+                                                                        list(zip(*np.triu_indices(P)))).items():
+                together[:, i, j] = together[:, j, i] = value
+                doubt[:, i, j] = doubt[:, j, i] = variance + (1.0 - weight) ** 2 * S_variance[i, j]
+                between[i, j] = between[j, i] = spread
+            self.parameters.between = between
             for turn in self.turns:
-                jobs = [self._job(r, weight[r], small[r]) for r in turn]
+                jobs = [self._job(r, together[r], doubt[r], small[r]) for r in turn]
                 for done in run("estimate", (self.parameters,), jobs):
                     for r, self.kept[r], *found in done:
                         yield (r, *found)
 
-    def _resolve(self, run) -> int:
-        """Drop the weaker of two effects that are one signal seen from the two sides of a border."""
-        borders = [(r, self.kept[r], n, self.kept[n]) for r, n in self.pairs]
-        pairs = [pair for found in run("doubles", (None,), borders) for pair in found]
-        gone = set()
-        for stronger, weaker in sorted(pairs, key=lambda p: -p[0][0]):
-            (_, r1, l1, t), (_, r2, l2, _) = stronger, weaker
-            if (r1, l1, t) not in gone and (r2, l2, t) not in gone:
-                gone.add((r2, l2, t))
-                self.kept[r2].drop(l2, t)
-        return len(gone)
+    def _pool(self, run, own, own_variance, S, pairs) -> dict:
+        """estimates.pool for pairs of traits; a region where one of the two is not known has the genome's value."""
+        known = [(self.seen[:, i] > 0) & (self.seen[:, j] > 0) for i, j in pairs]
+        jobs = [(own[at, i, j], own_variance[at, i, j], S[i, j]) for at, (i, j) in zip(known, pairs)]
+        out = {}
+        for at, (i, j), found in zip(known, pairs, (one for part in run("pool", (None,), jobs) for one in part)):
+            whole = [np.full(self.regions, S[i, j]), np.full(self.regions, found[3]), np.zeros(self.regions)]
+            for a, b in zip(whole, found):
+                a[at] = b
+            out[i, j] = *whole, found[3]
+        return out
+
+    def _weigh_borders(self, run) -> int:
+        """Effects that show on both sides of a border: keep what the data of both sides together support. Returns how many go."""
+        jobs = [(r, self.kept[r], n, self.kept[n]) for r, n in self.pairs]
+        found = [one for part in run("across_borders", (self.parameters,), jobs) for one in part]
+        changes = borders.weigh(found, self.parameters.effects)
+        for r, factors in changes.items():
+            self.kept[r].scale(factors)
+        return sum(factor == 0.0 for factors in changes.values() for factor in factors.values())
+
+    def _settle(self, run, small, moved) -> None:
+        """Go on with the regions in LD with others whose effects still move."""
+        for _ in range(MOST_PASSES):
+            active = {n for r in np.flatnonzero(moved > MOVED) for n in (r, *self.others[r]) if self.others[n]}
+            if not active:
+                break
+            moved[:] = 0.0
+            for turn in self.turns:
+                for done in run("settle", (self.parameters,), [self._job(r, small[r]) for r in turn if r in active]):
+                    for r, self.kept[r], moved[r] in done:
+                        pass
 
 
 def _range(values) -> str:
