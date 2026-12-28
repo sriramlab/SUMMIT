@@ -20,7 +20,7 @@ PEOPLE = 10_000
 MAX_SPAN = 2_000_000
 SMALLEST, LARGEST, SPREAD = 0.4, 10.0, 0.5           # SPREAD alone keeps regions short where the LD allows it
 EMPTY = 0.05                                         # most that a gap between two variants adds to the length, per target
-FAR = 0.01                                           # r^2 of a pair of distant variants that counts as LD
+FAR, CHANCE = 0.01, 20.0                             # r^2 of a pair of distant variants that counts as LD (see `linked`)
 FEWEST_VARIANTS, MOST_VARIANTS = 20, 20_000          # of a region; its eigenvectors take time with the cube of their number
 PLACES = 400                                         # candidate cuts per target length
 TARGET = 1_000_000
@@ -33,9 +33,20 @@ def subset(cohort, people: int = PEOPLE):
     return replace(cohort, rows=cohort.rows[np.linspace(0, cohort.rows.size - 1, people).astype(np.int64)])
 
 
-def far(people: int) -> float:
-    """The r^2 from which two distant variants are in LD; no pair of millions gets there by chance."""
-    return max(FAR, 40.0 / people)
+def linked(R: np.ndarray, first, second, people: int) -> np.ndarray:
+    """The pairs of distant variants that are in LD, from their correlations R in some `people` (first, second: LoadedVariants of the
+    rows and columns): r^2 is above FAR, and chance gives such a correlation less than once in e^CHANCE pairs.
+
+    For common variants the latter means r^2 > 2 CHANCE / people. Rare ones correlate as soon as two people happen to carry both.
+    By Bennett's inequality for the sum over people of the products of the two counts, which has the variance V and mostly steps
+    of 1, a deviation t has a probability of at most exp(-V h(t / V)), h(u) = (1 + u) log(1 + u) - u."""
+    out = np.square(R) > FAR
+    i, j = np.nonzero(out)
+    spread = [(v.MAC * (1.0 - v.MAC / (2.0 * v.CALLED))).to_numpy(np.float64) for v in (first.variants, second.variants)]
+    product = spread[0][i] * spread[1][j]
+    u = np.abs(R[i, j]) * people / np.sqrt(product)
+    out[i, j] = product / people * ((1.0 + u) * np.log1p(u) - u) > CHANCE
+    return out
 
 
 def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int | None = None, span: int = MAX_SPAN) -> np.ndarray:
@@ -44,7 +55,7 @@ def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int | None =
         width = int(np.clip(np.median(np.searchsorted(bp, bp + span) - np.arange(bp.size)), 256, 2048))
     step = np.zeros(positions.size + 1)              # what entering a variant adds to the sum
     free = 1.0 / (reader.n - reader.c - 1)
-    held, strong = {}, far(reader.n)
+    held = {}
     tiles = [np.arange(a, min(positions.size, a + width)) for a in range(0, positions.size, width)]
     lookup = {row: k for k, row in enumerate(positions)}
 
@@ -68,10 +79,10 @@ def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int | None =
             R = reader.correlation(first) if k == i else reader.correlation(first, second)
             square = np.square(R, dtype=np.float64)
             distant = (bp[there][None] - bp[here][:, None]) > span
-            linked = square > strong
-            going = bool((distant & linked).any()) if distant.any() else True
+            true = linked(R, first, second, reader.n) if distant.any() else distant
+            going = bool((distant & true).any()) if distant.any() else True
             square -= (1.0 - square) * free
-            square[distant & ~linked] = 0.0
+            square[distant & ~true] = 0.0
             if k == i:
                 square = np.triu(square, 1)
             np.add.at(step, here + 1, square.sum(axis=1))        # the pair counts from just after the first ...

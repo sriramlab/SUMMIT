@@ -133,8 +133,10 @@ def test_ld_across_a_cut_is_the_sum_of_squares(cohort):
     here = np.flatnonzero(chromosome == 1)
     with RegionReader(data) as reader:
         crossing = partition.across(reader, here, position[here], width=64, span=300_000)
-    square = np.square(X[:, here].T @ X[:, here])
-    far = (np.abs(position[here][:, None] - position[here]) > 300_000) & (square < partition.far(len(X)))
+        found = reader.load(here)
+    R = X[:, here].T @ X[:, here]
+    square = np.square(R)
+    far = (np.abs(position[here][:, None] - position[here]) > 300_000) & ~partition.linked(R, found, found, len(X))
     square -= (1.0 - square) / (len(X) - 4)
     square[far] = 0.0
     dense = np.array([square[:s, s:].sum() for s in range(here.size)])
@@ -169,7 +171,32 @@ def test_ld_that_reaches_further_than_the_next_region_is_kept(tmp_path):
     found = reference.Reference(tmp_path / "r")
     assert [list(found.after(k)) for k in range(4)] == [[1, 2], [2], [3], []]
     R = np.corrcoef(G, rowvar=False)
-    np.testing.assert_allclose(found.across(0, 2), R[:40, 80:120], atol=2e-5)
+    across = np.zeros((40, 40))
+    across[30:, :30] = R[30:40, 80:110]              # beyond the next region, only the variants that have LD there
+    np.testing.assert_allclose(found.across(0, 2), across, atol=2e-5)
     region = found.region(2)
-    near = np.r_[np.arange(80), np.arange(120, 160)]
-    np.testing.assert_allclose(region.outside, np.square(R[np.ix_(near, np.arange(80, 120))] @ region.vectors).sum(axis=0) / region.values, rtol=1e-4)
+    near = np.vstack([across, R[40:80, 80:120], R[120:160, 80:120]])
+    np.testing.assert_allclose(region.outside, np.square(near @ region.vectors).sum(axis=0) / region.values, rtol=1e-4)
+
+
+def test_rare_variants_that_share_a_few_people_by_chance_do_not_link_regions(tmp_path):
+    rng = np.random.default_rng(6)
+    n, G = 4000, np.zeros((4000, 900))
+    for j in range(900):                             # three regions of 300 independent variants with about 20 carriers
+        G[rng.choice(n, 20, replace=False), j] = 1
+    R = np.corrcoef(G, rowvar=False)
+    assert np.square(R[:300, 600:]).max() > 0.01
+    regions = pd.DataFrame({"CHR": 1, "START": 1000 * (300 * np.arange(3) + 1), "END": 300_000 * np.arange(1, 4)})
+    regions.to_csv(tmp_path / "regions.txt", sep="\t", index=False)
+
+    def after(name):
+        write_bed(tmp_path / name, G, chrom=np.ones(900, int), pos=1000 * np.arange(1, 901))
+        assert summit("local", "matrix", "--geno", tmp_path / name, "--regions", tmp_path / "regions.txt", "--out", tmp_path / name, "--quiet") == 0
+        return reference.Reference(tmp_path / name)
+    assert [list(after("a").after(k)) for k in range(3)] == [[1], [2], []]
+    G[:, 700] = G[:, 100]                            # a haplotype that most of the carriers of both share
+    G[np.flatnonzero(G[:, 700])[:5], 700] = 0
+    found = after("b")
+    assert [list(found.after(k)) for k in range(3)] == [[1, 2], [2], []]
+    across = found.across(0, 2)
+    assert (across != 0).sum() == 1 and across[100, 100] == pytest.approx(np.corrcoef(G[:, 100], G[:, 700])[0, 1], abs=1e-4)
