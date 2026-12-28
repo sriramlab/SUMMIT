@@ -55,10 +55,14 @@ class Kept:
         self.at, self.entries = tuple(a[stay] for a in self.at), self.entries[:, stay]
 
     def start(self, S: np.ndarray, traits: int) -> signals.Signals:
+        """The effects of each trait, the most likely first: the prior expects them in this order."""
+        likely = np.zeros((self.effects, traits))
+        np.add.at(likely, (self.at[0], self.at[2]), self.entries[0])
+        place = np.argsort(np.argsort(-likely, axis=0, kind="stable"), axis=0, kind="stable")[self.at[0], self.at[2]]
         full = np.zeros((3, self.effects, S.shape[0], traits), dtype=S.dtype)
-        full[(slice(None), *self.at)] = self.entries
+        full[(slice(None), place, *self.at[1:])] = self.entries
         fitted = np.zeros((self.effects, S.shape[1], traits), dtype=S.dtype)
-        for l in np.unique(self.at[0]):
+        for l in np.unique(place):
             fitted[l] = S.T @ full[1, l]
         return signals.Signals(*full, fitted, np.zeros((self.effects, signals.SIZES.size, traits), dtype=S.dtype),
                                np.zeros((S.shape[1], traits), dtype=S.dtype))
@@ -77,7 +81,7 @@ class Parameters:
     noise: np.ndarray                                # C, traits x traits
     small: np.ndarray                                # S, per variant
     small_variance: np.ndarray
-    sizes: np.ndarray                                # 1 + SIZES x traits
+    effects: signals.Prior                           # of the strong effects
     between: np.ndarray                              # variance of the small effects' covariance between regions
 
 
@@ -133,14 +137,14 @@ class Work:
             moments.add(self._directions(region, self._statistics(r)), None, region.values, region.outside)
         return moments, missing
 
-    def _fit(self, r: int, p: Parameters, small, kept, others):
+    def _fit(self, r: int, p: Parameters, small, kept, others, unsure: bool = False):
         region, xp = self.reference.region(r), self.xp
         S = region.vectors * np.sqrt(region.values).astype(np.float32)
         u = self._directions(region, self._without_others(r, others))
         C = p.noise if self.ld_error is None or kept is None else p.noise + kept.held * self.ld_error
         D = estimates.noise_of(region.values, region.outside, C, p.small, small)
-        found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.sizes,
-                            start=None if kept is None else kept.start(S, self.traits), xp=xp).on_host()
+        found = signals.fit(S if xp is np else xp.asarray(S), xp.asarray(u), xp.asarray(D), p.effects,
+                            start=None if kept is None else kept.start(S, self.traits), unsure=unsure, xp=xp).on_host()
         return region, u, C, found, estimates.Spent.of(found, S, D)
 
     def learn(self, p: Parameters, jobs) -> tuple:
@@ -158,7 +162,7 @@ class Work:
         """The estimates of the regions of `jobs`, each (region, weight of its own small effects, and as in `learn`)."""
         out = []
         for r, weight, small, *kept in jobs:
-            region, u, C, found, spent = self._fit(r, p, small, *kept)
+            region, u, C, found, spent = self._fit(r, p, small, *kept, unsure=True)
             own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small)
             e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, own, p.between, weight,
                                    p.small_variance)
@@ -266,7 +270,7 @@ class Genome:
                 self.log.warn(f"the regions have {directions} directions in all; the noise and the small effects are learned from "
                               "them, and that takes the whole genome")
             C, S, S_variance = moments.line()
-            self.parameters = Parameters(C, S, S_variance, signals.start_sizes(P), np.zeros((P, P)))
+            self.parameters = Parameters(C, S, S_variance, signals.Prior.start(P), np.zeros((P, P)))
             small, weight = np.repeat(S[None], self.regions, axis=0), np.zeros((self.regions, P, P))
             for number in range(1, MOST_ROUNDS + 1):
                 before = self.parameters
@@ -280,11 +284,11 @@ class Genome:
                             evidence.append(found)
                 C, S, S_variance = moments.line()
                 between, weight, small = estimates.pool(own, own_variance, S)
-                sizes = np.stack([_sizes(evidence, before.sizes[:, t], t) for t in range(P)], axis=1)
-                self.parameters = Parameters(C, S, S_variance, sizes, between)
+                effects = before.effects.learn(evidence)
+                self.parameters = Parameters(C, S, S_variance, effects, between)
                 dropped = self._resolve(run) if number == 1 else 0
                 change = np.abs(C - before.noise).max(), (np.abs(S - before.small) / np.sqrt(np.maximum(S_variance, 1e-300))).max()
-                say(f"round {number}: noise {_range(np.diag(C))}, {signals.EFFECTS * (1 - sizes[0]).mean():.2f} strong effects per "
+                say(f"round {number}: noise {_range(np.diag(C))}, {effects.exists.sum(axis=0).mean():.2f} strong effects per "
                     f"region and trait" + (f", {dropped} seen from two sides of a border" if dropped else ""))
                 if number >= FEWEST_ROUNDS and change[0] < 0.003 and change[1] < 0.5:
                     break
@@ -305,15 +309,6 @@ class Genome:
                 gone.add((r2, l2, t))
                 self.kept[r2].drop(l2, t)
         return len(gone)
-
-
-def _sizes(evidence: list, weights: np.ndarray, t: int) -> np.ndarray:
-    """Learn the sizes of one trait's effects. Regions with more effects than the others count as that many."""
-    most = max(e.shape[0] for e in evidence)
-    table = np.zeros((len(evidence), most, signals.SIZES.size))
-    for k, e in enumerate(evidence):
-        table[k, : e.shape[0]] = e[..., t]
-    return signals.learn_sizes(table.reshape(-1, signals.SIZES.size), weights)
 
 
 def _range(values) -> str:

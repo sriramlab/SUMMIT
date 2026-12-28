@@ -233,7 +233,7 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, ow
     # little about what a slightly larger statistic would have done, and trace(J), the degrees of freedom, takes its place
     noise = cross(A, c, M, C) + cross(Ao, s, Mo, S) + C ** 2 * add(np.diag(both) + held) + 3.0 * np.outer(c, c) * both
     A, Ao = A + spread.sum(0), Ao + (spread * outside[:, None]).sum(0)
-    noise[traits, traits] = 4.0 * c * A + 4.0 * s * Ao
+    noise[traits, traits] = 4.0 * c * A + 4.0 * s * Ao + (0.0 if signals.unsure is None else signals.unsure)
     background = Ab[:, None] * r[None] + Ab[None] * r[:, None]          # with unrelated small effects
     squares = float((values * values).sum())
     variance = noise + (np.outer(r, r) + small ** 2) * squares + left ** 2 * (1.0 - weight) * (between + slope_variance)

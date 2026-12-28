@@ -156,15 +156,16 @@ def parameters(genome: Genome, found: Statistics, h2: pd.DataFrame, rg: pd.DataF
     """What was learned from the whole genome, for the JSON file."""
     p, names = genome.parameters, found.traits
     total = h2.groupby("TRAIT", sort=False).H2.sum()
-    sizes = {name: dict(none=float(p.sizes[0, t]), **{f"{v:.3g}": float(w) for v, w in zip(signals.SIZES, p.sizes[1:, t]) if w > 1e-4})
-             for t, name in enumerate(names)}
+    effects = {name: dict(per_region=p.effects.exists[:, t].tolist(),
+                          sizes={f"{v:.3g}": float(w) for v, w in zip(signals.SIZES, p.effects.sizes[:, t]) if w > 1e-4})
+               for t, name in enumerate(names)}
     pairs = []
     if len(rg):
         for (one, two), part in rg.groupby(["TRAIT1", "TRAIT2"], sort=False):
             both = float(np.sqrt(max(total[one], 0.0) * max(total[two], 0.0)))
             pairs.append(dict(traits=[one, two], covariance=float(part.COV.sum()), correlation=float(part.COV.sum() / both) if both else None))
     return dict(noise=p.noise.tolist(), small_effects=p.small.tolist(), small_effects_between_regions=p.between.tolist(),
-                effect_sizes=sizes, total_h2={name: float(total[name]) for name in names}, totals=pairs)
+                strong_effects=effects, total_h2={name: float(total[name]) for name in names}, totals=pairs)
 
 
 def _threads() -> int:

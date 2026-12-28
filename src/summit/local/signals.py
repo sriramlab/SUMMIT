@@ -2,10 +2,10 @@
 
 In the eigenbasis of the region's LD the statistics z of a trait become u = values^-1/2 vectors' z, and an effect b at variant j
 gives them the mean b S_j, with S = vectors values^1/2 (variants x directions). Noise and small effects make the directions
-independent with variances D. The strong effects are a sum of single effects (SuSiE), each at one variant or nowhere. Their
-sizes come from a mixture of normal distributions on SIZES whose weights, one set per trait, are learned from the whole genome
-(learn_sizes), so that an effect that noise can explain is taken as noise as often as it should be. No number is fitted to
-one region alone.
+independent with variances D. The strong effects are a sum of single effects (SuSiE), each at one variant or nowhere. How often
+a region has a first effect, a second one and so on, and the distribution of their sizes, a mixture of normal distributions on
+SIZES, are learned for each trait from the whole genome (Prior.learn), so that an effect that noise can explain is taken as noise
+as often as it should be. No number is fitted to one region alone.
 
 Every product is one matrix product for all traits, which is what makes the fit fast on CPUs and GPUs alike. The noise of
 each trait is taken by itself here; the covariance between traits enters in summit.local.estimates.
@@ -36,12 +36,14 @@ class Signals:
     evidence: np.ndarray                             # effects x SIZES x traits: log Bayes factor of each size against none
     spread: np.ndarray                               # directions x traits: posterior variance of the fitted total
     sweeps: int = 0
+    unsure: np.ndarray | None = None                 # traits: posterior variance of what the effects explain, for the effects that
+                                                     # may not exist (see _unsure)
 
     def on_host(self) -> "Signals":
         if isinstance(self.mean, np.ndarray):
             return self
         return Signals(*(getattr(self, name).get() for name in ("probability", "mean", "second", "fitted", "evidence", "spread")),
-                       self.sweeps)
+                       self.sweeps, None if self.unsure is None else self.unsure.get())
 
     def together(self, S: np.ndarray) -> np.ndarray:
         """traits x traits: tr(P_i R P_j R), P the posterior covariance of a trait's effects and R = SS' the LD: the degrees of
@@ -75,34 +77,52 @@ class Signals:
         return self.probability.sum(axis=1)
 
 
-def start_sizes(traits: int) -> np.ndarray:
-    """Weights of no effect and of each size (1 + SIZES x traits) before anything is learned."""
-    out = np.full((1 + SIZES.size, traits), 0.1 / SIZES.size)
-    out[0] = 0.9
-    return out
+@dataclass
+class Prior:
+    """What a region's strong effects are like before its data are seen."""
+    exists: np.ndarray                               # EFFECTS x traits: probability of a first effect, a second one, ...
+    sizes: np.ndarray                                # SIZES x traits: distribution of the size of an effect
+
+    @classmethod
+    def start(cls, traits: int) -> "Prior":
+        return cls(np.repeat(0.5 ** np.arange(1.0, EFFECTS + 1)[:, None], traits, axis=1), np.full((SIZES.size, traits), 1.0 / SIZES.size))
+
+    def of(self, traits) -> "Prior":
+        return Prior(self.exists[:, traits], self.sizes[:, traits])
+
+    def learn(self, evidence: list[np.ndarray], rounds: int = 300) -> "Prior":
+        """The prior that maximizes the likelihood of the effects of all regions (EM). evidence: per region, effects x SIZES x traits.
+        Effects beyond the first EFFECTS exist as often as the last of these."""
+        found = [self._learn(evidence, t, rounds) for t in range(self.sizes.shape[1])]
+        return Prior(*(np.stack(part, axis=1) for part in zip(*found)))
+
+    def _learn(self, evidence, t, rounds):
+        place = np.concatenate([np.minimum(np.arange(len(e)), EFFECTS - 1) for e in evidence])
+        first = np.concatenate([np.arange(len(e)) < EFFECTS for e in evidence])
+        table = np.concatenate([e[..., t] for e in evidence])
+        top = np.maximum(table.max(axis=1), 0.0)
+        none, factor = np.exp(-top), np.exp(table - top[:, None])
+        regions = np.bincount(place[first], minlength=EFFECTS)
+        q, w = self.exists[:, t].copy(), self.sizes[:, t].copy()
+        for _ in range(rounds):
+            part = factor * w * q[place][:, None]
+            part /= part.sum(axis=1, keepdims=True) + (none * (1.0 - q[place]))[:, None]
+            real = part.sum(axis=1)
+            q1 = np.clip(np.bincount(place[first], real[first], EFFECTS) / regions, 1e-6, 1.0 - 1e-6)
+            w1 = np.maximum(part.sum(axis=0) / max(real.sum(), 1e-300), 1e-6)
+            q1, w1 = np.minimum.accumulate(q1), w1 / w1.sum()
+            settled = max(np.abs(q1 - q).max(), (np.abs(w1 - w) * q1.sum()).max()) < 1e-6
+            q, w = q1, w1
+            if settled:
+                break
+        return q, w
 
 
-def learn_sizes(evidence: np.ndarray, weights: np.ndarray, rounds: int = 300) -> np.ndarray:
-    """The weights that maximize the likelihood of all effects of one trait. evidence: effects x SIZES (log Bayes factors)."""
-    top = np.maximum(evidence.max(axis=1, keepdims=True), 0.0)
-    factor = np.concatenate([np.exp(-top), np.exp(evidence - top)], axis=1)
-    w = weights.copy()
-    for _ in range(rounds):
-        part = factor * w
-        new = (part / part.sum(axis=1, keepdims=True)).mean(axis=0)
-        settled = np.abs(new - w).max() < 1e-6
-        w = new
-        if settled:
-            break
-    w = np.maximum(w, 1e-6)
-    return w / w.sum()
-
-
-def fit(S, u, D, weights, *, start: Signals | None = None, xp=np) -> Signals:
-    """The effects of the traits (columns of u) of one region. S: variants x directions; u, D: directions x traits;
-    weights: 1 + SIZES x traits. `start` goes on from an earlier fit."""
-    parts = [_fit(S, u[:, a: a + TRAITS_AT_ONCE], D[:, a: a + TRAITS_AT_ONCE], weights[:, a: a + TRAITS_AT_ONCE],
-                  None if start is None else _of(start, slice(a, a + TRAITS_AT_ONCE)), xp)
+def fit(S, u, D, prior: Prior, *, start: Signals | None = None, unsure: bool = False, xp=np) -> Signals:
+    """The effects of the traits (columns of u) of one region. S: variants x directions; u, D: directions x traits.
+    `start` goes on from an earlier fit; `unsure` also fills in Signals.unsure."""
+    parts = [_fit(S, u[:, a: a + TRAITS_AT_ONCE], D[:, a: a + TRAITS_AT_ONCE], prior.of(slice(a, a + TRAITS_AT_ONCE)),
+                  None if start is None else _of(start, slice(a, a + TRAITS_AT_ONCE)), unsure, xp)
              for a in range(0, u.shape[1], TRAITS_AT_ONCE)]
     return parts[0] if len(parts) == 1 else _join(parts, xp)
 
@@ -125,18 +145,19 @@ def _join(parts: list[Signals], xp) -> Signals:
     effects = max(p.mean.shape[0] for p in parts)
     parts = [_more(p, effects, xp) for p in parts]
     return Signals(*(xp.concatenate([getattr(p, name) for p in parts], axis=-1)
-                     for name in ("probability", "mean", "second", "fitted", "evidence", "spread")), max(p.sweeps for p in parts))
+                     for name in ("probability", "mean", "second", "fitted", "evidence", "spread")), max(p.sweeps for p in parts),
+                   None if parts[0].unsure is None else xp.concatenate([p.unsure for p in parts]))
 
 
-def _fit(S, u, D, weights, start, xp) -> Signals:
+def _fit(S, u, D, prior, start, unsure, xp) -> Signals:
     M, K, T = S.shape[0], S.shape[1], u.shape[1]
     real = S.dtype
     d = xp.asarray(1.0 / D, dtype=real)
     diagonal = (S * S) @ d
     size = xp.asarray(SIZES, dtype=real)[:, None, None]
     shrink = size / (1.0 + size * diagonal)          # SIZES x variants x traits: posterior variance of an effect
-    log_w = xp.log(xp.asarray(weights, dtype=xp.float64))
-    base = (log_w[1:, None, :] - np.log(M)).astype(real) - 0.5 * xp.log1p(size * diagonal)
+    base = xp.asarray(np.log(prior.sizes)[:, None, :] - np.log(M), dtype=real) - 0.5 * xp.log1p(size * diagonal)
+    odds = [xp.asarray(np.log(q), dtype=real) for q in (prior.exists, 1.0 - prior.exists, prior.sizes)]
     if start is None:
         empty = lambda *shape: xp.zeros(shape, dtype=real)
         s = Signals(empty(EFFECTS, M, T), empty(EFFECTS, M, T), empty(EFFECTS, M, T), empty(EFFECTS, K, T),
@@ -145,16 +166,41 @@ def _fit(S, u, D, weights, start, xp) -> Signals:
         s = Signals(*(xp.array(getattr(start, name), dtype=real) for name in ("probability", "mean", "second", "fitted", "evidence")),
                     xp.zeros((K, T), dtype=real))
     while True:
-        s.sweeps += _sweeps(S, u, d, s, shrink, base, log_w, xp)
+        s.sweeps += _sweeps(S, u, d, s, shrink, base, odds, xp)
         effects = s.mean.shape[0]
         if effects >= min(MOST_EFFECTS, M) or float(s.real.min(axis=0).max()) < 0.5:
             break
         s = _more(s, min(2 * effects, MOST_EFFECTS), xp)
     s.spread = xp.maximum((S * S).T @ s.second.sum(axis=0) - (s.fitted ** 2).sum(axis=0), 0.0)
+    if unsure:
+        s.unsure = _unsure(S, u, d, s, shrink, base, odds, xp)
     return s
 
 
-def _sweeps(S, u, d, s: Signals, shrink, base, log_w, xp) -> int:
+def _unsure(S, u, d, s: Signals, shrink, base, odds, xp):
+    """How much what the effects explain, |S'b|^2, varies in their posterior, beyond the 4 |fitted|^2 D of effects that are known to
+    exist. It matters for an effect that the data neither show nor exclude."""
+    length = (S * S).sum(axis=1)[:, None]
+    rest = xp.asarray(u, dtype=xp.float64) - s.fitted.sum(axis=0, dtype=xp.float64)
+    out = xp.zeros(u.shape[1], dtype=xp.float64)
+    for l in range(s.mean.shape[0]):
+        score = S @ (d * (rest + s.fitted[l])).astype(S.dtype)
+        square = score * score
+        yes, no = (part[min(l, EFFECTS - 1)] for part in odds[:2])
+        value = 0.5 * square * shrink + base + yes
+        top = xp.maximum(value.max(axis=(0, 1)), no)
+        p = xp.exp(value - top)
+        p /= p.sum(axis=(0, 1)) + xp.exp(no - top)
+        b2 = shrink * shrink * square                # squared mean of the effect, given its size class and place
+        fourth = (p * (b2 * b2 + 6.0 * b2 * shrink + 3.0 * shrink * shrink)).sum(axis=0)
+        fourth = (length * length * fourth).sum(axis=0, dtype=xp.float64)
+        second = (length * s.second[l]).sum(axis=0, dtype=xp.float64)
+        known = 4.0 * (s.fitted[l] ** 2 / d).sum(axis=0, dtype=xp.float64)
+        out += xp.maximum(fourth - second * second - known, 0.0)
+    return out
+
+
+def _sweeps(S, u, d, s: Signals, shrink, base, odds, xp) -> int:
     """Update every effect given the others until the fitted means settle."""
     total = s.fitted.sum(axis=0, dtype=xp.float64)
     u = xp.asarray(u, dtype=xp.float64)
@@ -162,13 +208,16 @@ def _sweeps(S, u, d, s: Signals, shrink, base, log_w, xp) -> int:
     for sweep in range(1, SWEEPS + 1):
         whole = open_.size == u.shape[1]
         at = slice(None) if whole else xp.asarray(open_)
-        v, b, none, w, here = shrink[..., at], base[..., at], log_w[0, at].astype(S.dtype), d[:, at], total[:, at].copy()
+        v, b, w, here = shrink[..., at], base[..., at], d[:, at], total[:, at].copy()
+        exists, absent, sizes = (part[:, at] for part in odds)
         before = here.copy()
         for l in range(s.mean.shape[0]):
             old = s.fitted[l][:, at].copy()
             score = S @ (w * (u[:, at] - here + old)).astype(S.dtype)
             square = score * score
+            yes, none = exists[min(l, EFFECTS - 1)], absent[min(l, EFFECTS - 1)]
             value = 0.5 * square * v + b
+            value += yes
             top = xp.maximum(value.max(axis=(0, 1)), none)
             p = xp.exp(value - top)
             by_size = p.sum(axis=1)
@@ -180,7 +229,7 @@ def _sweeps(S, u, d, s: Signals, shrink, base, log_w, xp) -> int:
             s.probability[l][:, at] = p.sum(axis=0)
             s.mean[l][:, at] = mean
             s.second[l][:, at] = (pv * v).sum(axis=0) * square + first
-            s.evidence[l][:, at] = xp.log(xp.maximum(by_size, 1e-30)) + top - log_w[1:, at]
+            s.evidence[l][:, at] = xp.log(xp.maximum(by_size, 1e-30)) + top - sizes - yes
             new = S.T @ mean
             s.fitted[l][:, at] = new
             here += new - old

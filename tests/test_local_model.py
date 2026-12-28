@@ -28,7 +28,7 @@ def test_one_effect_matches_the_sum_over_all_variants_and_sizes():
     rng = np.random.default_rng(2)
     u = (S[20] * 7.0 + rng.standard_normal(values.size))[:, None]
     D = (1.0 + 0.05 * values)[:, None]
-    w = signals.start_sizes(1)
+    w = signals.Prior.start(1)
     f = signals.fit(S, u, D, w)
     lead = int(np.argmax(f.probability[:, 20, 0]))
     others = u[:, 0] - f.total[:, 0] + f.fitted[lead, :, 0]
@@ -38,8 +38,8 @@ def test_one_effect_matches_the_sum_over_all_variants_and_sizes():
         for j in range(len(S)):
             V = np.diag(D[:, 0]) + size * np.outer(S[j], S[j])
             logs[k, j] = (-0.5 * np.linalg.slogdet(V)[1] - 0.5 * others @ np.linalg.solve(V, others)
-                          + np.log(w[k + 1, 0] / len(S)))
-    none = -0.5 * np.log(D[:, 0]).sum() - 0.5 * (others ** 2 / D[:, 0]).sum() + np.log(w[0, 0])
+                          + np.log(w.exists[lead, 0] * w.sizes[k, 0] / len(S)))
+    none = -0.5 * np.log(D[:, 0]).sum() - 0.5 * (others ** 2 / D[:, 0]).sum() + np.log(1.0 - w.exists[lead, 0])
     top = max(logs.max(), none)
     p = np.exp(logs - top)
     p /= p.sum() + np.exp(none - top)
@@ -52,7 +52,7 @@ def test_strong_effects_agree_with_the_fine_mapping_fit():
     values, S = _region(3)
     rng = np.random.default_rng(4)
     u = S[10] * 12.0 - S[45] * 9.0 + rng.standard_normal(values.size)
-    f = signals.fit(S, u[:, None], np.ones((values.size, 1)), signals.start_sizes(1))
+    f = signals.fit(S, u[:, None], np.ones((values.size, 1)), signals.Prior.start(1))
     other = single.fit(S @ S.T, S @ u, np.ones(len(S)), effects=5)
     assert np.linalg.norm(f.total[:, 0] - S.T @ other.effects.sum(axis=0)) < 0.5
     assert 1.9 < f.real.sum() < 2.6
@@ -62,10 +62,10 @@ def test_traits_together_or_one_at_a_time_and_going_on_from_an_earlier_fit():
     values, S = _region(5)
     rng = np.random.default_rng(6)
     u = rng.standard_normal((values.size, 4)) + np.outer(S[30], [0.0, 6.0, -10.0, 30.0])
-    D, w = np.ones_like(u), signals.start_sizes(4)
+    D, w = np.ones_like(u), signals.Prior.start(4)
     whole = signals.fit(S, u, D, w)
     for t in range(4):
-        alone = signals.fit(S, u[:, [t]], D[:, [t]], w[:, [t]])
+        alone = signals.fit(S, u[:, [t]], D[:, [t]], w.of([t]))
         assert np.allclose(alone.total[:, 0], whole.total[:, t], atol=1e-6)
     again = signals.fit(S, u, D, w, start=whole)
     assert again.sweeps - whole.sweeps <= 2 and np.allclose(again.total, whole.total, atol=0.05)
@@ -75,7 +75,7 @@ def test_degrees_of_freedom_that_two_fits_share():
     values, S = _region(5)
     rng = np.random.default_rng(6)
     u = rng.standard_normal((values.size, 3)) + np.outer(S[30], [6.0, 8.0, 0.0]) + np.outer(S[5], [5.0, 0.0, 6.0])
-    f = signals.fit(S, u, np.ones_like(u), signals.start_sizes(3))
+    f = signals.fit(S, u, np.ones_like(u), signals.Prior.start(3))
     R, P = S @ S.T, []
     for t in range(3):
         P.append(sum(np.diag(f.second[l, :, t]) - np.outer(f.mean[l, :, t], f.mean[l, :, t]) for l in range(len(f.mean))))
@@ -83,10 +83,35 @@ def test_degrees_of_freedom_that_two_fits_share():
     np.testing.assert_allclose(f.together(S), dense, atol=2e-2 * dense.max())
 
 
+def test_the_error_of_a_heritability_allows_for_effects_that_were_missed():
+    """Effects drawn from the prior of the fit, most of them too small to be found."""
+    values, S = _region(7)
+    rng = np.random.default_rng(8)
+    T = 600
+    number = stats.binom.sf(np.arange(signals.EFFECTS), signals.EFFECTS, 0.1)      # of effects in a region: at least 1, 2, ...
+    w = signals.Prior(np.repeat(number[:, None], T, axis=1), np.repeat(np.eye(signals.SIZES.size)[:, :1] * (1 - 1e-9) + 1e-10, T, axis=1))
+    error, variance, plain = [], [], []
+    for _ in range(4):
+        b = np.zeros((len(S), T))
+        for _ in range(signals.EFFECTS):
+            here = np.flatnonzero(rng.random(T) < 0.1)
+            np.add.at(b, (rng.integers(0, len(S), here.size), here), rng.normal(0, np.sqrt(signals.SIZES[0]), here.size))
+        mean = S.T @ b
+        u = mean + rng.standard_normal(mean.shape)
+        f = signals.fit(S, u, np.ones_like(u), w, unsure=True)
+        m = f.total
+        error.append(2 * (m * u).sum(0) - (m * m).sum(0) - f.spread.sum(0) - (mean ** 2).sum(0))
+        plain.append(4 * ((m * m).sum(0) + f.spread.sum(0)))
+        variance.append(plain[-1] + f.unsure)
+    error, variance, plain = map(np.concatenate, (error, variance, plain))
+    assert abs(error.mean()) < 4 * error.std() / np.sqrt(error.size)
+    assert 0.8 < np.mean(error ** 2) / variance.mean() < 1.05 < np.mean(error ** 2) / plain.mean()
+
+
 def test_sizes_are_learned_from_many_regions():
     values, S = _region(7)
     rng = np.random.default_rng(8)
-    w = signals.start_sizes(2)
+    w = signals.Prior.start(2)
     for _ in range(3):
         kept = []
         rng = np.random.default_rng(9)
@@ -95,10 +120,9 @@ def test_sizes_are_learned_from_many_regions():
             if r % 3 == 0:
                 u[:, 0] += S[rng.integers(len(S))] * rng.normal(0, 10.0)
             kept.append(signals.fit(S, u, np.ones_like(u), w).evidence)
-        w = np.stack([signals.learn_sizes(np.concatenate([k[..., t] for k in kept]), w[:, t]) for t in range(2)], axis=1)
-    effects = signals.EFFECTS * (1.0 - w[0])
-    assert 0.2 < effects[0] < 0.5 and effects[1] < 0.1
-    middle = float(np.exp((w[1:, 0] * np.log(signals.SIZES)).sum() / w[1:, 0].sum()))
+        w = w.learn(kept)
+    assert 0.2 < w.exists[0, 0] < 0.45 and w.exists[1:, 0].sum() < 0.1 and w.exists[:, 1].sum() < 0.1
+    middle = float(np.exp((w.sizes[:, 0] * np.log(signals.SIZES)).sum()))
     assert 40 < middle < 200
 
 
@@ -133,7 +157,7 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
     rng = np.random.default_rng(12)
     values, S = _region(13, variants=400, people=3000)
     outside = np.zeros_like(values)
-    w = signals.start_sizes(2)
+    w = signals.Prior.start(2)
     between, weight = np.zeros((2, 2)), np.zeros((2, 2))
     error, variance, wide = [], [], []
     for _ in range(150):
@@ -177,14 +201,13 @@ def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
     draws, small, zero = 6000, np.zeros((2, 2)), np.zeros_like(values)
     noise = rng.standard_normal((values.size, 2, draws)).transpose(0, 2, 1) @ np.linalg.cholesky(C).T
     one = noise[..., 0] + np.outer(S[40], np.full(draws, size))
-    w = np.zeros((1 + signals.SIZES.size, 1))
-    w[0], w[1] = 0.9, 0.1
+    w = signals.Prior.start(120)
     D = np.ones((values.size, 1))
     scores = []
     for k in range(draws // 60):                     # traits side by side are independent draws of the first or the second trait
         at = slice(60 * k, 60 * (k + 1))
         u = np.concatenate([one[:, at], noise[:, at, 1]], axis=1)
-        f = signals.fit(S, u, np.repeat(D, 120, axis=1), np.repeat(w, 120, axis=1))
+        f = signals.fit(S, u, np.repeat(D, 120, axis=1), w)
         big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
         spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
         none = np.zeros((120, 120))

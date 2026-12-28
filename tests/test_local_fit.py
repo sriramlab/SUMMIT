@@ -85,12 +85,15 @@ def test_a_signal_at_a_border_counts_once(study, result):
 
 
 def test_the_work_does_not_depend_on_threads_or_on_the_order_of_traits(study, result, tmp_path):
-    rg, h2, _ = fit(study[0], tmp_path / "t", "--threads", "3", "--trait", "b,a")
-    one = result[1].set_index(["TRAIT", "REGION"]).H2
-    two = h2.set_index(["TRAIT", "REGION"]).H2
-    np.testing.assert_allclose(one.loc[two.index], two, atol=2e-5)
+    one = result[1].set_index(["TRAIT", "REGION"])
+    _, h2, _ = fit(study[0], tmp_path / "t", "--threads", "3", "--trait", "c,b,a")
+    two = h2.set_index(["TRAIT", "REGION"])
+    np.testing.assert_allclose(one.H2.loc[two.index], two.H2, atol=1e-7)
+    rg, h2, _ = fit(study[0], tmp_path / "s", "--trait", "b,a")       # without c the rounds can stop at another place
+    some = h2.set_index(["TRAIT", "REGION"])
+    assert (np.abs(one.H2.loc[some.index] - some.H2) < 0.5 * some.SE).all()
     ab = result[0][(result[0].TRAIT1 == "a") & (result[0].TRAIT2 == "b")]
-    np.testing.assert_allclose(ab.COV, rg.COV, atol=2e-5)
+    assert (np.abs(ab.COV.to_numpy() - rg.COV.to_numpy()) < 0.5 * rg.SE.to_numpy()).all()
 
 
 def test_variants_without_statistics_are_filled_in(study, result, tmp_path):

@@ -18,7 +18,7 @@ import pandas as pd
 
 PEOPLE = 10_000
 MAX_SPAN = 2_000_000
-SMALLEST, LARGEST, SPREAD = 0.4, 4.0, 0.5
+SMALLEST, LARGEST, SPREAD = 0.4, 10.0, 0.5           # SPREAD alone keeps regions short where the LD allows it
 EMPTY = 0.05                                         # most that a gap between two variants adds to the length, per target
 FAR = 0.01                                           # r^2 of a pair of distant variants that counts as LD
 FEWEST_VARIANTS = 20
