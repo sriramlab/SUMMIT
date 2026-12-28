@@ -25,6 +25,7 @@ matrix that `summit fit quantile --step collect` writes.
 | `PREFIX.phenotypes.longitudinal.json` | [`summit sumstats longitudinal`](Longitudinal-traits.md) |
 | `OUT.matrix.json` | [`summit ldmatrix`](LD-matrices.md) |
 | `OUT.finemap.json` | [`summit finemap`](Fine-mapping.md) |
+| `OUT.ldregions`, a directory, and `OUT.local.json` | [`summit ldmatrix local` and `summit fit local`](Local-genetic-correlation.md) |
 | `OUT.model.npz`, or a fit that reads as one | fits ([Model files](#model-files)) |
 | the directory of polygenic-score weights | [`summit pgs`](Polygenic-scores.md) |
 | `NAME.generalized-gxe-variant-ldscore-v1.npz` | the reference of several contexts ([Multiple environments](Multiple-environments.md)) |

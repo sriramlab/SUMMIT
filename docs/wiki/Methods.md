@@ -1567,6 +1567,76 @@ If the effects of all genes have a mean other than zero, and some people have mo
 others by more than chance, the estimate also takes up a part of the square of that mean. The covariates should therefore
 include the ancestry components and the sequencing batches.
 
+## Local heritability and genetic correlation
+
+`summit fit local` ([Local heritability and genetic correlation](Local-genetic-correlation.md)) works with one region at a
+time and learns some of its parameters from all regions. Let `z_i` be the statistics of trait i at the variants of a region, on
+the scale `z = √n` times the partial correlation, and `R = V Λ V'` the LD matrix. The eigenvalues `λ_k` below 0.1 are left out.
+In the remaining directions the statistics become `u_i = Λ^(-1/2) V' z_i`, and
+
+```text
+u_i = S'β_i + b_i + e_i,     S = V Λ^(1/2)
+Cov(b_ik, b_jk) = λ_k σ_ij,     Cov(e_ik, e_jk) = c_ij + o_k s_ij
+```
+
+with independent directions k. `β_i` are the strong effects, `b_i` holds the small effects of all variants, whose covariance per
+variant is `σ` in this region and `s` on average over the genome, and `c` is the noise that the traits share through common people.
+`o_k` is what small effects outside the region add through LD, `|R_out v_k|²/λ_k`. The local covariance of traits i and
+j is the covariance of their genetic values from the variants of the region. In units of the statistics it is `β_i'Rβ_j + σ_ij Σλ_k`.
+
+**Strong effects.** `β_i` is a sum of single effects ([SuSiE](https://doi.org/10.1111/rssb.12388)), each at one variant with
+equal probability or nowhere. The size of an effect has a normal distribution whose variance is one of nine values from 20 to about 30,000 (the
+noise of a statistic has variance 1). The probabilities of these values and of no effect are estimated for each trait by
+maximum likelihood over the effects of all regions. No parameter of the effects is fitted to one region. There are 8 effects at first
+and up to 64 when the last one is likely to be real.
+
+**Parameters of the genome.** Let `m_i` be the posterior mean of `S'β_i`, `P_i` the posterior covariance of `β_i`, `D_i` the variances of
+the directions, and `x_i = u_i - m_i`. The mean of `x_ik x_jk` is a line in `λ_k` with intercept `c_ij` and slope `s_ij` once what the fits
+took is put back. For one trait that is the posterior variance of `S'β_i`. For two traits it is the noise that the fits hold, `c_ij (d_i + d_j - t_ij)`
+in all, with the degrees of freedom `d_i = tr J_i`, `J_i = S'P_i S D_i^(-1)` the derivative of `m_i` in `u_i`, and `t_ij = tr J_i J_j`. The lines are fitted by weighted
+least squares over the genome. The `σ_ij` of a region are estimated in the same way from its own directions and shrunk to `s_ij`, with the
+variance of `σ_ij` between regions estimated from all of them. Fits and parameters are updated in turns until the parameters settle.
+
+**The estimate.** The covariance of the strong effects is
+
+```text
+g_ij = m_i'u_j + m_j'u_i - m_i'm_j - c_ij (d_i + d_j - t_ij)
+```
+
+The error of `g_ij` contains the errors of the two fits only as their product, so it does not have the shrinkage of the fits. `COV` is `g_ij` plus
+`σ_ij` times the part of `Σλ_k` that the fits do not hold. For one trait the strong part is `2m_i'u_i - m_i'm_i` less the posterior variance.
+
+**Its variance.** For a fit that depends on the statistics of its own trait only, Stein's identity gives the variance of each half and their covariance,
+
+```text
+Var(m_i'e_j - c_ij d_i) = c_jj E|m_i|² + c_ij² E tr J_i²
+Cov(m_i'e_j, m_j'e_i)   = c_ij E m_i'm_j + c_ii c_jj E t_ij
+```
+
+and the product of the errors of the two fits adds `c_ii c_jj t_ij` once more. Where no variant has a clear signal, `J_i` is near 0 and
+`tr J_i²` can be much smaller than its expectation, so `c_ij² d_i` is added too. The small effects that the model leaves in the statistics
+enter as noise.
+
+**The P value.** The hypothesis is that the strong effects have no covariance and that the small effects of the two traits are unrelated in the region.
+The statistic is `g_ij` plus the region's own estimate of the covariance of the small effects, without the share of the
+genome's `s_ij`. Under the hypothesis this is a normal variable plus a weighted sum of products of two normal variables. The tails of such a sum
+are heavier than those of a normal distribution, so the P value comes from the saddlepoint approximation of its distribution.
+
+**The interval of the correlation.** With `v` the two variances and the covariance, `v̂` their estimates and `W` the covariance matrix of
+the errors, the 95% interval has every correlation `ρ` for which some pair of variances gives `(v̂ - v)'W^(-1)(v̂ - v) ≤ 3.84`. When a variance of 0 is
+among them, every correlation is possible, and none is reported.
+
+**Borders.** The strong effects of a region also show in the statistics of the regions in LD with it. They are taken out there, by the stored
+LD between the regions. The first round has no other regions to go by, and the same signal can appear on both sides of a cut. Of two such effects
+whose fitted statistics are correlated (r² above 0.1), the one that explains less is dropped before the second round.
+
+**LD from other people.** When the LD comes from N people and the statistics from n, the difference adds noise proportional to the strong effects, `m_i'm_j` times
+`1/n - 1/N` when the n people are among the N, and `1/n + 1/N` when they are others.
+
+**The cuts.** `summit ldmatrix local` chooses the cuts of a chromosome by dynamic programming. The cost of a cut is the sum of r² between variants on its
+two sides divided by the median of this sum over all places, and the cost of a region is half its squared length in units of `--region-size`.
+Regions have between 0.4 and 4 times this length. A gap without variants counts for at most 0.05 of it.
+
 ## Whole-genome predictors
 
 `summit pgs loco` ([Whole-genome predictors](Whole-genome-predictors.md)) fits, for every trait `y` scaled to variance 1 after its

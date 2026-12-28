@@ -7,6 +7,7 @@ builds the matrix of an admixed sample whose genotypes the analyst cannot read.
 | Command | Makes | Status |
 |---|---|---|
 | `summit ldmatrix` | the LD matrix of the people of a GWAS, with the statistics of the same people | validated |
+| `summit ldmatrix local` | the LD of every region of the genome, for `summit fit local` ([Local genetic correlation](Local-genetic-correlation.md)) | experimental |
 | `summit ldmatrix admixed` | the regional LD matrix composed from reference panels, the GWAS z-scores aligned to it and the predicted variance of the error of each entry | experimental |
 | `summit ldmatrix admixed --step variance` | the residual variance of a second SuSiE fit | experimental |
 

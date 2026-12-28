@@ -17,7 +17,7 @@ typical analysis.
 | Command | What it does |
 |---|---|
 | [`summit ldscore`](LD-scores.md) | computes LD scores, genome-wide or by SNP class, and the LD scores that the keywords below need |
-| [`summit ldmatrix`](LD-matrices.md) | computes the LD matrix of a region for fine-mapping |
+| [`summit ldmatrix`](LD-matrices.md) | computes the LD matrix of a region for fine-mapping, or the LD of every region |
 | [`summit sumstats`](Summary-statistics.md) | runs the GWAS of many traits in one pass over the genotypes |
 | [`summit fit`](Heritability-and-genetic-correlation.md) | estimates h², rg and the other variance-component models |
 | [`summit finemap`](Fine-mapping.md) | finds the variants likely to be behind the associations of a region |
@@ -42,6 +42,7 @@ in every command. A few options of single steps differ, and
 | `quantile` | genetic covariance across the quantiles of a trait, measured through 11 phenotypes derived from its ranks | [Quantile genetics](Quantile-genetics.md) |
 | `longitudinal` | the level of a trait and its change within people, from repeated readings | [Longitudinal traits](Longitudinal-traits.md) |
 | `genes` | rare variants, gene by gene | [Rare variants](Rare-variants.md) |
+| `local` | heritability and genetic correlation of every region of the genome | [Local genetic correlation](Local-genetic-correlation.md) |
 | `loco` | after `summit pgs`: what the variants of each chromosome predict of a trait, for GWAS with more power | [Whole-genome predictors](Whole-genome-predictors.md) |
 | `mixed` | after `summit sumstats`: scale the statistics of BOLT-LMM, REGENIE and similar programs for `summit fit` | [Input files](Input-files.md#statistics-of-mixed-model-programs) |
 | `binary` | 0/1 traits, with logistic GWAS and liability-scale models of one trait or a pair | [Binary traits](Binary-traits-and-PCGC.md) |

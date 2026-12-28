@@ -130,7 +130,7 @@ any. The default is `cpu`. A command that is given `cuda` stops when no GPU can 
 integer arithmetic, so CPU and GPU results agree to rounding. Each GPU product is checked against sums taken directly from the
 genotype codes, recomputed once if a check fails, and the run stops if it fails again. `--device` is an option of
 `summit sumstats`, `summit ldscore`, `summit ldscore gxe` and `summit sumstats gxe`, and of `summit ldmatrix`, `summit finemap`
-and `summit pgs loco`, which use one GPU. Both genotype steps of SUMMIT-GxE, the G×E model of several contexts, take it too
+`summit fit local` and `summit pgs loco`, which use one GPU. Both genotype steps of SUMMIT-GxE, the G×E model of several contexts, take it too
 ([Multiple environments](Multiple-environments.md)). With `summit fit --geno` it applies to the LD scores and the summary
 statistics. The other steps run on the CPU, among them windowed LD scores, the PCGC estimators for binary traits and epistasis.
 GPUs read hard calls, so LD scores from PGEN dosages stay on the CPU as well.
