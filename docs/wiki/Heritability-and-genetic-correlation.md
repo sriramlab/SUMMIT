@@ -21,6 +21,7 @@ the other models in the table.
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, and their correlation | experimental | [Longitudinal traits](Longitudinal-traits.md) |
 | `genes` | variance and genetic correlations that rare variants explain gene by gene, from the output of `summit sumstats genes` | experimental | [Rare variants](Rare-variants.md) |
 | `local` | h² and rg in every region of the genome, from summary statistics and the LD matrices of `summit ldmatrix local` | experimental | [Local genetic correlation](Local-genetic-correlation.md) |
+| `factor` | factors behind the genetic covariance matrix of several traits | experimental | [Factor models](Factor-models.md) |
 | `direct` | h² of direct genetic effects, from sibships | experimental | [Related individuals](Related-individuals.md) |
 | `ancestry` | rg between the effects of alleles inherited from different source populations; `--step test` tests for variance tagged by local ancestry beyond the SNPs | experimental | [Local ancestry](Local-ancestry.md), [Admixed samples, details](SUMMIT-MIX-details.md) |
 

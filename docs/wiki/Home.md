@@ -42,6 +42,7 @@ options](Commands-and-options.md) lists them.
 | `longitudinal` | the level of a trait and its change within people, from repeated readings | [Longitudinal traits](Longitudinal-traits.md) |
 | `genes` | rare variants, gene by gene | [Rare variants](Rare-variants.md) |
 | `local` | heritability and genetic correlation of every region of the genome | [Local genetic correlation](Local-genetic-correlation.md) |
+| `factor` | factors that several traits share, their association statistics, and the statistics of one trait given others | [Factor models](Factor-models.md) |
 | `loco` | with `summit pgs`, predictions of a trait from the variants of each chromosome, which increase the power of a GWAS | [Whole-genome predictors](Whole-genome-predictors.md) |
 | `mixed` | with `summit sumstats`, scaling of the statistics of BOLT-LMM, REGENIE and similar programs for `summit fit` | [Input files](Input-files.md#statistics-of-mixed-model-programs) |
 | `binary` | 0/1 traits, with logistic GWAS and liability-scale models of one trait or a pair | [Binary traits](Binary-traits-and-PCGC.md) |

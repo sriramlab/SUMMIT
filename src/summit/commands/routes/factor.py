@@ -9,7 +9,7 @@ from ..steps import Call, Context, Step, ldscore_file, tokens_for
 
 keyword("factor", "factors shared by several traits, and their association statistics", rank=14)
 
-NOTE = "checked in simulations; compare with a second cohort before relying on it"
+NOTE = "evaluated in simulations only"
 MATRIX = ("sumstats", "ldscores", "annot", "njack", "seed")
 RUN = dict(threads="--threads", quiet="--quiet")
 
@@ -55,6 +55,7 @@ route("fit", "factor", {
       status=EXPERIMENTAL, note=NOTE)
 route("sumstats", "factor", {
     "": Step(("factor", "sumstats"), "association statistics of the factors of --factor PREFIX, the --out of summit fit factor, from the statistics of "
-                                     "the traits (OUT.sumstats, OUT.hits.tsv); no genotypes are read",
+                                     "the traits (OUT.sumstats, OUT.hits.tsv); or, with --model MATRIX --adjust NAME=TRAIT,OTHER,..., those of "
+                                     "one trait given others; no genotypes are read",
              dict(sumstats="--sumstats", out="--out", overwrite="--overwrite", **RUN), ("sumstats", "out"))},
       status=EXPERIMENTAL, note=NOTE)

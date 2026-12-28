@@ -20,10 +20,11 @@ correlation. On a synthetic benchmark it ran faster than plink2 and regenie
 | `genes` | tests of rare variants gene by gene, also after `binary` ([Rare variants](Rare-variants.md)) | experimental |
 | `relatives` | the related pairs' part of the statistics of a GWAS made with another program ([Related individuals](Related-individuals.md#summary-statistics-from-other-programs)) | validated |
 | `mixed` | statistics of BOLT-LMM, REGENIE and similar programs, scaled for `summit fit` ([Input files](Input-files.md#statistics-of-mixed-model-programs)) | experimental |
+| `factor` | statistics of factors that several traits share, or of one trait given others, from the statistics of the traits ([Factor models](Factor-models.md)) | experimental |
 | `ancestry` | effects estimated separately for the alleles inherited from each source population of an admixed sample ([Local ancestry](Local-ancestry.md)) | experimental |
 
-`summit sumstats ancestry` reads phased PGEN files with local-ancestry calls. `summit sumstats ancestry` and
-`summit sumstats longitudinal` have been evaluated in simulations only. `gxe` and `relatives` read PLINK 1 files
+`summit sumstats ancestry` reads phased PGEN files with local-ancestry calls. `summit sumstats ancestry`,
+`summit sumstats longitudinal` and `summit sumstats factor` have been evaluated in simulations only. `gxe` and `relatives` read PLINK 1 files
 only ([Input files](Input-files.md#genotypes)).
 
 ## Options

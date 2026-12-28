@@ -36,6 +36,7 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, from repeated readings |
 | `genes` | tests of rare variants gene by gene, and the variance they explain |
 | `local` | heritability and genetic correlation of every region of the genome |
+| `factor` | factors that several traits share, their association statistics, and the statistics of one trait given others |
 | `loco` | whole-genome predictors of traits by chromosome, which increase the power of a GWAS |
 | `mixed` | statistics of BOLT-LMM, REGENIE and similar programs, scaled for `summit fit` |
 | `binary` | logistic GWAS and liability-scale heritability of 0/1 traits |

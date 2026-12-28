@@ -253,7 +253,7 @@ def _index(gwas, bundle, name="F"):
 
 
 @pytest.mark.parametrize("which", ["plain", "pairs"])
-def test_the_statistics_are_those_of_a_gwas_of_the_index(gwas, tmp_path, which):
+def test_the_statistics_are_those_of_a_gwas_of_the_index(gwas, tmp_path, which, capsys):
     tmp = gwas["tmp"]
     _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", tmp / f"{which}.sumstats", "--out", tmp_path / "s", "--quiet", "--text")
     ours = Bundle(tmp_path / "s.sumstats")
@@ -277,6 +277,7 @@ def test_the_statistics_are_those_of_a_gwas_of_the_index(gwas, tmp_path, which):
     text = pd.read_csv(next((ours.path / "text").iterdir()), sep="\t")
     assert {"P_WITHOUT_ONE", "WITHOUT", "P_HETEROGENEITY"} <= set(text) and set(text.WITHOUT) <= set(gwas["names"])
     _run("report", ours.path)
+    assert "F = " in capsys.readouterr().out
     _run("report", ours.path, "--release-check")
 
 

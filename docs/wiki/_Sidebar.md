@@ -22,6 +22,7 @@
 - [Longitudinal traits](Longitudinal-traits.md)
 - [Rare variants](Rare-variants.md)
 - [Local genetic correlation](Local-genetic-correlation.md)
+- [Factor models](Factor-models.md)
 - [Whole-genome predictors](Whole-genome-predictors.md)
 - [Binary traits](Binary-traits-and-PCGC.md)
 - [Related individuals](Related-individuals.md)

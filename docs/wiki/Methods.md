@@ -19,8 +19,8 @@ pairs of binary and quantitative traits with different context sets in
 
 The table lists the symbols that the sections on heritability (h²), genetic correlation (rg) and G×E share.
 Symbols used in a single section are defined in that section. The sections on kinship, rare variants, local
-heritability, whole-genome predictors, repeated readings and polygenic scores define their own symbols and use
-some of these letters with other meanings.
+heritability, factor models, whole-genome predictors, repeated readings and polygenic scores define their own
+symbols and use some of these letters with other meanings.
 
 | Symbol | Meaning |
 |---|---|
@@ -1798,6 +1798,93 @@ expected by chance in fewer than one in e²⁰ pairs of variants. The second cri
 the people with [Bennett's inequality](https://doi.org/10.1080/01621459.1962.10482149). For common variants, it
 is weaker than the first in samples of more than 4,000 people. Rare variants can reach r² of 0.01 when a few
 people happen to carry both, and the second criterion excludes most of these pairs.
+
+## Factor models
+
+`summit fit factor` and `summit sumstats factor` ([Factor models](Factor-models.md)) describe the genetic
+covariance matrix of several traits by factors and compute association statistics for the factors.
+
+**Model of the matrix.** Let `G` be the genetic covariance matrix of K standardized traits. The model is
+
+```text
+G = L F L' + Ψ
+```
+
+where the K × m matrix `L` contains the loadings of the traits on m factors, `F` contains the correlations
+between the factors, whose genetic variances are 1, and `Ψ` contains the genetic variances that are specific to
+single traits. `Ψ` is diagonal except for the entries of the pairs in `--same`. We estimate the parameters by
+least squares over the entries on and above the diagonal of `Ĝ`, the estimate of `G`, and weight each entry by
+the inverse of its jackknife variance. The specific variances are not constrained to be positive.
+
+For exploratory factors, `F` is the identity matrix in the fit, and m(m - 1)/2 loadings are set to 0, which
+fixes the rotation without restricting `L L'`. The loadings are then rotated by the direct oblimin criterion.
+
+**Standard errors.** The model is fitted again without each jackknife block, with the weights recomputed from the
+other blocks. The delete-one values of all reported quantities give their standard errors. The exploratory
+loadings of each of these fits are rotated to be as close as possible to those of the full fit.
+
+**Test of fit.** Let `r` be the vector of the weighted residuals of the entries of `Ĝ`. If the model holds, `r'r`
+is distributed as a weighted sum of chi-square variables with one degree of freedom. The weights are the
+eigenvalues of the covariance matrix of `r`, which we estimate from the jackknife blocks after projection on the
+residuals of the model. We refer `r'r` to a scaled chi-square distribution with the same mean and variance
+([Satterthwaite](https://doi.org/10.2307/3002019)). Its degrees of freedom are the column `EFFECTIVE_DF`. The
+estimate of the sum of the squared eigenvalues is corrected for the finite number of blocks.
+
+**Number of factors.** For each block, the squared differences between the matrix estimated from this block
+alone and the model fitted to the other blocks are divided by the jackknife variances and summed. `GAIN` is the
+mean decrease of this sum when a factor is added, and its standard error is computed from the variation of the
+decrease among the blocks.
+
+**Statistics of a factor.** For a variant, let `b` be the vector of its estimated effects on the K standardized
+traits and `N` the covariance matrix of their errors. The errors of two traits are correlated when their GWAS
+have people in common. We write `b = L f + d + e`, where `f` contains the effects of the variant on the factors,
+`d` its effects on single traits, and `e` the errors. Over the variants, `d` has the covariance matrix `Ψ/M_e`,
+where `1/M_e` is the mean share of the genetic variances explained by one variant. We estimate it from the mean
+chi-square statistic of the traits. The estimate of `f` is `W'b` with
+
+```text
+W = O⁻¹ L (L' O⁻¹ L)⁻¹,     O = N + Ψ/M_e
+```
+
+where `N` is computed for a typical variant, and negative specific variances are replaced by 0. Because `W'L` is
+the identity matrix, the statistic of a factor does not respond to effects that act through the other factors.
+The same `W` is used for all variants with statistics for the same traits. The statistics of a factor are
+therefore those of a GWAS of the weighted sum of the traits, and heritabilities and genetic correlations can be
+estimated from them.
+
+The error variance of the statistic is `W'N W`, computed with the standard errors of the variant. Errors in the
+loadings of the traits on the other factors add a term. For factor g, it is `Σ_hl f_h f_l w_g' Cov(L_h, L_l) w_g`
+over the factors h and l other than g, where `w_g` is column g of `W`, `L_h` is column h of `L`, and the
+covariance is that of the jackknife. This term is negligible except for variants with strong effects on the other
+factors. In simulations with a standard error of 0.02 for each loading, 20% of the tests of one factor had P
+values below 0.05 without this term when the effect on the other factor was 100 standard errors, and 5% had such
+P values with it.
+
+After whole-genome predictors, `N` differs between chromosomes, and with `--pairs` it includes the covariance
+between related people.
+
+**P value without one trait.** For each trait, `W` is computed again without the trait, and the largest of the
+resulting P values is reported. If the variant affects at most one trait directly, the statistic without this
+trait has mean 0 when the variant has no effect on the factor. Because the largest P value is at least the P
+value of this statistic, it is below a threshold no more often than the threshold allows, whatever the size of
+the effect on the single trait. When the remaining traits do not determine a factor, its P value without the
+trait is 1.
+
+**Heterogeneity.** The test statistic is the squared distance of `b` from the nearest vector of the form `L f`,
+
+```text
+Q = min_f (b - L f)' (N + V_f)⁻¹ (b - L f)
+```
+
+where `V_f` is the covariance matrix of the errors in `L f` that come from the errors in the loadings. `Q` is
+compared with a chi-square distribution with K - m degrees of freedom.
+
+**One trait given others.** Let `G_xx` be the genetic covariance matrix of the other traits and `g_xy` their
+genetic covariances with the trait. The regression coefficients are `γ = G_xx⁻¹ g_xy`, and the remaining genetic
+variance is `σ² = g_yy - γ'g_xy`, where `g_yy` is the genetic variance of the trait. The estimated effect of a
+variant is `(b_y - γ'b_x)/σ`, where `b_y` and `b_x` are its effects on the trait and on the other traits. This is
+the factor model in which each other trait has its own factor and the remaining part of the trait is one more
+factor, without specific variances. The standard errors include the term for the errors in `γ`, as above.
 
 ## Whole-genome predictors
 

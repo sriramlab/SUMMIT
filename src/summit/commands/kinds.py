@@ -77,6 +77,7 @@ def describe_sumstats(path: Path) -> dict:
         "made_by": manifest.get("made_by"),
         "predictor": bundle.predictor,
         "relatives": bundle.relatives,
+        "factor": manifest.get("factor"),
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
         "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
@@ -102,8 +103,13 @@ def _print_sumstats(d: dict, out) -> None:
         print(f"status: {h['status']}", file=out)
     g = d["genotypes"] or {}
     kind = f" ({g['format']})" if g.get("format") else ""
-    print(f"genotypes{kind}: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
-          f"{d['people_analysed']} analyzed", file=out)
+    if d.get("factor"):
+        print(f"{g.get('variants')} variants, {d['people_analysed']} people; formed from the statistics of other traits, not from genotypes", file=out)
+        for name, weights in d["factor"]["weights"].items():
+            print(f"  {name} = " + " + ".join(f"{w:.3g} x {t}" for t, w in weights.items()).replace("+ -", "- "), file=out)
+    else:
+        print(f"genotypes{kind}: {g.get('variants')} variants; {g.get('samples_in_files')} samples in the files, "
+              f"{d['people_analysed']} analyzed", file=out)
     if d.get("part"):
         p = d["part"]
         print(f"part {p['k']} of {p['n']}: variants {p['first_variant'] + 1} to {p['last_variant'] + 1} of "
@@ -111,7 +117,8 @@ def _print_sumstats(d: dict, out) -> None:
     if d.get("merged_from"):
         print(f"merged from {d['merged_from']} parts", file=out)
     covs = d["covariates"] or []
-    print(f"covariates: {', '.join(covs) if covs else 'none (intercept only)'}", file=out)
+    if not d.get("factor"):
+        print(f"covariates: {', '.join(covs) if covs else 'none (intercept only)'}", file=out)
     if d.get("predictor"):
         shares = [np.mean(entry["variance_explained"]) for entry in d["predictor"]["traits"].values()]
         print(f"whole-genome predictor {d['predictor']['directory']}: each chromosome is tested on the traits less what the "
