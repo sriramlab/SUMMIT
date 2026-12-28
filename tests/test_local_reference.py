@@ -224,3 +224,31 @@ def test_ld_that_skips_a_region_is_kept(tmp_path):
     for k in range(7):
         one, two = (np.load(reference.region_file(reference.directory(tmp_path / name), k)) for name in "rp")
         assert set(one.files) == set(two.files) and all(np.array_equal(one[name], two[name]) for name in one.files)
+
+
+@pytest.mark.parametrize("people", [2000, 500])
+def test_the_ld_of_the_population_in_the_directions_of_a_panel(people):
+    """150 variants with 300 around them, in panels drawn from a known population."""
+    rng = np.random.default_rng(8)
+    place = np.cumsum(np.where(rng.random(450) < 0.05, 1.6, 0.05))
+    R = np.exp(-np.abs(place[:, None] - place[None]))
+    root, here, there = np.linalg.cholesky(R), np.arange(150, 300), np.r_[:150, 300:450]
+    rows = []
+    for _ in range(20):
+        X = rng.standard_normal((people, 450)) @ root.T
+        X = (X - X.mean(axis=0)) / X.std(axis=0)
+        values, vectors = reference.decompose(X[:, here].T @ X[:, here] / people)
+        outside = np.square(X[:, there].T @ (X[:, here] @ vectors) / people).sum(axis=0) / values
+        got, around = reference.population(values, outside, 150, 300, people)
+        inside = R[np.ix_(here, here)] @ vectors
+        true = (vectors * inside).sum(axis=0)
+        beyond = np.square(R[np.ix_(there, here)] @ vectors).sum(axis=0) / true + np.square(inside).sum(axis=0) / true - true
+        rows.append(np.c_[values, true / values, got / values, outside, beyond, around])
+    rows = np.concatenate(rows)
+    kind = np.digitize(rows[:, 0], [0.3, 1.0, 4.0])
+    for k in range(4):
+        _, true, got, panel, beyond, around = rows[kind == k].mean(axis=0)
+        assert got == pytest.approx(true, abs=0.03) and around == pytest.approx(beyond, abs=0.05 + 0.1 * (panel - beyond))
+    assert (rows[:, 3] - rows[:, 4]).mean() > 0.5 * 150 / people              # what the panel says by itself is too much
+    many = reference.population(values, outside, 150, 300, 10 ** 9)
+    np.testing.assert_allclose(many, (values, outside), rtol=1e-4, atol=1e-4)

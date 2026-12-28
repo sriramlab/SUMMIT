@@ -115,7 +115,8 @@ Population structure that the covariates miss acts in the same way.
 
 **Summary statistics.** Those of `summit sumstats`, with or without `--pairs` and `--loco`, can be used
 directly. The statistics of other programs work in the formats of [Input files](Input-files.md). A trait whose statistics are missing for more than half of
-a region's variants has no result there. Fewer missing ones are filled in from the LD, and the fit allows for the noise that these do not have.
+a region's variants has no result there. Fewer missing ones are filled in from the LD, with
+noise like that of the others ([Methods](Methods.md)).
 
 **Intervals in single regions.** The standard errors describe the average over regions with data like these. In a region with an effect too weak to
 stand out, the heritability is often estimated near 0 with a small standard error, because most regions that look like it have none. Two signals in strong LD on the

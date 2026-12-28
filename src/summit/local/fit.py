@@ -14,7 +14,7 @@ from ..core.log import RunLog
 from ..finemap.run import SAME_SAMPLE, correlation_scale
 from ..finemap.statistics import align_statistics, trait_sources
 from . import estimates, signals
-from .genome import Genome, MOST_MISSING
+from .genome import Genome
 from .reference import Reference, ReferenceError
 
 OUTPUTS = (".local_rg.tsv", ".local_h2.tsv", ".local.json")
@@ -87,7 +87,7 @@ def run_fit(args) -> dict:
         core_cli.print_plan([f"summit fit local: {len(sources)} trait(s) with the regions of {args.ld}", f"  writes {', '.join(names)}"])
         return {}
     with RunLog(args.out + ".local", command="fit", argv=args.argv, quiet=args.quiet) as log:
-        reference = Reference(args.ld)
+        reference = Reference(args.ld, of_others=args.reference_ld)
         log.info(f"{len(reference)} regions, LD of {reference.people} people")
         found = read_statistics(reference, sources, other_people=args.reference_ld, keep_ambiguous=not args.reference_ld, log=log)
         genome = Genome(reference, found.z, ld_error=ld_error(found.people, reference.people, args.reference_ld), threads=_threads(),
@@ -120,7 +120,7 @@ def tables(reference: Reference, found: Statistics, genome: Genome, local: list)
     P, R = len(found.traits), len(local)
     at = np.array([item[0] for item in local])
     every = {name: np.array([getattr(item[1], name) for item in local]) for name in estimates.Estimates.__dataclass_fields__}
-    known = genome.missing[at] <= MOST_MISSING
+    known = genome.known[at]
     unit = np.sqrt(found.power[at])
     regions = reference.regions.iloc[at].reset_index(drop=True)
     where = lambda count: regions[["REGION", "CHR", "START", "END"]].loc[np.repeat(np.arange(R), count)].reset_index(drop=True)

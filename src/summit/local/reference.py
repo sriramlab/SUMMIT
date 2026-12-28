@@ -264,6 +264,33 @@ def write_regions(path: Path, reader: RegionReader, members: list[np.ndarray], n
     return written
 
 
+# ---------------------------------------------------------------- LD of other people
+
+def _tail(top: float, count: int, total: float) -> np.ndarray:
+    """`count` eigenvalues that go on below `top` in equal ratios and add up to `total`."""
+    if count < 1 or total <= 0.0 or top * count <= total:
+        return np.full(max(count, 0), max(total, 0.0) / max(count, 1))
+    steps, low, high = np.arange(1, count + 1), -60.0, 0.0
+    for _ in range(60):
+        middle = (low + high) / 2
+        low, high = (middle, high) if top * np.exp(middle * steps).sum() < total else (low, middle)
+    return top * np.exp(low * steps)
+
+
+def population(values: np.ndarray, outside: np.ndarray, variants: int, around: int, people: int) -> tuple[np.ndarray, np.ndarray]:
+    """(values, outside) that the LD R of the population has in the directions v in which the LD of `people` people has these.
+
+    A panel's eigenvalues are those of its own sample: v'Rv is smaller than the largest ones and larger than the smallest. With h(w) the sum
+    of l / (l - w - i w / sqrt(people)) over all eigenvalues l of the panel and q = 1 / (1 - h / people), v'Rv is w |q|^2 (Ledoit and Peche 2011),
+    and in the same way |Rv|^2 / v'Rv = variants / people + w (2 Re q - 1). What this has beyond v'Rv, small effects of the region add to the
+    noise of a direction as those beyond its borders do. Sampling adds 1 / people to |R_out v|^2 / w for each of the `around` variants there."""
+    every = np.r_[values, _tail(values.min(), variants - values.size, variants - values.sum())]
+    h = (every / (every - (values * (1.0 + 1j / np.sqrt(people)))[:, None])).sum(axis=1)
+    q = 1.0 / (1.0 - h / people)
+    size = np.abs(q) ** 2
+    return values * size, (outside - around / people) * size + variants / people - values * np.abs(1.0 - q) ** 2
+
+
 # ---------------------------------------------------------------- reading
 
 @dataclass
@@ -274,24 +301,36 @@ class Region:
     vectors: np.ndarray
     outside: np.ndarray
     file: Path
+    of_others: bool = False                          # values and outside are those of `population`
 
     def __len__(self) -> int:
         return len(self.vectors)
 
     def matrix(self) -> np.ndarray:
+        if self.of_others:                           # a panel's own matrix fits its sample, not that of the statistics
+            M, K = self.vectors.shape
+            low = max(M - self.values.sum(), 0.0) / max(M - K, 1)          # the same in all directions that are not kept
+            R = (self.vectors * (self.values - low).astype(np.float32)) @ self.vectors.T
+            R[np.diag_indices(M)] += np.float32(low)
+            return R
         with np.load(self.file) as stored:
             return unpack(stored["upper"], len(self))
 
 
-def _extent(path: Path) -> tuple[int, list[int]]:
-    """(variants of a region, how far after it the regions are whose LD with it is stored)."""
+def _extent(path: Path) -> tuple[int, dict]:
+    """(variants of a region, {how far after it a region is whose LD with it is stored: (variants of either that this LD is of), None
+    for all})."""
     with np.load(path) as z:
-        return z["bp"].size, sorted(int(name.removeprefix("after-")) for name in z.files if name.startswith("after-"))
+        after = sorted(int(name.removeprefix("after-")) for name in z.files if name.startswith("after-"))
+        return z["bp"].size, {k: None if k == 1 else (z[f"rows-{k}"].size, z[f"columns-{k}"].size) for k in after}
 
 
 class Reference:
-    def __init__(self, prefix: str | os.PathLike) -> None:
-        self.path = directory(prefix)
+    """of_others: the statistics are those of other people, so the regions have the LD that the population has in the directions of
+    this panel (`population`)."""
+
+    def __init__(self, prefix: str | os.PathLike, of_others: bool = False) -> None:
+        self.path, self.of_others = directory(prefix), of_others
         file = self.path / "manifest.json"
         if not file.is_file():
             raise ReferenceError(f"{file} is missing; --ld takes the --out of summit ldmatrix local")
@@ -299,7 +338,7 @@ class Reference:
         if self.manifest.get("summit_file") != KIND or int(self.manifest.get("schema", -1)) != SCHEMA:
             raise ReferenceError(f"{self.path} is not a reference of summit ldmatrix local that this version reads")
         self.regions = pd.DataFrame(self.manifest["regions"])
-        self._extents = None
+        self._extents = self._around = None
         absent = [k + 1 for k in range(len(self.regions)) if not region_file(self.path, k).is_file()]
         if absent:
             raise ReferenceError(f"{self.path}: {len(absent)} of {len(self.regions)} regions are missing (the first is "
@@ -320,6 +359,18 @@ class Reference:
     def after(self, number: int) -> list[int]:
         """The regions after `number` that have LD with it."""
         return [number + distance for distance in self._extent()[number][1]]
+
+    def around(self) -> np.ndarray:
+        """Of each region, the variants of other regions whose LD with it is stored."""
+        if self._around is None:
+            extents, out = self._extent(), np.zeros(len(self), dtype=np.int64)
+            for one, (size, after) in enumerate(extents):
+                for distance, found in after.items():
+                    here, there = found or (size, extents[one + distance][0])
+                    out[one] += there
+                    out[one + distance] += here
+            self._around = out
+        return self._around
 
     def all_variants(self) -> pd.DataFrame:
         """The variants of all regions, in order."""
@@ -352,4 +403,7 @@ class Reference:
     def region(self, number: int) -> Region:
         file = region_file(self.path, number)
         with np.load(file) as z:
-            return Region(number, z["values"], z["vectors"], z["outside"], file)
+            values, vectors, outside = z["values"], z["vectors"], z["outside"]
+        if self.of_others:
+            values, outside = population(values, outside, len(vectors), int(self.around()[number]), self.people)
+        return Region(number, values, vectors, outside, file, self.of_others)

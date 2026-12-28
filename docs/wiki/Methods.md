@@ -1659,10 +1659,31 @@ Cov(a'Eβ_i, b'Eβ_j) = κ [(a'Rb)(β_i'Rβ_j) + (a'Rβ_j)(b'Rβ_i)]
 ```
 
 The first term acts as noise in all directions of the region and enters `c`. The second acts along the effects themselves and enters the variances of the strong parts.
+Strong effects of other regions that are taken out of a region's statistics leave the same noise there, with `β'Rβ` of their own region.
 
-**Missing statistics.** A statistic that is missing gets its expectation given those of the other variants of the region. Its noise is then a combination of
-theirs, and the region has less noise in all by the factor `tr(R_aa^(-1) S_a S_a')/K`, with a the variants that have statistics and K the number of directions. The noise `c_ij` of
-the region is scaled by the smaller of the two traits' factors.
+The eigenvalues `λ̂_k` of the LD of other people are those of their sample. The variance `v̂_k'Rv̂_k` that a statistic has in one of its directions `v̂_k` is smaller than the
+largest eigenvalues and larger than the smallest. With `p` variants in the region, `h_k = Σ_l λ̂_l/(λ̂_l - λ̂_k - iλ̂_k/√N)` over all eigenvalues and `q_k = 1/(1 - h_k/N)`,
+
+```text
+v̂_k'Rv̂_k                = λ̂_k |q_k|²
+v̂_k'R²v̂_k / v̂_k'Rv̂_k    = p/N + λ̂_k (2 Re q_k - 1)
+```
+
+The first line is the result of [Ledoit and Péché](https://doi.org/10.1007/s00440-010-0298-3), and the second follows from the same resolvent. With `--reference-ld` the fit uses `v̂_k'Rv̂_k` for the
+eigenvalue. The excess of the second line over it is the variance that the small effects of the region add in directions where a model with the panel's eigenvectors does not
+expect them. It is added to that of the small effects beyond the borders. This in turn is `|R_o v̂_k|²/v̂_k'Rv̂_k` with `R_o` the LD with the variants around, which
+the sampling of the panel raises by `1/N` for each of them, and this part is subtracted.
+
+**Missing statistics.** A statistic that is missing gets its expectation given those of the other variants of the region, plus a draw of the noise that it would have beyond that.
+With a the variants that have statistics, m those that do not, and `C` the noise covariance of the traits,
+
+```text
+z_m = R_ma R_aa^(-1) z_a + e,    Cov(e) = (R_mm - R_ma R_aa^(-1) R_am) ⊗ C
+```
+
+The noise of all variants then has the covariance `R ⊗ C`, as if none were missing. Without the draw it would be smaller in the directions with small eigenvalues, and the
+difference would be taken for heritability. The statistics that are there stay as they are, and the strength of a strong effect at one of these variants depends on its own statistic only. The draws come from a
+fixed seed. `C` comes from a first look at all regions that allows for the noise that the missing ones lack.
 
 **The cuts.** `summit ldmatrix local` chooses the cuts of a chromosome by dynamic programming. The cost of a cut is the sum of r² between variants on its
 two sides divided by the median of this sum over all places, where variants more than 2 Mb apart count when they are in LD as defined under the next heading, and the cost of a region is half its squared length in units of `--region-size`.

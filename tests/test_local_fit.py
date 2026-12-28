@@ -110,22 +110,35 @@ def test_variants_without_statistics_are_filled_in(study, result, tmp_path):
     assert (np.abs(whole.H2.to_numpy() - h2.H2) < 2.5 * h2.SE + 2e-3).all()
 
 
-def test_filled_in_statistics_leave_less_noise(study):
-    """Noise alone in 400 traits: the share of it that is left after a third of the variants lose their statistics."""
+def test_filled_in_statistics_have_the_noise_of_all_directions(study):
+    """Noise alone in 400 pairs of traits with the correlation 0.6, of which a third of the variants lose their statistics."""
     from summit.local.genome import Work
     ld, rng = reference.Reference(study[0] / "ld"), np.random.default_rng(31)
     first, region = ld.first_variants(), ld.region(2)
-    z = np.zeros((first[-1], 400), dtype=np.float32)
+    noise = np.kron(np.eye(400), [[1.0, 0.6], [0.6, 1.0]])
+    z = np.zeros((first[-1], 800), dtype=np.float32)
     w, v = np.linalg.eigh(region.matrix().astype(float))
-    z[first[2]: first[3]] = (v * np.sqrt(np.maximum(w, 0.0))) @ rng.standard_normal((w.size, 400))
+    z[first[2]: first[3]] = (v * np.sqrt(np.maximum(w, 0.0))) @ rng.standard_normal((w.size, 800)) @ np.linalg.cholesky(noise).T
     z[first[2]: first[3]][::3] = np.nan
     z[first[2]: first[3], 7] = np.nan
+    given = z[first[2]: first[3]].copy()
     work = Work(ld, z, first, None)
-    missing, seen = work._fill(2, region)
-    u = work._directions(region, work._statistics(2))
-    others = np.arange(400) != 7
-    assert np.square(u[:, others]).mean() == pytest.approx(seen[0], abs=0.03) and seen[0] < 0.95
-    assert missing[7] == 1.0 and seen[7] == 0.0 and not u[:, 7].any()
+    known = np.arange(800) != 7
+    _, (missing,) = work.first_look([2])
+    assert missing[7] == 1.0 and missing[known] == pytest.approx(1 / 3, abs=0.02)
+    first_time, there, _ = work._filled(2, region)               # the expectation has less noise, mostly where the eigenvalues are small
+    variance = np.square(work._directions(region, first_time)[:, known]).mean(axis=1)
+    np.testing.assert_allclose(variance, there[:, 0], atol=0.25)
+    assert variance[-20:].mean() < 0.85
+    work.fill_in(noise, [2])
+    after = work._statistics(2)
+    stay = np.isfinite(given)
+    assert np.isfinite(after).all() and np.array_equal(after[stay], given[stay])
+    u = work._directions(region, after)
+    assert not u[:, 7].any()
+    np.testing.assert_allclose(np.square(u[:, known]).mean(axis=1), 1.0, atol=0.25)
+    assert np.square(u[-20:, known]).mean() == pytest.approx(1.0, abs=0.03)
+    assert (u[:, 8::2] * u[:, 9::2]).mean() == pytest.approx(0.6, abs=0.03)
 
 
 def test_the_outputs_can_be_described_and_checked(study, tmp_path, capsys):

@@ -63,21 +63,22 @@ class Moments:
         self.product, self.count, self.weighted = (np.zeros((n, traits, traits)) for _ in range(3))
 
     def add(self, x: np.ndarray, spent: Spent | None, values: np.ndarray, outside: np.ndarray, C=None, S=None, extra=0.0,
-            known=None) -> None:
+            there=None, known=None) -> None:
         """x: directions x traits, the statistics less the strong effects, or before any fit (spent is None, and the largest are
         left out); C, S: the noise and the small effects that the fits were made with; extra: noise that this region has beyond the
-        genome's; known: traits that count here."""
+        genome's; there: the share of the noise that each has, before any fit; known: traits that count here."""
         level = values + outside
         order = np.argsort(level, kind="stable")
         place = np.digitize(level[order], BOUNDS)
         x, level = x[order], level[order]
         edges = np.flatnonzero(np.r_[True, place[1:] != place[:-1], True])
         keep = (x * x < TRIM).astype(float) if spent is None else np.ones_like(x)
+        share = keep if there is None else keep * np.sqrt(there[order])
         off = 1.0 - np.eye(x.shape[1])
         count = 1.0 if known is None else np.outer(known, known).astype(float)
         sum_ = lambda a: a[:, None] + a[None]
         for a, b in zip(edges[:-1], edges[1:]):
-            k, y, n = place[a], x[a:b] * keep[a:b], keep[a:b]
+            k, y, n = place[a], x[a:b] * keep[a:b], share[a:b]
             product = y.T @ y - extra * (b - a)
             if spent is not None:
                 at = order[a:b]
