@@ -1586,9 +1586,9 @@ j is the covariance of their genetic values from the variants of the region. In 
 
 **Strong effects.** `β_i` is a sum of single effects ([SuSiE](https://doi.org/10.1111/rssb.12388)), each at one variant with
 equal probability or nowhere. The size of an effect has a normal distribution whose variance is one of nine values from 20 to about 30,000 (the
-noise of a statistic has variance 1). The probabilities of these values and of no effect are estimated for each trait by
-maximum likelihood over the effects of all regions. No parameter of the effects is fitted to one region. There are 8 effects at first
-and up to 64 when the last one is likely to be real.
+noise of a statistic has variance 1). The probabilities of these values, and the probabilities that a region has a first effect, a second one and so on up
+to the eighth, are estimated for each trait by maximum likelihood over all regions. No parameter of the effects is fitted to one region. A region gets
+more than 8 effects, up to 64, when all of them are likely to be real.
 
 **Parameters of the genome.** Let `m_i` be the posterior mean of `S'β_i`, `P_i` the posterior covariance of `β_i`, `D_i` the variances of
 the directions, and `x_i = u_i - m_i`. The mean of `x_ik x_jk` is a line in `λ_k` with intercept `c_ij` and slope `s_ij` once what the fits
@@ -1615,7 +1615,7 @@ Cov(m_i'e_j, m_j'e_i)   = c_ij E m_i'm_j + c_ii c_jj E t_ij
 
 and the product of the errors of the two fits adds `c_ii c_jj t_ij` once more. Where no variant has a clear signal, `J_i` is near 0 and
 `tr J_i²` can be much smaller than its expectation, so `c_ij² d_i` is added too. The small effects that the model leaves in the statistics
-enter as noise.
+enter as noise. The variance of a local heritability also has the posterior variance of `|S'β_i|²` that comes from effects whose existence is in doubt.
 
 **The P value.** The hypothesis is that the strong effects have no covariance and that the small effects of the two traits are unrelated in the region.
 The statistic is `g_ij` plus the region's own estimate of the covariance of the small effects, without the share of the
@@ -1635,7 +1635,7 @@ whose fitted statistics are correlated (r² above 0.1), the one that explains le
 
 **The cuts.** `summit ldmatrix local` chooses the cuts of a chromosome by dynamic programming. The cost of a cut is the sum of r² between variants on its
 two sides divided by the median of this sum over all places, and the cost of a region is half its squared length in units of `--region-size`.
-Regions have between 0.4 and 4 times this length. A gap without variants counts for at most 0.05 of it.
+Regions have at least 0.4 times this length and, unless the LD is strong all along a stretch, seldom more than 2 or 3 times. A gap without variants counts for at most 0.05 of it.
 
 ## Whole-genome predictors
 
