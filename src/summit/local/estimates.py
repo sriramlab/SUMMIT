@@ -102,6 +102,7 @@ class Moments:
             C, S = (d * y0 - b * y1) / D, (a * y1 - b * y0) / D
         sd = np.sqrt(np.maximum(np.diag(S), 1e-9))
         S = np.clip(S / np.outer(sd, sd), -1.0, 1.0) * np.outer(sd, sd)
+        S[np.diag_indices(traits)] = np.maximum(np.diag(S), 0.0)
         return C, S, a / D
 
 
@@ -208,9 +209,10 @@ class Estimates:
     variances_together: np.ndarray                   # [i, j]: of value[i, i] and value[j, j]
 
 
-def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, own, between, weight, slope_variance=0.0) -> Estimates:
+def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, own, between, weight, slope_variance=0.0,
+             ld_error=None) -> Estimates:
     """All pairs of traits of one region. small: S of this region (pool); own: what `regional` gives; slope_variance: sampling
-    variance of S (Moments.line)."""
+    variance of S (Moments.line); ld_error: summit.local.fit.ld_error (C has the part of it that is noise in all directions)."""
     m, spread, both = signals.total, spent.spread, spent.both
     own, own_variance = own
     c, s, r = np.diag(C), np.diag(S), np.diag(small)
@@ -226,23 +228,27 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, ow
     value = strong + small * left
     M, Mo, Mb = m.T @ m, (m * outside[:, None]).T @ m, (m * values[:, None]).T @ m
     A, Ao, Ab = np.diag(M), np.diag(Mo), np.diag(Mb)
-    cross = lambda a, one, product, share: a[:, None] * one[None] + a[None] * one[:, None] + 2.0 * share * product
+    cross = lambda a, one: a[:, None] * one[None] + a[None] * one[:, None]
     # m_i'e_j - (what it holds) has the variance m_i'm_i C_jj + C_ij^2 trace(J_i^2), J the derivative of the fit in the statistics
     # (Stein), its covariance with m_j'e_i is C_ij m_i'm_j + C_ii C_jj trace(J_i J_j), and the product of the errors of
     # the two fits adds the last trace once more. Without a clear signal in the region J is near 0 all over it, trace(J^2) says too
-    # little about what a slightly larger statistic would have done, and trace(J), the degrees of freedom, takes its place
-    noise = cross(A, c, M, C) + cross(Ao, s, Mo, S) + C ** 2 * add(np.diag(both) + held) + 3.0 * np.outer(c, c) * both
+    # little about what a slightly larger statistic would have done, and trace(J), the degrees of freedom, takes its place.
+    # The error of the LD, common to both traits, adds what it does along the effects themselves
+    null = cross(A, c) + cross(Ao, s) + C ** 2 * add(np.diag(both) + held) + 3.0 * np.outer(c, c) * both
+    noise = null + 2.0 * (C * M + S * Mo)            # `null` is the variance when the strong effects have no covariance (M = 0)
+    if ld_error is not None:
+        null = null + 2.0 * ld_error * np.outer(A, A)
+        noise = noise + 2.0 * ld_error * np.outer(A, A) + add(np.diag(ld_error)) * M ** 2
+    alone = 0.0 if ld_error is None else 4.0 * np.diag(ld_error) * A ** 2
     A, Ao = A + spread.sum(0), Ao + (spread * outside[:, None]).sum(0)
-    noise[traits, traits] = 4.0 * c * A + 4.0 * s * Ao + (0.0 if signals.unsure is None else signals.unsure)
+    noise[traits, traits] = 4.0 * c * A + 4.0 * s * Ao + alone + (0.0 if signals.unsure is None else signals.unsure)
     background = Ab[:, None] * r[None] + Ab[None] * r[:, None]          # with unrelated small effects
     squares = float((values * values).sum())
     variance = noise + (np.outer(r, r) + small ** 2) * squares + left ** 2 * (1.0 - weight) * (between + slope_variance)
     use = (between + S ** 2) / (between + S ** 2 + own_variance)
-    standard = score(strong + left * use * own, noise + background, left * use, values, outside, C, S, small)
-    wide = values >= 0.5
-    v = u[wide]
-    n, o = int(wide.sum()), float(outside[wide].sum())
-    everywhere = v.T @ v - C * n - S * o
+    standard = score(strong + left * use * own, null + background, left * use, values, outside, C, S, small)
+    n, o = values.size, float(outside.sum())
+    everywhere = u.T @ u - C * n - S * o
     h = np.maximum(np.diag(everywhere), 0.0)
     flat = C + S * o / max(n, 1)
     f = np.diag(flat)
@@ -306,6 +312,8 @@ def _farthest(P, Py, needed, unit, ends, middle, side: float) -> np.ndarray:
         root = np.sqrt(np.maximum(q1 * q1 - q2 * q0, 0.0))
         with np.errstate(divide="ignore", invalid="ignore"):
             one, two = (-q1 - root) / q2, (-q1 + root) / q2
+            every = (q2 >= 0) & (q1 * q1 < q2 * q0)  # the distance holds for all: the cone ends where a0 + rho Py3 is 0
+            one, two = np.where(every, -a0 / Py3, one), np.where(every, -a0 / Py3, two)
         low, high = np.minimum(one, two), np.maximum(one, two)
         ray = q2 >= 0                                # one side of the cone without an end
         up = Py3 > 0

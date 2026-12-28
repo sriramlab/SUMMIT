@@ -165,7 +165,7 @@ class Work:
             region, u, C, found, spent = self._fit(r, p, small, *kept, unsure=True)
             own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small)
             e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, own, p.between, weight,
-                                   p.small_variance)
+                                   p.small_variance, self.ld_error)
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
         return out
 
