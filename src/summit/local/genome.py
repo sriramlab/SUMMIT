@@ -85,7 +85,8 @@ class Parameters:
     small: np.ndarray                                # S, per variant
     small_variance: np.ndarray
     effects: signals.Prior                           # of the strong effects
-    between: np.ndarray                              # mean square of the regions' own covariance of small effects around S
+    between: np.ndarray                              # mean square distance of the regions' covariances of small effects from their centre
+    laws: estimates.Law | None = None                # of the regions' variances of small effects, one for each trait
 
 
 class Work:
@@ -169,7 +170,7 @@ class Work:
             x = u - found.total
             moments.add(x, spent, region.values, region.outside, C, p.small, extra=C - p.noise, known=seen > 0)
             own = estimates.regional(x, spent, region.values, region.outside, C, p.small)
-            out.append((r, Kept.of(found), moved, own[:2], found.evidence))
+            out.append((r, Kept.of(found), moved, own, found.evidence))
         return moments, out
 
     def settle(self, p: Parameters, jobs) -> list:
@@ -186,8 +187,9 @@ class Work:
         out = []
         for r, small, doubt, *job in jobs:
             region, u, C, found, spent, _ = self._fit(r, p, *job, unsure=True)
-            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small)
-            e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, doubt, own, p.between, self.ld_error)
+            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small, test=True)
+            e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, doubt, own, p.between, p.laws,
+                                   self.ld_error)
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
         return out
 
@@ -196,7 +198,9 @@ class Work:
         return [prior.learn(evidence) for prior, evidence in traits]
 
     def pool(self, _, pairs) -> list:
-        return [estimates.pool(*pair) for pair in pairs]
+        """pairs: (B, V, S) of each pair of traits. (Law, *what it gives for B and V)."""
+        laws = [estimates.pool(*pair) for pair in pairs]
+        return [(law, *law.given(B, V)) for law, (B, V, _) in zip(laws, pairs)]
 
     def across_borders(self, p: Parameters, jobs) -> list:
         """What summit.local.borders.weigh needs. jobs: (region, Kept, region after it in LD with it, Kept)."""
@@ -301,7 +305,7 @@ class Genome:
                             pass
                 C, S, S_variance = moments.line()
                 pooled = self._pool(run, own, own_variance, S, [(t, t) for t in range(P)])
-                small = np.stack([np.maximum(pooled[t, t][0], 0.05 * S[t, t]) for t in range(P)], axis=1)
+                small = np.stack([np.maximum(pooled[t, t][1], 0.05 * S[t, t]) for t in range(P)], axis=1)
                 each = [(before.effects.of([t]), [evidence[r][..., [t]] for r in np.flatnonzero(self.seen[:, t])]) for t in range(P)]
                 effects = signals.Prior.join([one for part in run("effects", (None,), each, 1) for one in part])
                 self.parameters = Parameters(C, S, S_variance, effects, before.between)
@@ -313,12 +317,12 @@ class Genome:
                     break
             self._settle(run, small, moved)
             together, doubt, between = np.empty((R, P, P)), np.empty((R, P, P)), np.empty((P, P))
-            for (i, j), (value, variance, weight, spread) in self._pool(run, own, own_variance, S,
-                                                                        list(zip(*np.triu_indices(P)))).items():
+            pooled = self._pool(run, own, own_variance, S, list(zip(*np.triu_indices(P))))
+            for (i, j), (law, value, variance, weight) in pooled.items():
                 together[:, i, j] = together[:, j, i] = value
                 doubt[:, i, j] = doubt[:, j, i] = variance + (1.0 - weight) ** 2 * S_variance[i, j]
-                between[i, j] = between[j, i] = spread
-            self.parameters.between = between
+                between[i, j] = between[j, i] = law.spread
+            self.parameters.between, self.parameters.laws = between, estimates.Law.join([pooled[t, t][0] for t in range(P)])
             for turn in self.turns:
                 jobs = [self._job(r, together[r], doubt[r], small[r]) for r in turn]
                 for done in run("estimate", (self.parameters,), jobs):
@@ -326,15 +330,16 @@ class Genome:
                         yield (r, *found)
 
     def _pool(self, run, own, own_variance, S, pairs) -> dict:
-        """estimates.pool for pairs of traits; a region where one of the two is not known has the genome's value."""
+        """{pair of traits: (Law, value, variance and weight of each region)}. A region where one of the two is not known has the
+        centre of the others."""
         known = [(self.seen[:, i] > 0) & (self.seen[:, j] > 0) for i, j in pairs]
         jobs = [(own[at, i, j], own_variance[at, i, j], S[i, j]) for at, (i, j) in zip(known, pairs)]
         out = {}
-        for at, (i, j), found in zip(known, pairs, (one for part in run("pool", (None,), jobs) for one in part)):
-            whole = [np.full(self.regions, S[i, j]), np.full(self.regions, found[3]), np.zeros(self.regions)]
+        for at, (i, j), (law, *found) in zip(known, pairs, (one for part in run("pool", (None,), jobs) for one in part)):
+            whole = [np.full(self.regions, law.centre), np.full(self.regions, law.spread), np.zeros(self.regions)]
             for a, b in zip(whole, found):
                 a[at] = b
-            out[i, j] = *whole, found[3]
+            out[i, j] = law, *whole
         return out
 
     def _weigh_borders(self, run) -> int:

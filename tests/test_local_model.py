@@ -174,6 +174,11 @@ def test_the_genome_wide_line_gives_back_noise_and_small_effects():
     assert np.allclose(got_C, C, atol=0.05) and np.allclose(got_S, small, atol=0.02)
 
 
+def _same_everywhere(variances) -> estimates.Law:
+    """All regions have these variances of small effects."""
+    return estimates.Law(np.asarray(variances, dtype=float), np.zeros((len(variances), 1)), np.ones((len(variances), 1)))
+
+
 @pytest.mark.parametrize("related", [False, True])
 def test_estimates_are_unbiased_and_their_errors_are_right(related):
     C = np.array([[1.0, 0.3], [0.3, 1.0]])
@@ -190,8 +195,8 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
         D = estimates.noise_of(values, outside, C, small, np.diag(small))
         f = signals.fit(S, u, D, w)
         spent = estimates.Spent.of(f, S, D)
-        own = estimates.regional(u - f.total, spent, values, outside, C, small)
-        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none)
+        own = estimates.regional(u - f.total, spent, values, outside, C, small, test=True)
+        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none, _same_everywhere(np.diag(small)))
         error.append(e.value - truth)
         variance.append(e.variance)
         wide.append(e.everywhere - truth)
@@ -231,8 +236,8 @@ def test_the_score_holds_when_the_variance_of_the_small_effects_is_wrong_and_gai
         for _ in range(400):
             y = rng.standard_normal(none.shape) @ np.linalg.cholesky(C).T
             y += np.sqrt(small * values)[:, None] * (rng.standard_normal(none.shape) @ np.linalg.cholesky(in_pairs(correlation)).T)
-            own, _, squares = estimates.regional(y, spent, values, outside, C, S)
-            found = estimates.score(own, np.zeros((P, P)), np.ones((P, P)), squares, values, outside, C, S, S)
+            own, _, squares, _ = estimates.regional(y, spent, values, outside, C, S, test=True)
+            found = estimates.score(own, np.zeros((P, P)), np.ones((P, P)), squares, values, outside, C, S, np.full((P, P), small * assumed))
             out.append(found[np.arange(0, P, 2), np.arange(1, P, 2)])
         p = 2.0 * stats.norm.sf(np.abs(out))
         return (p < 0.05).mean(), (p < 0.001).mean()
@@ -263,7 +268,8 @@ def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
         big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
         spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
         none = np.zeros((120, 120))
-        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none), none)
+        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none, none), none,
+                               _same_everywhere(np.zeros(120)))
         scores.append(e.score[np.arange(60), np.arange(60, 120)])
     p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
     assert np.mean(p < 0.05) < 0.065 and np.mean(p < 1e-3) < 0.003
@@ -274,12 +280,37 @@ def test_regional_values_are_pulled_to_the_genome_as_far_as_the_regions_say():
     V = 0.0057 * rng.gamma(10.0, 0.1, 2200)
     for truth in (np.zeros(2200), rng.normal(0.0, 0.07, 2200), np.where(rng.random(2200) < 0.03, 0.3, 0.0)):
         B = 0.1 + truth + rng.normal(0.0, np.sqrt(V))
-        value, variance, weight, between = estimates.pool(B, V, 0.1)
-        error = value - 0.1 - truth
+        law = estimates.pool(B, V, 0.1 + truth.mean())
+        value, variance, weight = law.given(B, V)
+        between, error = law.spread, value - 0.1 - truth
+        assert (value / V).sum() == pytest.approx((B / V).sum(), rel=0.01)
         assert np.sqrt((error ** 2).mean()) < 0.75 * np.sqrt(V.mean()) and (np.abs(error) < 1.96 * np.sqrt(variance + 1e-5)).mean() > 0.92
         assert between == pytest.approx((truth ** 2).mean(), abs=0.0025) and (0 <= weight).all() and (weight <= 1).all()
     far = truth > 0.2                                # one normal law would leave these at a third of their distance
     assert error[far].mean() > -0.12 and (np.abs(error[far]) < 1.96 * np.sqrt(variance[far])).mean() > 0.6
+
+
+def test_a_chance_excursion_of_shared_noise_is_not_held_against_itself():
+    """Pairs of traits with noise alone, nearly all of it shared, in a genome where a tenth of the regions seem to have small effects. An
+    excursion raises the products and the sums of squares together, and the latter must not pass for effects that are unrelated."""
+    values, S = _region(16, variants=400, people=4000)
+    rng, P = np.random.default_rng(24), 20
+    C = np.eye(P) + 0.9 * np.kron(np.eye(P // 2), np.array([[0.0, 1.0], [1.0, 0.0]]))
+    none, zero, still = np.zeros((P, P)), np.zeros(values.size), np.zeros((values.size, P))
+    spent = estimates.Spent(still, still, none)
+    nothing = signals.fit(S, still, np.ones_like(still), signals.Prior.start(P))
+    nothing.fitted[:] = 0.0
+    p, root = [], np.linalg.cholesky(C).T
+    for _ in range(300):
+        u = rng.standard_normal(still.shape) @ root
+        own = estimates.regional(u, spent, values, zero, C, none, test=True)
+        V = own[1]
+        law = estimates.Law(np.zeros(P), np.outer(np.diag(V), [0.0, 4.0]), np.tile([0.9, 0.1], (P, 1)))
+        small = np.diag(np.maximum(law.given(np.diag(own[0]), np.diag(V))[0], 0.0))
+        e = estimates.estimate(u, nothing, spent, values, zero, C, none, small, none, own, none + V[0, 0], law)
+        p.append(2.0 * stats.norm.sf(np.abs(e.score[np.arange(0, P, 2), np.arange(1, P, 2)])))
+    p = np.concatenate(p)
+    assert 0.035 < (p < 0.05).mean() < 0.065 and (p < 0.001).mean() < 0.0027 and p.min() > 1e-6
 
 
 @pytest.mark.parametrize("sizes, kept", [((12.0, 0.0), 1), ((15.0, 15.0), 2), ((40.0, -30.0), 2)])

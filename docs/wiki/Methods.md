@@ -1594,9 +1594,10 @@ more than 8 effects, up to 64, when all of them are likely to be real.
 the directions, and `x_i = u_i - m_i`. The mean of `x_ik x_jk` is a line in `λ_k` with intercept `c_ij` and slope `s_ij` once what the fits
 took is put back. For one trait that is the posterior variance of `S'β_i`. For two traits it is the noise that the fits hold, `c_ij (d_i + d_j - t_ij)`
 in all, with the degrees of freedom `d_i = tr J_i`, `J_i = S'P_i S D_i^(-1)` the derivative of `m_i` in `u_i`, and `t_ij = tr J_i J_j`. The lines are fitted by weighted
-least squares over the genome. The `σ_ij` of a region are estimated in the same way from its own directions and then shrunk towards `s_ij`. How far regions lie from
-`s_ij` has a distribution of its own for each pair, a mixture of normal distributions around 0 whose weights come from all regions (EM). A few regions that
-differ strongly from the rest can keep their own values that way, while the others borrow from the genome. Fits and parameters are updated in turns until
+least squares over the genome. The `σ_ij` of a region are estimated in the same way from its own directions and then shrunk towards a common centre. How the regions are spread
+around it is learned for each pair from all regions (EM), as a mixture of normal distributions with one centre. A few regions that
+differ strongly from the rest can keep their own values that way, while the others borrow from the genome. The centre is the one with the largest likelihood, for which the
+shrinkage does not change the sum over the regions of their values divided by their sampling variances. Fits and parameters are updated in turns until
 the parameters settle. Then the regions whose strong effects still change with those of the regions in LD with them are fitted until they stop.
 
 **The estimate.** The covariance of the strong effects is
@@ -1624,8 +1625,9 @@ The statistic is `g_ij` plus the region's own estimate of the covariance of the 
 and scaled to a covariance, without the share of the genome's `s_ij`. Under the hypothesis `g_ij` is close to normal, and its variance is the one above
 without the terms in `m_i'm_j`, whose expectation is then 0. How far a sum of products strays depends on the size of its factors, which the region shows
 in the sums of squares `Σ_k w_k x_ik²` and `Σ_k w_k x_jk²`. The P value is therefore conditional on these two, each less its regression on the sum of products
-(shared noise moves them together). Under the hypothesis this conditional law hardly depends on the variance of the small effects in the region, which is not
-known well, and where the traits are strongly correlated it gives more power than the plain law of the sum. Its tails come from
+(shared noise moves them together). The law also needs the variance of each trait's small effects in the region. It is the shrunken value for the trait's own
+estimate less the regression of that estimate on the sum of products, so that an excursion of the shared noise is not taken for unrelated effects of both traits. Where the
+traits are strongly correlated in the region, the conditional law gives more power than the plain law of the sum. Its tails come from
 the double saddlepoint approximation of [Skovgaard](https://doi.org/10.2307/3214212). In a region whose products come from only a few directions
 the plain law is used.
 
