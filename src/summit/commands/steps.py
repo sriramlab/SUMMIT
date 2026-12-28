@@ -127,7 +127,7 @@ OPTION_HELP = {
                              "holds the genetic covariance matrix of the traits, on the SNPs that every trait keeps"),
     "no_overlap": dict(action="store_true",
                        help="with --matrix: the GWAS of different outputs or files have no people in common, so that the overlapping "
-                            "covariance of their traits is 0 and is not estimated"),
+                            "covariance of their traits is 0 and is not estimated. Two files made from the same people are not such GWAS"),
 }
 
 FLAG = dict(out="--out", threads="--num-threads", memory_gib="--memory-gib", seed="--seed", block_size="--block-size",

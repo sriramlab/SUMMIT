@@ -1819,12 +1819,12 @@ the inverse of its jackknife variance. The specific variances are not constraine
 For exploratory factors, `F` is the identity matrix in the fit, and m(m - 1)/2 loadings are set to 0, which
 fixes the rotation without restricting `L L'`. The loadings are then rotated by the direct oblimin criterion.
 
-**Standard errors.** The model is fitted again without each jackknife block, with the weights recomputed from the
-other blocks. The delete-one values of all reported quantities give their standard errors. The exploratory
+**Standard errors.** The model is fitted again without each jackknife block, with the weights recomputed from
+the other blocks. The delete-one values of all reported quantities give their standard errors. The exploratory
 loadings of each of these fits are rotated to be as close as possible to those of the full fit.
 
-**Test of fit.** Let `r` be the vector of the weighted residuals of the entries of `Ĝ`. If the model holds, `r'r`
-is distributed as a weighted sum of chi-square variables with one degree of freedom. The weights are the
+**Test of fit.** Let `r` be the vector of the weighted residuals of the entries of `Ĝ`. If the model holds,
+`r'r` is distributed as a weighted sum of chi-square variables with one degree of freedom. The weights are the
 eigenvalues of the covariance matrix of `r`, which we estimate from the jackknife blocks after projection on the
 residuals of the model. We refer `r'r` to a scaled chi-square distribution with the same mean and variance
 ([Satterthwaite](https://doi.org/10.2307/3002019)). Its degrees of freedom are the column `EFFECTIVE_DF`. The
@@ -1848,31 +1848,32 @@ W = O⁻¹ L (L' O⁻¹ L)⁻¹,     O = N + Ψ/M_e
 
 where `N` is computed for a typical variant, and negative specific variances are replaced by 0. Because `W'L` is
 the identity matrix, the statistic of a factor does not respond to effects that act through the other factors.
-The same `W` is used for all variants with statistics for the same traits. The statistics of a factor are
-therefore those of a GWAS of the weighted sum of the traits, and heritabilities and genetic correlations can be
-estimated from them.
+The same `W` is used for all variants with statistics for the same traits. Apart from the additional error
+described below, the statistics of a factor are therefore those of a GWAS of the weighted sum of the traits, and
+heritabilities and genetic correlations can be estimated from them.
 
 The error variance of the statistic is `W'N W`, computed with the standard errors of the variant. Errors in the
-loadings of the traits on the other factors add a term. For factor g, it is `Σ_hl f_h f_l w_g' Cov(L_h, L_l) w_g`
-over the factors h and l other than g, where `w_g` is column g of `W`, `L_h` is column h of `L`, and the
-covariance is that of the jackknife. This term is negligible except for variants with strong effects on the other
-factors. In simulations with a standard error of 0.02 for each loading, 20% of the tests of one factor had P
-values below 0.05 without this term when the effect on the other factor was 100 standard errors, and 5% had such
-P values with it.
+loadings of the traits on the other factors add a term. For factor g, it is `Σ_hl f_h f_l w_g' Cov(L_h, L_l)
+w_g` over the factors h and l other than g, where `w_g` is column g of `W`, `L_h` is column h of `L`, and the
+covariance is that of the jackknife. The effects `f_h` are the estimates of the same variant, reduced so that
+their squares do not contain their own error variance. This term is negligible except for variants with strong
+effects on the other factors. In simulations with a standard error of 0.02 for each loading, 20% of the tests of
+one factor had P values below 0.05 without this term when the effect on the other factor was 100 standard
+errors, and 5% had such P values with it.
 
 After whole-genome predictors, `N` differs between chromosomes, and with `--pairs` it includes the covariance
 between related people.
 
 **P value without one trait.** For each trait, `W` is computed again without the trait, and the largest of the
-resulting P values is reported. If the variant affects at most one trait directly, the statistic without this
-trait has mean 0 when the variant has no effect on the factor. Because the largest P value is at least the P
-value of this statistic, it is below a threshold no more often than the threshold allows, whatever the size of
-the effect on the single trait. When the remaining traits do not determine a factor, its P value without the
-trait is 1. This property refers to all variants. Among variants selected because the P value of the factor is
-below 5 × 10⁻⁸, errors that increased the statistic of the factor have often also increased the statistic
-without the trait. In simulations of variants with an effect on one of 4 or 10 traits, the proportion of the
-selected variants with a P value without one trait below 0.0002 was about 1 to 11 times this value. None of the
-5 million selected variants had a P value without one trait below 5 × 10⁻⁸.
+resulting P values is reported. A pair in `--same` is left out together. If the variant affects at most one
+trait directly, the statistic without this trait has mean 0 when the variant has no effect on the factor.
+Because the largest P value is at least the P value of this statistic, it is below a threshold no more often
+than the threshold allows, whatever the size of the effect on the single trait. When the remaining traits do not
+determine a factor, its P value without the trait is 1. This property refers to all variants. Among variants
+selected because the P value of the factor is below 5 × 10⁻⁸, errors that increased the statistic of the factor
+have often also increased the statistic without the trait. In simulations of variants with an effect on one of 4
+or 10 traits, the proportion of the selected variants with a P value without one trait below 0.0002 was about 1
+to 11 times this value. None of the 5 million selected variants had a P value without one trait below 5 × 10⁻⁸.
 
 **Heterogeneity.** The test statistic is the squared distance of `b` from the nearest vector of the form `L f`,
 
@@ -1880,16 +1881,18 @@ selected variants with a P value without one trait below 0.0002 was about 1 to 1
 Q = min_f (b - L f)' (N + V_f)⁻¹ (b - L f)
 ```
 
-where `V_f` is the covariance matrix of the errors in `L f` that come from the errors in the loadings. `Q` is
-compared with a chi-square distribution with K - m degrees of freedom.
+where `V_f` is the covariance matrix of the errors in `L f` that come from the errors in the loadings. It is
+omitted for variants for which it is below 0.1% of the error variance of every trait. `Q` is compared with a
+chi-square distribution with K - m degrees of freedom.
 
 **One trait given others.** Let `G_xx` be the genetic covariance matrix of the other traits and `g_xy` their
 genetic covariances with the trait. The regression coefficients are `γ = G_xx⁻¹ g_xy`, and the remaining genetic
 variance is `σ² = g_yy - γ'g_xy`, where `g_yy` is the genetic variance of the trait. The estimated effect of a
-variant is `(b_y - γ'b_x)/σ`, where `b_y` and `b_x` are its effects on the trait and on the other traits. This is
-the factor model in which each other trait has its own factor and the remaining part of the trait is one more
-factor, without specific variances. The standard errors include the term for the errors in `γ`, as above.
-
+variant is `(b_y - γ'b_x)/σ`, where `b_y` and `b_x` are its effects on the trait and on the other traits. This
+is the factor model in which each other trait has its own factor and the remaining part of the trait is one more
+factor, without specific variances. The standard errors include the term for the errors in `γ`, as above. In
+simulations of variants with effects of 10 to 100 standard errors on another trait, 4% to 5% of the P values
+were below 0.05. For effects of 40 or more standard errors, about 0.25% were below 0.001.
 ## Whole-genome predictors
 
 `summit pgs loco` ([Whole-genome predictors](Whole-genome-predictors.md)) fits, for every trait `y` scaled to

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import os
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -29,7 +30,7 @@ from ..gwas.setup import TraitDesign
 from . import statistics
 from .model import FactorError
 
-CHUNK = 1 << 17                                      # variants at a time
+CHUNK = 1 << 15                                      # variants at a time
 SIGNIFICANT, WINDOW = 5e-8, 500_000
 DISTINCT = 1e-4                                      # smallest eigenvalue of the overlapping covariance
 IMPRECISE_NOISE = 0.03                               # standard error of an estimated overlapping covariance; 0.03 changes the SD of z by 1 to 2%
@@ -159,17 +160,22 @@ class Sources:
             raise FactorError(f"--sumstats has no trait {', '.join(absent)} of the model (name a text table as {absent[0]}=FILE, or fit the model without it)")
         self.traits, self.specs = factors.traits, [parse_trait_spec(found[t]) for t in factors.traits]
         self.bundles = {str(s[0]): Bundle(s[0]) for s in self.specs if s is not None}
-        first = next((b for b in self.bundles.values()), None)
+        lead = parse_trait_spec(next(iter(found.values())))                     # the first input that has a trait of the model
+        first = None if lead is None else self.bundles[str(lead[0])]
         self.first, self.log, self.from_model = first, log, set()                # from_model: pairs whose noise is that of the model file
-        self.variants = first.variants if first is not None else self._table(found[self.traits[0]])
+        self.variants = first.variants if first is not None else self._table(next(iter(found.values())))
         M, K = len(self.variants), len(self.traits)
         self.effect, self.se = np.full((K, M), np.nan, np.float32), np.full((K, M), np.nan, np.float32)
         self.n, self.share = np.zeros((K, M), np.float32), np.ones((K, M), np.float32)
         self.af, self.rank = np.full(M, np.nan, np.float32), np.ones(K, dtype=int)
         axis = pd.DataFrame({"SNP": self.variants.SNP, "COUNTED": self.variants.A1, "OTHER": self.variants.A2})
         matched: dict = {}
+        same = int(axis.SNP.duplicated(keep=False).sum())
+        if same and len({str(s and s[0]) for s in self.specs} | {found[t] for t, s in zip(self.traits, self.specs) if s is None}) > 1:
+            log.warn(f"{same} variants share their name with another one, and their statistics in the other files are not used; give every variant a name of its own")
         for k, trait in enumerate(self.traits):
             self._read(k, trait, found[trait], axis, keep_ambiguous, matched)
+        self._one_scale()
 
     @staticmethod
     def _table(path: str) -> pd.DataFrame:
@@ -207,6 +213,24 @@ class Sources:
         good = np.isfinite(effect) & np.isfinite(se) & (se > 0) & (n > 0)
         self.effect[k, at], self.se[k, at] = np.where(good, effect, np.nan), np.where(good, se, np.nan)
         self.n[k, at], self.share[k, at] = np.where(good, n, 0), factor
+
+    def _one_scale(self) -> None:
+        """The outputs of summit sumstats have effects per allele, text tables effects per SD of the genotype. With both, those of the tables
+        are divided by the SD of the genotype, which the squared standard errors of the outputs contain."""
+        table = np.array([spec is None for spec in self.specs])
+        self.per_allele = not table.all()
+        if table.all() or not table.any():
+            return
+        with np.errstate(invalid="ignore", divide="ignore", all="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)                     # variants of the tables only
+            per_sd = np.nanmedian(self.se[~table] * np.sqrt(self.n[~table] / self.share[~table]), axis=0)
+        lost = int((~np.isfinite(per_sd) & np.isfinite(self.effect[table]).any(axis=0)).sum())
+        if lost:
+            self.log.info(f"{lost} variants have statistics in text tables only and are left out, because their scale is not known")
+        per_sd = np.where(np.isfinite(per_sd), per_sd, np.nan)
+        self.effect[table] *= per_sd
+        self.se[table] *= per_sd
+        self.n[table] = np.where(np.isfinite(per_sd), self.n[table], 0)
 
     @staticmethod
     def _share(b: Bundle, trait: str) -> np.ndarray:
@@ -373,6 +397,7 @@ def run_gwas(args) -> None:
                 columns={"P_WITHOUT_ONE": {"array": "p_without_one"}, "WITHOUT": {"array": "without", "labels": factors.traits},
                          "P_HETEROGENEITY": {"array": "p_heterogeneity"}} if factors.tested else {},
                 factor={"model": os.path.basename(args.model if args.adjust else args.factor), "traits": factors.traits, "left_out": leave, "adjust": args.adjust,
+                        "effects": "per copy of A1" if s.per_allele else "per standard deviation of the genotype",
                         "weights": {name: dict(zip(factors.traits, map(float, full[:, f]))) for f, name in enumerate(names)}}))
         b = Bundle(final)
         table = hit_table(b, s)
@@ -391,8 +416,7 @@ def _describe(factors: Factors, w: statistics.Weights, log) -> None:
     for f, name in enumerate(factors.names):
         lost = [factors.traits[g[0]] for g, W in zip(factors.groups, w.without) if np.isnan(W[:, f]).any()]
         if lost:
-            log.warn(f"{name} cannot be told apart from the other factors without {', '.join(lost)}, so no variant can be shown to act through "
-                     "it on two traits")
+            log.warn(f"{name} cannot be told apart from the other factors without {', '.join(lost)}, so that P_WITHOUT_ONE of {name} is 1 for every variant")
 
 
 def _arrays(s: Sources, names: list, W: np.ndarray, plain: np.ndarray, noises: dict) -> dict:
@@ -416,8 +440,10 @@ def _arrays(s: Sources, names: list, W: np.ndarray, plain: np.ndarray, noises: d
         fields["overlap"]["arrays"].append("overlap_left")
         whole = np.mean([left[c] for c in left], axis=0)
         arrays["overlap_left"] = np.stack([*left.values(), whole])
+        related = _related_after_predictor(s, W, n, left)
         fields["predictor"] = {"directory": next(b for b in s.bundles.values() if b.predictor).predictor["directory"], "chromosomes": list(left),
-                               "traits": {name: {"variance_explained": [float(1.0 - x[f, f]) for x in left.values()], "variance_explained_by_all": float(1.0 - whole[f, f])}
+                               "traits": {name: {"variance_explained": [float(1.0 - x[f, f]) for x in left.values()], "variance_explained_by_all": float(1.0 - whole[f, f]),
+                                          **({"related": {c: {key: float(value[f]) for key, value in entry.items()} for c, entry in related.items()}} if related else {})}
                                           for f, name in enumerate(names)}}
     elif any(b.relatives for b in s.bundles.values()):
         arrays["related_c"] = W.T @ (s.related() / np.sqrt(np.outer(n, n))) @ W / np.outer(size, size)
@@ -425,6 +451,26 @@ def _arrays(s: Sources, names: list, W: np.ndarray, plain: np.ndarray, noises: d
         fields["relatives"] = {**{k: relatives[k] for k in ("pairs", "people", "pairs_sha256", "weight", "genotype_relatedness")},
                                "inflation": {name: float(left[None][f, f]) for f, name in enumerate(names)}, "score_inflation": {}}
     return {"arrays": arrays, "fields": fields}
+
+
+def _related_after_predictor(s: Sources, W: np.ndarray, n: np.ndarray, left: dict) -> dict:
+    """The entry of summit sumstats --loco --pairs about related people, by chromosome: the factor of the squared statistics, and the share
+    of the variance that the predictors leave. Their product is exact. The factor is that of the traits, averaged by what each adds to the
+    variance of the statistic."""
+    if not any(b.predictor and entry.get("related") for b in s.bundles.values() for entry in ((b.predictor or {}).get("traits") or {}).values()):
+        return {}
+    out = {}
+    for name, rows in s.chromosomes():
+        inflation, deviation, weight = np.ones(len(W)), np.zeros(len(W)), np.zeros(W.shape)
+        for k, spec in enumerate(s.specs):
+            found = s.bundles[str(spec[0])].after_predictor(spec[1] or s.traits[k], name)[1] if spec is not None and s.bundles[str(spec[0])].predictor else None
+            if found:
+                inflation[k], deviation[k] = found["inflation"], found["deviation"]
+            weight[k] = np.square(W[k]) * np.median(s.share[k, rows]) / n[k]
+        factor = weight.sum(axis=0) / (weight / inflation[:, None]).sum(axis=0)
+        out[name] = {"inflation": factor, "variance_left": np.diag(left[name]) / factor, "deviation": np.where(W != 0, deviation[:, None], 0.0).max(axis=0)}
+    out["all"] = {key: np.mean([entry[key] for entry in out.values()], axis=0) for key in ("inflation", "variance_left", "deviation")}
+    return out
 
 
 def hit_table(b: Bundle, s: Sources) -> pd.DataFrame:

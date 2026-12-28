@@ -105,6 +105,7 @@ class Fitted:
     t: np.ndarray
     loss: float                                      # weighted residual sum of squares
     scaled: np.ndarray = field(repr=False, default=None)     # weighted derivatives at the solution, entries x parameters
+    settled: bool = True                             # whether the solver reached a minimum
 
     @property
     def matrices(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -131,7 +132,7 @@ def fit(G: np.ndarray, variance: np.ndarray, design: Design, start: np.ndarray |
             t, r, J = near
             return Fitted(design, t * into, float(r @ r), J)
     found = least_squares(residual, guess, jac=slope, method="trf", x_scale="jac", xtol=1e-10, ftol=1e-12, gtol=1e-10, max_nfev=500)
-    return Fitted(design, found.x * into, 2.0 * float(found.cost), found.jac)
+    return Fitted(design, found.x * into, 2.0 * float(found.cost), found.jac, found.status > 0)
 
 
 def _steps(residual, slope, t: np.ndarray, most: int = 60):

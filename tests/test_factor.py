@@ -135,15 +135,31 @@ def test_traits_that_share_more_than_the_factors(tmp_path):
     assert abs(found.specific[1, 2] - 0.06) < 0.02
 
 
+def test_traits_of_no_factor_are_not_used(tmp_path):
+    _matrix(tmp_path)
+    for name, more in (("a", []), ("b", ["--trait", "t0,t1,t2,t3"])):
+        _run("factor", "fit", "--model", tmp_path / "g.model.npz", "--factor", "A=t0,t1,t2,t3", *more, "--out", tmp_path / name, "--quiet")
+    a, b = (pd.read_csv(tmp_path / f"{name}.factor.tsv", sep="\t") for name in "ab")
+    pd.testing.assert_frame_equal(a, b)
+    assert a.TRAIT.tolist() == TRAITS[:4]
+
+
 def test_what_is_refused(tmp_path, capsys):
     _matrix(tmp_path)
     model = tmp_path / "g.model.npz"
     for argv, message in (
             (["--factors", "2", *NAMED], "--factors N for factors"), (["--factor", "A=t0"], "at least two traits"),
-            (["--factor", "A=t0,x"], "no trait x"), (["--factors", "5"], "more parameters"), (["--factor", "A=t0,t1"], "do not determine"),
+            (["--factor", "A=t0,x"], "no trait x"), (["--factors", "5"], "more parameters"), (["--factor", "A=t0,t1"], "at least three traits"), (["--factor", "A=t0,t1", "--factor", "B=t2,t3", "--uncorrelated"], "do not determine"),
             ([*NAMED, "--trait", "t0,t1"], "at least three traits"), (["--factors", "0"], "number of factors")):
         _run("factor", "fit", "--model", model, *argv, "--out", tmp_path / "x", "--quiet", "--overwrite", status=2)
         assert message in capsys.readouterr().err, argv
+    m = read_model(model)
+    m.blocks, m.block_weights = block_definition(60, sizes=[0] + [10] * 59, rule="contiguous, equal SNP counts", n_snps=590, snp_axis="test")
+    write_model(tmp_path / "empty.model.npz", m, overwrite=True)
+    _run("factor", "fit", "--model", tmp_path / "empty.model.npz", *NAMED, "--out", tmp_path / "x", "--quiet", status=2)
+    assert "blocks without SNPs" in capsys.readouterr().err
+    _run("factor", "fit", "--model", model, "--factors", "1-5", "--trait", "t0,t1,t2,t3,t4", "--out", tmp_path / "range", "--quiet")
+    assert pd.read_csv(tmp_path / "range.factor_fit.tsv", sep="\t").FACTORS.max() < 5
     before = model.read_bytes()
     _run("factor", "fit", "--model", model, *NAMED, "--out", tmp_path / "g", "--overwrite", status=2)
     assert "the matrix itself" in capsys.readouterr().err and model.read_bytes() == before
@@ -201,6 +217,43 @@ def test_errors_of_the_loadings_enter_the_heterogeneity():
         for name, v in (("ignored", None), ("used", V)):
             p[name].append((statistics.heterogeneity(b, se, C, wrong, v) < 0.05).mean())
     assert np.mean(p["ignored"]) > 0.9 and np.mean(p["used"]) < 0.12
+
+
+def test_variants_that_lack_most_traits():
+    rng, C, se = np.random.default_rng(9), np.eye(8), np.full((50, 8), 1 / np.sqrt(3e5))
+    b = 9 * se * rng.choice([-1, 1], (50, 8))
+    V = np.diag(np.where((LOADINGS != 0).ravel(), 0.02 ** 2, 0.0))
+    # One trait: associated, and with P = 1 without it. The factor without any trait has no statistic.
+    w = statistics.weights(LOADINGS[:1], np.diag(SPECIFIC[:1]), C[:1, :1] / 3e5, 1 / 5e4, [[0]])
+    found = statistics.combine(b[:, :1], se[:, :1], C[:1, :1], w, LOADINGS[:1], V[:2, :2])
+    assert (np.abs(found.effect[:, 0] / found.se[:, 0]) > 8).all() and (found.without == 0).all() and np.isnan(found.effect[:, 1]).all()
+    # The traits of the first factor only.
+    first, flat = np.arange(4), np.arange(8)
+    w = statistics.weights(LOADINGS[first], np.diag(SPECIFIC[first]), C[:4, :4] / 3e5, 1 / 5e4, [[k] for k in range(4)])
+    found = statistics.combine(b[:, first], se[:, first], C[:4, :4], w, LOADINGS[first], V[np.ix_(flat, flat)])
+    alone = statistics.combine(b[:, first], se[:, first], C[:4, :4], statistics.weights(LOADINGS[first, :1], np.diag(SPECIFIC[first]), C[:4, :4] / 3e5, 1 / 5e4,
+                                                                                      [[k] for k in range(4)]), LOADINGS[first, :1], V[np.ix_(flat[::2], flat[::2])])
+    for name in ("effect", "se", "without"):
+        np.testing.assert_allclose(getattr(found, name)[:, 0], getattr(alone, name)[:, 0], rtol=1e-9)
+    np.testing.assert_allclose(found.heterogeneity, alone.heterogeneity, rtol=1e-9)
+    assert np.isnan(found.effect[:, 1]).all() and np.isfinite(found.heterogeneity).all()
+
+
+def test_errors_of_the_loadings_without_one_trait():
+    """A direct effect on a trait that cancels the second factor's effect in the statistic from all traits, but not in the one without it."""
+    rng, on = np.random.default_rng(7), LOADINGS != 0
+    C, se = np.eye(8), np.full((200, 8), 1 / np.sqrt(3e5))
+    V = np.diag(np.where(on.ravel(), 0.02 ** 2, 0.0))
+    exact = statistics.weights(LOADINGS, np.diag(SPECIFIC), C / 3e5, 1 / 5e4, [[k] for k in range(8)])
+    f, d = np.array([0.0, 0.45]), np.zeros(8)
+    d[5] = -0.45 / exact.all[5, 1]
+    passed = []
+    for _ in range(200):
+        b = LOADINGS @ f + d + se * rng.standard_normal((200, 8))
+        wrong = LOADINGS + rng.normal(0, 0.02, LOADINGS.shape) * on
+        w = statistics.weights(wrong, np.diag(SPECIFIC), C / 3e5, 1 / 5e4, [[k] for k in range(8)])
+        passed.append((np.abs(statistics.combine(b, se, C, w, wrong, V).without[:, 0]) > 1.96).mean())
+    assert np.mean(passed) < 0.06
 
 
 def test_leads():
@@ -297,7 +350,12 @@ def test_after_whole_genome_predictors(gwas, tmp_path):
     x = gwas["X"]
     expected = np.sqrt(share[np.repeat(np.arange(4), 100)] * (w @ whole @ w) / (1200 * x.var(0)))
     np.testing.assert_allclose(ours.array("se")[0], expected, rtol=0.03)
+    noise, share, _ = ours.scale("F", ours.variants.CHR.to_numpy())
+    np.testing.assert_allclose(noise * share, 1 - explained[np.repeat(np.arange(4), 100)], rtol=1e-6)
+    theirs = [source.scale(t, ours.variants.CHR.to_numpy())[0] for t in gwas["names"]]
+    assert (noise >= np.min(theirs, axis=0) - 1e-9).all() and (noise <= np.max(theirs, axis=0) + 1e-9).all() and abs(noise.mean() - 1) > 0.05
     frame = frame_for_fit(ours.path, "F", after_predictor=True)
+    assert (frame.LOCO == "PAIRS").all()
     assert np.isfinite(frame.REL_M).all()
     assert stored_overlap(f"{ours.path}:F", f"{ours.path}:F")[0] == pytest.approx(1.0) and stored_related(f"{ours.path}:F", f"{ours.path}:F") is not None
 
@@ -324,6 +382,20 @@ def test_text_tables_and_variants_that_lack_a_trait(gwas, tmp_path):
     za, zb = (np.asarray(x.array("beta")[0] / x.array("se")[0], float) for x in (a, b))
     assert np.isfinite(za).all() and np.corrcoef(za[20:], zb[20:])[0, 1] > 0.9999
     np.testing.assert_allclose(za[20:], zb[20:], atol=0.05 + 0.02 * np.abs(zb[20:]).max())
+    # A summit sumstats output together with text tables: one scale, the variants of the first file.
+    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "acd"), f"b={files['b']}", "--out", tmp_path / "x",
+         "--quiet", "--keep-ambiguous")
+    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", tmp / "plain.sumstats", "--out", tmp_path / "one", "--quiet")
+    mixed, direct = Bundle(tmp_path / "x.sumstats"), Bundle(tmp_path / "one.sumstats")
+    np.testing.assert_allclose(mixed.array("beta")[0, 20:], direct.array("beta")[0, 20:], rtol=0.02, atol=1e-3)
+    np.testing.assert_allclose(mixed.array("se")[0, 20:], direct.array("se")[0, 20:], rtol=0.01)
+    assert mixed.manifest["factor"]["effects"] == "per copy of A1" and a.manifest["factor"]["effects"] == "per standard deviation of the genotype"
+    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", f"b={files['b']}", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "acd"), "--out", tmp_path / "y",
+         "--quiet", "--keep-ambiguous")
+    turned = Bundle(tmp_path / "y.sumstats")
+    assert len(turned.variants) == len(direct.variants) - 20 and turned.variants.SNP[0] != direct.variants.SNP[20]
+    joined = turned.frame("F").set_index("SNP").Z.reindex(direct.variants.SNP[20:]).to_numpy()
+    np.testing.assert_allclose(-joined, mixed.frame("F").Z.to_numpy()[20:], atol=5e-3)
     left_out = tmp_path / "nob"
     _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", *(f"{n}={p}" for n, p in files.items() if n != "b"), "--leave-out", "b", "--out", left_out,
          "--quiet", "--keep-ambiguous")

@@ -43,6 +43,9 @@ def weights(L: np.ndarray, S: np.ndarray, noise: np.ndarray, k: float, groups: l
     without = np.zeros((len(groups), *L.shape))
     for g, left in enumerate(groups):
         keep = np.setdiff1d(np.arange(len(L)), left)
+        if not keep.size:                            # nothing else was measured, and one trait never shows a factor
+            without[g] = np.nan
+            continue
         found, remains = _joint(L[keep], O[np.ix_(keep, keep)])
         without[g, keep] = np.where(remains > LOST * information, found, np.nan)
     return Weights(full, without)
@@ -81,15 +84,17 @@ def combine(b: np.ndarray, se: np.ndarray, C: np.ndarray, w: Weights, L: np.ndar
     loadings (traits x factors, traits x factors)."""
     effect, error = b @ w.all, noise_variance(se, C, w.all)
     # The effects through the other factors, with squares less their own noise.
-    f = None
-    if L_variance is not None and L.shape[1] > 1:
-        f = np.nan_to_num(effect * np.sqrt(np.maximum(1.0 - error / np.maximum(np.square(effect), 1e-300), 0.0)))
+    several = L_variance is not None and L.shape[1] > 1
+    f = np.nan_to_num(_beyond_noise(effect, error)) if several else None
     error = np.sqrt(error + _through_others(f, w.all, L_variance))
     z = effect / error
     without, left_out = np.full(z.shape, np.inf), np.zeros(z.shape, dtype=np.int16)
     for g, W in enumerate(w.without):
         used = np.nan_to_num(W)
-        value, spread = b @ used, np.sqrt(noise_variance(se, C, used) + _through_others(f, used, L_variance))
+        value, spread = b @ used, noise_variance(se, C, used)
+        # A trait that is left out must not enter the effects on the other factors either, unless they cannot be formed without it.
+        mine = np.where(np.isnan(W).any(axis=0), f, _beyond_noise(value, spread)) if several else None
+        spread = np.sqrt(spread + _through_others(mine, used, L_variance))
         with np.errstate(invalid="ignore", divide="ignore"):
             other = np.where(np.isnan(W).any(axis=0), 0.0, value / spread)
         nearer = np.abs(other) < np.abs(without)
@@ -104,6 +109,11 @@ def noise_variance(se: np.ndarray, C: np.ndarray, W: np.ndarray) -> np.ndarray:
         u = se * W[:, f]
         out[:, f] = np.einsum("va,va->v", u @ C, u)
     return out
+
+
+def _beyond_noise(effect: np.ndarray, variance: np.ndarray) -> np.ndarray:
+    """The effects, reduced so that their squares lack their own error variances (0 where nothing is left)."""
+    return effect * np.sqrt(np.maximum(1.0 - variance / np.maximum(np.square(effect), 1e-300), 0.0))
 
 
 def _through_others(f: np.ndarray | None, W: np.ndarray, L_variance: np.ndarray | None) -> np.ndarray | float:
@@ -125,8 +135,14 @@ def heterogeneity(b: np.ndarray, se: np.ndarray, C: np.ndarray, L: np.ndarray, L
     """P value of Q, the generalized least-squares distance of the effects from L f, with one degree of freedom for each trait less one
     for each factor. The errors of the loadings add f'Var(L)f to the noise, with the squares of f less their own variance. Most variants
     have effects too small for this term to matter, and it is computed where it reaches SMALL of the noise of some trait."""
-    K, F = L.shape
-    if K <= F:
+    K = len(L)
+    on = np.any(L != 0, axis=0)                      # factors of which none of these traits is a part are not in b
+    if L_variance is not None:
+        flat = np.tile(on, K)
+        L_variance = L_variance[np.ix_(flat, flat)]
+    L = L[:, on]
+    F = L.shape[1]
+    if not F or K <= F or np.linalg.matrix_rank(L, tol=1e-6 * np.abs(L).max()) < F:
         return np.full(len(b), np.nan)
     z, X = b / se, L[None] / se[:, :, None]
     solve = np.linalg.inv(C)

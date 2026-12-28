@@ -22,7 +22,7 @@ from . import model as factor_model
 from .model import Design, FactorError
 
 NO_HERITABILITY, WEAK_HERITABILITY = 2.0, 4.0        # estimate over standard error
-ONE_BLOCK = 0.25                                     # share of a trait's jackknife variance from one block that is reported
+ONE_BLOCK = 0.1                                      # share of a trait's jackknife variance from one block that is reported
 OUTPUTS = {"loadings": ".factor.tsv", "fit": ".factor_fit.tsv", "correlations": ".factor_rg.tsv", "residuals": ".factor_residuals.tsv"}
 
 
@@ -67,13 +67,15 @@ def read_matrix(path: str, wanted=None, least: int = 3) -> Matrix:
     G, replicates = group.values(source.estimate)[at], group.values(source.replicates)[(slice(None), *at)]
     traits = [traits[k] for k in keep]
     if len(traits) < least:
-        raise FactorError(f"a factor model needs at least three traits, and {path} gives {len(traits)}")
+        raise FactorError(f"a factor model needs at least three traits, and there {'is one' if len(traits) == 1 else 'are two'}: {', '.join(traits)}")
     missing = [f"{traits[i]} and {traits[j]}" for i, j in zip(*np.triu_indices(len(traits)))
                if not (np.isfinite(G[i, j]) and np.isfinite(replicates[:, i, j]).all())]
     if missing:
         raise FactorError(f"{path} has no estimate for {len(missing)} pair(s) of traits, such as {missing[0]}")
     if source.n_blocks < 20:
         raise FactorError(f"{path} has {source.n_blocks} jackknife blocks; fit the matrix again with more (--njack)")
+    if not np.all(np.asarray(source.block_weights) > 0):
+        raise FactorError(f"{path} has jackknife blocks without SNPs; fit the matrix again with fewer blocks (--njack)")
     noise, noise_se = (None if name not in source.extra else source.extra[name][at] for name in ("overlap_covariance", "overlap_covariance_se"))
     return Matrix(source, traits, G, replicates, np.asarray(source.block_weights), noise, noise_se)
 
@@ -106,6 +108,7 @@ class Solution:
     fitted: factor_model.Fitted
     refits: np.ndarray                               # blocks x parameters
     factors: list
+    unsettled: int = 0                               # refits whose solver did not reach a minimum
 
     def __post_init__(self) -> None:
         self.design = self.fitted.design
@@ -178,10 +181,10 @@ class Solution:
 
 def solve(m: Matrix, design: Design, factors: list) -> Solution:
     found = factor_model.fit(m.G, m.variance, design)
-    if not factor_model.identified(found):
+    if not (found.settled and factor_model.identified(found)):
         raise Undetermined(_unidentified(m, design, factors))
-    refits = np.stack([factor_model.fit(G, m.without(b), design, found.t).t for b, G in enumerate(m.replicates)])
-    return Solution(m, found, refits, factors)
+    refits = [factor_model.fit(G, m.without(b), design, found.t) for b, G in enumerate(m.replicates)]
+    return Solution(m, found, np.stack([r.t for r in refits]), factors, sum(not r.settled for r in refits))
 
 
 def _unidentified(m: Matrix, design: Design, factors: list) -> str:
@@ -260,7 +263,7 @@ def fit_row(s: Solution, before: Solution | None) -> dict:
     test, off = s.test(), s.misfit()
     row = dict(FACTORS=s.design.factors, PARAMETERS=s.design.parameters, DF=test["df"], CHI2=test["chi2"], EFFECTIVE_DF=test["effective_df"], P=test["p"],
                RESIDUAL_RMS=off["rms"], RESIDUAL_LARGEST=off["largest"], RESIDUAL_SE=off["largest_se"], RESIDUAL_PAIR=",".join(off["pair"]),
-               IMPROPER=",".join(s.improper()) or None, GAIN=None, GAIN_SE=None)
+               LARGEST_BLOCK=float(s.matrix.largest_block().max()), IMPROPER=",".join(s.improper()) or None, GAIN=None, GAIN_SE=None)
     if before is not None:
         w, gain = s.matrix.sizes, before.prediction() - s.prediction()
         mean = float(w @ gain)
@@ -312,10 +315,14 @@ def report(s: Solution, row: dict, log) -> None:
     from ..core.functions import format_value as show
     m, F, full = s.matrix, s.design.factors, s.at_full
     fit_text = "the model has no degree of freedom left, so its fit cannot be tested" if not row["DF"] else \
-        f"test of fit: chi-square {row['CHI2']:.1f} with {row['EFFECTIVE_DF']:.1f} effective degrees of freedom ({row['DF']} free entries), P = {show(row['P'])}"
+        f"test of fit: chi-square {row['CHI2']:.1f} with {row['EFFECTIVE_DF']:.1f} effective degrees of freedom ({row['DF']} free entries), P = {show(row['P'])}" + (
+            " (approximate)" if row["LARGEST_BLOCK"] > ONE_BLOCK else "")
     log.info(f"{F} factor(s), {row['PARAMETERS']} parameters; {fit_text}")
     log.info(f"residual genetic correlations: root mean square {row['RESIDUAL_RMS']:.3f}, largest {row['RESIDUAL_LARGEST']:.3f} "
              f"(SE {row['RESIDUAL_SE']:.3f}) between {row['RESIDUAL_PAIR'].replace(',', ' and ')}")
+    if s.unsettled:
+        log.warn(f"{s.unsettled} of the {len(s.refits)} fits without one block did not converge, and the standard errors are unreliable; the model may "
+                 "have too many factors")
     se = s.se("correlations")
     for a, b in zip(*np.triu_indices(F, 1)):
         log.info(f"genetic correlation of {s.factors[a]} and {s.factors[b]}: {full['correlations'][a, b]:.3f}"
@@ -349,6 +356,11 @@ def run_fit(args) -> None:
     from ..commands.registry import route_status
     with RunLog(args.out + ".factor", command="fit", argv=args.argv, quiet=args.quiet) as log:
         m = read_matrix(args.model, core_cli.split_list(args.trait))
+        if args.factor:                              # a trait of no factor says nothing about them
+            used = named_design(m, args.factor, (), False)[0].pattern.any(axis=1)
+            if not used.all():
+                log.info(f"on no factor and not used: {', '.join(t for t, on in zip(m.traits, used) if not on)}")
+                m = read_matrix(args.model, [t for t, on in zip(m.traits, used) if on])
         log.info(f"{len(m.traits)} traits, {len(m.sizes)} jackknife blocks from {args.model}")
         check_heritability(m, log)
         together = pairs_of(m, args.same)
@@ -366,7 +378,11 @@ def run_fit(args) -> None:
             for count in range(low, high + 1):
                 design = Design.exploring(R, count, together)
                 if design.df < 0:
-                    raise FactorError(f"{count} factors have more parameters than the matrix of {len(m.traits)} traits has entries")
+                    text = f"{count} factors have more parameters than the matrix of {len(m.traits)} traits has entries"
+                    if not rows:
+                        raise FactorError(text)
+                    log.info(f"{text}, so the comparison stops here")
+                    break
                 before = solution
                 try:
                     solution = solve(m, design, [f"F{f + 1}" for f in range(count)])
@@ -376,6 +392,8 @@ def run_fit(args) -> None:
                     log.info(f"{count} factors are more than the matrix determines, so the comparison stops here")
                     break
                 rows.append(fit_row(solution, before))
+                if high > low and solution.unsettled:
+                    log.warn(f"{count} factors: {solution.unsettled} of the fits without one block did not converge")
             if not rows:
                 raise Undetermined(f"the matrix of these {len(m.traits)} traits does not determine {low} factors; use fewer")
         write("fit", pd.DataFrame(rows).astype({"DF": int}))
