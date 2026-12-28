@@ -24,12 +24,12 @@ replicates ([many traits](Heritability-and-genetic-correlation.md#many-traits)).
 this matrix, and the fifth computes their association statistics. `summit fit factor` also accepts `--sumstats`
 and `--ldscores` in place of `--model` and then estimates the matrix first.
 
-The traits can come from different GWAS. If these have no people in common, give `--no-overlap` when the matrix
-is estimated. The noise of traits from different files is then taken to be uncorrelated, which is wrong for two
-files made from the same people. Otherwise, this correlation is
-estimated from the summary statistics ([rg](Heritability-and-genetic-correlation.md#genetic-correlation)), and
-the P values of the factors are approximate when its standard error is large. The log reports standard errors
-above 0.03.
+The traits can come from different GWAS. The noise of traits from different files is correlated when the GWAS
+have people in common. By default, this correlation is estimated from the summary statistics
+([rg](Heritability-and-genetic-correlation.md#genetic-correlation)). The P values of the factors are approximate
+when its standard error is large, and the log reports standard errors above 0.03. If the GWAS have no people in
+common, give `--no-overlap` when the matrix is estimated, which sets the correlation to 0. This option is wrong
+for two files made from the same people.
 
 ## Model
 
