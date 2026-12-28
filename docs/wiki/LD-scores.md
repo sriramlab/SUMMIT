@@ -1,24 +1,24 @@
 # `summit ldscore`
 
-`summit ldscore` computes LD scores from genotypes. The LD score of a SNP is the
-sum of its squared correlations with all SNPs, itself included, computed for each
-SNP class when an annotation is given. By default SUMMIT computes genome-wide LD
-scores, which sum over every SNP in the genome, with a randomized estimator.
-Windowed LD scores sum over SNPs within a set distance. Compute the LD scores in
-the GWAS sample itself, or in a reference panel of the same ancestry and SNP set
-([below](#covariates-and-snp-variance-weights)).
-[`summit fit`](Heritability-and-genetic-correlation.md) reads them.
+`summit ldscore` computes LD scores from genotypes. The LD score of a SNP is the sum
+of its squared correlations with all SNPs, itself included, computed for each SNP
+class when an annotation is given. By default SUMMIT computes genome-wide LD scores,
+which sum over every SNP in the genome, with a randomized estimator. Windowed LD
+scores sum over SNPs within a set distance. Compute the LD scores in the GWAS sample
+itself, or in a reference panel of the same ancestry and SNP set
+([below](#covariates-and-snp-variance-weights)). The LD scores are an input of
+[`summit fit`](Heritability-and-genetic-correlation.md).
 
-| Keyword | Makes | Status |
+| Keyword | Output | Status |
 |---|---|---|
 | (none) | LD scores, genome-wide or windowed, one column per SNP class | validated |
-| `relatives` | LD scores with the related pairs' share of each score ([below](#related-individuals-in-the-ld-sample)); `--step longrange` and `--step traces` make terms for standard errors ([below](#long-range-ld-and-jackknife-standard-errors)) | validated |
+| `relatives` | LD scores with the related pairs' share of each score ([below](#related-individuals-in-the-ld-sample)); `--step longrange` and `--step traces` compute terms for standard errors ([below](#long-range-ld-and-jackknife-standard-errors)) | validated |
 | `gxe` | the LD scores of a G×E model for one context column, or one set per column of the context table ([G×E models](GxE-models.md)) | validated |
 | `binary` | the genotype terms that PCGC needs for a pair of traits, binary or quantitative ([Generalized cross-trait PCGC](Generalized-cross-trait-PCGC.md)) | experimental |
 | `ancestry` | local-ancestry markers and their merge with the SNPs, with `--step markers` and `--step merge` ([Local ancestry](Local-ancestry.md)) | experimental |
 | `admixed` | LD scores of an admixed GWAS sample, built from reference panels of its source populations and aggregate statistics of the cohort ([Admixed samples](Admixed-cohorts-without-in-sample-LD.md)) | experimental |
 
-The three experimental keywords have been checked in simulations only.
+The three experimental keywords have been evaluated in simulations only.
 
 ## Genome-wide LD scores
 
@@ -27,13 +27,13 @@ summit ldscore --geno reference --covar covariates.tsv --out ld/reference \
   --nvecs 1000 --block-size 1000 --threads 8
 ```
 
-`--geno` takes the prefix of PLINK 1 files (`reference.bed`, `.bim`, `.fam`) or a
+`--geno` accepts the prefix of PLINK 1 files (`reference.bed`, `.bim`, `.fam`) or a
 `.pgen` path ([Input files](Input-files.md#genotypes)). `--nvecs` sets the number
 of random vectors (default 1,000). More vectors reduce Monte Carlo error and
 increase computation. `--seed` sets the random seed. Without it, SUMMIT draws a
-seed and writes it to the log, and repeated runs give slightly different LD
-scores. The random vectors also depend on the block size, `--block-size` (default
-1,000 SNPs). To reproduce a run, give the logged seed and the same block size.
+seed and writes it to the log, and repeated runs give slightly different LD scores.
+The random vectors also depend on the block size, `--block-size` (default 1,000
+SNPs). To reproduce a run, give the logged seed and the same block size.
 
 For LD scores by SNP class, add an annotation with one column per class
 ([Input files](Input-files.md#ld-scores-and-annotations)).
@@ -51,19 +51,17 @@ counts per annotation), `OUT.gw.log`, `OUT.gw.mc.tsv` with the random-vector err
 by annotation, and the run record `OUT.run.json` ([Reports](Reports.md#run-records)).
 `summit fit --ldscores OUT` finds `OUT.gw.ldscore.gz` from the prefix.
 
-Keep every SNP of the genotype file. One that does not vary among the people of the
-LD sample has no correlation with any other SNP. It keeps its row, counts in no LD
-score and takes no part in a fit. Its own LD score is written as `nan`, or its `V` is
-0 when the file has that column.
+Keep every SNP of the genotype file. A SNP that does not vary among the people of the LD sample has no
+correlation with any other SNP. It keeps its row, but it does not contribute to any LD score and is not used in
+a fit. Its own LD score is written as `nan`, or its `V` is 0 when the file has that column.
 
 ## Covariates and SNP-variance weights
 
-With `--covar`, genome-wide LD scores are computed from genotypes adjusted for the
-covariates, and the output gains a `V` column after `BP`. V is one minus the
-adjusted R² of the SNP on the covariates, the share of its variance that the
-covariates leave. It is close to 1 for a SNP that the covariates explain no better
-than chance and 0 for a monomorphic SNP. Each LD score weights its partner SNPs by
-their V. The file then begins
+With `--covar`, genome-wide LD scores are computed from genotypes adjusted for the covariates, and the output
+gains a `V` column after `BP`. V is one minus the adjusted R² of the SNP on the covariates, the share of its
+variance that remains after regression on the covariates. It is close to 1 for a SNP that the covariates explain
+no better than chance and 0 for a monomorphic SNP. Each LD score weights its partner SNPs by their V. The file
+then begins
 
 ```text
 CHR SNP BP V L2_0
@@ -91,32 +89,31 @@ sample, whereas annotation enrichment depends on it much less
 
 Because V uses the adjusted R², it does not depend on the size of the LD-score
 sample. LD scores from a random subset of the GWAS sample can therefore be used as
-with ordinary LD scores. `--rand-samp` takes the subset as a fraction in (0, 1] or
+with ordinary LD scores. `--rand-samp` defines the subset as a fraction in (0, 1] or
 as a count above 100. `--snp-var-weights-off` writes ordinary LD scores without V.
 Windowed LD scores have no V column.
 
 ## Related individuals in the LD sample
 
-LD scores computed in the people of a GWAS include the products of related pairs. With
-`--pairs`, the table given to `summit sumstats --pairs` or `auto`, `summit ldscore` adds one `LD_REL_<column>` column per
-LD-score column, after the LD scores. Each holds the related pairs' share of that LD
-score, computed with the same people, covariates, annotation and V weights. `summit fit`
-subtracts it for summary statistics that leave the related pairs out, and uses the LD
-scores unchanged otherwise. LD scores from unrelated people need no `--pairs`
-([Related individuals](Related-individuals.md#ld-scores)).
+LD scores computed in the people of a GWAS include the products of related pairs. With `--pairs`, the table
+given to `summit sumstats --pairs` or `auto`, `summit ldscore` adds one `LD_REL_<column>` column per LD-score
+column, after the LD scores. Each holds the related pairs' share of that LD score, computed with the same
+people, covariates, annotation and V weights. `summit fit` subtracts it for summary statistics that leave the
+related pairs out, and uses the LD scores unchanged otherwise. LD scores from unrelated people do not require
+`--pairs` ([Related individuals](Related-individuals.md#ld-scores)).
 
-`summit ldscore relatives` is the form for summary statistics from other programs, whose related pairs are chosen with the
-options of `summit sumstats relatives`. `--kinship-col` and `--kinship-min` select the listed pairs by a kinship column. By default
-the listed pairs are joined into families, and every pair within a family counts as related. `--no-closure` uses only the listed
-pairs. Both commands need the same pairs and options.
+For summary statistics from other programs, use `summit ldscore relatives`, which selects the related pairs with
+the options of `summit sumstats relatives`. `--kinship-col` and `--kinship-min` select the listed pairs by a
+kinship column. By default the listed pairs are joined into families, and every pair within a family counts as
+related. `--no-closure` uses only the listed pairs. Use the same pairs and options in both commands.
 
 ## Long-range LD and jackknife standard errors
 
-In admixed and other structured samples, long-range LD links different jackknife
-blocks, and jackknife standard errors are then too small. `--step longrange`
-writes the share of the LD-score mass that comes from SNP pairs in different
-blocks. `summit fit --long-range-se` takes its `--out` prefix and adds the
-covariance between blocks to the standard errors of h² and rg.
+In admixed and other structured samples, long-range LD links different jackknife blocks, and
+jackknife standard errors are then too small. `--step longrange` writes the share of the
+LD-score mass that comes from SNP pairs in different blocks. `summit fit --long-range-se` reads
+its output, named by the `--out` prefix, and adds the covariance between blocks to the standard
+errors of h² and rg.
 
 ```bash
 summit ldscore --geno study --covar covariates.tsv --out ld/all
@@ -163,13 +160,11 @@ decoded at a time and the cache.
 
 ## Choosing resources
 
-`--threads` sets the number of CPU threads. `--block-size` sets the number of
-variants per block, and smaller blocks reduce temporary memory. A different block
-size gives other random vectors and therefore LD scores that differ within their
-Monte Carlo error ([below](#monte-carlo-error)). `--memory-gib` sets
-the memory budget in GiB for the genome-wide computation or the windowed LD. Give
-an explicit budget on a cluster when the process cannot detect its scheduler
-allocation.
+`--threads` sets the number of CPU threads. `--block-size` sets the number of variants per block, and smaller
+blocks reduce temporary memory. A different block size changes the random vectors, and the LD scores then differ
+within their Monte Carlo error ([below](#monte-carlo-error)). `--memory-gib` sets the memory budget in GiB for
+the genome-wide computation or the windowed LD. Give an explicit budget on a cluster when the process cannot
+detect its scheduler allocation.
 
 ## Monte Carlo error
 

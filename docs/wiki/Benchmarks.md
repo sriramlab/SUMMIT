@@ -28,7 +28,7 @@ regenie step 2 (version 4.1.2) with saddlepoint P values took 41 s, and plink2
 regenie ran without step-1 predictions (`--ignore-pred`), which matches SUMMIT's test
 for a sample of unrelated people. The linear estimates of `summit sumstats` equal
 those of plink2 `--glm`. [`summit sumstats`](Summary-statistics.md#binary-traits)
-says what has been checked for binary traits.
+describes the comparisons with other programs for binary traits.
 
 ## PGS synthetic benchmark
 
@@ -45,12 +45,11 @@ runs one product to warm up, and then three timed products.
 | `compact` | 0.1780 | 0.3296 | 224.1 |
 | `standardized` | 0.1708 | 0.1788 | 261.1 |
 
-The storage modes are those of `summit pgs --genotype-storage`
-([Polygenic scores](Polygenic-scores.md)). These Linux measurements used the BLIS
-BLAS library with POSIX threads, SNP blocks of 256, and 64 vectors per block
-product. Peak RSS includes making the synthetic BED file. Full-cohort fitting time
-and memory require measurements on the intended sample, variant panel and
-candidate models.
+The storage modes are those of `summit pgs --genotype-storage` ([Polygenic
+scores](Polygenic-scores.md)). These Linux measurements used the BLIS BLAS library
+with POSIX threads, SNP blocks of 256, and 64 vectors per block product. Peak RSS
+includes generating the synthetic BED file. Full-cohort fitting time and memory
+require measurements on the intended sample, variant panel and candidate models.
 
 Run each mode in a fresh process, from the root of a clone of the
 [SUMMIT repository](https://github.com/sriramlab/SUMMIT).
@@ -78,10 +77,9 @@ a fit from summary statistics does not depend on the GWAS sample size.
 | Fast, text input | `--h2-batch-fast` | 724.8 | 254.5 | 32.03 |
 | Fast, cached input | `--h2-batch-fast --h2-cache-dir CACHE`, cache built earlier | 532.4 | 6.43 | 31.93 |
 
-The 480 stored estimates of h² and its components differed between modes by at
-most `2.7e-12`. Most of each run went to reading the LD scores and annotations and
-computing the terms that all traits share. The per-trait part is the time after
-that.
+The 480 stored estimates of h² and its components differed between modes by at most `2.7e-12`. Most of the time
+of each run was spent on reading the LD scores and annotations and computing the terms that all traits share.
+The per-trait part is the time after that.
 
 ## Accuracy in simulations
 

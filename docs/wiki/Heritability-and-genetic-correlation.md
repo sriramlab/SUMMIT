@@ -10,7 +10,7 @@ given genotypes and phenotypes (`--geno`, `--pheno`), or phenotype tables with
 the rank-based phenotype files of `summit sumstats quantile`. With keywords it fits
 the other models in the table.
 
-| Keyword | Fits | Status | Guide |
+| Keyword | Estimates | Status | Guide |
 |---|---|---|---|
 | (none) | h² and rg | validated | this page |
 | `relatives` | h² and rg keeping related people | validated | [Related individuals](Related-individuals.md) |
@@ -24,29 +24,25 @@ the other models in the table.
 | `direct` | h² of direct genetic effects, from sibships | experimental | [Related individuals](Related-individuals.md) |
 | `ancestry` | rg between the effects of alleles inherited from different source populations; `--step test` tests for variance tagged by local ancestry beyond the SNPs | experimental | [Local ancestry](Local-ancestry.md), [Admixed samples, details](SUMMIT-MIX-details.md) |
 
-PCGC is phenotype-correlation genotype-correlation regression. The experimental
-entries have been checked in simulations only. SUMMIT refuses
-`gxe` with `relatives` or `ancestry`, whose models it does not define, and
+PCGC is phenotype-correlation genotype-correlation regression. The experimental models have been evaluated in
+simulations only. SUMMIT refuses `gxe` with `relatives` or `ancestry`, whose models it does not define, and
 `quantile` with `binary`, because ranks of a 0/1 trait are not defined.
 
 ## Inputs
 
-`--ldscores` takes LD scores from [`summit ldscore`](LD-scores.md), as a file name
-or, for genome-wide LD scores, as the `--out` prefix. `--sumstats` takes text tables
-with the columns `SNP A1 A2 N BETA SE` from a least-squares GWAS
-([Input files](Input-files.md#gwas-summary-statistics) gives the rule), or traits of
-a [`summit sumstats`](Summary-statistics.md) output named `PREFIX.sumstats:TRAIT`.
-One input gives h², and two give rg.
+`--ldscores` reads LD scores from [`summit ldscore`](LD-scores.md), as a file name or, for genome-wide LD
+scores, as the `--out` prefix. `--sumstats` reads text tables with the columns `SNP A1 A2 N BETA SE` from a
+least-squares GWAS ([Input files](Input-files.md#gwas-summary-statistics) describes which GWAS can be used), or
+traits of a [`summit sumstats`](Summary-statistics.md) output named `PREFIX.sumstats:TRAIT`. With one input the
+command estimates h², and with two it estimates both h² and rg.
 
-For a 0/1 trait, give `summit fit` linear-probability estimates, which
-`summit sumstats` stores for every trait. The estimated h² is then on the observed
-0/1 scale. This value depends on the fraction of
-cases in the sample. SUMMIT does not convert it to the liability scale. The usual
-conversion assumes a normally distributed liability with a threshold set by the
-population prevalence, and rescales the observed h² by the prevalence and the
-fraction of cases. `summit fit binary` estimates liability-scale h² by PCGC. It
-starts from genotypes and 0/1 phenotypes, or from moments saved by an earlier run,
-and cannot use summary statistics ([Binary traits](Binary-traits-and-PCGC.md)).
+For a 0/1 trait, use linear-probability estimates, which `summit sumstats` stores for every trait. The estimated
+h² is then on the observed 0/1 scale. This value depends on the fraction of cases in the sample, and SUMMIT does
+not convert it to the liability scale. The usual conversion assumes a normally distributed liability with a
+threshold set by the population prevalence, and rescales the observed h² by the prevalence and the fraction of
+cases. `summit fit binary` estimates liability-scale h² by PCGC. It starts from genotypes and 0/1 phenotypes, or
+from moments saved by an earlier run, and cannot use summary statistics ([Binary
+traits](Binary-traits-and-PCGC.md)).
 
 ## Heritability
 
@@ -54,19 +50,17 @@ and cannot use summary statistics ([Binary traits](Binary-traits-and-PCGC.md)).
 summit fit --sumstats trait.sumstats.gz --ldscores ld/reference --out results/trait --threads 4
 ```
 
-For partitioned heritability, add the annotation of the LD scores with
-`--annot annotations.tsv`. In `--sumstats`, `--ldscores` and `--annot`, `@` stands
-for the chromosome number of chromosome-split files, for example
-`--ldscores ld/chr@.gw.ldscore.gz`
-([Input files](Input-files.md#ld-scores-and-annotations)). A directory of
-summary-statistic files, or a `summit sumstats` output without a trait name, gives
-h² of every trait. Results go to `OUT.results.tsv`, with h², per-class h²,
-enrichment and their standard errors, and to the log `OUT.log`.
+For partitioned heritability, add the annotation of the LD scores with `--annot annotations.tsv`. In
+`--sumstats`, `--ldscores` and `--annot`, `@` stands for the chromosome number of chromosome-split files, for
+example `--ldscores ld/chr@.gw.ldscore.gz` ([Input files](Input-files.md#ld-scores-and-annotations)). With a
+directory of summary-statistic files, or a `summit sumstats` output without a trait name, the command estimates
+h² of every trait. The results are written to `OUT.results.tsv`, with h², per-class h², enrichment and their
+standard errors, and to the log `OUT.log`.
 
-A GWAS that includes related individuals can be fitted without pruning to an
-unrelated set. Make the summary statistics with `summit sumstats --pairs`, and the fit leaves the related pairs out
-without any option. Statistics from another program need a `REL_M` column first.
-[Related individuals](Related-individuals.md) describes both and says which LD scores to use.
+A GWAS that includes related individuals can be fitted without pruning to an unrelated set. Compute the summary
+statistics with `summit sumstats --pairs`. The fit then leaves the related pairs out without any further option.
+Statistics from another program first need a `REL_M` column. [Related individuals](Related-individuals.md)
+describes both cases and the LD scores to use.
 
 LD scores from `summit ldscore --covar` have a `V` column, and `summit fit` then
 fits the model that
@@ -90,27 +84,25 @@ summit fit --sumstats gwas/traits.sumstats:ldl gwas/traits.sumstats:crp \
   --ldscores ld/reference --out results/ldl.crp
 ```
 
-The estimates of rg, the genetic covariance and both h², with their standard
-errors, go to the table `OUT.results.tsv` and to the log `OUT.log`. The table has
-one row with the columns of the table of `--matrix` ([below](#many-traits)).
+The estimates of rg, the genetic covariance and both h², with their standard errors, are written to the table
+`OUT.results.tsv` and to the log `OUT.log`. The table has one row with the columns of the table of `--matrix`
+([below](#many-traits)).
 
-rg needs the overlapping covariance of the two GWAS. For each trait, let r be the
-residual of the phenotype on its covariates in the people with that trait. The
-overlapping covariance is the sum of r1·r2 over the people in both GWAS, divided by
-the square root of the product of each trait's residual sum of squares. For two
-GWAS with no people in common it is 0. A count or proportion of overlapping
-participants cannot be used in its place. SUMMIT obtains the value in one of four
-ways.
+Estimating rg requires the overlapping covariance of the two GWAS. For each trait, let r be the
+residual of the phenotype on its covariates in the people with that trait. The overlapping
+covariance is the sum of r1·r2 over the people in both GWAS, divided by the square root of the
+product of each trait's residual sum of squares. For two GWAS with no people in common it is 0.
+A count or proportion of overlapping participants cannot be used in its place. SUMMIT obtains
+the value in one of four ways.
 
-1. For two traits of the same `summit sumstats` output, `summit fit` uses the value
-   stored with them, which `summit report` prints
-   ([Reports](Reports.md#summary-statistics)). This is the default, and it needs no
-   further input.
-2. `--pheno-rg a.tsv,b.tsv`, with optional covariates `--pheno-rg-cov a.cov,b.cov`,
-   computes the same value from participant-level phenotype tables with `FID IID`
-   and the phenotype as the last column.
-3. `--overlap-covariance-rg VALUE` supplies the value, for example 0 for studies
-   with no participants in common.
+1. For two traits of the same `summit sumstats` output, `summit fit` uses the value stored with
+   them, which `summit report` prints ([Reports](Reports.md#summary-statistics)). This is the
+   default and requires no further input.
+2. `--pheno-rg a.tsv,b.tsv`, with optional covariates `--pheno-rg-cov a.cov,b.cov`, computes the
+   same value from participant-level phenotype tables with `FID IID` and the phenotype as the
+   last column.
+3. `--overlap-covariance-rg VALUE` supplies the value, for example 0 for studies with no
+   participants in common.
 4. Without any of these, SUMMIT estimates the value from the summary statistics.
 
 A supplied or stored value is always more precise than the estimate from summary
@@ -154,15 +146,13 @@ overlap at each SNP ([Methods](Methods.md)).
 summit fit --sumstats gwas/traits.sumstats --ldscores ld/reference --matrix --out results/traits
 ```
 
-`--matrix` estimates h² of each trait and rg of every pair. It takes one
-`summit sumstats` output, of which `--trait` picks some traits, or several
-`--sumstats` files. With `--matrix`, `--out` names a directory. It holds the table
-`manifest.results.tsv`, with one row per pair. The columns `h2_trait1` and `h2_trait2`
-hold both h², `overlap_covariance` the overlapping covariance, `gamma_g_total` the genetic
-covariance and `rg_total` rg. Each has its standard error in a column that ends in `_se`,
-and `gamma_g__NAME` and `rg__NAME` give the values of the SNP class NAME. The directory also
-holds one log per pair and `batch.log`. Next to the directory, `OUT.pairs.tsv` lists the pairs and
-`OUT.run.json` records the run ([Reports](Reports.md#run-records)).
+`--matrix` estimates h² of each trait and rg of every pair. It reads one `summit sumstats` output, from which
+`--trait` selects traits, or several `--sumstats` files. With `--matrix`, `--out` names a directory. It holds
+the table `manifest.results.tsv`, with one row per pair. The columns `h2_trait1` and `h2_trait2` hold both h²,
+`overlap_covariance` the overlapping covariance, `gamma_g_total` the genetic covariance and `rg_total` rg. Each
+has its standard error in a column that ends in `_se`, and `gamma_g__NAME` and `rg__NAME` give the values of the
+SNP class NAME. The directory also holds one log per pair and `batch.log`. Next to the directory,
+`OUT.pairs.tsv` lists the pairs and `OUT.run.json` records the run ([Reports](Reports.md#run-records)).
 
 `--write-model` adds `OUT.model.npz`, the genetic covariance matrix G of the traits
 with its aligned jackknife replicates. The phenotypes are standardized, so the
@@ -185,20 +175,16 @@ summit report results/traits.model.npz --function "d=G['ldl','hdl']-G['ldl','tg'
 summit fit --geno cohort --pheno pheno.tsv --covar covar.tsv --out results/cohort
 ```
 
-Given PLINK 1 genotypes and phenotypes, `summit fit` runs `summit ldscore` with
-the same covariates (`OUT.ld.*`), then `summit sumstats` (`OUT.gwas.sumstats`),
-then h² of each trait (`OUT.results.tsv`). This form accepts `--covar`,
-`--trait`, `--annot`, `--matrix` for genetic correlations, `--njack`, `--seed`,
-`--threads`, `--memory-gib`, `--overwrite`, `--quiet` and the other [running
-options](Commands-and-options.md#running-options). With `--pairs FILE` or
-`--pairs auto` it leaves related pairs out ([Related
-individuals](Related-individuals.md)). It refuses `--keep`, because the LD
-scores use everyone in `--geno`. It also refuses the options that other forms
-pass to their steps, such as `--overlap-covariance-rg` ([Options of the previous
-form](Commands-and-options.md#options-of-the-previous-form)). For those, run
-`summit ldscore`, `summit sumstats` and `summit fit` one by one.
-`summit fit relatives` does not start from genotypes. The command stops when
-outputs with the same prefix exist, unless `--overwrite` is given.
+Given PLINK 1 genotypes and phenotypes, `summit fit` runs `summit ldscore` with the same covariates
+(`OUT.ld.*`), then `summit sumstats` (`OUT.gwas.sumstats`), then h² of each trait (`OUT.results.tsv`). This form
+accepts `--covar`, `--trait`, `--annot`, `--matrix` for genetic correlations, `--njack`, `--seed`, `--threads`,
+`--memory-gib`, `--overwrite`, `--quiet` and the other [running
+options](Commands-and-options.md#running-options). With `--pairs FILE` or `--pairs auto` it leaves related pairs
+out ([Related individuals](Related-individuals.md)). It refuses `--keep`, because the LD scores use everyone in
+`--geno`. It also refuses the options that other forms pass to their steps, such as `--overlap-covariance-rg`
+([Options of the previous form](Commands-and-options.md#options-of-the-previous-form)). To use them, run `summit
+ldscore`, `summit sumstats` and `summit fit` separately. `summit fit relatives` does not start from genotypes.
+The command stops when outputs with the same prefix exist, unless `--overwrite` is given.
 
 ## Allele alignment
 

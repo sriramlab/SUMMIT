@@ -1,26 +1,26 @@
 # Methods
 
 This page derives the estimators and standard errors of SUMMIT for
-quantitative traits. Read it to see what a reported number estimates and under
-which assumptions. Commands and examples are in the analysis guides, listed on
-[Home](Home.md).
+quantitative traits. It describes what each reported estimate measures and
+under which assumptions. Commands and examples are in the analysis guides,
+listed on [Home](Home.md).
 
-Three subjects have pages of their own. Binary traits use PCGC
-(phenotype-correlation–genotype-correlation regression), described in [Binary
-traits](Binary-traits-and-PCGC.md) and [PCGC methods](PCGC-methods.md). PCGC
-needs individual-level case–control data, and SUMMIT does not turn ordinary
-logistic GWAS summary statistics into PCGC input. G×E models of two traits are
-described in [Cross-trait response
-covariance](Cross-trait-response-covariance.md), and pairs of binary and
-quantitative traits with different context sets in [Generalized cross-trait
-PCGC](Generalized-cross-trait-PCGC.md).
+Binary traits use PCGC (phenotype-correlation–genotype-correlation regression),
+which is described in [Binary traits](Binary-traits-and-PCGC.md) and
+[PCGC methods](PCGC-methods.md). PCGC requires individual-level case–control
+data, and the summary statistics of an ordinary logistic GWAS cannot replace
+them. Models of gene-by-environment interaction (G×E) for two traits are
+described in
+[Cross-trait response covariance](Cross-trait-response-covariance.md), and
+pairs of binary and quantitative traits with different context sets in
+[Generalized cross-trait PCGC](Generalized-cross-trait-PCGC.md).
 
 ## Notation
 
-The table lists the symbols that the sections on h², rg and G×E share. A
-symbol of a single section is defined there. The sections on kinship, rare
-variants, local heritability, whole-genome predictors, repeated readings and
-polygenic scores define their own symbols and use some of these letters for other things.
+The table lists the symbols that the sections on heritability (h²), genetic correlation (rg) and G×E share.
+Symbols used in a single section are defined in that section. The sections on kinship, rare variants, local
+heritability, whole-genome predictors, repeated readings and polygenic scores define their own symbols and use
+some of these letters with other meanings.
 
 | Symbol | Meaning |
 |---|---|
@@ -55,9 +55,10 @@ polygenic scores define their own symbols and use some of these letters for othe
 ## h² and rg from summary statistics
 
 SUMMIT estimates h² by Haseman-Elston (HE) regression, which regresses the
-products of two people's phenotypes on their genetic similarity. Its moments
-are sums of squared GWAS statistics, and the products of kernels that it needs
-are sums of LD scores, so no individual-level data of the trait are used.
+products of two people's phenotypes on their genetic similarity. The moments of
+this regression are sums of squared GWAS statistics, and the products of
+kernels that it requires are sums of LD scores. No individual-level data of the
+trait are used.
 
 For the marginal linear-regression coefficient `β̂_j` of SNP j, with standard
 error `se_j`, SUMMIT reconstructs a score statistic, the partial correlation of
@@ -68,13 +69,11 @@ z*_j = sqrt(N_max - c - 1) * β̂_j
        / sqrt(β̂_j² + (n_j - c - 2) * se_j²)
 ```
 
-SUMMIT takes c from `--cov-rank`, from a `COV_RANK` or `P_EFF` column (outputs
-of `summit sumstats` carry `COV_RANK`), or for rg from the `--pheno-rg-cov`
-files, and uses 0 when none is given. With c = p and statistics from ordinary
-least squares (OLS), the reconstruction reproduces HE regression on the
-projected genotypes and phenotype exactly. With c = 0, h² and the genetic covariance are both
-multiplied by about `(n - p - 1)/(n - 1)`. The two factors cancel in rg. h² and
-rg use the same c for each trait.
+SUMMIT reads c from `--cov-rank`, from a `COV_RANK` or `P_EFF` column (outputs of `summit sumstats` contain
+`COV_RANK`), or for rg from the `--pheno-rg-cov` files, and uses 0 when none is given. With c = p and statistics
+from ordinary least squares (OLS), the reconstruction reproduces HE regression on the projected genotypes and
+phenotype exactly. With c = 0, h² and the genetic covariance are both multiplied by about `(n - p - 1)/(n - 1)`.
+The two factors cancel in rg. h² and rg use the same c for each trait.
 
 Write `N* = N_max - c - 1` and `n*_j = n_j - c - 1`. Under the
 linear-regression null, the variance of `z*_j` is `d_j = N*/n*_j`. SUMMIT
@@ -94,9 +93,9 @@ By default (`--weight-mode he`), the HE equations use the annotation columns as
 estimating instruments, `Σ_j A_jk (q_j - Σ_l C_jl θ_l) = 0` for every
 annotation k. Where the equations also contain the residual variance, the
 squared score enters as `1 + q_j`, which has mean 1 without a genetic signal.
-Keeping the signal on the scale of `N*` lets traits share the
-reference calculations even when their SNP sample sizes differ, and no
-average-N approximation is needed.
+Because the signal is kept on the scale of `N*`, traits with different SNP
+sample sizes can share the reference calculations without an average-N
+approximation.
 
 `--weight-mode ldsc` instead solves
 
@@ -119,8 +118,8 @@ correlation](Heritability-and-genetic-correlation.md#genetic-correlation)). The
 response for the genetic covariance is `q12_j = z1*_j z2*_j - ρ d12_j`, with
 design `sqrt(N1* N2*) L_jk/M_k`. rg is each genetic covariance divided by the
 square root of the product of the two traits' h² estimates. ρ is supplied or
-estimated in a separate step. The estimate uses `d12_j` as its intercept column
-and is refitted in every jackknife replicate. For two traits of one
+estimated in a separate step. This step uses `d12_j` as its intercept column
+and is repeated in every jackknife replicate. For two traits of one
 `summit sumstats` output, the supplied value is the overlapping covariance
 stored with them. All refits keep the same per-SNP sample scales.
 
@@ -129,7 +128,7 @@ size, is constant across SNPs. Shared genotype missingness with comparable
 missing fractions in both traits and their overlap satisfies this assumption
 to the usual large-sample approximation. Different contributing cohorts or
 trait-specific missingness can violate it. The two N columns alone do not
-determine SNP-specific overlap. Studies without shared people use ρ = 0.
+determine SNP-specific overlap. For studies without shared people, ρ = 0.
 
 The subtraction of `d_j` follows from the distribution of an OLS partial
 correlation. It is exact for OLS statistics and only approximate for logistic
@@ -145,12 +144,12 @@ overlap it.
 
 ### SNP-variance weights
 
-LD scores computed with covariates carry a V column by default, and `summit fit`
-then uses the weights below ([LD
-scores](LD-scores.md#covariates-and-snp-variance-weights)). Write `x̃_j` for SNP
-j's genotypes after projection on the covariates, rescaled to sum of squares
-`N_eff = n - p - 1`, which is unit variance on `N_eff` degrees of freedom.
-Partial correlations use `x̃_j`, and the ordinary kernel is therefore
+LD scores computed with covariates contain a V column by default, and
+`summit fit` then uses the weights below
+([LD scores](LD-scores.md#covariates-and-snp-variance-weights)). Write `x̃_j`
+for SNP j's genotypes after projection on the covariates, rescaled to sum of
+squares `N_eff = n - p - 1`, which is unit variance on `N_eff` degrees of
+freedom. Partial correlations use `x̃_j`, and the ordinary kernel is therefore
 `Σ_j x̃_j x̃_jᵀ / M`, with every projected SNP at full weight. The genetic
 relationship matrix (GRM) of the genotypes before adjustment, projected on the
 covariates as in GCTA or RHE-mc, is `P X Xᵀ P / M`. On the scale of the
@@ -170,10 +169,11 @@ admixed cohorts.
 With V, the LD scores weight partner SNPs by `A_j'k V_j'`, and the fit uses
 `A_jk V_j` as instruments. This is HE regression with the kernels
 `P X_k X_kᵀ P`, where `X_k` holds the genotypes of annotation k's SNPs, each
-scaled by the square root of its weight. The solve gives
-`θ_k = τ_k A^v_k`, where `A^v_k = Σ_j A_jk V_j` and `τ_k` is the per-SNP effect
-variance of the unadjusted genotypes. It also gives the residual `θ_e`. Both
-are in units of the variance of the adjusted phenotype. SUMMIT reports
+scaled by the square root of its weight. The solution is `θ_k = τ_k A^v_k`,
+where `A^v_k = Σ_j A_jk V_j` and `τ_k` is the per-SNP effect variance of the
+unadjusted genotypes. The equations are solved for the residual variance `θ_e`
+as well, and `θ_k` and `θ_e` are in units of the variance of the adjusted
+phenotype. SUMMIT reports
 
 ```text
 σ²_k = τ_k M_k,   V_y = Σ_l σ²_l + θ_e,   h²_k = σ²_k / V_y
@@ -197,10 +197,10 @@ related pairs, the model is
 E[ỹ ỹᵀ | X] = σ²_g K + σ²_e I + Δ,     Δ_ii' unrestricted for (i,i') in 𝓡, zero elsewhere.
 ```
 
-Δ holds any covariance between relatives beyond the kernel, for example from
+Δ contains any covariance between relatives beyond the kernel, for example from
 untagged variants, household environment or indirect genetic effects. Let `K_𝓡`
-equal K on the related pairs and 0 elsewhere, and `K_u = K - K_𝓡`.
-Removing the pairs of 𝓡 from the HE quadratic form gives
+equal K on the related pairs and 0 elsewhere, and `K_u = K - K_𝓡`. Removing the
+pairs of 𝓡 from the HE quadratic form gives
 
 ```text
 ỹᵀ K_u ỹ = ỹᵀ K ỹ - Σ_{(i,i') in 𝓡, ordered} K_ii' ỹ_i ỹ_i',
@@ -210,7 +210,8 @@ E[ỹᵀ K_u ỹ - ỹᵀ ỹ] = σ²_g {tr(K_u²) - N_eff}.
 The estimator of `σ²_g` from these moments is unbiased for every Δ. It equals the
 method-of-moments estimate in the two-kernel model `σ²_g K + σ²_r K_𝓡 + σ²_e I`.
 
-The removed term is a sum over SNPs. The moment `z*_j²` loses
+The removed term is a sum over SNPs. The part subtracted from the moment
+`z*_j²` is
 
 ```text
 REL_M_j = N_eff⁻¹ Σ_{(i,i') in 𝓡, ordered} x̃_ij x̃_i'j ỹ_i ỹ_i'.
@@ -226,8 +227,8 @@ the scale of `z*_j²`.
 
 With LD scores from an unrelated sample of the same ancestry composition, the
 trace needs no change. SUMMIT's in-sample LD scores satisfy
-`N_eff + N_eff² Σ_j L_j / M² = tr(K²)`, and the relatives' pairs are part of
-this trace. Their share of each LD score is
+`N_eff + N_eff² Σ_j L_j / M² = tr(K²)`, and the related pairs are part of this
+trace. Their contribution to each LD score is
 
 ```text
 LD_REL_jk = N_eff⁻² Σ_{(i,i') in 𝓡, ordered} x̃_ij x̃_i'j Σ_j' A_j'k x̃_ij' x̃_i'j',
@@ -260,12 +261,12 @@ and SUMMIT sets `REL_M_j` to that value for every SNP (the class's value with
 an annotation, and `REL_M12` likewise). The single-component estimate, and
 each class of the annotation used, depend on `REL_M` only through
 `Σ_j V_j A_jk REL_M_j`. They are therefore unchanged when the LD scores'
-`V_j` are those of the GWAS sample. Only the jackknife changes. Each deleted
-block removes a share of the total proportional to its SNPs' `V_j`, in place
-of its own related-pair part. In the simulations described on
-[Related individuals](Related-individuals.md), this changed the standard
-errors of h² and the genetic covariance by less than 0.1% on average. All
-phenotypes' totals come from one genotype pass,
+`V_j` are those of the GWAS sample. Only the jackknife changes, because each
+deleted block then removes a share of the total proportional to its SNPs' `V_j`
+in place of its own related-pair part. In the simulations described on
+[Related individuals](Related-individuals.md), this changed the standard errors
+of h² and the genetic covariance by less than 0.1% on average. The totals of
+all phenotypes are computed in one genotype pass,
 
 ```text
 Σ_j V_j A_jk REL_M_j = (2 / N_eff) Σ_{(i,i') in 𝓡, unordered} ỹ_i ỹ_i' Σ_j V_j A_jk x̃_ij x̃_i'j,
@@ -276,47 +277,46 @@ of the phenotype and the covariates. Each sample keeps its own covariate
 basis, mean imputation, projection, `N_eff` and `V` weights, and the values
 therefore equal those from the per-SNP column.
 
-`summit sumstats --pairs` forms the same values in the pass of the GWAS, one for
-every two traits, and `summit fit` reads them from its output. It sums over the
-listed pairs alone, and over all variants of the GWAS.
+`summit sumstats --pairs` computes the same values during the GWAS, one for
+every two traits, and `summit fit` reads them from the GWAS output. The sums
+are over the listed pairs alone and over all SNPs of the GWAS.
 
 ### Tests with related people
 
-A single-variant test in a sample with relatives has a standard error that ignores
-the relatives. SUMMIT corrects it by one factor per trait. In this section, let `r`
-be the residuals of a trait after its k covariates Z among n people, P the
-projection off the covariates, and S the matrix with the relatedness (twice the
-kinship) of the listed pairs and zeros elsewhere. The genotypes `x` of a variant
-without an effect are random given the family tree, with the covariance
-`s_x² (I + S)`, where `s_x²` is the variance of the genotype. The trait is held fixed. Then
+The standard error of an ordinary single-variant test does not account for related people in the sample. SUMMIT
+corrects it by one factor per trait. In this section, let `r` be the residuals of a trait after its k covariates
+Z among n people, P the projection off the covariates, and S the matrix with the relatedness (twice the kinship)
+of the listed pairs and zeros elsewhere. The genotypes `x` of a variant without an effect are random given the
+family tree, with the covariance `s_x² (I + S)`, where `s_x²` is the variance of the genotype. The trait is held
+fixed. Then
 
 ```text
 E[r'x] = 0,     Var(r'x) = s_x² r'(I + S) r.
 ```
 
-The usual test takes the variance to be `s_x² r'r` and estimates `s_x²` by
-`x'Px / (n - k)`, whose expectation is `s_x² tr(P(I + S)) / (n - k)`. Its squared
-statistic is therefore too large by
+The ordinary test assumes the variance `s_x² r'r` and estimates `s_x²` by
+`x'Px / (n - k)`, whose expectation is `s_x² tr(P(I + S)) / (n - k)`. Its
+squared statistic is therefore too large by
 
 ```text
 κ = [r'(I + S) r / r'r] · (n - k) / tr(P(I + S)),
 ```
 
-one number per trait, which takes one sum over the listed pairs. SUMMIT multiplies
-the standard errors by `√κ`. This assumes nothing about why relatives are alike or about the
-distribution of the trait. κ is close to `1 + Σ S_ij r_i r_j / Σ r_i²`, the sum over
-ordered pairs, and is 1 when relatives are not alike in the trait.
+which is one number per trait and requires a single sum over the listed pairs. SUMMIT multiplies the standard
+errors by `√κ`. The correction makes no assumption about why relatives are alike or about the distribution of
+the trait. κ is close to `1 + Σ S_ij r_i r_j / Σ r_i²`, the sum over ordered pairs, and is 1 when relatives are
+not alike in the trait.
 
 The score tests of 0/1 traits and of rare variants use the saddlepoint approximation.
-The cumulant generating function of what one allele adds to the score then allows for
-the relatives who carry the same allele ([Rare variants](#rare-variants)). For common variants the
-result is again division by κ. The likelihood ratio of a Firth regression is reduced by the
-factor that the relatives take from the squared score of the same variant.
+With related people, the cumulant generating function of the contribution of one allele to the score accounts
+for the relatives who carry the same allele ([Rare variants](#rare-variants)). For common variants the squared
+statistic is again divided by κ. The likelihood-ratio statistic of a Firth regression is reduced by the same
+factor as the squared score of the same variant.
 
 ### Kinship from the genotypes
 
 `summit relatives find` and `--pairs auto` compare all pairs of people on
-common variants (minor allele frequency 0.1 or more), at most one from each of 32,768 equal
+common variants (minor-allele frequency 0.1 or more), at most one from each of 32,768 equal
 stretches of the genome. In this section i and k are two people. Let `x_ij` be the genotype
 of person i at variant j less 1, and `e_ij` its expectation given the ancestry of the person, a
 linear function of the principal components of ancestry. The kinship is that of
@@ -327,33 +327,32 @@ linear function of the principal components of ancestry. The kinship is that of
 ```
 
 with sums over the variants. All pairs are first compared with the denominator
-`√[Σ_j (1 - e_ij²) Σ_j (1 - e_kj²)]`, which takes much less time and is close
-to the one above when the expected genotypes of both people are similar. The two people
-take part in the regression that gives `e`, which pulls their expected genotypes toward
-their own. With Q the projection of that regression, the kinship listed is therefore
-`(φ_ik + Q_ik / 2) / ((1 - Q_ii)(1 - Q_kk) + Q_ik²)`, with the denominator of φ
-divided by `√[(1 - Q_ii / 2)(1 - Q_kk / 2)]`. This matters only in groups of a few people
-of the same ancestry. The components are those of up to 2,000 people without close
-relatives among them. Only components with an eigenvalue above that of genotypes without
-structure are used, and they are extended to everyone by the loadings of the variants.
+`√[Σ_j (1 - e_ij²) Σ_j (1 - e_kj²)]`, which is much faster to compute and is close to the denominator above when
+the expected genotypes of both people are similar. The two people are themselves part of the regression that
+estimates `e`, which biases their expected genotypes toward their own genotypes. To correct for this, with Q the
+projection matrix of that regression, the kinship listed is
+`(φ_ik + Q_ik / 2) / ((1 - Q_ii)(1 - Q_kk) + Q_ik²)`, with the denominator of φ divided by
+`√[(1 - Q_ii / 2)(1 - Q_kk / 2)]`. The correction matters only when few people share an ancestry. The principal
+components are computed in up to 2,000 people without close relatives among them. Only components with an
+eigenvalue above that expected of genotypes without structure are used, and they are extended to all people
+through the loadings of the variants.
 
 For two unrelated people the standard deviation of φ is `1 / (2 √M_e)`, where
 `M_e = (Σ h_j)² / (ℓ Σ h_j²)`, `h_j` is the heterozygosity of variant j and `ℓ` the mean LD score of
-the variants among themselves. This standard deviation has two uses. It sets the
-smallest kinship listed, which is the larger of 0.0442 (the usual lower limit of the third
-degree) and the value that chance would give one pair in ten samples of this size of
-unrelated people. It also saves time. A pair is dropped as soon as the variants compared so
-far put it three standard deviations below the smallest kinship listed, and most pairs of
-unrelated people are dropped after the first 2,048 variants. A pair at that limit is lost
-in this way with a probability of about 0.001 at each of up to four such looks, and one
-well above it practically never.
+the variants among themselves. The smallest kinship listed is the larger of 0.0442 (the usual lower limit of the
+third degree) and the value that chance alone would reach in one pair in ten samples of unrelated people of this
+size. The standard deviation also determines when the comparison of a pair stops early. A pair is dropped when
+its kinship from the variants compared so far is three standard deviations below the smallest kinship listed,
+and most pairs of unrelated people are dropped after the first 2,048 variants. A pair whose kinship equals the
+smallest kinship listed is lost in this way with a probability of about 0.001 at each of up to four such
+comparisons, and a pair with a much larger kinship practically never.
 
-A pair must also have a KING-robust kinship of at least half the smallest kinship listed, or
-of at least that kinship less four standard deviations of the KING estimator when this is lower.
-KING-robust uses the genotypes of the two people alone. It overstates the kinship of people
-whose parents differ in ancestry, so SUMMIT does not define the pairs by it. It does protect
-against one error of φ, which takes two people of the same uncommon ancestry for relatives
-when the components do not contain that ancestry.
+A pair must also have a KING-robust kinship of at least half the smallest kinship listed, or of at least the
+smallest kinship listed less four standard deviations of the KING-robust estimator when this value is lower.
+KING-robust uses the genotypes of the two people alone. SUMMIT does not define the pairs by KING-robust, because
+it overstates the kinship of people whose parents differ in ancestry. The requirement protects against an error
+of φ, which is too large for two people of the same uncommon ancestry when the components do not capture that
+ancestry.
 
 ## LD-score Monte Carlo variance
 
@@ -375,9 +374,10 @@ or imputation uncertainty.
 
 ## Model of genetic effects across contexts
 
-This section gives the model of SUMMIT-GxE, the joint fit of several contexts
-([G×E models](GxE-models.md#summit-gxe-many-exposures)). The sections up to
-[Classic one-environment transfer](#classic-one-environment-transfer) use it.
+This section describes the model of SUMMIT-GxE, the joint fit of several
+contexts ([G×E models](GxE-models.md#summit-gxe-many-exposures)). The sections
+up to [Classic one-environment transfer](#classic-one-environment-transfer) use
+it.
 
 Each person i has a context vector `φ_i`, the ith row of the N × Q basis Φ.
 Its first entry is 1, and the others are coded contexts, for example
@@ -488,13 +488,13 @@ deleted block ([Fits on some of the SNPs](#fits-on-some-of-the-snps)).
 The largest product of the second pass, of the genotypes with the first-pass
 sums, runs in single precision by default. The genotypes are centered and
 scaled in double precision and then rounded, the product runs over blocks of
-people, and the blocks are summed in double precision. Every block is checked
-against a double-precision checksum of its columns, and a column that fails the
-check is computed again in double precision.
+people, and the blocks are summed in double precision. Every block is compared
+with a double-precision checksum of its columns, and a column that does not
+agree is computed again in double precision.
 
 **Same-person control variate.** Write `Y_v` for the matrix Γ computed from
-vector v alone, so that Γ is the mean of the `Y_v`. When the number of people
-is small against the effective number of independent SNPs, much of the
+vector v alone. Γ is the mean of the `Y_v`. When the number of people is small
+compared with the effective number of independent SNPs, much of the
 random-vector error of an entry comes from the terms that pair each person with
 themselves. For target component u = (k, t) and source component u' = (l, t'),
 `Y_v[u,u']` contains `(M_k / r_P²) Σ_i γ_u(i) μ_t'(i) z_lv(i)²`, where `γ_u(i)`
@@ -511,13 +511,13 @@ has expectation zero, so any multiple of it can be subtracted from `Y_v`
 without changing the expectation of Γ. With coefficient 1 the corrected matrix
 estimates the different-person terms from the vectors and adds the exact mean
 of the same-person terms. That coefficient is close to the best one only when
-the number of people N is small against the effective number of SNPs `M_e` of
-the source annotation. The different-person terms contain the same products of
-SNP pairs as `c_v`, and without LD the best coefficient of the intercept-pair
-entries is about `1 + 2N/M_e`. Some G×E entries of a large sample are
-best corrected by less than 1, and coefficient 1 could make them noisier than no
-correction. Each entry therefore takes its own coefficient, the least-squares
-slope of `Y` on `c` over the other `n_v - 1` vectors,
+the number of people N is small compared with the effective number of SNPs
+`M_e` of the source annotation. The different-person terms contain the same
+products of SNP pairs as `c_v`, and without LD the best coefficient of the
+intercept-pair entries is about `1 + 2N/M_e`. For some G×E entries of a large
+sample the best coefficient is below 1, and coefficient 1 could make them
+noisier than no correction. SUMMIT uses a separate coefficient for each entry,
+the least-squares slope of `Y` on `c` over the other `n_v - 1` vectors,
 
 ```math
 \beta_{(-v)}[u,u']=\frac{\sum_{v'\ne v}\big(c_{v'}-\bar c_{(-v)}\big)\big(Y_{v'}-\bar Y_{(-v)}\big)}{\sum_{v'\ne v}\big(c_{v'}-\bar c_{(-v)}\big)^2},
@@ -528,26 +528,27 @@ where every Y and c is the entry [u, u'] and the bars are means over the
 vectors other than v. The vectors are independent, so the coefficient of
 vector v does not depend on `c_v`, and the subtracted term still has
 expectation zero. Fitting the coefficient costs about `1/n_v` of the variance
-that the correction removes, and the corrected `Y_v` still give the
-random-vector variance below.
+that the correction removes, and the random-vector variance below can still be
+computed from the corrected `Y_v`.
 
-Sums over part of the target SNPs, such as the jackknife blocks, take a share
-of the mean correction. For fixed t and u', let `c̄` be the vector over the
-target annotations of the mean of `β_(-v) c_v`, and `η = (AᵀA)⁺ c̄`, with ⁺ the
-pseudoinverse. SNP j takes the share `Σ_k A_jk η_k`, and the shares weighted by
-annotation k then add up to its `c̄`. When every SNP has one 0/1 annotation, a
-block takes the part of `c̄` that its SNPs are of the annotation's mass. With
-continuous or overlapping annotations the split is approximate, and a block's
-share can be off by a few percent of a correction that is itself a few percent
-of the entry. The jackknife sees this as a small error of the block sums.
+Sums over part of the target SNPs, such as the jackknife blocks, receive a
+share of the mean correction. For fixed t and u', let `c̄` be the vector over
+the target annotations of the mean of `β_(-v) c_v`, and `η = (AᵀA)⁺ c̄`, with ⁺
+the pseudoinverse. SNP j receives the share `Σ_k A_jk η_k`, and the shares
+weighted by annotation k then add up to its `c̄`. When every SNP has one 0/1
+annotation, a block receives the part of `c̄` that corresponds to its SNPs'
+share of the annotation's mass. With continuous or overlapping annotations the
+split is approximate, and a block's share can be off by a few percent of a
+correction that is itself a few percent of the entry. In the jackknife this is
+a small error of the block sums.
 
 The correction is on by default (`same_person_control_variate`) when the `Y_v`
 are kept. It is off for composable references, whose annotation columns can be
 combined into new references ([Multiple
 environments](Multiple-environments.md#reusing-annotation-columns)), because
 columns corrected separately would differ from those of a reference built at
-once. The build record of a reference says whether the correction was used and
-summarizes the coefficients.
+once. The build record of a reference states whether the correction was used
+and summarizes the coefficients.
 
 The gain was measured in simulations on array genotypes of chromosomes 17 to
 22 (65,405 SNPs) with nine correlated contexts, four SNP classes by minor
@@ -565,28 +566,29 @@ estimate from the study's own reference.
 | 20,000 other people | 0.05 → 0.02 | 0.010 → 0.004 |
 | the study itself (32,500) | 0.05 → 0.02 | 0.08–0.11 → 0.02 |
 
-A coefficient of 1 gives most of this gain with 2,000 people, but only a
-reduction by 1.3 to 1.5 times with 20,000, where the fitted coefficients reduce
-the standard deviation by 2.4 to 2.8 times. The random vectors matter more for
-the G×E variance in the study's own reference because that fit uses all
-entries of Γ, and a fit to a reference of other people only those of the
-intercept pair ([Covariate projection](#covariate-projection)).
+A coefficient of 1 achieves most of this gain with 2,000 people. With 20,000
+people it reduces the standard deviation by a factor of 1.3 to 1.5, and the
+fitted coefficients reduce it by a factor of 2.4 to 2.8. The random vectors
+matter more for the G×E variance in the study's own reference because that fit
+uses all entries of Γ, whereas a fit to a reference of other people uses only
+those of the intercept pair ([Covariate projection](#covariate-projection)).
 
 **Error left by the random vectors.** The jackknife over SNP blocks does not
-see this error, because every replicate uses the same vectors. The matrix
+include this error, because every replicate uses the same vectors. The matrix
 without vector v is `Γ - (Y_v - Γ)/(n_v - 1)`, and the T that enters the normal
-equations is linear in Γ up to a constant. The fit solves its normal equations once per deleted
-vector, giving `θ_(v)`, and the random-vector variance of each coefficient is the
-delete-one jackknife `(n_v - 1)/n_v Σ_v (θ_(v) - θ̄)²`, with `θ̄` the mean of the
-`θ_(v)`. In simulations over random-vector seeds it overstated the variance
-across seeds by 4% to 8%. The error grows with the fourth moment of the
-standardized exposures, which the reference records. Options and output fields
-call the random vectors probes.
+equations is linear in Γ up to a constant. The fit solves its normal equations
+once per deleted vector, giving `θ_(v)`, and the random-vector variance of each
+coefficient is the delete-one jackknife `(n_v - 1)/n_v Σ_v (θ_(v) - θ̄)²`, with
+`θ̄` the mean of the `θ_(v)`. In simulations over random-vector seeds this
+jackknife overstated the variance across seeds by 4% to 8%. The random-vector
+error grows with the fourth moment of the standardized exposures, which the
+reference records. In the names of options and output fields, the random
+vectors are called probes.
 
 ## Reference transfer and fitting
 
 SUMMIT computes the Gram matrix T once in a reference of `N_R` people with
-genotypes and contexts, and reuses it for a study of `N_S` people, those
+genotypes and contexts, and reuses it for a study of `N_S` people, the people
 measured for a trait. The study provides only trait statistics. It may be a
 subset of the reference or a separate group of people with the same ancestry,
 and it may have its own covariates. Write D for the same-person part of T, the
@@ -632,11 +634,11 @@ This is the factorized form. The reference's Gram enters only
 through `ℓ_b`, which uses its intercept-pair entries. Its other
 different-person entries would add only the reference's departure from this
 form, which consists of the chance fluctuation of its pairs of people around
-their expectation and of the random-vector noise. That departure
-tells about the study's own fluctuation only through the pairs of people the
-two share. The reference fitted to itself, and a study within the reference
-(fitted with `study_rows`), keep it, weighted by the share of pairs s. This is
-the projection-corrected form,
+their expectation and of the random-vector noise. This departure is informative
+about the study's own fluctuation only through the pairs of people that the
+reference and the study share. It is kept, weighted by the share of pairs s,
+for the reference fitted to itself and for a study within the reference (fitted
+with `study_rows`). This is the projection-corrected form,
 
 ```math
 T_S=D_S+\mathbf{1}\otimes\Pi_S+\sum_b \ell_b\otimes\Xi_S
@@ -657,30 +659,31 @@ The departure of a reference of a few thousand people is mostly random-vector
 noise, whose relative size grows with the number of SNPs and falls as
 `N_R^(3/2)`. The factorized form keeps only the noise of the intercept-pair
 entries, which is the smallest. That noise changes mainly the overall scale of
-the LD part, so it moves h² and the G×E variance together and leaves their
-ratio, amplification and heterogeneity ([defined
-below](#amplification-and-residual-response)) almost unchanged.
+the LD part, which changes h² and the G×E variance in nearly the same
+proportion and leaves their ratio, amplification and heterogeneity
+([defined below](#amplification-and-residual-response)) almost unchanged.
 
 The projection-corrected form can be requested for a study of other people with
 `different_person_transport="projection_corrected"`. It can help when the
 covariates or exposures depend on the genotypes, for example when genotype
 principal components are among the covariates, because samples of the same
-population and design may then share a part of the departure. The price is the
-reference's own fluctuation and random-vector noise. In the simulations on
-chromosomes 17 to 22 [described above](#generalized-per-snp-reference-ld-scores),
-no shared part was detected. References of 20,000 people built without the
-control variate departed from the factorized form by 1.5%, and the two forms
-gave estimates within 0.11 standard deviations of each other. References of
-2,000 people departed by 46%, and only the factorized form worked. With the
-control variate the departures were 0.9% and 20% to 24%. With seven times as many SNPs, as in a
-genome-wide array analysis, a reference of 20,000 people without the control
-variate departs by about 10%, and the projection-corrected form then needs on
-the order of 100,000 people. The random-vector term of the standard errors
-includes this noise. Standard errors that grow under `projection_corrected` mean
-that the factorized form is the better choice.
+population and design may then share a part of the departure. This form also
+includes the reference's own fluctuation and random-vector noise. In the
+simulations on chromosomes 17 to 22
+[described above](#generalized-per-snp-reference-ld-scores), no shared part was
+detected. References of 20,000 people built without the control variate
+departed from the factorized form by 1.5%, and the two forms gave estimates
+within 0.11 standard deviations of each other. References of 2,000 people
+departed by 46%, and only the factorized form was usable. With the control
+variate the departures were 0.9% and 20% to 24%. With seven times as many SNPs,
+as in a genome-wide array analysis, a reference of 20,000 people without the
+control variate departs by about 10%, and the projection-corrected form then
+needs on the order of 100,000 people. The random-vector term of the standard
+errors includes this noise. When the standard errors are larger under
+`projection_corrected`, the factorized form is the better choice.
 
-Each group of people contributes three projection moments. They are Π, the projected
-same-person moments `E[t,t'] = Σ_i A_t[i,i] A_t'[i,i]`, and the
+Each group of people contributes three projection moments, which are Π, the
+projected same-person moments `E[t,t'] = Σ_i A_t[i,i] A_t'[i,i]`, and the
 leverage-weighted second moments `Φ2ᴾ = Σ_i (1 - H_i) φ_i φ_iᵀ`. With
 `S_t = Uᵀ diag(μ_t) U`,
 
@@ -692,19 +695,19 @@ A_t[i,i]=\mu_t(i)(1-2H_i)+u_i^{\mathsf T}S_t u_i,\qquad
 and Π is the trace minus E. With `n_t = Q(Q + 1)/2` context pairs this costs
 `4 N n_F² n_t` operations. The reference build computes the moments from its
 basis and covariates, and the trait pass, the pass over the genotypes that
-computes a trait's statistics, from the trait's people and covariates.
-They are sums over people and pairs of people.
+computes a trait's statistics, from the trait's people and covariates. The
+moments are sums over people and pairs of people.
 
-The transfer treats the covariates as unrelated to the genotypes. Genotype
-principal components computed in the same people are not. Each removes a
-direction of large genotype similarity and lowers the study's Gram by more than
-the formula allows. If the components' eigenvalues sit at the noise edge of
-the genotype similarity matrix, the error in the LD part is about 1.4% with 20
-components in a study of 20,000 people and 0.5% in 50,000 (for 60,000
-effectively independent SNPs). In a simulation with 500 people and three
-in-sample components, the formula overstated the study's Gram by 12%. A study
-small enough for this to matter can build a reference from its own people,
-which is exact.
+The transfer assumes that the covariates are unrelated to the genotypes. This
+does not hold for genotype principal components computed in the same people.
+Each component removes a direction of large genotype similarity and lowers the
+study's Gram by more than the formula accounts for. If the components'
+eigenvalues are at the noise edge of the genotype similarity matrix, the error
+in the LD part is about 1.4% with 20 components in a study of 20,000 people and
+0.5% in 50,000 (for 60,000 effectively independent SNPs). In a simulation with
+500 people and three in-sample components, the formula overstated the study's
+Gram by 12%. For a study small enough for this error to matter, a reference can
+be built from the study's own people, which is exact.
 
 ### Same-person part
 
@@ -713,7 +716,7 @@ Write `γ_(k,t)(i) = A_t[i,i] χ_k(i)`, where `χ_k(i)`, with mean 1, is the
 person's relative squared-genotype mass for annotation k. For each group of people,
 write `Φ4[t,t'] = Σ_i μ_t(i) μ_t'(i)` for the context fourth moments and
 `Φ2 = Σ_i φ_i φ_iᵀ` for the second moments. A fit uses the first of the four
-terms below whose inputs it has.
+terms below whose inputs are available.
 
 1. **Exact own rows.** With each person's stored diagonals γ (composable
    references) and the study's people given as indices `I_S` into the
@@ -733,8 +736,8 @@ terms below whose inputs it has.
    the contexts.
 3. **Fourth-moment difference.** For references and trait summaries without
    projection moments, the same form with Φ4 in place of E and `ν = N_S/N_R`.
-   Because the first basis column is 1, `Φ4_R[0,0] = N_R`. It ignores the
-   shrinkage of the diagonals by about `1 - 2H_i`.
+   Because the first basis column is 1, `Φ4_R[0,0] = N_R`. This form ignores
+   the shrinkage of the diagonals by about `1 - 2H_i`.
 4. **Sample-size scaling.** `D_S = ν D_R` with `ν = N_S/N_R`, used only when none
    of the inputs above is available.
 
@@ -770,8 +773,8 @@ are the same two forms for two traits.
   where u and v are the products `φ_q ⊙ φ_q'` and `φ_r ⊙ φ_r'` of basis columns
   and `A_u = P diag(u) P`. The first term is the leading one.
   The projection scales the LD-driven fluctuation of the kernel entry of people
-  i and i' by about `(1 - H_i)(1 - H_i')`, which is where `Φ2ᴾ` comes from, and
-  the other two terms, of relative order 1/N, complete the expectation. For the
+  i and i' by about `(1 - H_i)(1 - H_i')`, from which `Φ2ᴾ` follows, and the
+  other two terms, of relative order 1/N, complete the expectation. For the
   intercept pair `Ξ[0,0] = r_P² + r_P - 2 Σ_i (1 - H_i)²`, which is N(N - 1)
   without fixed effects.
 - `ℓ_b[k,l]` is the LD scalar of block b for the intercept pair, the average
@@ -802,17 +805,17 @@ of `Ξ_R[0,0]`, no Π terms and `s = N_S(N_S - 1)/(N_R(N_R - 1))`.
 
 ### Which terms a fit uses, and the jackknife
 
-With the projection moments of both groups of people, the different-person part
-takes the factorized form for a study of other people. It takes the
+With the projection moments of both groups of people, a fit uses the factorized
+form of the different-person part for a study of other people. It uses the
 projection-corrected form for a study given by `study_rows` and for the
-reference itself, which a fit recognizes by equal numbers of people and
-projection moments that agree to 1e-9 of their largest entry. A trait summary
-computed in another run is therefore recognized too. Without projection moments
-the fit falls back to the simpler terms above. It warns
-(`SamePersonTransportWarning`, `DifferentPersonTransportWarning`) when it uses
-the sample-size-scaled terms with `N_S ≠ N_R`, or `Δ_O` without the projection
-terms for a study that is not the reference, unless the caller requested that
-term. Fits record the choices in two fields.
+reference itself, which it recognizes by equal numbers of people and projection
+moments that agree to 1e-9 of their largest entry. A trait summary computed in
+another run is therefore recognized too. Without projection moments the fit
+uses the simpler terms above. It warns (`SamePersonTransportWarning`,
+`DifferentPersonTransportWarning`) when it uses the sample-size-scaled terms
+with `N_S ≠ N_R`, or `Δ_O` without the projection terms for a study that is not
+the reference, unless the caller requested that term. Fits record the choices
+in two fields.
 
 | Field | Value | Term |
 |---|---|---|
@@ -825,20 +828,20 @@ term. Fits record the choices in two fields.
 | | `composition_corrected` | `s O_R + Δ_O`, without projection terms |
 | | `scaled_legacy` | `s O_R` |
 
-Jackknife deletions reuse the full study same-person term, as they reuse the
-full reference `D_R`. The projection terms do not depend on the SNPs and are
-the same in every deletion. For the LD-driven part each deletion
-drops the deleted blocks' `ℓ_b`, divides the numerators that remain by
-`m_k M_l`, and treats rows and columns as the deleted Gram does
+Jackknife deletions reuse the study's full same-person term and the full
+reference `D_R`. The projection terms do not depend on the SNPs and are the
+same in every deletion. For the LD-driven part each deletion drops the deleted
+blocks' `ℓ_b`, divides the numerators that remain by `m_k M_l`, and treats rows
+and columns as the deleted Gram does
 ([next section](#fits-on-some-of-the-snps)).
 
 All inputs are sums over people (D, Φ2, Φ4, the projection moments and the block
-sums `Γ^(b)`), and a reference written in summary mode, which holds no values of
-single people, carries them ([Multiple
-environments](Multiple-environments.md#reusing-annotation-columns)). The
-products of genetic with residual kernels and of residual kernels with each
-other are computed in the study. Traits are projected and normalized in the same
-way as the features, and the small normal equations estimate genetic and
+sums `Γ^(b)`), and a reference written in summary mode, which holds no values
+of individual people, contains them
+([Multiple environments](Multiple-environments.md#reusing-annotation-columns)).
+The products of genetic with residual kernels and of residual kernels with each
+other are computed in the study. Traits are projected and normalized in the
+same way as the features, and the small normal equations estimate genetic and
 residual coefficients jointly.
 
 ### Fits on some of the SNPs
@@ -846,9 +849,9 @@ residual coefficients jointly.
 A fit can use the statistics of some of the target SNPs only, called the kept
 SNPs, for example because the trait's GWAS lacks the others. It uses the moments
 `yᵀ K_c^kept y`, whose kernels average over the kept SNPs of component c, while
-effects may sit on every reference SNP. Their expectation is
-`Σ_c' θ_c' tr(K_c^kept K_c')`, so the genetic block of the normal matrix has the
-kept SNPs on its rows and every SNP on its columns:
+every reference SNP may have an effect. Their expectation is
+`Σ_c' θ_c' tr(K_c^kept K_c')`, and the genetic block of the normal matrix
+therefore has the kept SNPs on its rows and every SNP on its columns,
 
 ```math
 T^{\mathrm{kept}}_{(k,t),(l,t')}=r_P^2\left(\frac{\Gamma^{\mathrm{kept}}_{(k,t),(l,t')}}{m_k M_l}
@@ -856,24 +859,25 @@ T^{\mathrm{kept}}_{(k,t),(l,t')}=r_P^2\left(\frac{\Gamma^{\mathrm{kept}}_{(k,t),
 ```
 
 `Γ^kept` sums the kept SNPs' scores, `m_k` is the mass of the kept SNPs and
-`M_l` the full mass. Without random-vector noise the full Γ is symmetric, so its
-antisymmetric part, in the inner brackets, is noise. Adding it gives the rows the
-noise of the symmetrized full Gram, and keeping every SNP returns that Gram.
-Averaging the matrix with its transpose instead would be right only when the
-kept SNPs have the LD of the others. When the SNPs left out differ
-systematically, as rare SNPs do, averaging shifts the estimates. In the
-genetic–residual block the genetic rows keep the kept SNPs' traces, and the
-residual rows take the traces of the full kernels where they are available,
-because the residual moments do not involve the target SNPs. The LD scalars of
-the different-person part follow the same rule, and the standard-error terms
-use the inverse of this matrix.
+`M_l` the full mass. Without random-vector noise the full Γ is symmetric, and
+its antisymmetric part, in the inner brackets, is noise. With this part added,
+the rows contain the noise of the symmetrized full Gram, and the matrix equals
+that Gram when every SNP is kept. Averaging the matrix with its transpose
+instead would be correct only when the kept SNPs have the same LD as the
+others. When the SNPs left out differ systematically, as rare SNPs do,
+averaging shifts the estimates. In the genetic–residual block the genetic rows
+use the traces of the kept SNPs, and the residual rows use the traces of the
+full kernels where they are available, because the residual moments do not
+involve the target SNPs. The LD scalars of the different-person part follow the
+same rule, and the standard-error terms use the inverse of this matrix.
 
 **Jackknife replicates.** The replicate without block b is the fit on the SNPs
-outside block b, so SUMMIT solves it in the same way, with the block's rows
-removed and the residual rows of the full system. A replicate then estimates the
-same coefficients as the full fit, even when the block holds more of one
+outside block b, and SUMMIT solves it in the same way, with the block's rows
+removed and the residual rows of the full system. A replicate then estimates
+the same coefficients as the full fit, even when the block holds more of one
 annotation than of another. With `M_T` target SNPs in the fit, `m_b` of them in
-block b, the full estimate θ̂ and the replicate `θ̂_(b)`, the jackknife covariance is
+block b, the full estimate θ̂ and the replicate `θ̂_(b)`, the jackknife
+covariance is
 
 ```math
 \sum_b\frac{w_b^2}{1-w_b}(p_b-\bar p)(p_b-\bar p)^T,\qquad
@@ -890,28 +894,28 @@ are `"target_source"`, the default of `fit_generalized_gxe_variant_model_v1` and
 `fit_transferred_chromosome_models`. With `"full_source"` the matrix of a
 replicate is averaged with its transpose. The one-context `summit fit gxe` and
 the in-memory functions of the [Contextual Python API](Contextual-Python-API.md)
-use this form. Averaging offsets each replicate by an amount that follows the
-deleted block's share of each annotation's mass, and the offsets add to the
+use this form. Averaging offsets each replicate by an amount that varies with
+the deleted block's share of each annotation's mass, and the offsets add to the
 jackknife variance of class-specific coefficients, about in proportion to their
 squared z-scores divided by the number of blocks. They are zero for a single
 annotation. In simulations with kernels computed exactly and 14 to 28 blocks,
-averaging overstated the variance by about 1% for disjoint classes and by 18% to
-41% for a base class with an overlapping, clustered annotation, and the default
-had no such excess. With `"retained"` both sides of the matrix are divided by
-the masses of the SNPs that remain. Each replicate then drifts in proportion to
-the size of its deleted block, which distorts the standard errors when the
-blocks have unequal sizes, and the transfer to the study leaves out the
-projection terms. We recommend the default.
+averaging overstated the variance by about 1% for disjoint classes and by 18%
+to 41% for a base class with an overlapping, clustered annotation, and the
+default had no such excess. With `"retained"` both sides of the matrix are
+divided by the masses of the SNPs that remain. Each replicate then drifts in
+proportion to the size of its deleted block, which distorts the standard errors
+when the blocks have unequal sizes, and the transfer to the study leaves out
+the projection terms. We recommend the default.
 
-**Sums over the kept SNPs.** A reference does not store the scores of every
-SNP, so the block sums over the kept SNPs come from a compact approximation
-called the variant layer. Write `𝓛_j` for the matrix of SNP j's directional
-scores `L_{j,t→(l,t')}`, with one row per target pair t and one column per source
-component (l, t'), and `𝓛_j^diff` for its part from different people, without the
-SNP's share of D and Π. For each SNP the layer stores `ℓ_jl`, the entry of
-`𝓛_j^diff` for the target pair (0, 0) and the source component (l, (0, 0)). For
-each chromosome, annotation k and stratum s of minor allele frequency it stores
-the ratio matrices
+**Sums over the kept SNPs.** Because a reference does not store the scores of
+every SNP, the block sums over the kept SNPs are computed from a compact
+approximation called the variant layer. Write `𝓛_j` for the matrix of SNP j's
+directional scores `L_{j,t→(l,t')}`, with one row per target pair t and one
+column per source component (l, t'), and `𝓛_j^diff` for its part from different
+people, without the SNP's share of D and Π. For each SNP the layer stores
+`ℓ_jl`, the entry of `𝓛_j^diff` for the target pair (0, 0) and the source
+component (l, (0, 0)). For each chromosome, annotation k and stratum s of minor
+allele frequency it stores the ratio matrices
 
 ```math
 \hat\Xi_s[l]=\frac{\sum_{j\in s}A_{jk}\,\mathcal{L}^{\mathrm{diff}}_j[\cdot,l]}{\sum_{j\in s}A_{jk}\,\ell_{jl}},
@@ -944,7 +948,7 @@ the differences are independent. Dropping SNPs in several steps gives the same
 result as dropping them at once. In simulations on synthetic genotypes with
 realistic LD, the kept block sums were several times closer to the exact ones
 than those from multiplying each block's sum by the share of its mass that is
-kept, which ignores which SNPs were left out.
+kept, which does not depend on which SNPs were left out.
 
 ### Between-block signal covariance
 
@@ -1000,9 +1004,9 @@ As an example, take one annotation, centered contexts and
 `Ω = diag(ω_00, 0, ...)`, and write `Σ_c` for the covariance matrix of the
 contexts. The added variance of the amplification `ω_0q/ω_00` in context q is
 then `(1 - Σ_b f_b²) [Σ_c⁻¹]_qq / N_S`, with `f_b` the blocks' shares of the
-additive trace. It depends on neither M, LD nor heritability. The jackknife's
-own variance shrinks as heritability rises, so the part that the jackknife
-misses grows with h².
+additive trace. The added variance does not depend on M, LD or heritability.
+The jackknife's own variance decreases as heritability increases, and the share
+of the variance that the jackknife misses grows with h².
 
 Derived quantities use the delta method. The variance of a derived quantity
 is its jackknife variance over the deletion replicates plus `∇ᵀ Σ_add ∇`,
@@ -1028,15 +1032,15 @@ the jackknife z-scores of a null amplification had a standard deviation of
 At h² = 0.45, the ratio of the empirical standard deviation to the
 root-mean-square standard error was 1.00 with the added term.
 
-The one-context model (`summit fit gxe`) adds the term too (`--crossblock-se`,
-default `auto`). It takes the LD scalars of the blocks from its reference and
-the moments from the sums of powers of the context e. Its G×E kernel is
+The one-context model (`summit fit gxe`) also adds the term (`--crossblock-se`,
+default `auto`). The LD scalars of the blocks come from its reference and the
+moments from the sums of powers of the context e. Its G×E kernel is
 `diag(e) K diag(e) / m₂`, with K the kernel of the G component and
 `m₂ = Σ_i e_i² / N`, so the covariance matrix of annotation a is
-`Ω_a = diag(σ²_G:a, σ²_GxE:a / m₂)` in terms of the two variance components. h²,
-rg and cross-trait fits use the block jackknife alone.
-`summit fit relatives --long-range-se` adds a related term for h² ([Related
-individuals](Related-individuals.md#long-range-ld-correction-of-standard-errors)),
+`Ω_a = diag(σ²_G:a, σ²_GxE:a / m₂)` in terms of the two variance components.
+h², rg and cross-trait fits use the block jackknife alone.
+`summit fit relatives --long-range-se` adds a related term for h²
+([Related individuals](Related-individuals.md#long-range-ld-correction-of-standard-errors)),
 and binary G×E PCGC adds one when `--binary-crossblock-blocks` is given at
 preparation ([Generalized G×E PCGC](Generalized-GxE-PCGC.md)).
 
@@ -1053,8 +1057,8 @@ and the different-person part of the other, and a part from pairs of people. The
 SNP-block jackknife estimates the last, because deleting SNPs changes it, and
 the between-block term adds the products across blocks. The jackknife misses the
 first two, because they come from the sampling of people and hardly change when
-SNPs are deleted. For the N×E coefficients they are most of the variance, and a
-jackknife standard error is about 0.6 of the true one.
+SNPs are deleted. For the N×E coefficients they make up most of the variance,
+and a jackknife standard error is about 0.6 of the true one.
 
 The person-level term estimates these two parts with a sandwich estimator, a sum
 over people of squared contributions. Let `f_i` hold the residual basis columns
@@ -1080,10 +1084,10 @@ S = L S_ff Lᵀ + L X Eᵀ + E Xᵀ Lᵀ,     L = [λᵀ 0; I 0; 0 1],     E = [
 where the rows of L and E are those of the three groups of moments. With
 `J = [A⁻¹, -θ/r_P]`, whose last column accounts for the scaling to `yᵀy = r_P`,
 the covariance that is added to the coefficients is `J S Jᵀ`. The cross term
-is negative for h² and the intercept-by-exposure residual terms, so their
-standard errors can fall when the term is added. The one-context model forms
-`Y_fc` from the per-SNP scores of two weighted copies of the phenotype, with
-the values `ε_i y_i` and `e_i² ε_i y_i`, instead.
+is negative for h² and the intercept-by-exposure residual terms, whose standard
+errors can decrease when the term is added. The one-context model instead
+computes `Y_fc` from the per-SNP scores of two weighted copies of the
+phenotype, with the values `ε_i y_i` and `e_i² ε_i y_i`.
 
 In simulations with up to ten basis columns, heavy-tailed noise and noise that
 depends on a variable outside the model, the ratio of the root-mean-square
@@ -1121,10 +1125,11 @@ of pairs of people in the first and of triples in the second. For a genetic
 coefficient the weights `c_i` average to `-θ/r_P`, so these parts are the
 variance that comes from scaling the phenotype by its realized `yᵀy`. Genetic
 similarity between people raises `yᵀy` together with the genetic moments, which
-damps the estimate, while the jackknife holds `yᵀy` fixed. The term is negative,
-grows with h² and with `N / M_e`, where `M_e = N² / tr(K_o²)` and `K_o` is the
-off-diagonal part of the additive kernel, and is largest for h², the residual
-variance and the intercept-by-exposure residual terms.
+reduces the variation of the estimate, while the jackknife holds `yᵀy` fixed.
+The term is negative, grows with h² and with `N / M_e`, where
+`M_e = N² / tr(K_o²)` and `K_o` is the off-diagonal part of the additive
+kernel, and is largest for h², the residual variance and the
+intercept-by-exposure residual terms.
 
 In this section a, b and c number annotations, and m runs over the moments, the
 genetic components, the residual columns and `yᵀy`. The fit computes the
@@ -1161,119 +1166,123 @@ supplies ℓ, from the LD scalars of the [transfer](#different-person-part), and
 λ3.
 
 λ3 is a property of the LD in the population, like an LD score. The counts of
-pairs and triples of people are exact factors of the sums it comes from, so it
-does not depend on the sample size, and one reference serves studies of any size
-from the same population, including traits measured on different numbers of
-people. The reference estimates it in the first pass over the genotypes. For
-each chromosome u, with genotypes `X^u`, it keeps the matrix `Z^u` of the sums
-`z_lv(i)` over the SNPs of that chromosome, one column per random vector and
-annotation, and forms the products `Z^uᵀ Z^u`. The entries that pair a vector
-with itself are set to zero in every pair of annotations, which removes the bias
-of the squared vector entries. From these products the reference stores unbiased
-estimates of `tr(K^u_a K^u_b K^u_c)` and `tr(K^u_a K^u_b)`, where `K^u_a` is the
-part of `K_a` from chromosome u, with the exact `tr(K^u_a)`. The terms in which
-a person repeats are removed with every diagonal entry replaced by the
-chromosome mean, which leaves a relative error of about 6/N. Triples of SNPs on
-different chromosomes have no LD in a sample of one ancestry, so leaving them
-out removes only their noise. Splitting chromosomes in halves or quarters would
-also lose real three-person terms, 3% and 9% of them in simulations. With 128
-random vectors and 32 chromosomes the relative standard deviation of λ3 was
-2.4%. An estimate from sums over the whole genome costs no more and keeps LD
-between chromosomes, but in the same simulations its relative standard deviation
-was 7.6% to 8.7%, three to five times larger, because the terms between
-chromosomes, mostly ones in which a person repeats, add their noise and no
-signal.
+pairs and triples of people are exact factors of the sums from which it is
+computed. λ3 does not depend on the sample size, and one reference can be used
+for studies of any size from the same population, including traits measured on
+different numbers of people. The reference estimates it in the first pass over
+the genotypes. For each chromosome u, with genotypes `X^u`, it keeps the matrix
+`Z^u` of the sums `z_lv(i)` over the SNPs of that chromosome, one column per
+random vector and annotation, and forms the products `Z^uᵀ Z^u`. The entries
+that pair a vector with itself are set to zero in every pair of annotations,
+which removes the bias of the squared vector entries. From these products the
+reference stores unbiased estimates of `tr(K^u_a K^u_b K^u_c)` and
+`tr(K^u_a K^u_b)`, where `K^u_a` is the part of `K_a` from chromosome u, with
+the exact `tr(K^u_a)`. The terms in which a person repeats are removed with
+every diagonal entry replaced by the chromosome mean, which leaves a relative
+error of about 6/N. Triples of SNPs on different chromosomes have no LD in a
+sample of one ancestry, and leaving them out removes only their noise.
+Splitting chromosomes in halves or quarters would also remove real three-person
+terms, 3% and 9% of them in simulations. With 128 random vectors and 32
+chromosomes the relative standard deviation of λ3 was 2.4%. An estimate from
+sums over the whole genome costs no more and keeps LD between chromosomes, but
+in the same simulations its relative standard deviation was 7.6% to 8.7%, three
+to five times larger, because the terms between chromosomes, mostly ones in
+which a person repeats, add their noise and no signal.
 
 The noise of λ3 depends on the number of random vectors `n_v` and on the LD, and
 not on N or M. To first order its relative variance is `18 / (n_v n_LD)`, with
-`n_LD = (Σ_u tr C_u³)² / Σ_u tr C_u⁶` the effective number of LD blocks
-behind the cubic traces and `C_u = X^uᵀ X^u`, so long-range LD raises it. The
-parts of higher order fall as `1/n_v²` and `1/n_v³`. The reference also
-stores, for each random vector, the three-person sums recomputed without it.
-All `n_v` deletions together cost two extra `n_v × n_v` matrix products
-per triple of annotations. The term is linear in λ3, so the fit passes these
-delete-one-vector values of λ3 through it, takes the jackknife spread of each
-coefficient's variance, and warns when the noise moves a standard error by
-more than 1%. This jackknife errs on the high side, because an estimate of λ3
-contains products over three vectors and the delete-one jackknife counts the
-noise of such products up to three times. In simulations the jackknife
-standard error was within 2% to 11% of the spread over independent vectors
-when a few LD blocks dominated the cubic traces, where the noise is largest,
-and 20% to 45% above it when many blocks shared them.
+`n_LD = (Σ_u tr C_u³)² / Σ_u tr C_u⁶` the effective number of LD blocks that
+contribute to the cubic traces and `C_u = X^uᵀ X^u`. Long-range LD raises this
+variance. The parts of higher order fall as `1/n_v²` and `1/n_v³`. The
+reference also stores, for each random vector, the three-person sums recomputed
+without it. All `n_v` deletions together cost two extra `n_v × n_v` matrix
+products per triple of annotations. The term is linear in λ3, so the fit passes
+these delete-one-vector values of λ3 through it, computes the jackknife spread
+of each coefficient's variance, and warns when the noise changes a standard
+error by more than 1%. This jackknife overstates the noise, because an estimate
+of λ3 contains products over three vectors and the delete-one jackknife counts
+the noise of such products up to three times. In simulations the jackknife
+standard error was within 2% to 11% of the spread over independent vectors when
+a few LD blocks dominated the cubic traces, where the noise is largest, and 20%
+to 45% above it when many blocks shared them.
 
 A fit on some of the target SNPs ([Fits on some of the
 SNPs](#fits-on-some-of-the-snps)) needs a different λ3. The second kernel of the
 triple, `K_b`, is that of the moment and has the kept SNPs only, while the other
-two belong to the covariance of the phenotype and have all SNPs. The
-three-person sum is linear in `K_b`, so whole chromosomes are kept or dropped
-exactly. The sum of a chromosome that loses some SNPs is multiplied by the share
-of its annotation mass that the kept SNPs carry, and the kept mass replaces
-`M_b`. This takes the kept SNPs of a chromosome as representative of it. The
-random-vector noise of λ3 then comes mostly from the kept chromosomes, so the
-fit multiplies the relative standard error of λ3 of all SNPs by
-`√(Σ_u s_u² |S_u| Σ_u |S_u|) / Σ_u s_u |S_u|`, for the kept share `s_u` and
-three-person sum `S_u` of chromosome u. The factor is 1 when every chromosome
-keeps the same share and `√(1/f)` when a fraction f of the sums is kept in whole
-chromosomes. In simulations where the dropped SNPs followed MAF or LD score, the
-error of the term was at most 2.3% of the variance of a coefficient, and 4.5%
-when all the dropped SNPs lay in wide blocks of weak LD. The kept SNPs are not
-representative when their LD differs from that of all SNPs. The fit compares `ℓ`
-with the kept SNPs on one side against `ℓ` of all SNPs, entry by entry for the
-entries that carry the LD, and warns when they differ by more than 5%, because
-λ3 of the kept SNPs can then be off by about three times as much (ratios of `ℓ`
-from 0.94 to 1.09 went with ratios of λ3 from 0.81 to 1.23 in simulations).
+two belong to the covariance of the phenotype and have all SNPs. Because the
+three-person sum is linear in `K_b`, whole chromosomes can be kept or dropped
+exactly. The sum of a chromosome that loses some SNPs is multiplied by the
+share of its annotation mass that the kept SNPs carry, and the kept mass
+replaces `M_b`. This assumes that the kept SNPs of a chromosome are
+representative of it. The random-vector noise of λ3 then comes mostly from the
+kept chromosomes, and the fit multiplies the relative standard error of λ3 of
+all SNPs by `√(Σ_u s_u² |S_u| Σ_u |S_u|) / Σ_u s_u |S_u|`, for the kept share
+`s_u` and three-person sum `S_u` of chromosome u. The factor is 1 when every
+chromosome keeps the same share and `√(1/f)` when a fraction f of the sums is
+kept in whole chromosomes. In simulations where the dropped SNPs followed MAF
+or LD score, the error of the term was at most 2.3% of the variance of a
+coefficient, and 4.5% when all the dropped SNPs lay in wide blocks of weak LD.
+The kept SNPs are not representative when their LD differs from that of all
+SNPs. The fit compares `ℓ` with the kept SNPs on one side against `ℓ` of all
+SNPs, entry by entry for the entries that carry the LD, and warns when they
+differ by more than 5%, because λ3 of the kept SNPs can then be off by about
+three times as much. In simulations, ratios of `ℓ` from 0.94 to 1.09
+corresponded to ratios of λ3 from 0.81 to 1.23.
 
 **Degrees of freedom and a lower bound.** The degrees of freedom of a standard
-error count the noise of the jackknife. They are
+error describe the noise of the jackknife. They are
 `(n_eff - 1) min(1, v_total/v_jack)²`, at least 1, with `v_total` the variance
 reported, `v_jack` its jackknife part and `n_eff = 1 / Σ_b w_b²` the effective
 number of blocks, from the weights `w_b` of the
-[jackknife](#fits-on-some-of-the-snps). A negative term with little noise leaves
-the noise of the jackknife on a smaller total. Positive added terms have noise
-of their own that is not estimated, so they do not raise the degrees of freedom.
-Each estimate is the sum of a statistic over pairs of people, whose variance
-`v_off` the jackknife and the between-block term estimate, and a weighted sum of
-squared phenotypes, whose variance `v_diag` is the same-person part plus the
-first part of the normalization term. Its variance cannot be below
-`(√v_off - √v_diag)²`, and the fit raises a reported variance to that bound when
-the estimated terms fall below it. The increase is added to the normalization
-term, so the covariance of the coefficients, and a model file made from the fit,
-give the same standard errors. The random-vector variance is independent of both
-parts and is added after the bound. A raised variance is the smallest consistent
-with the two parts, so the fit lists the coefficients it raised. Without the
-person-level aggregates there is no bound, and a variance that the added terms
-make negative leaves the standard error blank, with a warning, rather than zero.
-In simulations the bound applied in up to 1.4% of replicates with Gaussian
+[jackknife](#fits-on-some-of-the-snps). When an added term is negative and has
+little noise, the noise of the jackknife is larger relative to the total.
+Positive added terms have noise of their own that is not estimated, and they do
+not raise the degrees of freedom. Each estimate is the sum of a statistic over
+pairs of people, whose variance `v_off` the jackknife and the between-block
+term estimate, and a weighted sum of squared phenotypes, whose variance
+`v_diag` is the same-person part plus the first part of the normalization term.
+Its variance cannot be below `(√v_off - √v_diag)²`, and the fit raises a
+reported variance to that bound when the estimated terms fall below it. The
+increase is added to the normalization term, and the covariance of the
+coefficients and a model file written from the fit give the same standard
+errors. The random-vector variance is independent of both parts and is added
+after the bound. A raised variance is the smallest consistent with the two
+parts, and the fit lists the coefficients whose variance was raised. Without
+the person-level aggregates there is no bound, and when the added terms make a
+variance negative, the standard error is left blank with a warning. In
+simulations the bound applied in up to 1.4% of replicates with Gaussian
 contexts and 3.2% with skewed ones.
 
-**High leverage.** The covariate projection also makes squared phenotypes of
-different people correlated by itself, because the covariance `P diag(v) P` of
+**High leverage.** The covariate projection alone also correlates the squared
+phenotypes of different people, because the covariance `P diag(v) P` of
 projected residuals with variances `v_i` has entries between different people.
-This part has no LD in it and falls on the N×E coefficients, and no term above
-estimates it. Its share of the variance of the N×E moment of residual column h
-is about `ρ_h = 1 - Σ_i δ_h(i)² (1 - H_i)² / tr(P diag(δ_h) P diag(δ_h))`,
-roughly the leverage `H_i` of people in the fixed effects averaged with weights
-`δ_h(i)²`. It is close to `n_F / N`, about 10⁻⁴ in a biobank, and grows when
-people with high leverage have large values of `δ_h`, as with context products
-among the covariates of a small sample. The trait pass stores
+This part does not involve LD and affects the N×E coefficients, and none of the
+terms above estimates it. Its share of the variance of the N×E moment of
+residual column h is about
+`ρ_h = 1 - Σ_i δ_h(i)² (1 - H_i)² / tr(P diag(δ_h) P diag(δ_h))`, roughly the
+leverage `H_i` of people in the fixed effects averaged with weights `δ_h(i)²`.
+It is close to `n_F / N`, about 10⁻⁴ in a biobank, and grows when people with
+high leverage have large values of `δ_h`, as with context products among the
+covariates of a small sample. The trait pass stores
 `Σ_i δ_h(i) δ_h'(i) (1 - H_i)²` for this. Above 0.01 the fit warns that the N×E
-standard errors are too small, their variances by up to `2 max_h ρ_h`, and above
-0.05 it marks them as unreliable in
-`manifest["uncertainty"]["projection_guard"]` (the person-level term is also too
-small there).
+standard errors are too small, their variances by up to `2 max_h ρ_h`, and
+above 0.05 it marks them as unreliable in
+`manifest["uncertainty"]["projection_guard"]` (the person-level term is also
+too small there).
 
-The term is an optional refinement. `normalization_term="off"` (the default)
-leaves it out, which keeps the standard errors of h², the residual variance
-and the intercept-by-exposure residual terms somewhat conservative at biobank
-scale. It needs the reference's third moments (the sums behind λ3), which a reference forms only
-when it is built with `third_moments=True`. Because they are summed within
-chromosomes, they leave out LD between chromosomes, which admixed samples
-have, so the term is meant for samples of one ancestry. It is not available
-when [listed pairs of related people](#listed-pairs-of-related-people) are left
-out, because λ3 describes unrelated people. `"auto"` adds the term
-when the reference has third moments and otherwise warns and leaves it out,
-and `"on"` requires it. The fit records it in `manifest["uncertainty"]["normalization"]` and
-returns it as `raw_normalization_covariance`, and the effective degrees of
+The normalization term is optional. `normalization_term="off"` (the default)
+leaves it out, which keeps the standard errors of h², the residual variance and
+the intercept-by-exposure residual terms somewhat conservative at biobank
+scale. The term requires the reference's third moments (the sums from which λ3
+is computed), which a reference contains only when it is built with
+`third_moments=True`. These sums are formed within chromosomes and leave out LD
+between chromosomes, which admixed samples have. The term is therefore meant
+for samples of one ancestry. It is not available when
+[listed pairs of related people](#listed-pairs-of-related-people) are left out,
+because λ3 describes unrelated people. `"auto"` adds the term when the
+reference has third moments and otherwise warns and leaves it out, and `"on"`
+requires it. The fit records it in `manifest["uncertainty"]["normalization"]`
+and returns it as `raw_normalization_covariance`, and the effective degrees of
 freedom as `raw_degrees_of_freedom`.
 
 In simulations with variances computed exactly from the genotypes, the term
@@ -1287,21 +1296,20 @@ and from 1.06 to 0.98 for the residual variance, and did not change for G×E.
 With the degrees of freedom above, the coverage of nominal 95% t intervals was
 93% to 95%.
 
-The term is derived for Gaussian SNP effects. The jackknife measures the
-spread of the realized effects whatever their distribution, and with sparse
-or heavy-tailed effects the normalization removes a further part of the
-jackknife variance that the term does not contain. The standard errors then
-stay too large. In simulations where a fraction π of SNPs had effects, the
-reported variance over the empirical variance was 0.97 to 1.03 for π = 1,
-1.10 to 1.27 for π = 0.2 (excess kurtosis 12), and 1.20 to 1.90 for π = 0.05
-(excess kurtosis 57).
+The term is derived for Gaussian SNP effects. The jackknife measures the spread
+of the realized effects under any distribution, and with sparse or heavy-tailed
+effects the normalization removes a further part of the jackknife variance that
+the term does not contain. The standard errors then stay too large. In
+simulations where a fraction π of SNPs had effects, the reported variance over
+the empirical variance was 0.97 to 1.03 for π = 1, 1.10 to 1.27 for π = 0.2
+(excess kurtosis 12), and 1.20 to 1.90 for π = 0.05 (excess kurtosis 57).
 
 ### Listed pairs of related people
 
-Relatives share more than the variants analyzed, and a shared environment can act through
-a context that they share. With `--pairs` (or `pairs=` in the workflow for several contexts), a
-fit leaves the listed pairs of relatives out of the moments. For any two moments m and m', with
-the kernels `K_m` of the genetic components and `P diag(δ_h) P` of the residual columns,
+Relatives resemble each other through more than the SNPs analyzed, and a shared environment can act through a
+context that they have in common. With `--pairs` (or `pairs=` in the workflow for several contexts), a fit
+leaves the listed pairs of relatives out of the moments. For any two moments m and m', with the kernels `K_m` of
+the genetic components and `P diag(δ_h) P` of the residual columns,
 
 ```text
 yᵀK_m y       becomes   yᵀK_m y - Σ K_m(i, i') y_i y_i',
@@ -1309,35 +1317,36 @@ tr(K_m K_m')  becomes   tr(K_m K_m') - Σ K_m(i, i') K_m'(i, i'),
 ```
 
 with sums over the listed pairs (i, i') in both orders. The residual kernels are included because the projection P
-makes `P diag(δ_h) P` slightly different from zero between two people. This assumes nothing about the products
-`y_i y_i'` that are left out. The genotype similarity of the two people of a pair is computed in the pass over the
-genotypes. It is averaged over all variants and used for every annotation, because relatives share the same part of
-the genome in all of them.
+makes `P diag(δ_h) P` slightly different from zero between two people. No assumption is made about the products
+`y_i y_i'` that are left out. The genotype similarity of the two people of a pair is computed in the pass over
+the genotypes. The similarity is averaged over all SNPs and used for every annotation, because relatives share
+the same proportion of the genome in all annotations.
 
-The [person-level](#person-level-variance) sums take each person's contributions to be independent of those of others.
-With pairs, each sum also has the products of the contributions of the two people of a pair, as in a sandwich
-estimator with families as clusters. Such an estimator is a little too small with few families. In simulations of sib
-pairs who shared a context and the response to it, the standard error of the N×E variance of that context was 10% too
-small with 1,000 pairs and 4% with 4,000. The sums over people in the
-[between-block](#between-block-signal-covariance) term gain the products over pairs weighted by the squared
-relatedness, the correlation of the squared genetic values of two relatives.
+The [person-level](#person-level-variance) sums treat each person's contributions as independent of those of
+others. With pairs, each sum also contains the products of the contributions of the two people of a pair, as in
+a sandwich estimator with families as clusters. The estimates of such an estimator are slightly too small with
+few families. In simulations of sib pairs who shared a context and the response to it, the standard error of the
+N×E variance of that context was 10% too small with 1,000 pairs and 4% with 4,000. The sums over people in the
+[between-block](#between-block-signal-covariance) term also include the products over pairs weighted by the
+squared relatedness, the correlation of the squared genetic values of two relatives.
 
-When a trait was measured in exactly the reference's people, its pass over the genotypes computes all of these sums.
-When it was measured in other people, or in some of the reference's, the products `tr(K_m K_m')` of the fit come from
-the reference, and the related pairs among the reference's people have to be left out of them.
-`summit ldscore gxe --pairs` and `run_reference(pairs=...)` compute that part in one more pass over the genotypes.
+When a trait was measured in exactly the reference's people, the trait's pass over the genotypes computes all of
+these sums. When it was measured in other people, or in some of the reference's, the products `tr(K_m K_m')` of
+the fit come from the reference, and the related pairs among the reference's people have to be left out of them.
+`summit ldscore gxe --pairs` and `run_reference(pairs=...)` compute that part in one more pass over the
+genotypes.
 
 ### Random-vector variance
 
 The reference estimates its Gram with `n_v` random vectors, and every jackknife
-replicate uses the same vectors. The fit estimates the variance they add from
-the matrices `Y_v` saved with the reference, by the delete-one-vector jackknife
-of [Generalized per-SNP reference LD
-scores](#generalized-per-snp-reference-ld-scores), and adds that covariance to
-the others. Part of this variance also reaches the SNP-block jackknife, and
-adding it in full counts that part twice. In simulations this raised the
-variance by at most 2.5% with 64 vectors and 0.9% with 128, which errs on the
-safe side.
+replicate uses the same vectors. The fit estimates the variance that the
+vectors add from the matrices `Y_v` saved with the reference, by the
+delete-one-vector jackknife of
+[Generalized per-SNP reference LD scores](#generalized-per-snp-reference-ld-scores),
+and adds that covariance to the others. Part of this variance also reaches the
+SNP-block jackknife, and adding it in full counts that part twice. In
+simulations this double counting, which makes the standard errors slightly
+conservative, raised the variance by at most 2.5% with 64 vectors and 0.9% with 128.
 
 ### Classic one-environment transfer
 
@@ -1390,11 +1399,10 @@ restricted to the pairs (0, 0) and (1, 1).
 
 ## Repeated readings
 
-`summit sumstats longitudinal` turns the readings of a trait into three phenotypes per
-person ([Longitudinal traits](Longitudinal-traits.md)). In this section, reading t
-of person i is taken at time `a_it`, `s_it` is the time since the person's first
-reading, and `b_i` is the time of the first reading less its mean over people. The
-model of a reading is
+`summit sumstats longitudinal` computes three phenotypes per person from the readings of a trait
+([Longitudinal traits](Longitudinal-traits.md)). In this section, reading t of person i is taken at time `a_it`,
+`s_it` is the time since the person's first reading, and `b_i` is the time of the first reading less its mean
+over people. The model of a reading is
 
 ```math
 y_{it}=\mu_{it}+(g_{i}^{L}+r_{i}^{L})+s_{it}\,(g_{i}^{C}+r_{i}^{C})+b_i\,(g_{i}^{S}+r_{i}^{S})+c_{it}+e_{it}.
@@ -1402,120 +1410,119 @@ y_{it}=\mu_{it}+(g_{i}^{L}+r_{i}^{L})+s_{it}\,(g_{i}^{C}+r_{i}^{C})+b_i\,(g_{i}^
 
 The three g are the genetic values of the level, the change and the start, and the
 r are the parts of a person's level, change and start that genotypes do not explain. `c_it` is a
-stationary process with covariance `κ exp(-|lag|/τ)`, so that readings close in time
-resemble each other. `e_it` is independent noise with one variance per source. The mean
-μ holds each person-level covariate times 1, s and b, a natural cubic spline of time
-with four degrees of freedom, `s²`, `b²`, `bs`, the sources and the covariates of the
-readings.
+stationary process with covariance `κ exp(-|lag|/τ)`, under which readings close in time resemble each other.
+`e_it` is independent noise with one variance per source. The mean μ holds each person-level covariate times 1,
+s and b, a natural cubic spline of time with four degrees of freedom, `s²`, `b²`, `bs`, the sources and the
+covariates of the readings.
 
 Let `F_i` be the n_i × 3 matrix of the functions (1, s, b) at the person's readings. The
 covariance of the readings of person i around their mean is `V_i = F_i D F_iᵀ + R_i`,
 with D the 3 × 3 covariance of level, change and start between people, genetic or not,
 and `R_i` that of c and e. The terms of the start let the variance of the level
-differ between people who were first read at different times. SUMMIT estimates D,
-κ, τ and the noise variances by maximum likelihood, and the mean by generalized least
-squares given them, in turn. The process c has a tridiagonal inverse covariance, so
-the likelihood and its gradient take time proportional to the number of readings.
-Every variance is at least 0.0001 of the variance of the readings. The phenotypes follow
-from
+differ between people who were first read at different times. SUMMIT alternates between estimating D, κ, τ and
+the noise variances by maximum likelihood and estimating the mean by generalized least squares given these
+parameters. Because the process c has a tridiagonal inverse covariance, the computing time of the likelihood and
+its gradient is proportional to the number of readings. Every variance is at least 0.0001 of the variance of the
+readings. The phenotypes are computed from
 
 ```math
-t_i=F_i^TV_i^{-1}(y_i-\mu_i),\qquad M_i=F_i^TV_i^{-1}F_i,\qquad p_i=\bar M^{-1}t_i,
+u_i=F_i^TV_i^{-1}(y_i-\mu_i),\qquad M_i=F_i^TV_i^{-1}F_i,\qquad p_i=\bar M^{-1}u_i,
 ```
 
-with M̄ the mean of `M_i` over people. The three numbers of `p_i` are the phenotypes. At
-the maximum of the likelihood their covariance is M̄⁻¹.
-A SNP with effects β on level, change and start and genotype x changes the expected
-`p_i` by `M̄⁻¹ M_i β x`, which averages to βx over people. A GWAS of the three
-phenotypes therefore estimates β, and HE regression of every pair, each phenotype with
-itself included, estimates the genetic covariance matrix of the three functions.
-Pairs of different people carry this information, so an error in V costs precision
-and does not bias the matrix when the times of the readings do not depend on the trait.
-When they depend on readings already recorded, the scores stay centered for small genetic
-effects if V is correct, and this is why time is counted from the first reading and why
-serial correlation is part of the model.
+with M̄ the mean of `M_i` over people. The three entries of `p_i` are the phenotypes. At the maximum of the
+likelihood their covariance is M̄⁻¹. A SNP with effects β on level, change and start and genotype x changes the
+expected `p_i` by `M̄⁻¹ M_i β x`, which averages to βx over people. A GWAS of the three phenotypes therefore
+estimates β, and HE regression of every pair, each phenotype with itself included, estimates the genetic
+covariance matrix G of the three functions. This information comes from pairs of different people. An error in V
+reduces precision but does not bias the matrix, provided that the times of the readings do not depend on the
+trait. When the times depend on readings already recorded, the scores `u_i` stay centered for small genetic
+effects if V is correct. For this reason time is counted from the first reading and the model includes serial
+correlation.
 
 `summit fit longitudinal` multiplies each genetic covariance by the residual standard
-deviations of the two phenotypes, which brings the matrix G to the units of the trait. The
-denominators of `h2_level` and `h2_change` come from the readings. They are
-`D_LL + κ` and `D_CC + 2κ(1 - exp(-f/τ))/f²`, with f the mean follow-up of the people
-read at two or more times. The jackknife replicates of G are those of the pair fits,
-so the standard errors of the functions of G cover the GWAS and the LD scores, and
-treat the denominators as known.
+deviations of the two phenotypes, which brings the matrix G to the units of the trait. The denominators of
+`h2_level` and `h2_change` are estimated from the readings and are `D_LL + κ` and `D_CC + 2κ(1 - exp(-f/τ))/f²`,
+with f the mean follow-up of the people read at two or more times. The jackknife replicates of G are those of
+the pair fits. The standard errors of the functions of G account for the errors of the GWAS statistics and of
+the LD scores and treat the denominators as known.
 
 ## Rare variants
 
-`summit sumstats genes` and `summit fit genes` ([Rare variants](Rare-variants.md)) take as a set the variants of a
-gene that are in a mask (a list of variant classes, such as loss of function) and below a limit of the minor-allele
-frequency. For a trait `y` let `P` be the projection off the `K` covariates, the intercept among them, for its `n`
-people, `r = P y` the residuals, `s² = r'r / (n - K)` their variance, and `x_j` the minor-allele counts of variant j.
-The burden is `b = Σ_j x_j`.
+`summit sumstats genes` and `summit fit genes` ([Rare variants](Rare-variants.md)) define a set as the variants
+of a gene that are in a mask (a list of variant classes, such as loss of function) and below a limit on the
+minor-allele frequency. For a trait `y` let `P` be the projection off the `K` covariates, the intercept among
+them, for its `n` people, `r = P y` the residuals, `s² = r'r / (n - K)` their variance, and `x_j` the
+minor-allele counts of variant j. The burden is `b = Σ_j x_j`.
 
 **Tests.** The score of a variant is `U_j = x_j'r / s`, with variance `V_jj`, where `V = X'PX`. The burden test uses
 `Σ_j U_j`, SKAT uses `Q = Σ_j U_j²`, and ACAT-V combines the P values of the `U_j` with weights `V_jj`. In
 SKAT and ACAT-V the variants with at most 10 minor alleles are first replaced by the sum of their alleles.
 
-A score sums the residuals of a few carriers, so it is far from normal unless the trait is. Without an effect the carriers
-are a random draw of people, and with `n_c` people who have `c` alleles the cumulant generating function of their sum is
+The score of a rare variant is a sum of the residuals of a few carriers, and it is far from normally distributed
+unless the trait is normally distributed. Without an effect the carriers are a random draw of people, and with
+`n_c` people who have `c` alleles the cumulant generating function of `x_j'r` is
 
 ```text
 K(z) = Σ_c n_c log( mean_i exp(c z r_i) )
 ```
 
-The saddlepoint approximation of Barndorff-Nielsen gives the P value of the score from it, as the probability of a
-score of at least this size in either direction. It is used where the score is more than 1.5 standard deviations from
-zero. The score, `U_j` or the sum of the burden test, is then replaced by the value that has the same P value under a
-normal distribution. The probability of a score of at least u on one side is never taken to be above
-`exp(K(z) - z u)`, a bound that holds at every z ≥ 0. The bound matters for a 0/1 trait. The score of a few carriers
-has a largest possible value in the direction of the more common trait value, and beyond it the approximation alone
-gives a probability that is far too large.
+The saddlepoint approximation of Barndorff-Nielsen computes the P value of the score from `K(z)`, as the
+probability of a score of at least this size in either direction. The approximation is used where the score is
+more than 1.5 standard deviations from zero. The score, `U_j` or the sum of the burden test, is then replaced by
+the value that has the same P value under a normal distribution. The probability of a score of at least u on one
+side is limited to `exp(K(z) - z u)`, an upper bound that holds at every z ≥ 0. The bound matters for a 0/1
+trait, because the score of a few carriers has a largest possible value in the direction of the more common
+trait value. Beyond this value the approximation alone gives a probability that is far too large.
 
-**Strata.** The variance of a trait can depend on the covariates. That of a 0/1 trait does wherever they predict it.
-When allele frequencies depend on the same covariates, as with ancestry, carriers are not a random draw of all people.
-The people of each trait are therefore divided into strata in which the covariates predict nearly the same variance,
-within a factor of 1.25, by a regression of `r_i²` on the covariates. Carriers are a random draw within each stratum,
-`K(z)` is the sum over the strata, each with its own numbers of carriers, and the residuals enter less their mean in
-the stratum. A stratum has at least 200 people. With `--pairs`, people joined by relatives of the second degree or
-closer are in one stratum, that of their mean variance, since a family is alike in its ancestry.
+**Strata.** The variance of a trait can depend on the covariates, as it does for every 0/1 trait that the
+covariates predict. When allele frequencies depend on the same covariates, as with ancestry, carriers are not a
+random draw of all people. The people of each trait are therefore divided into strata in which the covariates
+predict nearly the same variance, within a factor of 1.25, by a regression of `r_i²` on the covariates. Carriers
+are treated as a random draw within each stratum. `K(z)` is the sum over the strata, each with its own numbers
+of carriers, and the residuals are centered within each stratum. A stratum has at least 200 people. With
+`--pairs`, people connected by relatives of the second degree or closer are assigned to one stratum by their
+mean variance, because the members of a family have similar ancestry.
 
-**Related people.** With `--pairs`, people who have copies of an allele from one ancestor form a cluster C, and the
-clusters of a rare variant are a Poisson process given the number of alleles seen. A relative k of a carrier i is in
-the cluster of an allele of i with probability `S_ik`, the relatedness. Relatives join independently of each other, as
-siblings do when i is their parent or one of them. Where both parents of i are among the people, an allele of i comes
-from one of them, and the relatives on that parent's side join with probability `2 S_ik` and those on the other side
-do not. A cluster of `|C|` people is counted once for each of its members, hence the division by `|C|` below. With
-`E_i` the expectation over the cluster of an allele of person i, the cumulant generating function of what one allele
-adds to the score is
+**Related people.** With `--pairs`, people who have copies of an allele from one ancestor form a cluster F, and
+the clusters of a rare variant are a Poisson process given the number of alleles observed. A relative k of a
+carrier i is in the cluster of an allele of i with probability `S_ik`, the relatedness. Relatives join
+independently of each other, as is the case for siblings when i is their parent or one of them. Where both
+parents of i are among the people, an allele of i comes from one of them, and the relatives on that parent's
+side join with probability `2 S_ik` and those on the other side do not. The terms below are divided by the
+number of people `|F|` of the cluster, because a cluster is counted once for each of its members. With `E_i` the
+expectation over the cluster of an allele of person i, the cumulant generating function of the contribution of
+one allele to the score is
 
 ```text
-K(z) = (1/n) Σ_i { E_i[ Π_C x exp(z r_k) / |C| ] - E_i[ 1 / |C| ] } - log x,     (1/n) Σ_i E_i[ Π_C x exp(z r_k) ] = 1,
+K(z) = (1/n) Σ_i { E_i[ Π_F η exp(z r_k) / |F| ] - E_i[ 1 / |F| ] } - log η,     (1/n) Σ_i E_i[ Π_F η exp(z r_k) ] = 1,
 ```
 
-where the products are over the people of the cluster, and x is the solution of the second equation, which holds the
-number of alleles at the number seen. Each stratum has its own x, and relatives in other strata do not join. The
-curvature of this K at 0 is the variance of the score for a given number of alleles and for relatives within a
-stratum. The variance `Σ_i r_i (r_i + Σ_k S_ik r_k) / n` can be larger, when relatives are in different strata or when
-people with many relatives have other residuals than the rest, and `z²/2` times the difference is added to K. The P
-value of a common variant is then that of its statistic divided by κ.
+where the products are over the people of the cluster, and η is the solution of the second equation, which holds
+the number of alleles at the number observed. Each stratum has its own η, and relatives in other strata do not
+join. The curvature of `K(z)` at 0 is the variance of the score for a given number of alleles and for relatives
+within a stratum. The variance `Σ_i r_i (r_i + Σ_k S_ik r_k) / n` can be larger, when relatives are in different
+strata or when the residuals of people with many relatives differ from those of the others, and `z²/2` times the
+difference is added to `K(z)`. The P value of a common variant is then that of its squared statistic divided by
+the κ of [Tests with related people](#tests-with-related-people).
 
-The clusters are exact for sibships and for parents with their children, and without relatives K is
-`log mean_i exp(z r_i)`. They are approximate for a twin with other relatives and for three generations. The numbers
-`n_c` of people with two alleles are those observed, which also covers children of related parents, who often have
-two. In simulated families, among them children of cousins and of an uncle and his niece, P values below 10⁻⁴ of
-skewed and 0/1 traits were less than three times as frequent as they should be, also with a trait frequency of 0.5%
-and with parents and children whose traits have different variances. P values below 10⁻⁵ were up to four times as
-frequent for skewed traits and fewer than five alleles.
+The clusters are exact for sibships and for parents with their children, and without relatives `K(z)` is
+`log mean_i exp(z r_i)`. The clusters are approximate for a twin with other relatives and for three generations.
+The number of people with two alleles is the observed one, which also accounts for children of related parents,
+who often have two. In simulated families, which included children of cousins and of an uncle and his niece, P
+values below 10⁻⁴ of skewed and 0/1 traits were less than three times as frequent as expected, also with a trait
+frequency of 0.5% and with parents and children whose traits have different variances. P values below 10⁻⁵ were
+up to four times as frequent as expected for skewed traits and fewer than five alleles.
 
 Without effects `Q` is distributed as `Σ_k λ_k χ²₁`, where the `λ_k` are the eigenvalues of `V`. When `Q` is more than
 one standard deviation above its mean, its P value is
 
 ```text
-P(Q > q) = 1/(2πi) ∫ exp(L(z) - z q) / z dz,     L(z) = -1/2 Σ_k log(1 - 2 λ_k z)
+Pr(Q > q) = 1/(2πi) ∫ exp(L(z) - z q) / z dz,     L(z) = -1/2 Σ_k log(1 - 2 λ_k z)
 ```
 
-along a path through the saddle point of the integrand that opens to the right. The trapezoid rule converges
-exponentially there, with a relative error below 10⁻⁹ however small the P value is. Otherwise the P value is that of the scaled
-chi-square with the same mean and variance.
+along a path through the saddle point of the integrand that opens to the right. On this path the trapezoid rule
+converges exponentially, with a relative error below 10⁻⁹ for P values of any size. Otherwise the P value is
+that of the scaled chi-square with the same mean and variance.
 
 **Effect from pairs of people.** Let every minor allele of the set have the effect `m`. For two different people i and k,
 
@@ -1531,10 +1538,11 @@ Summed over the ordered pairs of people who have no variant of the gene in commo
 m̂² = Σ b_i b_k (r_i r_k - s² P_ik) / C,     C = Σ b_i (Pb)_i b_k (Pb)_k
 ```
 
-The sums pair no person with themselves, so the variance of the trait among carriers does not enter. They also leave
-out two people with the same variant, who share the haplotype around it and are more often distant relatives. With
-`--pairs` the listed pairs are left out of both sums as well. When the effects of the variants differ, `m²` is the
-mean product of the effects of two different variants, weighted by their pairs of carriers.
+The variance of the trait among carriers does not affect the estimate, because the sums do not include the
+product of a person with themselves. They also leave out pairs of people with the same variant, who share the
+haplotype around it and are more often distant relatives. With `--pairs` the listed pairs are left out of both
+sums as well. When the effects of the variants differ, `m²` is the mean product of the effects of two different
+variants, weighted by their pairs of carriers.
 
 **Variance explained.** The burden of gene g explains `m_g² V_g / (n - K)` of the variance, with `V_g = b_g'P b_g`, and
 
@@ -1548,9 +1556,9 @@ one variant has more than 99% of the alleles, are left out. For two traits the p
 for the first trait and of the other person for the second give the covariance in the same way, with the denominators
 `√(C₁C₂)` and `√(V₁V₂)` of the two traits.
 
-**Standard errors** hold the genes and their effects fixed and describe the sampling of people. With `h_tu` the
-covariance that the burdens explain for the traits t and u (the variance when t = u), `ρ_tu` the correlation of the
-residuals of the two traits in one person, and `N = Σ_g V_g² / (C_g (n - K)²)`,
+**Standard errors.** The standard errors treat the genes and their effects as fixed and describe the sampling of
+people. With `h_tu` the covariance that the burdens explain for the traits t and u (the variance when t = u),
+`ρ_tu` the correlation of the residuals of the two traits in one person, and `N = Σ_g V_g² / (C_g (n - K)²)`,
 
 ```text
 Cov(ĥ_tu, ĥ_vw) = N (ρ_tv ρ_uw + ρ_tw ρ_uv)
@@ -1560,12 +1568,13 @@ Cov(ĥ_tu, ĥ_vw) = N (ρ_tv ρ_uw + ρ_tw ρ_uv)
 A product `r_i r_k` contains the noise of person i times that of person k, and the noise of one times the effect of
 the gene on the other. The first term is the variance from the former products, and the second that from the latter.
 The variance of one estimate is thus `2N + 4 h²/(n - K)`, and that of a genetic correlation follows by the delta
-method. A second standard error, `SE_JACKKNIFE`, comes from a jackknife over blocks of 25 neighboring genes. It
-treats the genes as a sample too. The model file of `--write-model` has the replicates of the jackknife.
+method. A second standard error, `SE_JACKKNIFE`, comes from a jackknife over blocks of 25 neighboring genes. The
+jackknife treats the genes as a sample as well. The model file of `--write-model` contains the replicates of the
+jackknife.
 
 If the effects of all genes have a mean other than zero, and some people have more rare alleles over the whole genome than
-others by more than chance, the estimate also takes up a part of the square of that mean. The covariates should therefore
-include the ancestry components and the sequencing batches.
+others by more than chance, the estimate also contains a part of the square of that mean. The covariates should
+therefore include the ancestry components and the sequencing batches.
 
 ## Local heritability and genetic correlation
 
@@ -1745,7 +1754,7 @@ added to `o_k`. The factor `o_k` itself is `|R_out v̂_k|²/v̂_k'Rv̂_k`. The p
 which sampling increases by at most `1/N` for each variant outside the region. We subtract this amount and
 multiply the result by `|q_k|²`. The statistics are not exactly independent across the directions `v̂_k`, and
 the standard errors do not account for this. In simulated regions of 2,000 to 3,500 variants, the standard
-errors were too small by 2 to 4% with the LD of 5,000 people and by 20% with the LD of 500 people.
+errors were too small by 2% to 4% with the LD of 5,000 people and by 20% with the LD of 500 people.
 
 **Missing statistics.** A missing statistic is replaced by its expectation given the statistics of the other
 variants in the region, plus a random draw of the remaining noise. Let the subscripts `obs` and `mis` denote the
@@ -1792,163 +1801,171 @@ people happen to carry both, and the second criterion excludes most of these pai
 
 ## Whole-genome predictors
 
-`summit pgs loco` ([Whole-genome predictors](Whole-genome-predictors.md)) fits, for every trait `y` scaled to variance 1 after its
-covariates `Z`,
+`summit pgs loco` ([Whole-genome predictors](Whole-genome-predictors.md)) fits, for every trait `y` scaled to
+variance 1 after adjustment for its covariates `Z`,
 
 ```text
-y = Z a + X b + e,     e ~ N(0, σ²),     b_j ~ Σ_k π_k N(0, v_k w_j)
+y = Z α + X b + ε,     ε ~ N(0, σ²),     b_j ~ Σ_k π_k N(0, v_k w_j)
 ```
 
-where `X` has the `M` standardized genotypes, `b_j` is the effect of variant j, and `N(0, v)` is a normal distribution
-with variance v. An effect belongs to the kth of several normal distributions with probability `π_k`. `w_j` is
-proportional to `[2 p_j (1 - p_j)]^0.7` for a variant of frequency `p_j`, with mean 1, so that the variance of an
-effect per allele is proportional to `[2p(1-p)]^-0.3`. The predictions are used leaving one chromosome out (LOCO).
+where `X` contains the standardized genotypes of `M` variants, `b_j` is the effect of variant j, and `N(0, v)`
+is a normal distribution with variance v. An effect belongs to the kth of several normal distributions with
+probability `π_k`. `w_j` is proportional to `[2 p_j (1 - p_j)]^0.7` for a variant of frequency `p_j`, with
+mean 1. The variance of an effect per allele is then proportional to `[2p(1-p)]^-0.3`. The predictions are used
+leaving one chromosome out (LOCO).
 
 **Two priors.** Every trait is fitted with two sets of `π` and `v`. In the first, all effects come from one normal
 distribution with the average variance `h²/M`. In the second, the variances are 0 and `2^k h²/M` for k from -2 to at
 least 10 (up to about `h²/500` with many variants), and every size has the same share `π_k v_k` of the heritability.
-The first suits traits with very many small effects, and the second traits that also have large ones. With `ŷ₁` and
-`ŷ₂` the predictions of the two fits, the prediction of a trait is `g₁ŷ₁ + g₂ŷ₂`, with the weights `g ≥ 0` that bring
-it closest to the trait in least squares. The predictions in this regression leave out each person's own trait value
-(below), so the better prior gets the larger weight without a separate validation sample.
+The first prior suits traits with very many small effects, and the second suits traits that also have large
+effects. With `ŷ₁` and `ŷ₂` the predictions of the two fits, the prediction of a trait is `ω₁ŷ₁ + ω₂ŷ₂`, where
+the weights `ω ≥ 0` are estimated by least squares. Because the predictions in this regression leave out each
+person's own trait value (see below), the better prior receives the larger weight without a separate validation
+sample.
 
 **The fit.** The posterior is approximated by one in which the variants are independent (variational Bayes). Its means
-are updated one variant at a time within blocks of 1000 neighbors, from the products of the block with the current
-residuals and the LD of the block, and the residuals of all traits are updated after each block. The updates of a
-block go round its variants at most 10 times. The LD of a block is computed in about 50,000 people. It steers the
-updates, while the products of every pass use everyone. A fit is finished when a pass no longer lowers its prediction
-error by at least 0.1%.
+are updated one variant at a time within blocks of 1,000 neighboring variants, from the products of the block
+with the current residuals and the LD of the block, and the residuals of all traits are updated after each
+block. Each pass updates a block in at most 10 rounds over its variants. The LD of a block is computed in about
+50,000 people and is used only within these rounds, while the products of every pass use all people. A fit is
+finished when a pass lowers its prediction error by less than 0.1%.
 
 **Variances.** The heritability is estimated first, by Haseman-Elston regression in the pass that computes the LD, and
-kept within 0.001 and 0.95. An estimate above 0.7 is limited to 1 and lowered by two standard errors, but not below
-0.7, since a fit in few people with a high `h²` nearly repeats each person's own value. The heritability fixes
-`σ² = 1 - h²` and `Σ_k π_k v_k = h²/M`. The shares `π` are not estimated from the data, because the approximate
-posterior is too narrow for that. Such estimates make very polygenic traits look sparse, which predicts them worse.
+kept within 0.001 and 0.95. An estimate above 0.7 is limited to 1 and lowered by two standard errors, but not
+below 0.7, because a fit with a high `h²` in few people nearly reproduces each person's own value. The
+heritability fixes `σ² = 1 - h²` and `Σ_k π_k v_k = h²/M`. The shares `π` are not estimated from the data,
+because the approximate posterior is too narrow. Estimated shares would make very polygenic traits appear sparse
+and lower the accuracy of their predictions.
 
 **Predictions without the person's own value.** The fitted value `ŷ_i` contains `y_i`. With `h_i = ∂ŷ_i/∂y_i`, the
 prediction without it is `y_i - (y_i - ŷ_i)/(1 - h_i)`, as in the leave-one-out residuals of a linear smoother. Among
-many variants `h_i` is nearly the same for everyone and is replaced by its mean, `h = tr(∂ŷ/∂y)/n`. The K covariates
-give the part `K/n` of it. For the variants, a vector `u` of random signs goes through the derivative of the updates
-as they were run, and `u'(∂(X b)/∂y)u` has the trace as its expectation. The products of `u` with single chromosomes
-give the part `h_c` of each one. The prediction of chromosome c for person i is
+many variants `h_i` is nearly the same for everyone and is replaced by its mean, `h = tr(∂ŷ/∂y)/n`. The symbol
+`h²` denotes the heritability throughout. The K covariates contribute `K/n` to `h`. For the variants, a vector
+`ξ` of random signs is propagated through the derivative of the updates as they were run, and `ξ'(∂(X b)/∂y)ξ`
+has the trace as its expectation. The products of `ξ` with single chromosomes give the contribution `h_c` of
+each chromosome. The prediction of chromosome c for person i is
 
 ```text
 x_ic' b_c - h_c (y_i - ŷ_i)/(1 - h),     h = K/n + Σ_c h_c
 ```
 
-for a person with the trait and `x_ic' b_c` for one without it. Each of the two priors has its own `b`, `ŷ` and `h`,
-and the output has the sum of the two predictions with the weights `g`. The division by `1 - h` is exact for a linear
-smoother that has converged. For a fit that stops earlier, the prediction is close to a multiple of one that does not
-contain the person's value, and the slopes of the tests below absorb the multiple.
+for a person with a trait value and `x_ic' b_c` for a person without one. Each of the two priors has its own
+`b`, `ŷ` and `h`, and the output contains the sum of the two predictions with the weights `ω`. The division by
+`1 - h` is exact for a linear smoother that has converged. For a fit that stops earlier, the prediction is close
+to a multiple of one that does not contain the person's value, and the slopes of the tests below absorb the
+multiple.
 
-**The tests.** For a variant of chromosome c let `L_c` have the sums of these predictions over the other chromosomes,
-one column per trait of the output. The trait tested is `r_c = y - L_c g_c`, with the least-squares slopes `g_c` of
-`y` on `L_c` given the covariates, and its statistics are those of `summit sumstats` with `r_c` in the place of `y`.
-The slope is close to 1 for the trait's own predictor, and the predictors of the other traits add what their genetic
-correlations with the trait imply. The variants of chromosome c take no part in `L_c`, so their effects stay in `r_c`.
+**The tests.** For a variant of chromosome c let `L_c` contain the sums of these predictions over the other
+chromosomes, one column per trait of the output. The trait tested is `r_c = y - L_c g_c`, with the least-squares
+slopes `g_c` of `y` on `L_c` given the covariates, and its statistics are those of `summit sumstats` with `r_c`
+in place of `y`. The slope is close to 1 for the trait's own predictor, and the predictors of the other traits
+contribute through their genetic correlations with the trait. The variants of chromosome c do not contribute to
+`L_c`, and their effects stay in `r_c`.
 
 **Related people.** Let H be the matrix of the derivatives `∂ŷ_i/∂y_k`, and S the relatedness of the listed pairs, as
 in [Tests with related people](#tests-with-related-people). The fitted value of person i contains the trait values of
-the person's relatives k with weights `H_ik` that are larger than those of other people. If k stays in the prediction,
-`y_k` carries the effect of the variants of chromosome c, which i and k share, into the test. With `--pairs` the
-predictions leave the family out. Let `e = y - ŷ` be the residuals of the fit and u those that a fit without the
-family of a person would give this person. For a linear smoother and the people F of a family,
-`u_F = [(I - H)_FF]⁻¹ e_F` exactly. In a ridge regression this inverse is close to a combination of I and of the
-relatedness. SUMMIT approximates u for everyone by
+the person's relatives k with weights `H_ik` that are larger than those of other people. If k stays in the
+prediction, the effects of the variants of chromosome c, which i and k share, enter the test through `y_k`. With
+`--pairs` the predictions leave the family out. Let `e = y - ŷ` be the residuals of the fit and `u` the residual
+that each person would have in a fit without that person's family. For a linear smoother and the people F of a
+family, `u_F = [(I - H)_FF]⁻¹ e_F` exactly. In a ridge regression this inverse is close to a combination of I
+and of the relatedness. SUMMIT approximates u for everyone by
 
 ```text
 u = γ (e + ρ S e),     0 ≤ ρ < 1.
 ```
 
-This needs no equations to be solved for each family, whatever its size. The numbers γ and ρ are chosen so that
-`(I + ρS)⁻¹ / γ` agrees with `I - H` in two quantities, the mean `1 - h` of the diagonal and the sum of the
-elementwise products with S. The random vector that gives h gives the second quantity as well, since
-`E[v'S H v] = tr(S H)` for a vector v of random signs. The eigenvalues of S that this takes come from the Lanczos
-iteration. The prediction of chromosome c for person i is then
+With this approximation, no equations have to be solved for individual families. The numbers γ and ρ are chosen
+so that `(I + ρS)⁻¹ / γ` agrees with `I - H` in two quantities, the mean `1 - h` of the diagonal and the sum of
+the elementwise products with S. The random vector `ξ` from which h is estimated also gives the second quantity,
+because `E[ξ'S H ξ] = tr(S H)`. The required eigenvalues of S are computed by Lanczos iteration. The prediction
+of chromosome c for person i is then
 
 ```text
 x_ic' b_c - (h_c / Σ_c h_c) (u_i - e_i),     u_i - e_i = (γ - 1) e_i + γ ρ (S e)_i.
 ```
 
-A person without the trait has no `e_i` of their own, and only the relatives' part `γ ρ (S e)_i` remains. In simulated
-families of two parents and four children, the predictions had a correlation of 0.997 with those of fits that left
-each family out, and the slope of one on the other was 1.00. The heritability that the fit uses is estimated without
-the listed pairs.
+A person without a trait value has no `e_i`, and only the relatives' part `γ ρ (S e)_i` remains. In simulated
+families of two parents and four children, the predictions had a correlation of 0.997 with those of fits that
+left each family out, and the slope of one on the other was 1.00. The heritability that the fit uses is
+estimated without the listed pairs.
 
-What relatives still share after the predictors is noise for the test, and the
-trait values of a person's relatives can remove a part of it. The linear test
-uses `a = P W⁻¹ r_c` in place of `r_c`, with
+The covariance between relatives that remains after the predictors is noise for
+the test, and a part of it can be removed with the trait values of a person's
+relatives. The linear test uses `a = P W⁻¹ r_c` in place of `r_c`, with
 
 ```text
 W = I + q Σ_d τ_d S_d,     τ_d = r_c'S_d r_c / (|S_d|² r_c'r_c / n),
 ```
 
-where `S_d` has the relatedness of the pairs of degree d and zeros elsewhere, `|S_d|²` is the sum of its squared
-entries, and `τ_d` is thus the slope of the products of two relatives' residuals on their relatedness, in units of the
-variance of `r_c`. The weights depend on the trait and the pairs but not on the genotypes of the tested variant. The
-argument of [Tests with related people](#tests-with-related-people) therefore holds for `a` whatever W is, with κ
-computed from `a`, and wrong weights cost power but not validity. The slope of `a` on the genotypes estimates g times
-the effect, with `g = tr(W⁻¹(I + S)) / n`, and is divided by g. The test has the power of an unweighted test in
-`g² (r_c'r_c) / (κ a'a)` times as many people. SUMMIT uses the q among 1, 1/2, 1/4, 1/8 and 0 for which this factor is
-largest.
+where `S_d` contains the relatedness of the pairs of degree d and zeros elsewhere, `|S_d|²` is the sum of its
+squared entries, and `τ_d` is thus the slope of the products of two relatives' residuals on their relatedness,
+in units of the variance of `r_c`. The weights depend on the trait and the pairs but not on the genotypes of the
+tested variant. The argument of [Tests with related people](#tests-with-related-people) therefore holds for `a`
+with any W, with κ computed from `a`. Incorrect weights lower the power of the test and do not affect its
+validity. The slope of `a` on the genotypes estimates f times the effect, with `f = tr(W⁻¹(I + S)) / n`, and is
+divided by f. The test has the power of an unweighted test in `f² (r_c'r_c) / (κ a'a)` times as many people.
+SUMMIT uses the q among 1, 1/2, 1/4, 1/8 and 0 for which this factor is largest.
 
 **h² and rg after the predictors.** Let `ρ_j²` be the squared correlation of variant j with `r_c`, `v_c` the variance
 of `r_c` as a share of that of the trait, `ℓ_j` the LD score of the variant and h² the heritability of the trait
 before the predictors are removed. For unrelated people `v_c ρ_j²` has the expectation `v_c / n + ℓ_j h² / M`. Given
-statistics after the predictors, `summit fit` therefore subtracts `v_c / n` in the place of `1/n`, and for rg the
-corresponding part of the overlapping covariance. The noise of the estimates falls by the share of the variance that
-the predictors explain.
+statistics after the predictors, `summit fit` therefore subtracts `v_c / n` in place of `1/n`, and for rg the
+corresponding part of the overlapping covariance. The noise of the estimates decreases by the share of the
+variance that the predictors explain.
 
 With assortative mating or population structure the genetic values of different chromosomes are correlated. The h²
-from ordinary least-squares statistics then includes what this correlation adds. The predictors of the other
-chromosomes also remove the part of the genetic values of chromosome c that these chromosomes predict. Predictors that
-explain the share R² of the trait's variance remove about the share `R²/h²` of what the correlation adds, so the
-estimate lies between the h² without that contribution and the least-squares one, and moves toward the former as the
-sample grows.
+from ordinary least-squares statistics then includes the contribution of this correlation. The predictors of the
+other chromosomes also remove the part of the genetic values of chromosome c that these chromosomes predict.
+Predictors that explain the share R² of the trait's variance remove about the share `R²/h²` of this
+contribution, and the estimate lies between the h² without the contribution and the h² from least-squares
+statistics, and moves toward the former as the sample grows.
 
-With `--pairs` the statistics come from `a = P W⁻¹ r_c / g`. Let `K_c` be the relatedness matrix of the variants of
-the chromosome and `D` its deviation from the pedigree, `K_c = I + S + D`. The deviations of different pairs have the
-covariance of the sampling of genotypes in the pedigree,
-`Cov(D_il, D_km) ∝ (I + S)_ik (I + S)_lm + (I + S)_im (I + S)_lk`. The part of `a'K_c a` that grows with the LD scores
-is then proportional to `tr(W⁻¹(I + S))² / g² = n²`, as without weights, up to a term of the relative size 1/n. The
-rest is `a'(I + S)a`, a function of the trait and the pairs. One number per trait and chromosome is therefore enough,
-and `summit fit` subtracts `a'(I + S)a / n²` in the place of `v_c / n`. For rg of the traits s and t it is
-`a_s'(I + S)a_t / n_s n_t`. Two things are left out. Siblings share long segments, so that a variant is correlated
-with more of its chromosome among them than in the population, which adds about 1% to h² in a sample of 5,000 sib
-pairs and nothing visible in a biobank. The weights also count the differences between siblings more than those
-between families, so the estimate moves toward the effects within families where these differ.
+With `--pairs` the statistics are computed from `a = P W⁻¹ r_c / f`. Let `K_c` be the relatedness matrix of the
+variants of the chromosome and `D` its deviation from the pedigree, `K_c = I + S + D`. The deviations of
+different pairs have the covariance of the sampling of genotypes in the pedigree,
+`Cov(D_il, D_km) ∝ (I + S)_ik (I + S)_lm + (I + S)_im (I + S)_lk`. The part of `a'K_c a` that grows with the LD
+scores is then proportional to `tr(W⁻¹(I + S))² / f² = n²`, as without weights, up to a term of the relative
+size 1/n. The rest is `a'(I + S)a`, a function of the trait and the pairs. One number per trait and chromosome
+is therefore enough, and `summit fit` subtracts `a'(I + S)a / n²` in place of `v_c / n`. For rg of the traits s
+and t it subtracts `a_s'(I + S)a_t / n_s n_t`. This correction neglects two effects. First, a variant is
+correlated with more of its chromosome among siblings, who share long segments, than in the population. This
+adds about 1% to h² in a sample of 5,000 sib pairs and a negligible amount in a biobank. Second, the weights
+count the differences between siblings more than those between families, which moves the estimate toward the
+effects within families where the two differ.
 
-**Statistics of other programs.** The effect `b_j` that BOLT-LMM or REGENIE gives for unrelated people is on the scale
-of the trait, and its standard error `se_j` is that of a trait with the variance of `r_c`. With the genotype variance
-`2 p_j (1 - p_j)` and the trait's variance V, `summit sumstats mixed` takes `v_c` to be the median of
-`n se_j² 2 p_j (1 - p_j) / V` over the common variants of the chromosome, and the statistics then enter the equations
-above. With one number per chromosome, errors in `p_j` and variants that are imputed with less certainty hardly affect
-the estimate.
+**Statistics of other programs.** The effect `b_j` that BOLT-LMM or REGENIE reports for unrelated people is on
+the scale of the trait, and its standard error `se_j` is that of a trait with the variance of `r_c`. With the
+genotype variance `2 p_j (1 - p_j)` and the trait's variance V, `summit sumstats mixed` estimates `v_c` by the
+median of `n se_j² 2 p_j (1 - p_j) / V` over the common variants of the chromosome, and the statistics then
+enter the equations above. Because `v_c` is one number per chromosome, errors in `p_j` and variants that are
+imputed with less certainty hardly affect the estimate.
 
 **G×E after the predictors.** `summit sumstats gxe --loco` computes the scores of the variants of chromosome c, and of
-their products with the context E, with `r_c = y - L_c g_c - E L_c g'_c` in the place of y. The term with E lets the
-slopes on the predictors depend on the context. The part of a squared score that comes from two different people keeps
-the additive and G×E effects of chromosome c, on the scale of the trait, and loses the noise of what the predictors
-explain. The part that pairs each person with themselves must stay that of the trait y, from which N×E and the
-residual variance are estimated. With y scaled so that `y'y` is the residual rank `r_P`, SUMMIT therefore subtracts
-from the squared scores of the two kinds of features
+their products with the context E, with `r_c = y - L_c g_c - E L_c g'_c` in place of y. The term with E lets the
+slopes on the predictors depend on the context. The part of a squared score that comes from two different people
+still contains the additive and G×E effects of chromosome c, on the scale of the trait, without the noise of
+what the predictors explain. The part that pairs each person with themselves must remain that of the trait y,
+from which N×E and the residual variance are estimated. With y scaled so that `y'y` is the residual rank `r_P`,
+SUMMIT therefore subtracts from the squared scores of the two kinds of features
 
 ```text
 G:     (r_c'r_c - y'y) / r_P,        G×E:   Σ_i E_i² (r_ci² - y_i²) / Σ_i E_i²,
 ```
 
-which are the column `REL_M` of the tables. The equations, N×E and the residual moments are otherwise unchanged. With
-`--pairs` the column also has the products of the listed pairs (i, i') in the scores of chromosome c,
-`Σ K_c(i, i') r_ci r_ci' / r_P`, with `K_c` the relatedness matrix of the chromosome's variants. The
-[person-level](#person-level-variance) sums `Y_fc` take the scores of the weighted phenotypes times those of `r_c`,
-with the same change of the part that pairs each person with themselves.
+which are the values of the column `REL_M` of the tables. The equations, N×E and the residual moments are
+otherwise unchanged. With `--pairs` the column also contains the products of the listed pairs (i, i') in the
+scores of chromosome c, `Σ K_c(i, i') r_ci r_ci' / r_P`, with `K_c` the relatedness matrix of the chromosome's
+variants. The [person-level](#person-level-variance) sums `Y_fc` use the scores of the weighted phenotypes
+multiplied by those of `r_c`, with the same correction of the part that pairs each person with themselves.
 
 When the genetic values of the chromosomes are correlated, the predictors reduce the variance components, as described
-for h² above. If all effects grow with E in the same proportion, they reduce the G and the G×E variance by the same
-share, and the ratio of the two stays the same. With slopes that do not depend on E they would reduce G alone. G×E
-effects that are independent of the additive ones are not in the predictors, and the expectation of their variance
-does not change. The [between-block](#between-block-signal-covariance) term is computed as without predictors, which
-is an upper bound here.
+for h² above. If all effects grow with E in the same proportion, the predictors reduce the G and the G×E
+variance by the same share, and the ratio of the two stays the same. If the slopes on the predictors did not
+depend on E, only the G variance would be reduced. G×E effects that are independent of the additive ones are not
+in the predictors, and the expectation of their variance does not change. The
+[between-block](#between-block-signal-covariance) term is computed as without predictors, which is an upper
+bound here.
 
 ## PGS posterior mean
 
@@ -1973,10 +1990,10 @@ P\Sigma_y P u=Py,\qquad Pu=u.
 It uses projected conjugate gradients with preconditioner
 `P diag(Σ_y)⁻¹ P`. Accepted solutions satisfy
 `||Py - P Σ_y u|| <= max(atol, rtol ||Py||)`, with absolute and relative
-tolerances atol and rtol, checked with a fresh application of `Σ_y`.
-`y - Σ_y u` lies in the span of the linearly independent columns of Z, and
-its coefficients on them are the fixed effects. The posterior mean SNP
-weights, one row per SNP, are
+tolerances atol and rtol, evaluated with a new application of `Σ_y`.
+`y - Σ_y u` lies in the span of the linearly independent columns of Z, and its
+coefficients on them are the fixed effects. The posterior mean SNP weights, one
+row per SNP, are
 
 ```math
 B=X^T\mathrm{diag}(u)\,\Phi\Lambda/M.
@@ -2026,5 +2043,5 @@ A score can be fitted with a candidate prior whose baseline variance, or whose
 covariances with the baseline, differ from those of the prior it was made from. The
 amplification of the score is then derived from the candidate's covariance. If the
 candidate's baseline variance is zero, the decomposition comes from the original
-prior, which has a positive baseline, and the baseline weights are zero. A cut of
-the rank (`spectral_rank`) cannot separate eigenvalues that are equal and not zero.
+prior, which has a positive baseline, and the baseline weights are zero. A limit on the rank (`spectral_rank`)
+cannot separate eigenvalues that are equal and nonzero.

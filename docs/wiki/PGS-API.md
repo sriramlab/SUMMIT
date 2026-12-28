@@ -1,27 +1,27 @@
 # PGS Python API
 
-The Python interface fits the model of [summit pgs](Polygenic-scores.md#the-model).
-Each SNP j has Q context coefficients b_j with prior N(0, Λ/M), and the
-genetic score of person i is the sum over SNPs of x_ij φ_iᵀ b_j. That page
-defines the symbols, the input files and the candidate priors, and
-[Methods](Methods.md#pgs-posterior-mean) gives the linear system. The main
-functions are `plan_prediction`, `fit_prediction` and `score_prediction` in
-`summit.prediction`. [Chromosome LD and annotation prediction](Chromosome-LD-and-annotation-prediction.md)
-covers priors that differ between SNP classes, and
-[Mixture priors](Mixture-priors.md) the non-normal priors.
+The Python interface fits the model of
+[`summit pgs`](Polygenic-scores.md#the-model). Each SNP j has Q context
+coefficients b_j with prior N(0, Λ/M), and the genetic score of person i is
+the sum over SNPs of x_ij φ_iᵀ b_j. That page defines the symbols, the input
+files and the candidate priors, and [Methods](Methods.md#pgs-posterior-mean)
+gives the linear system. The main functions are `plan_prediction`,
+`fit_prediction` and `score_prediction` in `summit.prediction`. [Chromosome LD
+and annotation prediction](Chromosome-LD-and-annotation-prediction.md)
+describes priors that differ between SNP classes, and [Mixture
+priors](Mixture-priors.md) describes the non-normal priors.
 
 ## Example
 
-The example reads the same files as the command-line example on
-[summit pgs](Polygenic-scores.md#inputs). They are the genotypes
+The example reads the same files as the command-line example of
+[`summit pgs`](Polygenic-scores.md#inputs). These are the genotypes
 `discovery.bed` and `evaluation.bed` with their `.bim` and `.fam`, the keep
 files `discovery.keep` and `evaluation.keep`, and the tables `contexts.tsv`
 (`FID IID age group`), `covariates.tsv` (`FID IID pc1`) and `traits.tsv`
 (`FID IID trait1`). It also reads the genotype scale `discovery.scale` from
 `summit pgs --step scale`, `fixed.json`, and the files `contexts.json`,
-`prior.json` and `resvar.tsv` that the script of
-[Context recipe and prior](Polygenic-scores.md#context-recipe-and-prior)
-writes.
+`prior.json` and `resvar.tsv` that the script of [Context recipe and
+prior](Polygenic-scores.md#context-recipe-and-prior) writes.
 
 ```python
 import json
@@ -80,16 +80,15 @@ with FileGenotypeSource("evaluation.bed") as new_source:
 
 `load_prior` returns Ω and the contents of the prior file, whose `geometry`
 holds H. The residual variances are raised to 0.1, as the `floor` of
-`residual.json` does on the command line.
-`source.samples` holds the `(FID, IID)` pairs of a genotype file in file
-order, and `source.variants.ids` its SNP IDs. The scored genotypes must hold
-the model SNPs. `fit_prediction` writes the
-model directory `api_models` and returns one model per trait and candidate.
-`scores.prediction[("trait1", "full")]` holds the prediction of each scored
-person in the order of `new_people`. `scores.components` and `scores.genetic`
-hold the component and genetic scores defined on
-[summit pgs](Polygenic-scores.md#score-new-people), and `scores.report` the SNP
-alignment counts. All of these are participant-level.
+`residual.json` does on the command line. `source.samples` holds the
+`(FID, IID)` pairs of a genotype file in file order, and `source.variants.ids`
+its SNP IDs. The scored genotypes must hold the model SNPs. `fit_prediction`
+writes the model directory `api_models` and returns one model per trait and
+candidate. `scores.prediction[("trait1", "full")]` holds the prediction of
+each scored person in the order of `new_people`. `scores.components` and
+`scores.genetic` hold the component and genetic scores defined for
+[`summit pgs`](Polygenic-scores.md#score-new-people), and `scores.report` the
+SNP alignment counts. All of these values are participant-level.
 
 ### Objects
 
@@ -106,7 +105,7 @@ describes one trait.
 | `fixed` | people × covariates matrix of fixed effects |
 | `scale` | genotype scale of the SNPs in `variants` |
 | `candidates` | `CandidatePrior` objects with distinct IDs |
-| `context_spec`, `fixed_spec` | the recipes that made `phi` and `fixed`, saved for scoring |
+| `context_spec`, `fixed_spec` | the recipes used to compute `phi` and `fixed`, saved for scoring |
 | `phenotype_spec` | dictionary with at least `"units"`, saved with the model |
 | `geometry` | optional `ResponseGeometry`, saved with the model |
 
@@ -123,15 +122,15 @@ each trait ID to its `ScoreInput`.
 
 `plan_prediction(traits, source, storage=..., block_size=512, rhs_columns=160, threads=1, memory_bytes=...)`
 estimates memory, and `storage` is `stream`, `compact`, `packed` or
-`standardized` ([summit pgs](Polygenic-scores.md#memory-and-speed)).
+`standardized` ([`summit pgs`](Polygenic-scores.md#memory-and-speed)).
 `rhs_columns` is the number of model columns in one matrix product, as
 `--rhs-columns`.
 
 ### Threads
 
 Set the thread counts of the numerical libraries before Python imports them.
-`summit pgs` sets them from `--threads`. For a script, set them when you start
-it.
+`summit pgs` sets them from `--threads`. For a script, set them in the command
+that starts it.
 
 ```bash
 env OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 MKL_NUM_THREADS=8 BLIS_NUM_THREADS=8 \
@@ -143,16 +142,17 @@ cores that your scheduler assigned.
 
 ## Contexts and fixed effects
 
-`fit_contexts(table, sources)` codes the contexts of the discovery people. Each
-entry of `sources` has a `name`, a `kind` (`continuous` or `categorical`) and,
-for a categorical context, its `categories` and `reference_category`. It
+`fit_contexts(table, sources)` codes the contexts of the discovery people.
+Each entry of `sources` has a `name`, a `kind` (`continuous` or `categorical`)
+and, for a categorical context, its `categories` and `reference_category`. It
 returns φ, the context recipe and the Q × Q matrix of second moments of φ,
-whose lower-right block is H ([summit pgs](Polygenic-scores.md#context-recipe-and-prior)).
+whose lower-right block is H
+([`summit pgs`](Polygenic-scores.md#context-recipe-and-prior)).
 `evaluate_contexts(recipe, table)` applies a recipe to other people.
 
-`evaluate_fixed(recipe, covariates, phi, names)` builds the fixed-effect matrix
-from the covariate table, φ and the names of its columns. The recipe is the
-dictionary shown on [summit pgs](Polygenic-scores.md#fixed-effects).
+`evaluate_fixed(recipe, covariates, phi, names)` builds the fixed-effect
+matrix from the covariate table, φ and the names of its columns. The recipe is
+the dictionary shown for [`summit pgs`](Polygenic-scores.md#fixed-effects).
 
 ## Genotype scale
 
@@ -161,18 +161,18 @@ deviation of each SNP's allele count in the given people.
 `write_genotype_scale(path, scale)` saves it as `summit pgs --step scale` does,
 and `load_genotype_scale(path)` reads it.
 
-When Ω comes from a SUMMIT-GxE fit ([G×E models](GxE-models.md)), the prior must
-use the scale of that fit. `estimate_scale` and `summit pgs --step scale`, run
-on the people and SNPs of the G×E fit, give that scale
-([summit pgs](Polygenic-scores.md#genotype-scale)).
+When Ω comes from a SUMMIT-GxE fit ([G×E models](GxE-models.md)), the prior
+must use the scale of that fit. `estimate_scale` and
+`summit pgs --step scale`, run on the people and SNPs of the G×E fit, compute
+that scale ([`summit pgs`](Polygenic-scores.md#genotype-scale)).
 
 ## Priors
 
-Notation follows [summit pgs](Polygenic-scores.md#candidate-priors). Ω is the
-estimate from which the candidates are derived, and Λ the prior covariance of
-one candidate. ω_00 is the baseline variance, a the amplification, S the
-residual response and H the covariance of the context columns other than the
-baseline.
+The notation is that of [`summit pgs`](Polygenic-scores.md#candidate-priors).
+Ω is the estimate from which the candidates are derived, and Λ the prior
+covariance of one candidate. ω_00 is the baseline variance, a the
+amplification, S the residual response and H the covariance of the context
+columns other than the baseline.
 
 | Function | Returns |
 |---|---|
@@ -184,7 +184,8 @@ baseline.
 These functions are in `summit.prediction`, and `metric` is H. Multiply the
 spectral results by κ for the `kappa` of the command line.
 `write_prior(path, covariance, context_spec=..., scale=..., provenance=..., geometry=None)`
-writes a prior file, as on [summit pgs](Polygenic-scores.md#context-recipe-and-prior).
+writes a prior file, as described for
+[`summit pgs`](Polygenic-scores.md#context-recipe-and-prior).
 `load_prior(path, context_spec=..., scale=...)` reads one and returns Ω and
 the file contents. It refuses a file whose identities differ from the recipe
 and the scale. `context_identity(recipe)` returns the identity of a recipe
@@ -217,9 +218,9 @@ W = diag(inverse_scale) B, and offsets c = −Wᵀ mean, where `mean` and
 Σ_j count_ij φ_iᵀ W_j + φ_iᵀ c. The offset term depends on the contexts and
 generally differs from one global intercept.
 
-The solver accepts a fit only after computing its residual afresh and
-comparing it with the requested tolerance. If a candidate fails, fitting
-raises `ConvergenceError` and leaves no completed model.
+The solver accepts a fit only after recomputing its residual and comparing it
+with the requested tolerance. If a candidate fails, fitting raises
+`ConvergenceError` and leaves no completed model.
 
 ## Long fits and restart state
 
@@ -238,7 +239,7 @@ after its convergence is computed again.
 
 Checkpoint vectors hold one value per training person and are
 participant-level. Keep the checkpoint and its `.lock` file with the training
-data, outside model directories. Saving needs room for two copies of the
+data, outside model directories. Saving needs disk space for two copies of the
 checkpoint while the new copy replaces the old one, about
 `6 * 8 * N * candidates` bytes for one trait with N people.
 
@@ -260,12 +261,12 @@ evaluation.
 
 `summit.prediction.calibration.fit_calpred` fits prediction intervals whose
 mean and log variance are linear in chosen features. It runs an R script that
-you install, checks the script against the SHA-256 checksum you give, and
+you install, compares the script with the SHA-256 checksum that you give, and
 installs no R packages.
 
-`summit.prediction.calibration.paired_r2_gain(y, baseline, candidate)` gives a
-bootstrap interval for the difference in predictive R² of two fixed sets of
-predictions in the same people. It omits the uncertainty from refitting the
-models. Mean calibration, prediction intervals of the phenotype and posterior
-uncertainty of genetic effects are three different quantities. The SNP fit
-returns posterior means only.
+`summit.prediction.calibration.paired_r2_gain(y, baseline, candidate)` returns
+a bootstrap confidence interval for the difference in predictive R² of two
+fixed sets of predictions in the same people. The interval omits the
+uncertainty from refitting the models. The SNP fit returns posterior means
+only. The mean calibration and the prediction intervals of the phenotype do
+not describe the posterior uncertainty of the genetic effects.

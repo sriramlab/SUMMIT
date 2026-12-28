@@ -1,11 +1,10 @@
 # `summit report`
 
-`summit report` reads SUMMIT output files and prints what they hold. Use it to
-see what made an output and whether it is complete, to estimate functions of the
-parameters of a fit with their standard errors, and to check whether a file can
-be released under a minimum count of people. With the keyword `quantile` it
-tests whether genetic effects differ across the quantiles of a trait, from the
-matrix that `summit fit quantile --step collect` writes.
+`summit report` reads SUMMIT output files and prints their contents. It shows which command wrote an output and
+whether the output is complete, estimates functions of the parameters of a fit with their standard errors, and
+tests whether a file can be released under a minimum count of people. With the keyword `quantile` it tests
+whether genetic effects differ across the quantiles of a trait, from the matrix that `summit fit quantile --step
+collect` writes.
 
 | Form | Reads | Status |
 |---|---|---|
@@ -16,7 +15,7 @@ matrix that `summit fit quantile --step collect` writes.
 
 [Home](Home.md) explains the status of a command. `summit report FILE` recognizes these outputs.
 
-| FILE | Made by |
+| FILE | Written by |
 |---|---|
 | `PREFIX.sumstats`, a directory | [`summit sumstats`](Summary-statistics.md) |
 | `PREFIX` of a GWAS run in parts | `summit sumstats --part K/N` ([below](#parts-and-units)) |
@@ -63,10 +62,10 @@ c ([`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation)) 
 the number of people with both traits. Here c is 1 because the two traits are
 identical copies. The table shows at most 20 pairs.
 
-For binary traits the table also gives the numbers of cases and controls, and a
-line gives the saddlepoint and Firth settings with the number of Firth fits. `--json`
-prints the same description as JSON, with every pair under `overlaps`. When an array is missing or has the wrong
-shape, the command lists the problem and exits with status 1.
+For binary traits the table also contains the numbers of cases and controls, and a further line reports the
+saddlepoint and Firth settings with the number of Firth fits. `--json` prints the same description as JSON, with
+every pair under `overlaps`. When an array is missing or has the wrong shape, the command lists the problem and
+exits with status 1.
 
 ## Run records
 
@@ -78,14 +77,12 @@ participant-level. `summit report OUT.run.json` prints it.
 
 ## Model files
 
-A model file `OUT.model.npz` holds the estimates of one fit, its
-delete-one-block jackknife replicates, the weight of each block and, by name,
-the covariance terms that the fit adds to its jackknife, such as the
+A model file `OUT.model.npz` holds the estimates of one fit, its delete-one-block jackknife replicates, the
+weight of each block and, by name, the covariance terms that the fit adds to its jackknife, such as the
 between-block, person-level and random-vector terms of a G×E fit
-([Methods](Methods.md#between-block-signal-covariance)). It names every
-parameter and arranges some of them in groups, such as the matrix Ω of a G×E
-fit, the covariance of the SNP effects across contexts. It holds counts of
-people and no value of any person. These commands write one.
+([Methods](Methods.md#between-block-signal-covariance)). It names every parameter and arranges some of them in
+groups, such as the matrix Ω of a G×E fit, the covariance of the SNP effects across contexts. It contains counts
+of people and no individual-level data. These commands write one.
 
 | Command | Model |
 |---|---|
@@ -169,64 +166,54 @@ the jackknife`, and its standard errors are then labeled `se (jackknife +
 added)`. The P value and the interval use Student t with one degree
 of freedom fewer than the effective number of blocks.
 
-`--model LABEL=PATH` adds a further model, whose parameters an expression names
-as `LABEL.NAME`. For example,
+`--model LABEL=PATH` adds a further model, whose parameters an expression names as `LABEL.NAME`. For example,
 `--model men=fits/men.jack --model women=fits/women.jack --function "diff=men.total_h2 - women.total_h2"`
-compares two heritabilities. Two models pair their replicates block by block
-when they are the same file, or when both record the same blocks over the same
-SNPs. The model files of `summit fit --matrix --write-model` and
-`summit fit longitudinal` record their SNPs, and so do those written from Python
-with the argument `snp_axis`. Replicate dumps and the model files of
-`summit fit gxe` do not, and two such files are taken as independent fits. Their
-jackknife variances then add, the degrees of freedom follow Welch and
-Satterthwaite, and the output says that the SE assumes independent fits. Fits of
-overlapping people are correlated, and for them that SE can be too large or too
-small.
+compares two heritabilities. Two models pair their replicates block by block when they are the same file, or
+when both record the same blocks over the same SNPs. The model files of `summit fit --matrix --write-model` and
+`summit fit longitudinal` record their SNPs, and so do those written from Python with the argument `snp_axis`.
+Replicate dumps and the model files of `summit fit gxe` do not, and two such files are treated as independent
+fits. Their jackknife variances are then added, the degrees of freedom are those of Welch and Satterthwaite, and
+the output reports that the SE assumes independent fits. Fits of overlapping people are correlated, and for them
+that SE can be too large or too small.
 
 ## Release check
 
-`--release-check` checks whether an aggregate file shows any count of people from
-1 to below `--min-count` (default 20). It lists the count fields below the
-minimum, such as the people of a trait, cases, controls and the people in both
-traits of a pair. For summary statistics it also counts, per trait, the variants
-whose minor-allele count 2N·min(f, 1 − f) is from 1 to below the minimum, since
-the allele frequency and N of such a variant give its allele count. The check
-prints counts only.
+`--release-check` tests whether an aggregate file contains any count of people from 1 to below `--min-count`
+(default 20). It lists the count fields below the minimum, such as the people of a trait, cases, controls and
+the people in both traits of a pair. For summary statistics it also counts, per trait, the variants whose
+minor-allele count 2N·min(f, 1 − f) is from 1 to below the minimum, since the allele frequency and N of such a
+variant give its allele count. The check prints counts only.
 
 ```bash
 summit report gwas/traits.sumstats --release-check --min-count 20
 ```
 
-The command exits with status 0 when nothing is flagged and 1 when something is.
-It also exits with status 1 for files with data on people, which it refuses.
-These are PLINK and BGEN genotype and sample files, score files,
-principal-component files, KING lists, G×E references written with
-`mode="composable"`, which store values of each person ([Multiple
-environments](Multiple-environments.md#transferring-the-reference-to-the-traits-people)),
-the predictions `PREFIX.loco` of `summit pgs loco`, the phenotype tables
-`*.pheno.tsv` that SUMMIT writes, and the epistasis files with one row per
-person, which are the training list `training_samples.tsv` of a direction,
-`cohort-reference.npz` and `training-covariance.npz`. It also refuses a
-`direction.json` that lists a hash of each training person
-([Epistasis](Epistasis.md#independently-trained-trans-scores)). It exits with
-status 2 for a file it does not read. The check covers only the count fields of
-the files it reads, and the rules of the cohort still apply.
+The command exits with status 0 when nothing is flagged and 1 when something is. It also exits with status 1 for
+files with individual-level data, which it refuses. These are PLINK and BGEN genotype and sample files, score
+files, principal-component files, KING lists, G×E references written with `mode="composable"`, which store
+values of each person ([Multiple
+environments](Multiple-environments.md#transferring-the-reference-to-the-traits-people)), the predictions
+`PREFIX.loco` of `summit pgs loco`, the phenotype tables `*.pheno.tsv` that SUMMIT writes, and the epistasis
+files with one row per person, which are the training list `training_samples.tsv` of a direction,
+`cohort-reference.npz` and `training-covariance.npz`. It also refuses a `direction.json` that lists a hash of
+each training person ([Epistasis](Epistasis.md#independently-trained-trans-scores)). It exits with status 2 for
+a file it does not read. The test covers only the count fields of the files that the command reads, and the
+rules of the cohort still apply.
 
 ## Parts and units
 
-Given the PREFIX of a GWAS run in parts (`summit sumstats --part K/N --out
-PREFIX`, see [Summary statistics](Summary-statistics.md#splitting-a-run-into-parts)),
-`summit report PREFIX` lists which parts are done, failed and missing. Given the
-directory of a run with `--each` ([Many units](Commands-and-options.md#many-units)),
-`summit report DIR` lists the units that are done, failed and missing, with the
-error of each failed unit and the tables collected over the units. Both exit with
-status 0 when everything is done and 1 otherwise.
+Given the PREFIX of a GWAS run in parts (`summit sumstats --part K/N --out PREFIX`, see [Summary
+statistics](Summary-statistics.md#splitting-a-run-into-parts)), `summit report PREFIX` lists which parts are
+done, failed and missing. Given the directory of a run with `--each` ([Many
+units](Commands-and-options.md#many-units)), `summit report DIR` lists the units that are done, failed and
+missing, with the error of each failed unit and the tables collected over the units. Both forms exit with status
+0 when everything is done and 1 otherwise.
 
 ## Other outputs
 
-`summit report PREFIX.phenotypes.longitudinal.json` prints what
-[`summit sumstats longitudinal`](Longitudinal-traits.md) estimated from the readings of each trait,
-which are the numbers of people and readings, the follow-up and the variation between people.
+`summit report PREFIX.phenotypes.longitudinal.json` prints the quantities that [`summit sumstats
+longitudinal`](Longitudinal-traits.md) computed from the readings of each trait, which are the numbers of people
+and readings, the follow-up and the variation between people.
 
 For polygenic-score weights, `summit report WEIGHTS` prints the description that
 [`summit pgs`](Polygenic-scores.md) records with the weights. For G×E LD scores of

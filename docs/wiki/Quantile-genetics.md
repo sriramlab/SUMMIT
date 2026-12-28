@@ -12,10 +12,10 @@ genetic correlation between the indicator of a cut-off and the trait also
 determines how well a perfect polygenic score for the trait ranks people at
 that cut-off.
 
-The analysis runs in four steps, all with the status validated
+The analysis has four steps, and the status of all of them is validated
 ([status](Home.md#keywords-options-and-status)).
 
-| Command | Makes |
+| Command | Output |
 |---|---|
 | `summit sumstats quantile` | the 11 rank functions of a trait and their GWAS, in one pass over the genotypes |
 | `summit fit quantile` | one SNP set for all summary statistics, and one genetic-correlation command per pair of rank functions, which you then run |
@@ -54,17 +54,16 @@ and `--group`. `covar.tsv` holds `FID`, `IID` and the GWAS covariates.
 `summit sumstats quantile` reads genotypes, phenotypes and covariates. The
 plan and the 66 fits read the participant-level phenotype files
 `gwas/ldl.phenotypes.*` for the sample-overlap correction. Run them on the
-machine that holds the data. `collect` and `report` read only the fits and
-the matrix, which hold aggregate statistics. With related people in the
-sample, give `summit sumstats quantile` the option `--pairs`, and the plan carries
-the related pairs' terms to every fit ([Related
-individuals](Related-individuals.md)). [LD scores](LD-scores.md)
-describes the reference LD scores, and `--annot` passes an annotation of them
-to every fit.
+machine that holds the data. `collect` and `report` read only the fits and the
+matrix, which hold aggregate statistics. With related people in the sample,
+give `summit sumstats quantile` the option `--pairs`, and the plan passes the
+related pairs' terms to every fit ([Related
+individuals](Related-individuals.md)). [LD scores](LD-scores.md) describes the
+reference LD scores, and `--annot` passes an annotation of them to every fit.
 
 ## Rank-function phenotypes
 
-Each trait gives 11 phenotypes, named `<trait>_<suffix>`.
+SUMMIT computes 11 phenotypes for each trait, named `<trait>_<suffix>`.
 
 | Suffix | Definition |
 |---|---|
@@ -77,9 +76,9 @@ Each trait gives 11 phenotypes, named `<trait>_<suffix>`.
 
 Here Φ is the standard normal distribution function. z measures the level of
 the trait and `hz2` its spread. `expz` enters only the omnibus test `all10`
-below. Ranks and n are taken within strata. The GWAS of the indicator of the
-lowest fraction τ is, up to a constant, the score test of a quantile
-regression at τ. Ranking within strata therefore makes the quantile a
+below. Ranks and n are computed within strata. The GWAS of the indicator of
+the lowest fraction τ is, up to a constant, the score test of a quantile
+regression at τ. With ranks within strata, the quantile is therefore a
 conditional quantile given the stratum. Two definitions of the rank are
 available.
 
@@ -103,8 +102,8 @@ over all ages. With `--age` alone, the strata are the age bins of one group.
 Without either, all people are ranked together. Every stratum needs at least
 1,000 people. A 1% tail then holds at least 10.
 
-The ranks are taken over everyone in `--pheno` who has the trait, the strata
-variables and complete covariates. SUMMIT refuses `--keep` with
+The ranks are computed among all people in `--pheno` who have the trait, the
+strata variables and complete covariates. SUMMIT refuses `--keep` with
 `summit sumstats quantile`, because it would restrict the GWAS and leave the
 ranks unchanged. To analyze a subset, give a `--pheno` table that holds only
 those people.
@@ -123,11 +122,10 @@ In `PREFIX.phenotypes.pheno.tsv` the indicators are coded 0.25 and 1.25.
 Other GWAS programs such as plink2 then treat them as quantitative. The
 coding changes the intercept only.
 
-To run the GWAS in another program, make the phenotypes alone with the
-command of the previous form
-([Previous commands](Previous-commands.md)). It takes the same `--pheno`,
-`--trait`, `--age`, `--group`, `--covar` and `--seed` as
-`summit sumstats quantile`.
+To run the GWAS in another program, compute only the phenotypes with the
+command of the previous form ([Previous commands](Previous-commands.md)). It
+accepts the same `--pheno`, `--trait`, `--age`, `--group`, `--covar` and
+`--seed` as `summit sumstats quantile`.
 
 ```bash
 summit quantile phenotypes --pheno traits.tsv --trait ldl \
@@ -136,26 +134,26 @@ summit quantile phenotypes --pheno traits.tsv --trait ldl \
 
 Run the GWAS of the 11 columns of `gwas/ldl.phenotypes.pheno.tsv` with the
 covariates of `covar.tsv`, and save one table per phenotype with the columns
-`SNP CHR BP A1 A2 N BETA SE`
-([Input files](Input-files.md#gwas-summary-statistics)). Give them to
+`SNP CHR BP A1 A2 N BETA SE` ([Input
+files](Input-files.md#gwas-summary-statistics)). Give them to
 `summit fit quantile` as a path with `{phenotype}` together with `--trait`,
 for example `--sumstats 'gwas/{phenotype}.sumstats' --trait ldl`. The plan
-still takes `--pheno gwas/ldl.phenotypes` and the GWAS covariates
+also requires `--pheno gwas/ldl.phenotypes` and the GWAS covariates
 `--covar covar.tsv` for the sample-overlap correction.
 
 ## Planning the fits
 
 `summit fit quantile --out PLAN` reads the 11 summary statistics and any
 partners (below), and writes its files to the directory PLAN. The
-`--max-chisq auto` rule removes SNPs with χ² above the larger of 80 and
-0.001 N. The plan finds every SNP that this rule would remove from any one
-file and removes these SNPs from all files. It then keeps the SNPs present in
-every file and writes the results to `PLAN/sumstats/`. The jackknife
-alignment in `collect` needs every fit to use the same SNPs. `--window-kb`
-(default 0) also removes SNPs within that distance of a removed SNP.
-`PLAN/common_snps.tsv` gives the counts per phenotype. `--cov-rank` gives the
-number of GWAS covariates other than the intercept for the χ² rule, and by
-default it is the number of `--covar` columns.
+`--max-chisq auto` rule removes SNPs with χ² above the larger of 80 and 0.001
+N. The plan finds every SNP that this rule would remove from any one file and
+removes these SNPs from all files. It then keeps the SNPs present in every
+file and writes the results to `PLAN/sumstats/`. The jackknife alignment in
+`collect` needs every fit to use the same SNPs. `--window-kb` (default 0) also
+removes SNPs within that distance of a removed SNP. `PLAN/common_snps.tsv`
+lists the counts per phenotype. `--cov-rank` sets the number of GWAS
+covariates other than the intercept for the χ² rule, by default the number of
+`--covar` columns.
 
 Each line of `PLAN/commands.sh` is one SUMMIT genetic-correlation fit, such as
 
@@ -165,25 +163,25 @@ summit --rg A.sumstat,B.sumstat --ldscores LD --pheno-rg A.pheno.tsv,B.pheno.tsv
   --keep-ambiguous --max-chisq auto --num-threads 1 --out PLAN/fits/A.B
 ```
 
-The generated commands use the previous form of the command line
-([Previous commands](Previous-commands.md)). `--rg-se-method jackknife` takes
-the standard error of the genetic correlation from the jackknife, and
+The generated commands use the previous form of the command line ([Previous
+commands](Previous-commands.md)). `--rg-se-method jackknife` computes the
+standard error of the genetic correlation with the jackknife, and
 `--write-jack` writes the jackknife replicates `PLAN/fits/A.B.rg.jack` that
 `collect` reads. The self-pairs (A with A) are included and give the diagonal
 on the same scale as the other entries. All phenotypes come from one GWAS
 sample. The fits therefore correct for sample overlap with the phenotype and
-covariate files (`--pheno-rg`, `--pheno-rg-cov`; see
-[Heritability and genetic correlation](Heritability-and-genetic-correlation.md)).
-They keep strand-ambiguous SNPs, and `--drop-ambiguous` leaves them out.
-`--summit PATH` writes another SUMMIT executable into the commands.
+covariate files (`--pheno-rg`, `--pheno-rg-cov`; see [Heritability and genetic
+correlation](Heritability-and-genetic-correlation.md)). They keep
+strand-ambiguous SNPs, and `--drop-ambiguous` leaves them out. `--summit PATH`
+writes another SUMMIT executable into the commands.
 
 `--pairs all` (the default) fits every pair. `--pairs ref` fits only the
 self-pairs and the pairs that involve `z` or a partner, 21 fits instead of 66
-for a trait without partners. That is enough for the one-factor tests, the
-partner statistics and H, T, `rg` and `proj` of the profile. S, R, `qspread`,
-`beyond` and `structure` need all pairs. The [Statistics](#statistics)
-section defines these quantities. Give `collect` the same `--pairs`,
-`--njack` and `--drop-ambiguous` settings as the plan.
+for a trait without partners. These fits are sufficient for the one-factor
+tests, the partner statistics and H, T, `rg` and `proj` of the profile. S, R,
+`qspread`, `beyond` and `structure` need all pairs. The
+[Statistics](#statistics) section defines these quantities. Give `collect` the
+same `--pairs`, `--njack` and `--drop-ambiguous` settings as the plan.
 
 **Partners.** `--partners FILE` adds other phenotypes, for example the `z` of
 a second trait, each paired with every phenotype of the trait. The file is a
@@ -201,10 +199,10 @@ that `summit sumstats quantile --trait bmi --out gwas/bmi` writes. `covar`
 holds the partner's GWAS covariates, and an optional column `cov_rank` gives
 their number other than the intercept. The overlap correction needs the two
 covariate files of a pair to have the same column names. A different column
-set stops the fit with a `KeyError`. The phenotype file of a partner must
-also have at least one person in common with those of the trait. `collect`
-needs the partner names, comma-separated, in `--partners`, for example
-`--partners bmi_z`. Without them it builds the matrix of the trait's own
+set stops the fit with a `KeyError`. The phenotype file of a partner must also
+have at least one person in common with those of the trait. `collect` needs
+the partner names, comma-separated, in `--partners`, for example
+`--partners bmi_z`. Without them, it writes the matrix of the trait's own
 phenotypes only.
 
 ## The matrix
@@ -223,12 +221,12 @@ writes `PREFIX.gmat.npz`. Below, p counts the 11 phenotypes and the partners.
 | `n_snps` | SNPs in the fits |
 
 The diagonal entry of a phenotype is its genetic covariance with itself,
-estimated by the genetic-covariance equations of its self-pair fit. It
-differs slightly from the heritability that the same fit reports. The log
-prints their ratio as the genetic correlation of the self-pair, and a value
-near 1 is expected. Taking every entry from the covariance equations puts the
-diagonal and the other entries on one scale. `PREFIX.pairs.tsv` lists every pair with the
-quantities read from its fit log.
+estimated by the genetic-covariance equations of its self-pair fit. It differs
+slightly from the heritability that the same fit reports. The log prints their
+ratio as the genetic correlation of the self-pair, and a value near 1 is
+expected. Because every entry is estimated by the covariance equations, the
+diagonal and the other entries are on one scale. `PREFIX.pairs.tsv` lists
+every pair with the quantities read from its fit log.
 
 `collect` writes the matrix only when the pair fits agree with each other.
 Every pair needs a log, a jackknife file with the expected blocks, the same
@@ -236,10 +234,10 @@ SNP count, the same strand-ambiguous setting, and an overlap correction from
 the phenotype files. The genetic correlations recomputed from the matrix and
 its replicates must agree with SUMMIT's jackknife file (within 1e-6). The
 heritability from each self-pair must agree with the logged one (1e-4
-relative), and the recomputed jackknife SEs with SUMMIT's (1e-5 relative,
-about the six digits of the log). The SEs are recomputed with SUMMIT's
-jackknife, which weights each block by its number of SNPs.
-When a test fails, `collect` writes no matrix. It renames any earlier
+relative), and the recomputed jackknife standard errors with SUMMIT's (1e-5
+relative, about the six digits of the log). The standard errors are recomputed
+with SUMMIT's jackknife, which weights each block by its number of SNPs. When
+a test fails, `collect` writes no matrix. It renames any earlier
 `PREFIX.gmat.npz` to `PREFIX.gmat.failed_check` and exits with status 1.
 
 [Propagate](Propagate.md) predicts this matrix from a fitted G×E model or a
@@ -264,19 +262,20 @@ P_i = G_{ii} - G_{iz}^2 / G_{zz} = G_{ii}\,(1 - r_{iz}^2),
 ```
 
 where r_iz is the genetic correlation of i with z. P_i is zero when this
-correlation is ±1. The per-phenotype table gives P_i, its SE, the ratio
-P_i/SE (column `P_z`), the genetic correlation `rg_ref` with z, and
+correlation is ±1. The per-phenotype table gives P_i, its standard error, the
+ratio P_i/SE (column `P_z`), the genetic correlation `rg_ref` with z, and
 `frac_off` = 1 − r_iz². An omnibus test over a set A of phenotypes uses the
-sum of these ratios, with the SEs fixed at their full-data values,
+sum of these ratios, with the standard errors fixed at their full-data values,
 
 ```math
 U_A = \sum_{i \in A} P_i / \mathrm{SE}(P_i), \qquad Z_A = U_A / \mathrm{SE}_{\mathrm{jack}}(U_A),
 ```
 
-where the jackknife SE comes from the same sum over the replicates. The sets
-are `ind7` (the seven indicators), `tails4` (the 1% and 5% tails), `hermite2`
-(`hz2`, `hz3`) and `all10` (all phenotypes other than z). The tests are
-one-sided, and the omnibus table gives Z_A and its P value for each set.
+where the jackknife standard error comes from the same sum over the
+replicates. The sets are `ind7` (the seven indicators), `tails4` (the 1% and
+5% tails), `hermite2` (`hz2`, `hz3`) and `all10` (all phenotypes other than
+z). The tests are one-sided, and the omnibus table gives Z_A and its P value
+for each set.
 
 **Beyond level and spread (`beyond`).** For a set B of removed phenotypes,
 the remaining genetic variance of phenotype i is
@@ -288,23 +287,23 @@ P_{i \mid B} = G_{ii} - g_{iB}\, G_{BB}^{-1}\, g_{Bi},
 where g_iB holds the genetic covariances of i with the phenotypes in B and
 G_BB is their genetic covariance matrix. The table gives P_i|B for B = (z,
 `hz2`) and B = (z, `hz2`, `hz3`), with omnibus tests over the indicators and
-the tails. A positive remainder is genetic signal that neither the level nor
-the spread carries. The column `ref_last_z` is the ratio of the remaining
-genetic variance of the last phenotype in B to its SE, after the earlier
-ones. Read these rows only when `ref_last_z` is clearly positive, for example
-above 1.64, a one-sided P below 0.05. Otherwise G_BB is close to singular and
-the remainder is not defined.
+the tails. A positive remainder is genetic variance that neither the level nor
+the spread explains. The column `ref_last_z` is the ratio of the remaining
+genetic variance of the last phenotype in B, after the earlier ones, to its
+standard error. Interpret these rows only when `ref_last_z` is clearly
+positive, for example above 1.64, a one-sided P below 0.05. Otherwise G_BB is
+close to singular and the remainder is not defined.
 
-**Structure (`structure`).** Partial genetic covariances and correlations
-between pairs of phenotypes after removing z, for example `lo05` with `hi05`.
-A genetic effect on spread moves people into both tails and gives the low and
-high indicators a positive partial correlation. An effect confined to one
-tail does not.
+**Structure (`structure`).** The table gives partial genetic covariances and
+correlations between pairs of phenotypes after removing z, for example `lo05`
+with `hi05`. A genetic effect on spread moves people into both tails, and the
+partial correlation between the low and high indicators is then positive. An
+effect confined to one tail does not produce this correlation.
 
 **Partners (`partners`).** For each partner w, the table gives the genetic
 correlation of every phenotype with w and the departure from what the level
 predicts, D = rg(i, w) − rg(i, z) rg(z, w). It also gives the covariance form
-`Q` = G_iw − G_iz G_zw / G_zz and its ratio to its SE (`Q_z`).
+`Q` = G_iw − G_iz G_zw / G_zz and its ratio to its standard error (`Q_z`).
 
 **Liability-scale profile (`cutoffs`).** For an indicator at fraction K,
 c = K(1 − K)/φ(Φ⁻¹(K))² converts its heritability to the liability scale,
@@ -316,8 +315,8 @@ genetic variance of the spread beyond z. The table has one row per cut-off.
 | Column | Definition | Meaning |
 |---|---|---|
 | `H` | c G_ii / G_zz | liability-scale heritability of the cut-off relative to that of z |
-| `T` | c G_iz² / G_zz² | the part of H carried by the genetics of z (T = H rg²) |
-| `S` | c q_i² / (P_s G_zz) | the further part carried by the genetics of the spread |
+| `T` | c G_iz² / G_zz² | the part of H explained by the genetics of z (T = H rg²) |
+| `S` | c q_i² / (P_s G_zz) | the further part explained by the genetics of the spread |
 | `R` | H − T − S | the remainder |
 | `rg` | ± G_iz / √(G_ii G_zz) | genetic correlation of the cut-off with z, signed + at both ends |
 | `proj` | ± √c G_iz / G_zz | mean genetic level of z beyond the cut-off, relative to its value under one normal liability; equal to √T up to sign |
@@ -330,21 +329,21 @@ this sign, `rg` and `proj` are positive at both ends when the genetics of z
 move people toward the cut-off, the usual case. `proj` then equals +√T, and
 `shortfall` is 1 − √T.
 
-T is also the squared accuracy at the cut-off of a perfect polygenic score
-for z, on the liability scale, relative to its squared accuracy for z
-itself. Here a perfect score is the genetic value of z. The loss 1 − T comes
-from lower heritability at the cut-off (H below 1) and from a genetic
-correlation with z below 1 (T = H rg²). The `_se` columns hold the jackknife SEs and the `_bc` columns the
-jackknife bias-corrected H, T, S and R. When one genetic index acts, T = H
-and S = R = 0 at every cut-off. If in addition the liability (the genetic
-index plus the rest) is normal and effects are small, H, T, `rg` and `proj`
-are all close to 1.
+T is also the squared accuracy at the cut-off of a perfect polygenic score for
+z, on the liability scale, relative to its squared accuracy for z itself. Here
+a perfect score is the genetic value of z. The loss 1 − T comes from lower
+heritability at the cut-off (H below 1) and from a genetic correlation with z
+below 1 (T = H rg²). The `_se` columns hold the jackknife standard errors and
+the `_bc` columns the jackknife bias-corrected H, T, S and R. When one genetic
+index acts, T = H and S = R = 0 at every cut-off. If in addition the liability
+(the genetic index plus the rest) is normal and effects are small, H, T, `rg`
+and `proj` are all close to 1.
 
-**Pooled over traits (`--pool`, `pooled`).** H, T, S and R averaged over
+**Pooled over traits (`--pool`, `pooled`).** H, T, S and R are averaged over
 traits with weights equal to the heritability of z, using the bias-corrected
-values. S counts only for traits whose spread is heritable, with a
-one-sided P value for P_s below `--spread-alpha` (default 0.05). For the
-other traits S = 0 and H − T is counted as R.
+values. S is included only for traits whose spread is heritable, with a
+one-sided P value for P_s below `--spread-alpha` (default 0.05). For the other
+traits S = 0 and H − T is counted as R.
 
 ```bash
 summit report quantile --matrix matrices/ldl.gmat.npz matrices/bmi.gmat.npz \
@@ -352,12 +351,12 @@ summit report quantile --matrix matrices/ldl.gmat.npz matrices/bmi.gmat.npz \
 ```
 
 The pooled rows are in `results/pooled.pooled.tsv`, one per cut-off. The
-`*_jse` columns are jackknife SEs of each pooled quantity, with the traits
-taken as given. `--groups` names a table with the columns `trait` and
-`group`, which puts similar traits in one group. The 95% intervals `*_lo` and
-`*_hi` then resample the groups `--n-boot` times (default 10,000), and
-`n_groups` counts them. At the 1% and 5% cut-offs with T < 1, the pooled
-table also has these columns.
+`*_jse` columns are jackknife standard errors of each pooled quantity, with
+the traits held fixed. `--groups` names a table with the columns `trait` and
+`group`, which assigns similar traits to one group. The 95% confidence
+intervals `*_lo` and `*_hi` are then computed by resampling the groups
+`--n-boot` times (default 10,000), and `n_groups` counts them. At the 1% and
+5% cut-offs with T < 1, the pooled table also has these columns.
 
 | Column | Definition | Meaning |
 |---|---|---|
@@ -379,14 +378,14 @@ those of the level. The pooled table gives at every cut-off `rg_pooled` =
   spurious dimensions to the matrix even when one index acts within every
   group. Rank within such groups (`--group`) and within age.
 - **Power beyond level and spread.** The tests beyond z and `hz2` have little
-  power against a threshold-type third component, for example genetic
-  effects that act only in the few per cent of people beyond a high
-  threshold. A null result means only that no further component was detected.
-- **A genetic correlation describes a cut-off in the population.** Take a
-  correlation of the 1% indicator with z below 1. It means that, across
-  people, the genetic variation in who falls beyond the cut-off differs from
-  the genetic variation of the level. It is a population statement and says
-  nothing about the causes of one person's position in the tail.
+  power against a threshold-type third component, for example genetic effects
+  that act only in the few percent of people beyond a high threshold. A null
+  result means only that no further component was detected.
+- **Interpretation of a genetic correlation.** A genetic correlation below 1
+  between the 1% indicator and z means that, across people, the genetic
+  variation in who falls beyond the cut-off differs from the genetic variation
+  of the level. The correlation describes the population and does not identify
+  the causes of one person's position in the tail.
 - **Liability scale.** The conversion c assumes a normal liability with a
   threshold at the cut-off and small effects, as for an unascertained binary
   trait with prevalence K. When the liability is not normal, H and `proj` can

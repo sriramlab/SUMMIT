@@ -1,11 +1,12 @@
-# summit pgs
+# `summit pgs`
 
-`summit pgs` fits polygenic-score weights whose effect can depend on a
-person's context, such as age, sex or a treatment, and scores new people with
-them.
+`summit pgs` fits polygenic-score weights that can depend on a person's
+context, such as age, sex or a treatment, and computes the scores of new
+people.
 
-With the keyword `loco` it makes something else, what the variants of each chromosome predict of a trait, for a
-GWAS with more power ([Whole-genome predictors](Whole-genome-predictors.md)).
+With the keyword `loco`, the command instead predicts each trait from the
+variants of each chromosome. These predictions increase the power of a GWAS
+([Whole-genome predictors](Whole-genome-predictors.md)).
 
 ## The model
 
@@ -41,16 +42,16 @@ sample, and the chosen calibration is then evaluated in a third sample
 ([PGS API](PGS-API.md#calibration-and-evaluation)). `summit pgs` has no
 command for these two steps.
 
-| Step | Makes | Reads |
+| Step | Output | Input |
 |---|---|---|
 | `--step fit` (default) | weights of every candidate model (`--out` directory) | discovery genotypes and phenotypes |
 | `--step score`, or `--weights` | scores of the people to be scored (participant-level) | their genotypes, contexts and covariates |
 | `--step scale` | the genotype scale (SNP means and inverse standard deviations) of a sample | genotypes |
 | `--step plan` | the memory a fit would need, without reading genotypes | the fit specification |
 
-All steps are validated. A fit or a scoring run reads a JSON specification
-given with `--config`. `summit report MODELS` describes saved weights and their
-convergence.
+The status of all steps is validated. A fit or a scoring run reads a JSON
+specification given with `--config`. `summit report MODELS` describes saved
+weights and their convergence.
 
 ## Try the synthetic example
 
@@ -77,11 +78,11 @@ and its paths are relative to the specification file.
 | keep file | `samples` | `FID IID` of the discovery people |
 | phenotype table | `phenotype` | `FID IID` and one column per trait |
 | context table | `contexts` | `FID IID` and one column per context |
-| context recipe | `context_spec` | how each context is coded, a JSON file made with Python (below) |
+| context recipe | `context_spec` | how each context is coded, a JSON file written with Python (below) |
 | covariate table | `covariates` | `FID IID` and covariates |
 | fixed-effect recipe | `fixed_spec` | the fixed-effect terms (below) |
 | genotype scale | `genotype_scale` | directory written by `summit pgs --step scale` |
-| prior | `architecture_prior` | Ω and the identities of the context recipe and the scale, a JSON file made with Python (below) |
+| prior | `architecture_prior` | Ω and the identities of the context recipe and the scale, a JSON file written with Python (below) |
 | residual variances | `residual_spec` | JSON file that names a table column holding r_i (below) |
 
 Tables are whitespace-delimited text with a header line. They have the
@@ -97,8 +98,8 @@ deviation. A missing call gets x_ij = 0, the mean. Ω describes effects on one
 particular scale, and the fit must use the same one. SUMMIT-GxE standardizes
 each SNP by its mean and its standard deviation (divisor N − 1) in the people
 of its fit. `summit pgs --step scale` on the same people and SNPs gives the
-same values. Make the scale on the people of the G×E fit, which are usually
-the discovery people, and use it both to estimate Ω and in the fit.
+same values. Compute the scale in the people of the G×E fit, which are usually
+the discovery people, and use it both for the estimate of Ω and for the fit.
 
 ```bash
 summit pgs --step scale --geno discovery --keep discovery.keep \
@@ -116,18 +117,18 @@ specification must repeat it as
 
 The context recipe fixes how raw contexts become the columns of φ. A
 continuous context is centered and scaled to unit variance in the discovery
-people. A categorical context gets one column for each level other than the
+people. A categorical context has one column for each level other than the
 reference level, the indicator of that level centered at its discovery
-frequency. A short Python script makes the recipe `contexts.json` and the
+frequency. The Python script below writes the recipe `contexts.json` and the
 prior file `prior.json`.
 
 Ω usually comes from a SUMMIT-GxE fit of the same trait in the discovery
 people ([G×E models](GxE-models.md#summit-gxe-many-exposures)). Ω must then
-use the coding and the column order of the recipe. The script below ensures
-this by fitting SUMMIT-GxE with φ itself as its basis. It runs from the root
-of a SUMMIT source checkout, because the SUMMIT-GxE helpers in
-`scripts/generalized_gxe/workflow.py` are not installed with the package.
-Here `discovery.bed` holds the discovery people only.
+use the coding and the column order of the recipe. The script ensures this by
+fitting SUMMIT-GxE with φ itself as its basis. Run it from the root of a
+SUMMIT source checkout, because the SUMMIT-GxE helpers in
+`scripts/generalized_gxe/workflow.py` are not installed with the package. Here
+`discovery.bed` holds the discovery people only.
 
 ```python
 import json
@@ -250,12 +251,11 @@ which the first coefficient is the baseline effect.
 
 Each term of `fixed.json` is the product of its factors, and each factor is a
 column raised to an integer power from 1 to 8. A factor with
-`"source": "context"` takes a column of φ by its name, and one with
-`"source": "covariate"` takes a column of the covariate table. A term without
+`"source": "context"` names a column of φ, and one with
+`"source": "covariate"` names a column of the covariate table. A term without
 factors is the intercept. The fixed effects are fitted together with the
 weights and enter the predictions. When Ω comes from a G×E fit, use the terms
-of that fit's mean model. Ω and r_i then refer to the same residual
-phenotype.
+of that fit's mean model. Ω and r_i then refer to the same residual phenotype.
 
 ### Residual variances
 
@@ -272,8 +272,8 @@ The column `trait1_resvar` holds r_i for each discovery person. It is the
 variance of the phenotype that the score and the fixed effects leave
 unexplained, in the units of the modeled phenotype after any `center` and
 `scale` of the phenotype. Values below `floor` are raised to it. The script
-above writes `resvar.tsv` from the residual-variance model of the G×E fit,
-which lets the noise variance change with the contexts. A constant, such as
+above writes `resvar.tsv` from the residual-variance model of the G×E fit, in
+which the residual variance can change with the contexts. A constant, such as
 (1 − h²) times the phenotype variance, is the simplest alternative. The path
 in `file` is relative to `residual.json`, and `units` must be
 `model_phenotype_variance`. All candidates of a trait use these residual
@@ -334,8 +334,9 @@ fits ([PGS API](PGS-API.md#long-fits-and-restart-state)).
 
 ### Candidate priors
 
-Each candidate gives one prior covariance Λ. To describe them, partition Ω as
-in [Methods](Methods.md#amplification-and-residual-response).
+Each candidate defines one prior covariance Λ. The candidates are described
+with the partition of Ω in
+[Methods](Methods.md#amplification-and-residual-response).
 
 ```math
 \Omega=\begin{pmatrix}\omega_{00}&\omega_{0E}^T\\ \omega_{0E}&\Omega_{EE}\end{pmatrix},\qquad
@@ -405,9 +406,9 @@ They then add nothing to the score, and the run reports how many were missing.
 | `prediction-K.npy` | g_i plus the fixed effects |
 | `manifest.json` | the order of the people (`FID IID`), the models and the SNP alignment counts |
 
-All of them are participant-level and stay with the data. Predictions are in
-the units of the modeled phenotype. After a `center` and `scale` of the
-phenotype, convert back with scale × prediction + center.
+All of these files are participant-level and must be kept with the data.
+Predictions are in the units of the modeled phenotype. After a `center` and
+`scale` of the phenotype, convert back with scale × prediction + center.
 
 ## Memory and speed
 
@@ -430,6 +431,7 @@ Each solver round of a streamed fit reads the SNP blocks once, for all traits
 and candidates. Cached modes read the genotypes once and then reuse memory.
 Scoring reads the genotypes once for all models that fit its memory budget.
 
-[Benchmarks](Benchmarks.md#pgs-synthetic-benchmark) gives measured timings of
-small runs, [PGS API](PGS-API.md) the Python interface, calibration and model
-files, and [Mixture priors](Mixture-priors.md) the non-normal priors.
+[Benchmarks](Benchmarks.md#pgs-synthetic-benchmark) reports measured timings
+of small runs. [PGS API](PGS-API.md) describes the Python interface,
+calibration and model files, and [Mixture priors](Mixture-priors.md) describes
+the non-normal priors.

@@ -1,7 +1,7 @@
 # Input files
 
 Use the same genome build, SNP naming and annotation definitions throughout an
-analysis. Input examples below use invented IDs.
+analysis. The examples below use invented IDs.
 
 ## Genotypes
 
@@ -23,14 +23,12 @@ allele as A1, and warn when a file holds dosages. The table below marks each com
 input before running SUMMIT. If both genotype formats share a
 prefix, give the file name of the one to use.
 
-Genotypes in one set of files per chromosome are read as one with `@` in place
-of the chromosome number, for example `--geno geno/chr@` for `geno/chr1.pgen` to
-`geno/chr22.pgen`. `summit sumstats` (except with `gxe` or `relatives`), `summit ldmatrix`,
-`summit pgs loco`, `summit relatives find` and the steps of
-[Multiple environments](Multiple-environments.md) accept it. The files must
-list the same people in the same order. A chromosome without files is left out
-with a warning. The other commands need one set of files for all chromosomes,
-which `plink2 --pmerge-list` makes.
+Genotypes in one set of files per chromosome are read as one with `@` in place of the chromosome number, for
+example `--geno geno/chr@` for `geno/chr1.pgen` to `geno/chr22.pgen`. `summit sumstats` (except with `gxe` or
+`relatives`), `summit ldmatrix`, `summit pgs loco`, `summit relatives find` and the steps of [Multiple
+environments](Multiple-environments.md) accept it. The files must list the same people in the same order. A
+chromosome without files is left out with a warning. The other commands need one set of files for all
+chromosomes, which `plink2 --pmerge-list` creates.
 
 The table lists the formats that each command reads.
 
@@ -76,42 +74,39 @@ SNP A1 A2 N BETA SE
 sim_variant_000001 A C 50000 0.01 0.005
 ```
 
-When a table has both `A1` and `ALT`, `A1` is the effect allele. In plink2 `--glm`
-tables, which have `REF`, `ALT` and `A1` but no `A2`, the other allele is whichever
-of `REF` and `ALT` differs from `A1`.
+When a table has both `A1` and `ALT`, `A1` is the effect allele. In plink2 `--glm` tables, which have `REF`,
+`ALT` and `A1` but no `A2`, the other allele is the one of `REF` and `ALT` that differs from `A1`.
 
-SUMMIT needs BETA and SE from a least-squares regression of the phenotype on
-allele count in unrelated people, such as PLINK 2 `--glm` for a quantitative trait
-or `summit sumstats`. A table with Z alone cannot be used. For a GWAS that includes
-relatives, see [Related individuals](Related-individuals.md). Statistics from mixed
-models have to be scaled first ([below](#statistics-of-mixed-model-programs)). Logistic
-regression and an inverse-variance-weighted meta-analysis of least-squares GWAS
-give the quantities that SUMMIT uses only approximately ([Methods](Methods.md)).
-For a 0/1 trait, use linear-probability estimates, those of a least-squares
-regression of the 0/1 phenotype. They give h² on the observed 0/1 scale
-([`summit fit`](Heritability-and-genetic-correlation.md#inputs)).
+SUMMIT requires BETA and SE from a least-squares regression of the phenotype on allele
+count in unrelated people, such as PLINK 2 `--glm` for a quantitative trait or `summit
+sumstats`. A table with Z alone cannot be used. For a GWAS that includes relatives, see
+[Related individuals](Related-individuals.md). Statistics from mixed models have to be
+scaled first ([below](#statistics-of-mixed-model-programs)). Logistic regression and an
+inverse-variance-weighted meta-analysis of least-squares GWAS give the quantities that
+SUMMIT uses only approximately ([Methods](Methods.md)). For a 0/1 trait, use
+linear-probability estimates, those of a least-squares regression of the 0/1 phenotype.
+With them, h² is on the observed 0/1 scale ([`summit
+fit`](Heritability-and-genetic-correlation.md#inputs)).
 
 Use each SNP's observed sample size in `N`, without replacing varying values by the
 file maximum. SUMMIT uses each SNP's N in the expected value of its statistic under
 no genetic effect and in the regression weights. For rg, see the sample-overlap assumptions in
 [`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation).
 
-Optional `REL_M` gives, for each SNP, the part of its squared association
-statistic that comes from products of related pairs' phenotypes, for a GWAS that
-includes relatives. `summit fit` subtracts it when
-estimating h². The output directory of `summit sumstats --pairs` already holds what h² and rg need.
-For a GWAS made with another program, `summit sumstats relatives` computes `REL_M` from
+Optional `REL_M` gives, for each SNP, the part of its squared association statistic that comes from
+products of related pairs' phenotypes, for a GWAS that includes relatives. `summit fit` subtracts it
+when estimating h². The output directory of `summit sumstats --pairs` already holds what h² and rg
+need. For a GWAS computed with another program, `summit sumstats relatives` computes `REL_M` from
 individual-level data, and rg also needs `--rel-m12`, the related pairs' part of the products of the
-two traits' statistics, which `summit sumstats relatives --step cross-m12` writes
-([Related individuals](Related-individuals.md)).
+two traits' statistics, which `summit sumstats relatives --step cross-m12` writes ([Related
+individuals](Related-individuals.md)).
 
-Optional `COV_RANK` or `P_EFF` gives the number of GWAS covariates other than the
-intercept, counting each indicator column of a categorical covariate. `--cov-rank`
-overrides it, with one value for every file or one per file in the order of the
-files. For linearly independent covariates this count is their rank, and h² and rg
-then reproduce Haseman–Elston (HE) regression on the GWAS sample exactly. Without it the value is 0,
-and h² is about (n − p − 1)/(n − 1) times the exact value for p covariates and n
-people. This matters only when p is not small relative to n.
+Optional `COV_RANK` or `P_EFF` gives the number of GWAS covariates other than the intercept,
+counting each indicator column of a categorical covariate. `--cov-rank` overrides it, with one value
+for every file or one per file in the order of the files. For linearly independent covariates this
+count is their rank, and h² and rg then reproduce Haseman–Elston (HE) regression on the GWAS sample
+exactly. Without it the value is 0, and h² is about (n − p − 1)/(n − 1) times the exact value for p
+covariates and n people. The difference matters only when p is not small relative to n.
 [Methods](Methods.md) explains the calculation.
 
 `summit fit` also reads traits of a `summit sumstats` output, named
@@ -131,11 +126,12 @@ therefore works for PCGC unchanged.
 
 ### Statistics of mixed-model programs
 
-BOLT-LMM, REGENIE and similar programs subtract from the trait what the other chromosomes predict of it, and test each variant on
-what is left. In unrelated people their effects are on the scale of the trait, but their standard errors belong to the smaller
-variance that is left. Taken for least-squares statistics, they give an h² that is too large, by about 10% for a predictor that
-explains 10% of the variance. `summit sumstats mixed` puts them on the scale of the whole trait, and `summit fit` then takes them
-for h² and rg. The status is experimental.
+BOLT-LMM, REGENIE and similar programs subtract from the trait its prediction from the other chromosomes, and
+test each variant on the remainder. In unrelated people their effects are on the scale of the trait, but their
+standard errors correspond to the smaller variance of the remainder. If they are used as least-squares
+statistics, h² is overestimated, by about 10% for a predictor that explains 10% of the variance. `summit
+sumstats mixed` converts them to the scale of the whole trait, and `summit fit` can then use them for h² and rg.
+The status is experimental.
 
 ```bash
 summit sumstats mixed --sumstats bolt/trait_a.stats.gz --n 50000 --variance 0.95 --out scaled/trait_a
@@ -151,26 +147,28 @@ summit fit --sumstats scaled/trait_a.scaled.tsv.gz --ldscores ld/cohort --out re
 | `--variance V` | variance of the trait after its covariates, in the units of BETA. It is close to 1 for a rank-normalized trait whose covariates explain little. The file does not contain it, and h² is inversely proportional to it |
 | `--n N` | people in the analysis, for a file without a column of sample sizes (BOLT-LMM) |
 
-The log gives the share of the trait's variance that is left for each chromosome, measured from the standard errors of its common
-variants. The share should be below 1. A share above 1.05 stops the command, since the variance or the number of people is then wrong.
+The log reports the share of the trait's variance that remains for each chromosome, measured from the standard
+errors of its common variants. The share should be below 1. With a share above 1.05 the command stops, since the
+variance or the number of people is then wrong.
 
-The scaling is for GWAS of unrelated people. With relatives in the sample the noise of the statistics also depends on the kinship
-and on the environment that relatives share, which the file does not show. For such a sample use `summit pgs loco --pairs` and
-`summit sumstats --loco` ([Whole-genome predictors](Whole-genome-predictors.md)). Logistic statistics, whose effects are log odds
-ratios, cannot be used. The h² can be lower than that of least-squares statistics, for the reason given in
-[Whole-genome predictors](Whole-genome-predictors.md#example).
+The scaling is for GWAS of unrelated people. With relatives in the sample the noise of the statistics also
+depends on the kinship and on the environment that relatives share, which the file does not report. For such a
+sample use `summit pgs loco --pairs` and `summit sumstats --loco` ([Whole-genome
+predictors](Whole-genome-predictors.md)). Logistic statistics, whose effects are log odds ratios, cannot be
+used. The h² can be lower than that of least-squares statistics, for the reason given in [Whole-genome
+predictors](Whole-genome-predictors.md#example).
 
-For rg with another trait, leave out `--pheno-rg` and `--overlap-covariance-rg` when the two GWAS have people in common.
-`summit fit` then estimates the [overlapping covariance](Heritability-and-genetic-correlation.md#genetic-correlation) from the
-statistics, which is also right for statistics made after a predictor. For GWAS without common people give
+For rg with another trait, leave out `--pheno-rg` and `--overlap-covariance-rg` when the two GWAS have people in
+common. `summit fit` then estimates the [overlapping
+covariance](Heritability-and-genetic-correlation.md#genetic-correlation) from the statistics, which is also
+valid for statistics computed after subtraction of a predictor. For GWAS without people in common, use
 `--overlap-covariance-rg 0`.
 
 ## Files used for inference
 
-Every fit reads two kinds of file. One holds LD scores or similar terms computed
-from genotypes, and this page calls it the reference file. The other, the trait
-summary, holds each trait's summary statistics. G×E and PCGC fits use their own
-formats for both, listed below with the command that makes each.
+Every fit reads two kinds of file. The reference file contains LD scores or similar terms computed from
+genotypes. The trait summary contains each trait's summary statistics. G×E and PCGC fits use their own formats
+for both, listed below with the command that writes each.
 
 | Workflow | Reference file | Trait summary |
 |---|---|---|
@@ -186,14 +184,12 @@ These trait summaries hold the PCGC score products without the terms of each
 person with themselves, and any requested summaries of their uncertainty. The NPZ
 files keep multidimensional arrays that a table of BETA and SE cannot hold.
 
-A G×E or PCGC trait summary records the reference file it was computed with.
-Before fitting, SUMMIT compares the preparation records and the checksums of the
-arrays, and refuses a reference file that does not match. Renaming or moving the
-files does not matter. Use the reference file saved with the summary, because one
-computed again with other random vectors is a different estimate. PCGC moments depend on the
-disease-risk model and on the people analyzed. Changes to risks, prevalence,
-genotype scale or sample selection therefore need new moments
-([Binary traits](Binary-traits-and-PCGC.md)).
+A G×E or PCGC trait summary records the reference file it was computed with. Before fitting, SUMMIT compares the
+preparation records and the checksums of the arrays, and refuses a reference file that does not match. The files
+can be renamed or moved. Use the reference file saved with the summary, because one computed again with other
+random vectors is a different estimate. PCGC moments depend on the disease-risk model and on the people
+analyzed. Changes to risks, prevalence, genotype scale or sample selection therefore need new moments ([Binary
+traits](Binary-traits-and-PCGC.md)).
 
 `summit fit binary --sumstats FILE.binary.npz` without `--ldscores` reads PCGC
 moments stored as a single file, which
@@ -249,9 +245,8 @@ space otherwise. An empty field between tabs is a missing value. In a table deli
 by spaces, write `NA`. A row with more or fewer fields than the header, or a repeated column
 name, stops the command.
 
-A table of repeated readings (`--readings` of `summit sumstats longitudinal`) follows
-the same rules with one row per reading, so a person can have many rows
-([Longitudinal traits](Longitudinal-traits.md)).
+A table of repeated readings (`--readings` of `summit sumstats longitudinal`) follows the same rules with one
+row per reading, and a person can have many rows ([Longitudinal traits](Longitudinal-traits.md)).
 
 Keep IDs as strings. `summit sumstats` and `summit pgs loco` code the covariate columns named with
 `--categorical` as indicator columns. The other commands need numeric covariates,

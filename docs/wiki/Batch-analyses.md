@@ -1,9 +1,9 @@
 # Batch analyses
 
-When many traits share an LD-score and annotation model, `summit fit` loads the
-shared inputs once. For most studies `--matrix` and a `summit sumstats` output are
-enough. The tables of pairs and models and the fast modes below serve large batches
-and many annotation models. The options use the word manifest for these tables.
+When many traits share an LD-score and annotation model, `summit fit` loads the shared inputs once. For most
+studies `--matrix` and a `summit sumstats` output are enough. The tables of pairs and models and the fast modes
+below are intended for large batches and many annotation models. The names of the options use the word manifest
+for these tables.
 
 ## Many heritability estimates
 
@@ -35,14 +35,13 @@ of LD score regression (`--weight-mode ldsc`), `--long-range-se` or
 ([`summit ldscore`](LD-scores.md#long-range-ld-and-jackknife-standard-errors)),
 use the regular mode.
 
-For repeated annotation models, add `--h2-cache-dir cache/h2`. The default
-read-and-write cache can be reused when the SNP order is identical. After building
-it, `--h2-cache-mode read` prevents new entries, and `--h2-cache-only` prepares or
-checks entries without fitting.
+For repeated annotation models, add `--h2-cache-dir cache/h2`. The default read-and-write cache can be reused
+when the SNP order is identical. After building it, `--h2-cache-mode read` prevents new entries, and
+`--h2-cache-only` prepares or verifies entries without fitting.
 
-Each cached trait needs about 8.125 bytes per SNP, for its values and for a flag that
-says whether the trait has the SNP. `--h2-workers`, `--h2-batch-size` and `--threads` control
-different resources, and increasing all three can increase memory substantially.
+Each cached trait needs about 8.125 bytes per SNP, for its values and for a flag that indicates whether the
+trait has the SNP. `--h2-workers`, `--h2-batch-size` and `--threads` control different resources, and increasing
+all three can increase memory substantially.
 
 ## Many genetic correlations
 
@@ -55,10 +54,9 @@ summit fit --sumstats gwas/traits.sumstats --trait ldl,hdl,tg --ldscores ld/refe
   --matrix --out results/lipids
 ```
 
-Traits of one `summit sumstats` output use the overlapping covariance stored with
-them. Text files carry no stored value. SUMMIT then estimates the overlapping
-covariance from the summary statistics, and this estimate is less precise
-([`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation)).
+Traits of one `summit sumstats` output use the overlapping covariance stored with them. Text files do not
+contain this value. SUMMIT then estimates the overlapping covariance from the summary statistics, which is less
+precise ([`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation)).
 
 For other sets of pairs, or a supplied overlapping covariance, write a table of
 pairs with one pair per row. Separate the fields with tabs, as in this example.
@@ -117,10 +115,9 @@ summit fit --sumstats pairs.tsv --rg-manifest-fast --rg-model-manifest models.ts
 ```
 
 SUMMIT loads shared traits and SNP statistics once, then fits each model.
-`results/models/manifest.results.tsv` has one row per model and pair, with the
-model in its first column, and `results/models/MODEL/` holds the logs of the pairs.
-Verify that shared columns are identical before combining existing annotation
-datasets.
+`results/models/manifest.results.tsv` has one row per model and pair, with the model
+in its first column, and `results/models/MODEL/` holds the logs of the pairs. Verify
+that shared columns are identical before combining existing annotation files.
 
 PGS batching is described in [Polygenic scores](Polygenic-scores.md).
 
@@ -145,7 +142,7 @@ trait. Relative paths are read from the folder of FILE.
 summit --gxe-fit-batch batch.json --out fits/batch
 ```
 
-Each trait gets the outputs of `summit fit gxe` under its prefix, here
+The outputs of `summit fit gxe` are written for each trait under its prefix, here
 `fits/ldl.gxe.results.tsv` and `fits/ldl.gxe.fit.json`, and `fits/batch.gxe.log`
 records the run. The run writes the results of every trait or of none, and it
 stops when any of these files already exists.

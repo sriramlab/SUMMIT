@@ -55,12 +55,10 @@ separately, standardized, and included among the fixed effects.
 
 ![Published GENIE interaction-heritability estimates for twelve traits across smoking, sex, age, and statin use.](assets/genie-published-gxe.png)
 
-The plot redraws published GENIE estimates for 12 traits spanning body size,
-blood pressure, lipids, and biomarkers. The same traits appear in every panel;
-they were selected for illustration, without a significance threshold.
-Bars show ±2 standard errors. Horizontal scales differ between panels, and
-negative estimates are retained. These associations do not establish causal
-effects of the exposures.
+The plot redraws published GENIE estimates for 12 traits spanning body size, blood pressure, lipids, and
+biomarkers. The same traits appear in every panel. They were selected for illustration, without a significance
+threshold. Bars show ±2 standard errors. Horizontal scales differ between panels, and negative estimates are
+retained. These associations do not establish causal effects of the exposures.
 
 The results come from the individual-level GENIE implementation described in
 [Pazokitoroudi et al., AJHG (2024)](https://doi.org/10.1016/j.ajhg.2024.05.015).

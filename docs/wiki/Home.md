@@ -11,29 +11,28 @@ models have their own commands.
 
 ## Commands
 
-Each command makes one kind of output. They are listed in the order of a
-typical analysis.
+Each command produces one kind of output. The table lists the commands in the order of a typical analysis.
 
-| Command | What it does |
+| Command | Description |
 |---|---|
 | [`summit ldscore`](LD-scores.md) | computes LD scores, genome-wide or by SNP class, and the LD scores that the keywords below need |
 | [`summit ldmatrix`](LD-matrices.md) | computes the LD matrix of a region for fine-mapping, or the LD of every region |
 | [`summit sumstats`](Summary-statistics.md) | runs the GWAS of many traits in one pass over the genotypes |
 | [`summit fit`](Heritability-and-genetic-correlation.md) | estimates h², rg and the other variance-component models |
-| [`summit finemap`](Fine-mapping.md) | finds the variants likely to be behind the associations of a region |
+| [`summit finemap`](Fine-mapping.md) | estimates which variants of a region cause its associations |
 | [`summit propagate`](Propagate.md) | predicts the genetic covariance that a fitted model implies for derived phenotypes |
-| [`summit report`](Reports.md) | describes and checks SUMMIT outputs, and tests whether genetic effects differ across the quantiles of a trait |
+| [`summit report`](Reports.md) | describes SUMMIT outputs, tests whether they are complete and can be released, and tests whether genetic effects differ across the quantiles of a trait |
 | [`summit pgs`](Polygenic-scores.md) | fits polygenic-score weights and computes scores |
 | [`summit epistasis`](Epistasis.md) | runs gene-by-gene interaction analyses |
 
 ## Keywords, options and status
 
-A command line reads `summit COMMAND [KEYWORD ...] --option value ...`.
-Keywords name parts of the model and come before the first option. Options
-name data and settings. The shared options, such as `--geno`, `--pheno`,
-`--covar`, `--sumstats`, `--ldscores` and `--out`, have the same name and meaning
-in every command. A few options of single steps differ, and
-[Commands and options](Commands-and-options.md) lists them.
+A command line has the form `summit COMMAND [KEYWORD ...] --option value ...`.
+Keywords name parts of the model and come before the first option. Options name
+data and settings. The shared options, such as `--geno`, `--pheno`, `--covar`,
+`--sumstats`, `--ldscores` and `--out`, have the same name and meaning in every
+command. A few options of single steps differ, and [Commands and
+options](Commands-and-options.md) lists them.
 
 | Keyword | Model | Guide |
 |---|---|---|
@@ -43,21 +42,19 @@ in every command. A few options of single steps differ, and
 | `longitudinal` | the level of a trait and its change within people, from repeated readings | [Longitudinal traits](Longitudinal-traits.md) |
 | `genes` | rare variants, gene by gene | [Rare variants](Rare-variants.md) |
 | `local` | heritability and genetic correlation of every region of the genome | [Local genetic correlation](Local-genetic-correlation.md) |
-| `loco` | after `summit pgs`: what the variants of each chromosome predict of a trait, for GWAS with more power | [Whole-genome predictors](Whole-genome-predictors.md) |
-| `mixed` | after `summit sumstats`: scale the statistics of BOLT-LMM, REGENIE and similar programs for `summit fit` | [Input files](Input-files.md#statistics-of-mixed-model-programs) |
+| `loco` | with `summit pgs`, predictions of a trait from the variants of each chromosome, which increase the power of a GWAS | [Whole-genome predictors](Whole-genome-predictors.md) |
+| `mixed` | with `summit sumstats`, scaling of the statistics of BOLT-LMM, REGENIE and similar programs for `summit fit` | [Input files](Input-files.md#statistics-of-mixed-model-programs) |
 | `binary` | 0/1 traits, with logistic GWAS and liability-scale models of one trait or a pair | [Binary traits](Binary-traits-and-PCGC.md) |
 | `relatives` | GWAS samples that include related people, for summary statistics from other programs; SUMMIT's own GWAS has the option `--pairs` | [Related individuals](Related-individuals.md) |
 | `direct` | direct genetic effects estimated from siblings | [Related individuals](Related-individuals.md) |
 | `ancestry` | local ancestry in admixed samples | [Local ancestry](Local-ancestry.md) |
 | `admixed` | LD scores of an admixed GWAS sample, built from reference panels when its genotypes are not available | [Admixed samples](Admixed-cohorts-without-in-sample-LD.md) |
 
-Each combination of command and keywords has a status. Validated analyses have
-been checked in simulations and on real data. Experimental analyses run
-normally, write one line about their status to the log and record it with the
-output. Each command page says what has been checked for its experimental
-analyses. Combinations that are not defined, such as the ranks of a 0/1 trait,
-are refused with the reason. `--help` prints the status, and `--dry-run` prints
-it with the steps and inputs of the command without running anything.
+Each combination of command and keywords has a status. Validated analyses have been evaluated in simulations and
+on real data. Experimental analyses run normally, write one line about their status to the log and record it
+with the output. The page of each command describes how its experimental analyses have been evaluated.
+Combinations that are not defined, such as the ranks of a 0/1 trait, are refused with the reason. `--help`
+prints the status, and `--dry-run` prints it with the steps and inputs of the command without running anything.
 
 Given a context table with several columns, `summit ldscore gxe` computes the LD
 scores of a separate one-context model for each column. A single model with several

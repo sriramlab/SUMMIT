@@ -5,25 +5,24 @@
 
 **S**ummary-statistics-based **U**nified **M**ethod for **M**ultivariate **I**nference of **T**raits
 
-SUMMIT estimates heritability and genetic correlation from GWAS summary
-statistics, computes the LD scores those estimates need, and runs the GWAS
-itself when given genotypes. The same framework fits gene-by-environment (G×E)
-interaction, liability-scale models of 0/1 traits, genetic covariance across the
+SUMMIT estimates heritability and genetic correlation from GWAS summary statistics, computes the LD scores that
+these estimates require, and runs the GWAS when genotypes are available. The same framework fits
+gene-by-environment (G×E) interaction, liability-scale models of 0/1 traits, genetic covariance across the
 quantiles of a trait, the change of a trait within people, and polygenic scores.
 
 ## Commands
 
-A command line reads `summit COMMAND [KEYWORD ...] --option value ...`.
+A command line has the form `summit COMMAND [KEYWORD ...] --option value ...`.
 
-| Command | What it does |
+| Command | Output |
 |---|---|
 | `summit ldscore` | LD scores from reference genotypes, genome-wide or by SNP class |
 | `summit ldmatrix` | the LD matrix of a region for fine-mapping, from the genotypes of the GWAS or, for an admixed sample, from reference panels, and the LD of every region for local genetic correlations |
 | `summit sumstats` | GWAS summary statistics of many traits in one pass over the genotypes |
 | `summit fit` | heritability, genetic correlation and the variance components of the models below |
-| `summit finemap` | the variants likely to be behind the associations of a region |
+| `summit finemap` | the probability that each variant of a region causes its associations, and credible sets |
 | `summit propagate` | the genetic covariance of phenotypes derived from fitted ones |
-| `summit report` | a description and checks of any SUMMIT output |
+| `summit report` | a description of any SUMMIT output, and functions of the estimated parameters with standard errors |
 | `summit pgs` | polygenic-score weights and scores |
 | `summit epistasis` | tests of interaction between genotypes |
 
@@ -36,7 +35,8 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 | `quantile` | genetic covariance across the quantiles of a trait |
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, from repeated readings |
 | `genes` | tests of rare variants gene by gene, and the variance they explain |
-| `loco` | whole-genome predictors of traits by chromosome, which give the GWAS more power |
+| `local` | heritability and genetic correlation of every region of the genome |
+| `loco` | whole-genome predictors of traits by chromosome, which increase the power of a GWAS |
 | `mixed` | statistics of BOLT-LMM, REGENIE and similar programs, scaled for `summit fit` |
 | `binary` | logistic GWAS and liability-scale heritability of 0/1 traits |
 | `relatives` | GWAS samples that include related people, for summary statistics from other programs |
@@ -44,17 +44,13 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 | `ancestry` | local ancestry in admixed samples |
 | `admixed` | LD scores of an admixed GWAS sample built from reference panels when its genotypes are not available |
 
-Samples with related people need one option, `--pairs auto` or `--pairs FILE`, which finds
-or reads the related pairs and allows for them
-([Related individuals](docs/wiki/Related-individuals.md)).
+For samples with related people, the option `--pairs auto` or `--pairs FILE` finds or reads the related pairs
+and accounts for them ([Related individuals](docs/wiki/Related-individuals.md)).
 
-Each combination of command and keywords is either validated, experimental or
-refused, and `summit COMMAND KEYWORD --help` says which. `--dry-run` prints the
-steps and inputs of a command without running it. Genotypes can be PLINK 1
-(`.bed`) or PLINK 2 (`.pgen`) files, and
-[Input files](docs/wiki/Input-files.md#genotypes)
-lists the steps that read PLINK 1 only. On macOS, G×E analyses also read PLINK 1
-files only.
+Each combination of command and keywords is validated, experimental or refused, and `summit COMMAND KEYWORD
+--help` prints this status. `--dry-run` prints the steps and inputs of a command without running it. Genotypes
+can be PLINK 1 (`.bed`) or PLINK 2 (`.pgen`) files, and [Input files](docs/wiki/Input-files.md#genotypes) lists
+the steps that read PLINK 1 only. On macOS, G×E analyses also read PLINK 1 files only.
 
 ## Install
 
@@ -100,10 +96,9 @@ package as described in [Troubleshooting](docs/wiki/Troubleshooting.md).
 
 ## First run
 
-These commands make a small synthetic data set, compute LD scores, run a GWAS of
-two traits and estimate their heritability and genetic correlation. The script
-that makes the data is in this repository. Run the commands from the root of the
-repository. If you installed SUMMIT from Bioconda, clone the repository first.
+These commands generate a small synthetic data set, compute LD scores, run a GWAS of two traits and estimate
+their heritability and genetic correlation. The script that generates the data is in this repository. Run the
+commands from the root of the repository. If you installed SUMMIT from Bioconda, clone the repository first.
 
 ```bash
 git clone https://github.com/sriramlab/SUMMIT.git
@@ -118,9 +113,8 @@ summit sumstats --geno data/small --pheno data/traits.tsv --covar data/small.cov
 summit fit --sumstats gwas/traits.sumstats --ldscores ld/small --matrix --threads 2 --out fits/traits
 ```
 
-[Quick start](docs/wiki/Quick-start.md) explains each step and its output. With
-512 people the standard errors are large. The example shows how the commands work
-and says little about the accuracy of the estimates.
+[Quick start](docs/wiki/Quick-start.md) explains each step and its output. With 512 people the standard errors
+are large. The example demonstrates the commands and is too small to assess the accuracy of the estimates.
 
 ## Documentation
 

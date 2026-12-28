@@ -1,15 +1,13 @@
 # Commands and options
 
-This page lists the commands of SUMMIT and their options, for looking them up. The
-analysis guides, linked in the table of commands, have worked examples.
+This page lists the commands of SUMMIT and their options. The guides linked in the table of commands contain
+worked examples.
 
-A SUMMIT command line reads `summit COMMAND [KEYWORD ...] --option value ...`.
-Keywords name parts of the model ([Home](Home.md#keywords-options-and-status)).
-Options name data and settings. The options in the tables Data options,
-Estimation settings and Running options have the same name and meaning in every
-command that takes them, with one exception. `summit fit --matrix` is a switch,
-while `summit report quantile --matrix FILE` and
-`summit ldmatrix admixed --step variance --matrix PREFIX` take files.
+A SUMMIT command line has the form `summit COMMAND [KEYWORD ...] --option value ...`. Keywords name parts of the
+model ([Home](Home.md#keywords-options-and-status)). Options name data and settings. The options in the tables
+Data options, Estimation settings and Running options have the same name and meaning in every command that
+accepts them, except for `--matrix`. It is a switch in `summit fit`, whereas `summit report quantile --matrix
+FILE` and `summit ldmatrix admixed --step variance --matrix PREFIX` read files.
 
 `summit --help` lists the commands. `summit COMMAND --help` lists the keywords,
 steps and options most analyses need. `summit COMMAND --help-all` adds the options
@@ -18,7 +16,7 @@ the previous form ([below](#options-of-the-previous-form)).
 
 ## Commands
 
-| Command | Makes | Reads participant data |
+| Command | Output | Reads participant data |
 |---|---|---|
 | [`summit ldscore`](LD-scores.md) | LD scores | genotypes, and contexts or covariates where needed |
 | [`summit ldmatrix`](LD-matrices.md) | regional LD matrices for fine-mapping, and with `local` the LD of all regions | genotypes, phenotypes and covariates; panel genotypes with `admixed` |
@@ -40,11 +38,11 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--trait NAME` | trait columns; repeat the option or separate names with commas |
 | `--covar FILE` | covariate table, `FID IID` then one column per covariate; `summit sumstats` also accepts `IID` alone |
 | `--readings FILE` | repeated readings, one row per reading with `FID IID`, the time and one column per trait ([Longitudinal traits](Longitudinal-traits.md)) |
-| `--time NAME`, `--source NAME` | columns of `--readings` with the time of each reading and where it comes from |
+| `--time NAME`, `--source NAME` | columns of `--readings` with the time and the source of each reading |
 | `--annotations FILE`, `--masks FILE` | variant, gene and class of each rare variant, and the classes of each mask ([Rare variants](Rare-variants.md)) |
 | `--max-af LIST`, `--mask NAME` | largest minor-allele frequencies of the sets of rare variants, and the masks to use in `summit fit genes` |
 | `--contexts FILE` | context table, `FID IID` then one column per context, an exposure such as age, sex or a treatment |
-| `--context NAME` | context columns of `--contexts`, separated by commas, each fitted as its own model; `summit ldscore gxe` and `summit sumstats gxe` use every column by default, and `summit fit gxe` takes one and needs it when the LD scores hold several contexts |
+| `--context NAME` | context columns of `--contexts`, separated by commas, each fitted as its own model; `summit ldscore gxe` and `summit sumstats gxe` use every column by default, and `summit fit gxe` accepts one and requires it when the LD scores contain several contexts |
 | `--keep FILE` | people to analyze ([Input files](Input-files.md#covariates-contexts-and-phenotypes) gives the format of each command) |
 | `--annot FILE` | SNP annotation with one column per SNP class; `@` stands for the chromosome number |
 | `--ldscores PATH` | LD scores from `summit ldscore`, as a file name or, for genome-wide LD scores, as the `--out` prefix |
@@ -83,15 +81,13 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--spec FILE` | read options from such a file; options on the command line take precedence |
 | `--each TABLE`, `--part K/N`, `--merge` | run the step once per row of a table, in parts on a cluster ([Many units](#many-units)) |
 
-A command passes the options it does not list to the step that does the work,
-unchanged. For example, `summit ldscore --geno ref --ld-wind-kb 1000 --out ld/ref`
-computes windowed LD scores, and `summit fit ... --overlap-covariance-rg 0` sets the
-overlapping covariance. `--dry-run` shows the command line that each step receives.
-When `summit fit --geno --pheno` runs several steps, it accepts no such options.
-Run `summit ldscore`, `summit sumstats` and `summit fit` one by one for them. The
-older subcommands for related individuals, local ancestry, quantile genetics and
-propagation also take `--threads N` ([Previous commands](Previous-commands.md)).
-When a step stops with an error, SUMMIT prints one line, and the environment
+A command passes the options it does not list to the step that does the work, unchanged. For example, `summit
+ldscore --geno ref --ld-wind-kb 1000 --out ld/ref` computes windowed LD scores, and `summit fit ...
+--overlap-covariance-rg 0` sets the overlapping covariance. `--dry-run` shows the command line that each step
+receives. When `summit fit --geno --pheno` runs several steps, it accepts no such options. To use them, run
+`summit ldscore`, `summit sumstats` and `summit fit` separately. The older subcommands for related individuals,
+local ancestry, quantile genetics and propagation also accept `--threads N` ([Previous
+commands](Previous-commands.md)). When a step stops with an error, SUMMIT prints one line, and the environment
 variable `SUMMIT_TRACEBACK=1` shows where the error arose.
 
 A specification file records a run and replays it with other outputs.
@@ -104,33 +100,28 @@ summit fit --spec fit.toml --out fits/traits2
 
 ## Many units
 
-`--each TABLE` runs one step once for each row of a table, for example one G×E
-fit per trait or one heritability per subgroup. Each row is called a unit. The
-table is tab-separated, and its first line names the columns: `unit`, then
-options of the step such as `trait`, `sumstats`, `context` or `pheno`. Each row
-runs the step with its values in place of those on the command line, and an
-empty cell keeps the command line's value. `--out` is then a directory, and
-unit `u` writes under `OUT/u`.
+`--each TABLE` runs one step once for each row of a table, for example one G×E fit per trait or one heritability
+per subgroup. Each row is called a unit. The table is tab-separated, and its first line names the columns, which
+are `unit` and then options of the step such as `trait`, `sumstats`, `context` or `pheno`. Each row runs the
+step with its values in place of those on the command line, and an empty cell keeps the command line's value.
+`--out` is then a directory, and unit `u` writes under `OUT/u`.
 
 ```bash
 printf "unit\tsumstats\nldl\tgwas/lipids.sumstats:ldl\nhdl\tgwas/lipids.sumstats:hdl\n" > units.tsv
 summit fit --each units.tsv --ldscores ld/ref --out fits/h2
 ```
 
-A unit that fails does not stop the others. SUMMIT lists the failed units at
-the end, and `OUT/units.json` records the status of every unit. Running the same
-command again skips the units that finished with the same options and runs the
-rest, so after a problem is fixed only the failed units run. A finished unit is
-not reused when the options have changed since it ran; remove its files or add
-`--overwrite`. A unit whose earlier run stopped part way runs again over the
-files that run left. When every unit has finished, the result tables of the units are
-collected into one table beside the directory, with `unit` as its first column
+A unit that fails does not stop the others. SUMMIT lists the failed units at the end, and `OUT/units.json`
+records the status of every unit. Running the same command again skips the units that finished with the same
+options and runs the rest, and after a problem is fixed only the failed units run again. A finished unit is not
+reused when the options have changed since it ran. Remove its files or add `--overwrite` in this case. A unit
+whose earlier run stopped part way runs again over the files that run left. When every unit has finished, the
+result tables of the units are collected into one table beside the directory, with `unit` as its first column
 (`fits/h2.results.tsv` here, and `OUT.gxe.results.tsv` for `summit fit gxe`).
 
-On a cluster, `--part K/N` runs rows K, K+N, K+2N, and so on, so that N array
-tasks share the units. After the tasks finish, `--merge` with the same table and
-`--out` checks that every unit has finished and collects the results. With
-array indices 1 to 20:
+On a cluster, `--part K/N` runs rows K, K+N, K+2N, and so on, and N array tasks therefore share the units. After
+the tasks finish, `--merge` with the same table and `--out` verifies that every unit has finished and collects
+the results. The example uses array indices 1 to 20.
 
 ```bash
 summit fit gxe --each units.tsv --ldscores ref/cohort --out fits/gxe --part $SLURM_ARRAY_TASK_ID/20
@@ -141,10 +132,9 @@ Each part writes its own files, so on one machine the N parts can also run as N
 processes at the same time. `summit report fits/gxe` lists the units that are
 done, failed and missing ([Reports](Reports.md#parts-and-units)).
 
-Some steps already handle many units in one pass, and are faster that way.
-`summit sumstats` computes every trait of the phenotype table together, and
-`summit fit --matrix` fits every pair of traits. `--each` is for steps that take
-one unit at a time.
+Some steps already process many units in one pass, which is faster. `summit sumstats`
+computes every trait of the phenotype table together, and `summit fit --matrix` fits every
+pair of traits. Use `--each` for steps that process one unit at a time.
 
 ## Defaults
 
@@ -174,19 +164,16 @@ corrects h² and rg jackknife standard errors for covariance between blocks
 
 ## Memory
 
-For LD scores, `--memory-gib` budgets the genome-wide computation or the
-windowed-LD workspace. For `summit sumstats` it sets the number of variants decoded
-at a time, which take at most a third of the budget. For PCGC preparation it
-budgets the reference workspace, and for PGS it sets the memory plan of the fit or
-the scoring. It does not limit the
-resident memory of the process. Allow additional memory for inputs, libraries and
-output arrays.
+For LD scores, `--memory-gib` sets the budget of the genome-wide computation or of the windowed-LD workspace.
+For `summit sumstats` it sets the number of variants decoded at a time, which use at most a third of the budget.
+For PCGC preparation it sets the size of the reference workspace, and for PGS it sets the memory plan of the fit
+or the scoring. It does not limit the resident memory of the process. Allow additional memory for inputs,
+libraries and output arrays.
 
-`summit reference plan` sizes the reference of SUMMIT-GxE with several contexts.
-The reference keeps the sums of its per-SNP LD scores within the `--njack` blocks,
-and the plan adds the per-SNP scores themselves only with `--per-variant-panel`.
-`--device-count` and `--device-memory-gib` size a run on GPUs
-([Multiple environments](Multiple-environments.md#running-summit-gxe)).
+`summit reference plan` estimates the size of the reference of SUMMIT-GxE with several contexts. The reference
+keeps the sums of its per-SNP LD scores within the `--njack` blocks, and the plan adds the per-SNP scores
+themselves only with `--per-variant-panel`. `--device-count` and `--device-memory-gib` describe the GPUs of a
+run ([Multiple environments](Multiple-environments.md#running-summit-gxe)).
 
 G×E also provides `--gxe-native-workspace-gib`, the workspace of each call to the
 compiled G×E routines (default 16 GiB), and `--gxe-total-memory-gib` for the
@@ -247,7 +234,7 @@ the IRWLS settings are unused.
 | Option | Meaning |
 |---|---|
 | `--ldscores-w` | One-column LD-score file for the weight that corrects for counting SNPs in LD several times. The default is the total of the LD scores in `--ldscores`. SNPs missing from the file are left out of the fit. For rg it also weights the fit that estimates the overlapping covariance from summary statistics, under the default `--overlap-covariance-weight-mode ldsc`. |
-| `--ldsc-m` | LDSC `.l2.M` file of annotation sizes; with `@` the chromosome files are summed. By default M is the column sums of the full `--annot` file, or without `--annot` the number of SNPs in the LD-score file. With `--annot` the file must match those sums and serves as a check; without it, it sets M of a one-column fit. |
+| `--ldsc-m` | LDSC `.l2.M` file of annotation sizes; with `@` the chromosome files are summed. By default M is the column sums of the full `--annot` file, or without `--annot` the number of SNPs in the LD-score file. With `--annot` the file must match those sums, and a mismatch stops the fit. Without `--annot` it sets M of a one-column fit. |
 | `--ldsc-irwls-iters` | Number of IRWLS weight updates in each LDSC fit, including every jackknife refit (default 3, at least 1). |
 | `--ldsc-irwls-tol` | Stops IRWLS early once the largest coefficient change is at most this value times max(1, largest coefficient). The default 0 always runs `--ldsc-irwls-iters` updates. |
 
@@ -293,7 +280,7 @@ These apply to [`summit ldscore`](LD-scores.md).
 | Option | Meaning |
 |---|---|
 | `--impute-method` | Fills missing genotypes with the SNP mean (`mean`, default) or with a genotype drawn from Hardy-Weinberg frequencies at the observed allele frequency, seeded from `--seed` (`hwe`). `hwe` works for BED genome-wide and windowed LD scores; PGEN input and G×E references accept only `mean`. |
-| `--use-mailman` | Mailman algorithm, a fast method for products with a genotype matrix, for BED genome-wide LD scores. `auto` (default) uses it with 10 or fewer `--nvecs`, and `true` or `false` force the choice. It needs `--impute-method hwe` and is off with mean imputation whatever the setting. |
+| `--use-mailman` | Mailman algorithm, a fast method for products with a genotype matrix, for BED genome-wide LD scores. `auto` (default) uses it with 10 or fewer `--nvecs`, and `true` or `false` force the choice. It needs `--impute-method hwe` and is always off with mean imputation. |
 | `--rand-samp` | Computes the LD scores in a random subset of the people, given as a fraction in (0, 1] or as a count above 100. |
 | `--ddof` | Degrees of freedom subtracted in the denominator of the genotype variances (default 1, giving N − 1). |
 | `--correct-skew` | Adds finite-sample skewness diagnostics to genome-wide LD-score estimation. It needs BED input and `--snp-var-weights-off`. |
@@ -307,7 +294,7 @@ See [G×E models](GxE-models.md), and for PCGC [Generalized G×E PCGC](Generaliz
 |---|---|
 | `--gxe-max-condition` | Largest condition number accepted for the normal equations of a G×E fit in `summit fit gxe` and `summit --gxe-fit-batch` (default 1e12). A full fit or jackknife replicate above it, or of deficient rank, stops the run. |
 | `--allow-ill-conditioned-gxe` | Fits normal equations that `--gxe-max-condition` would refuse, by a minimum-norm least-squares (pseudoinverse) solve, and records `"identifiable": false` in `.gxe.fit.json`. |
-| `--gxe-native-backend` | What computes a one-context G×E reference on the CPU. `auto` (default) uses the compiled code wherever it can and NumPy elsewhere, `direct` only the compiled code, and `python` only NumPy ([G×E models](GxE-models.md#compiled-code-and-numpy)). |
+| `--gxe-native-backend` | The implementation that computes a one-context G×E reference on the CPU. `auto` (default) uses the compiled code where it is available and NumPy elsewhere, `direct` only the compiled code, and `python` only NumPy ([G×E models](GxE-models.md#compiled-code-and-numpy)). |
 | `--binary-ld-blocks N` | In `summit fit binary gxe --geno`, the number of contiguous SNP blocks within which the reference moments are summed (default 200, or that of `--binary-crossblock-blocks`). It is the largest `--njack` that a later fit of the moments can use ([Generalized G×E PCGC](Generalized-GxE-PCGC.md#fit-the-saved-moments)). |
 | `--binary-crossblock-blocks N` | In `summit fit binary gxe --geno`, also stores sums over participants, without any participant rows. From them the fit adds the covariance between SNP blocks that arises because every block uses the same participants. It helps only when people outnumber SNPs about 8 to 1 or more. Fit with the same block count by leaving out `--njack` ([Generalized G×E PCGC](Generalized-GxE-PCGC.md#standard-errors)). |
 | `--gxe-missing-values` | Comma-separated tokens read as missing in the context, covariate and phenotype files of `summit ldscore gxe` and `summit sumstats gxe` (default `-9,NA,NaN,nan,.,None,null`). `summit ldscore gxe` drops people with a missing value. `summit sumstats gxe` stops instead, because its traits must be complete for everyone in the sample of the LD scores. |

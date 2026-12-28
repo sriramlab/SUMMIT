@@ -1,4 +1,4 @@
-# summit epistasis
+# `summit epistasis`
 
 `summit epistasis` tests interactions between the effects of SNPs on a
 quantitative trait. The target is the SNP whose interactions are tested. Its
@@ -9,20 +9,20 @@ supplied target–partner pairs, tests the target against a genetic score of
 its background, and estimates the variance of target-by-background
 interaction effects.
 
-Some analyses split the people into two disjoint samples. The training
-sample serves only to learn the weights of a score, and the confirmation
-sample serves only for the test. Fix the targets, the backgrounds and the
-family of tests that share one multiple-testing correction before looking at
-the confirmation phenotypes. All steps treat the phenotype as a quantitative
-measurement, and no step models a 0/1 trait on the liability scale.
+Some analyses split the people into two disjoint samples. The training sample
+is used only to estimate the weights of a score, and the confirmation sample
+only for the test. Fix the targets, the backgrounds and the family of tests
+that share one multiple-testing correction before looking at the confirmation
+phenotypes. All steps treat the phenotype as a quantitative measurement, and
+no step models a 0/1 trait on the liability scale.
 
 Each analysis is a sequence of steps, selected with `--step`. Most steps read
 a JSON manifest given as the first argument after the step name.
 
-| `--step` | Makes | Reads |
+| `--step` | Output | Input |
 |---|---|---|
 | `make-inputs` | sample lists, a covariate table and the manifests of `train-direction` and `prepare` for one target and its trans background | a recipe (`trans.json`), genotypes, phenotypes, covariates |
-| `train-direction` | the weights of a trans score for the target, learned in the training sample | genotypes, phenotypes |
+| `train-direction` | the weights of a trans score for the target, estimated in the training sample | genotypes, phenotypes |
 | `prepare` | scores, information matrix and covariance of the interaction features (`.robust-score.npz`), or variance-component moments (`.epistasis.npz`) | a manifest, genotypes, phenotypes, covariates |
 | `prepare-traits` | the same scores for new phenotypes of the same people, from a saved cohort reference | a cohort reference, phenotypes |
 | `fit` | estimates, SEs and tests | saved scores or moments only |
@@ -30,10 +30,10 @@ a JSON manifest given as the first argument after the step name.
 | `followup` | tests of supplied groups of features, corrected for multiplicity | saved scores |
 | `scale-test` | a test of whether some Box-Cox power of the phenotype removes the interaction | arrays of features, covariates and phenotype |
 | `scale-test-honest` | the same test, with the tested contrast and a range of powers chosen in a separate pilot part of the sample | the same arrays, with sample IDs and a pilot mask |
-| `scale-free` | statistics of a SNP or other genotype-defined classes against the polygenic background that hold under any phenotype scale, in one genotype pass ([Scale-free epistasis](Epistasis-scale-free.md)) | genotypes, phenotypes, covariates |
+| `scale-free` | statistics of a SNP or other genotype-defined classes against the polygenic background that are null when a mechanism acts only on the phenotype scale, in one genotype pass ([Scale-free epistasis](Epistasis-scale-free.md)) | genotypes, phenotypes, covariates |
 
-All steps are experimental. They have been checked in simulations, and the
-scale-free statistics also on UK Biobank genotypes
+The status of all steps is experimental. The methods have been evaluated in
+simulations, and the scale-free statistics also on UK Biobank genotypes
 ([calibration](Epistasis-scale-free.md#calibration-and-power-in-uk-biobank)).
 
 Several steps write participant-level files. These are the sample lists and
@@ -56,9 +56,9 @@ statistics.
 | Trans score trained in the training sample, with polygenic adjustment | `conditional_polygenic_mean` | conditional mean effect, with the genetic covariance of all people given by a declared normal polygenic model |
 | Target-by-background variance | none (a `components` job) | variance attributed to a supplied interaction kernel, conditional on the other kernels |
 
-The analyses in the first two rows use a finite mean model. It states that the mean of
-the phenotype is a linear function of a fixed set of columns, which are the
-covariates, the genetic main effects and the interaction features H.
+The analyses in the first two rows use a finite mean model, in which the mean
+of the phenotype is a linear function of a fixed set of columns. These columns
+are the covariates, the genetic main effects and the interaction features H.
 
 ```math
 Y=C\alpha+H\gamma+\epsilon .
@@ -66,11 +66,11 @@ Y=C\alpha+H\gamma+\epsilon .
 
 C contains the declared covariates and genetic main effects, and ε is the
 residual. For a supplied pair of SNPs t and j, H_i = X_it X_ij, where X_it is
-the genotype of SNP t in person i. For a target t and a score with weights
-w_j over its background, H_i = X_it Σ_j w_j X_ij. The coefficient γ measures
-association conditional on this design and carries no causal interpretation
-by itself. HC3 allows unequal residual variances across independent people.
-It does not account for omitted mean effects or residual dependence between
+the genotype of SNP t in person i. For a target t and a score with weights w_j
+over its background, H_i = X_it Σ_j w_j X_ij. The coefficient γ measures
+association conditional on this design and has no causal interpretation by
+itself. HC3 allows unequal residual variances across independent people. It
+does not account for omitted mean effects or residual dependence between
 people.
 
 ## Supplied pairs
@@ -118,9 +118,9 @@ Paths are relative to the manifest.
 | `local_variants`, `dominance_variants` | SNPs whose additive and dominance effects enter the mean model; the pair loci enter in any case |
 | `save_reference` | also writes the cohort reference `<id>.cohort-reference.npz`, the per-person design that `prepare-traits` reuses |
 
-Keep every marker. One that does not vary among the analyzed people, or has no
-call, gets annotation weight 0. It can be neither a target nor part of a tested
-pair.
+Keep every marker in the genotype files. A marker that does not vary among the
+analyzed people, or has no call, gets annotation weight 0 and can be neither a
+target nor part of a tested pair.
 
 ```bash
 summit epistasis --step prepare pairs.json --out results/pairs \
@@ -141,8 +141,8 @@ Inspect the rank and leverage diagnostics. Redundant features can leave
 single coefficients unidentified even when a joint effect is estimable.
 
 The fit lists in `diagnostics.outside_confirmation_design` each of the
-following limits that the design breaks. The run continues, and the limits
-cannot be changed.
+following conditions that applies to the design. The run continues, and the
+limits cannot be changed.
 
 - fewer than 1,000 people;
 - a fitted rank above 5% of the number of people;
@@ -150,13 +150,13 @@ cannot be changed.
 - a feature with an effective support below 100;
 - a normalized condition number of the information above 10⁶.
 
-The effective support of a feature is 1/Σ_i u_i⁴, where u is the feature
-after the covariates, scaled to unit length. It counts roughly the people who
+The effective support of a feature is 1/Σ_i u_i⁴, where u is the feature after
+the covariates, scaled to unit length. It is roughly the number of people who
 carry the feature.
 
 **Other tests of supplied pairs.** With
 `"inference": {"method": "linear_exact"}`, preparation writes
-`supplied_pairs.linear-score.npz`. Its fit gives exact t and F tests in
+`supplied_pairs.linear-score.npz`. Its fit returns exact t and F tests in
 `tests`, which assume independent normal residuals with one unknown variance.
 With `"method": "reml_bootstrap"`, preparation writes
 `supplied_pairs.bootstrap-score.npz`. Its fit simulates the null distribution
@@ -167,9 +167,9 @@ method accepts at most 1,024 people.
 ## Independently trained trans scores
 
 This analysis tests the target against a score of a trans background. The
-score weights are learned in the training sample and tested in the
-confirmation sample. Training and confirmation people must be disjoint, and
-all tuning and target selection must use the training sample alone.
+score weights are estimated in the training sample, and the score is tested in
+the confirmation sample. Training and confirmation people must be disjoint,
+and all tuning and target selection must use the training sample alone.
 
 The recipe below uses chromosome 5 as the background. The target must
 therefore lie on another chromosome. Save the recipe as `trans.json`.
@@ -242,17 +242,18 @@ then computes the feature H_i = X_it Σ_j w_j X_ij in the confirmation sample,
 and the fit tests its coefficient γ.
 
 `direction.json` identifies the training sample only by its number of people
-and one SHA-256 digest of its sorted FID and IID pairs, so it can be shared
-with its `models` folder. The training people are listed by FID and IID in
-`training_samples.tsv` in the same folder, which stays with the genotypes.
-When `prepare` scores a direction, it checks that no person scored is in that
-list and stops if one is. A direction trained in another cohort has no list
-next to it, and there the check is skipped; `preparation.json` records whether
-the check was made or skipped, and why. On the genotypes the direction was
-trained on, a missing list stops `prepare`. The above describes files with
-`schema_version` 2, which `train-direction` writes. `prepare` also reads files
-with `schema_version` 1. These hold a hash of each training person, which the
-check uses, and they are participant-level and should not be shared.
+and one SHA-256 digest of its sorted FID and IID pairs. It can therefore be
+shared with its `models` folder. The training people are listed by FID and IID
+in `training_samples.tsv` in the same folder, which stays with the genotypes.
+When `prepare` scores a direction, it compares the people scored with that
+list and stops if any person is in both. A direction trained in another cohort
+has no list next to it, and the comparison is then skipped. `preparation.json`
+records whether the comparison was made or skipped, and why. On the genotypes
+that the direction was trained on, a missing list stops `prepare`. This
+description applies to files with `schema_version` 2, which `train-direction`
+writes. `prepare` also reads files with `schema_version` 1. These hold a hash
+of each training person, which is used for the comparison, and they are
+participant-level and should not be shared.
 
 The conditional polygenic procedure models the covariance V of the
 phenotypes of all training and confirmation people. It has additive,
@@ -266,8 +267,8 @@ E[Y_1\mid Y_0]=\mu_1+V_{10}V_{00}^{-1}(Y_0-\mu_0),\qquad
 V_{1\mid0}=V_{11}-V_{10}V_{00}^{-1}V_{01}.
 ```
 
-The procedure fits the declared mean and covariance and carries the trained
-score into the confirmation model. Its coverage when the covariance model is
+The procedure fits the declared mean and covariance and includes the trained
+score in the confirmation model. Its coverage when the covariance model is
 wrong, and its calibration at genome-wide significance thresholds, have not
 been established.
 
@@ -337,12 +338,11 @@ K=\frac{1}{\sum_j A_j}
 P\mathrm{diag}(x)X\mathrm{diag}(A)X^T\mathrm{diag}(x)P.
 ```
 
-The variance-component model gives each background SNP j an interaction
+The variance-component model assigns each background SNP j an interaction
 effect with the target, drawn independently with mean zero and a variance
 proportional to A_j. The coefficient of K is the sum of these variances over
-the background.
-A moment fit estimates it jointly with additive and residual kernels. The
-target is excluded from its background.
+the background. A moment fit estimates it jointly with additive and residual
+kernels. The target is excluded from its background.
 
 In a preparation job, replace `pairs` and `inference` with a `components`
 list and define the background as an annotation. The residual model is
@@ -362,15 +362,15 @@ summit epistasis --step prepare vc.json --out results/vc --threads 4 --memory-gi
 summit epistasis --step fit results/vc/interaction.epistasis.npz --out results/vc.fit.json
 ```
 
-Include in `additive_annotations` any annotation whose additive effects
-should be modeled with the interaction. The fit reports signed estimates
+Include in `additive_annotations` any annotation whose additive effects should
+be modeled with the interaction. The fit reports signed estimates
 (`coefficients`), their `standard_errors`, the variance contributions and
-proportions, and `wald_p_one_sided`. This P value is a one-sided normal
-approximation for a positive variance. It is not an exact test at the
-boundary of zero variance or for a small background.
+proportions, and `wald_p_one_sided`. This P value uses a one-sided normal
+approximation for a positive variance, which may be inaccurate at the boundary
+of zero variance or for a small background.
 
 The reference sums of a variance-component job use `--nvecs` random vectors
-(default 128). The fit reports the SE due to these vectors in
+(default 128). The fit reports the standard error due to these vectors in
 `probe_uncertainty`, and the main `standard_errors` leave it out. When it is
 not small next to `standard_errors`, prepare again with a larger `--nvecs`.
 `--exact` computes the sums without random vectors and suits only small
@@ -378,51 +378,51 @@ examples.
 
 ### Residual model
 
-A `components` job has two residual models. The default,
-`"modifier_squares"`, gives person i the residual variance ψ_0 + ψ_1 x_i²,
-where x_i is the target genotype of the component, and the fit reports ψ_1
-as `residual_square:<component>`. With `"iid"` every person has the same
-residual variance. A summary records the model in
-`definitions.residual_model`, and its component names show it as well.
+A `components` job has two residual models. The default, `"modifier_squares"`,
+gives person i the residual variance ψ_0 + ψ_1 x_i², where x_i is the target
+genotype of the component, and the fit reports ψ_1 as
+`residual_square:<component>`. With `"iid"` every person has the same residual
+variance. A summary records the model in `definitions.residual_model`, and its
+component names indicate it as well.
 
 The reason for the default is the diagonal of the interaction kernel. The
 entry K_ii of a person with themselves is close to x_i², because the
 background genotypes enter it through an average of their squares. Under
 `iid`, the moment fit therefore counts the squared phenotypes y_i² of people
 with large x_i² as evidence of interaction. A residual variance that changes
-with the target genotype raises the same squares, with no interaction at
-all. Such a target is a variance QTL, and the measurement scale alone can
-produce one. Under `modifier_squares` the two residual terms nearly span the
-diagonal of K. The interaction coefficient is then estimated almost entirely
-from the products y_i y_k of different people. Residuals of different people
-are independent, so a residual variance that depends on the target, in any
-form, adds nothing to these products. The diagonal no longer informs the
-interaction, which raises its standard error by a few percent. The same
-reasoning is why SUMMIT fits N×E together with G×E
-([G×E models](GxE-models.md)), with the context in place of the target
-genotype.
+with the target genotype raises the same squares without any interaction. Such
+a target is a variance QTL, and the measurement scale alone can produce one.
+Under `modifier_squares` the two residual terms nearly span the diagonal of K.
+The interaction coefficient is then estimated almost entirely from the
+products y_i y_k of different people. Residuals of different people are
+independent. A residual variance that depends on the target, in any form,
+therefore does not contribute to these products. The diagonal then contributes
+almost no information on the interaction, and the standard error of the
+interaction is a few percent larger. For the same reason, SUMMIT fits
+context-dependent noise (N×E) together with G×E ([G×E models](GxE-models.md)),
+with the context in place of the target genotype.
 
 Simulations with 2,000 people, 200 SNPs and 400 replicates per setting
 compared the two models at the one-sided 5% level. Without interaction, a
 target that multiplied the noise standard deviation by e^0.2 per standard
-deviation of its genotype gave false positives in 67% of replicates with
-`iid` and in 3% with `modifier_squares`. With a factor of e^0.6 the rates
-were 100% and 3%. Without any variance effect, both models gave 3%. With an
-interaction variance of 0.02, about 2% of the phenotypic variance,
-`modifier_squares` had a 5% larger standard error and detected the
-interaction in 49% of replicates, against 52% with `iid`. Use `iid` only when
-the target is known to leave the residual variance unchanged on the analyzed
-scale. Score jobs take no residual model. `robust_mean` allows unequal
-residual variances through its HC3 covariance, and `linear_exact` assumes one
-residual variance for its exact tests. The statistics of
-[Scale-free epistasis](Epistasis-scale-free.md) use no terms of the same
-person and are not affected by variance effects.
+deviation of its genotype gave false positives in 67% of replicates with `iid`
+and in 3% with `modifier_squares`. With a factor of e^0.6 the rates were 100%
+and 3%. Without any variance effect, both models gave 3%. With an interaction
+variance of 0.02, about 2% of the phenotypic variance, `modifier_squares` had
+a 5% larger standard error and detected the interaction in 49% of replicates,
+against 52% with `iid`. Use `iid` only when the target is known to leave the
+residual variance unchanged on the analyzed scale. Score jobs have no residual
+model. `robust_mean` allows unequal residual variances through its HC3
+covariance, and `linear_exact` assumes one residual variance for its exact
+tests. The statistics of [Scale-free epistasis](Epistasis-scale-free.md) use
+no terms of the same person and are not affected by variance effects.
 
 ## Combining cohorts and follow-up tests
 
-`combine` puts the scores of the same pairs from several cohorts on the
-alleles, coordinates and phenotype unit given in its manifest, and pools
-them into one score file. Prepare each cohort with `genome_build` and the phenotype `unit`.
+`combine` converts the scores of the same pairs from several cohorts to the
+alleles, coordinates and phenotype unit given in its manifest, and pools them
+into one score file. Prepare each cohort with `genome_build` and the phenotype
+`unit`.
 
 ```json
 {
@@ -442,7 +442,7 @@ them into one score file. Prepare each cohort with `genome_build` and the phenot
 }
 ```
 
-`canonical_variants` gives every SNP of the pairs, with the allele whose
+`canonical_variants` lists every SNP of the pairs, with the allele whose
 dosage is counted. SNPs are matched on coordinates and alleles, and strand
 complements are not inferred. `phenotype_multiplier` converts each cohort's
 phenotype to `trait_unit`. Set `independent` to true for cohorts without
@@ -485,24 +485,24 @@ follow-up groups.
 
 ## Test of the phenotype scale
 
-`--step scale-test` tests whether some Box-Cox power in a declared interval
-makes the supplied interaction coefficients zero. Each transformed phenotype
+`--step scale-test` tests whether the supplied interaction coefficients are
+zero for some Box-Cox power in a declared interval. Each transformed phenotype
 is refitted jointly with all covariate and interaction terms, with HC3
 covariance. The same power applies to every feature of a joint test. The test
-covers one family of scales. It does not address other monotone
-transformations or biological causality. The assumptions of independent
-people and a finite mean model remain, and the fit reports the design limits
-of [Supplied pairs](#supplied-pairs).
+covers one family of scales and does not address other monotone
+transformations or biological causality. It also assumes independent people
+and a finite mean model, and the fit reports the design limits of [Supplied
+pairs](#supplied-pairs).
 
-Save an NPZ file with `numpy.savez` holding the aligned arrays `features`
-(N × p), `fixed_effects` (N × k) and `phenotype` (N positive raw
-measurements). This file holds one row per person. For a pair of SNPs, the
-feature is the product of the two allele counts. Include an intercept, the
-covariates and the additive and dominance terms of the pair loci in
-`fixed_effects`. With these terms, centering or standardizing the genotypes
-before taking the product leaves the test unchanged. A dominance term is the
-indicator of a heterozygous genotype. Choose the features, and fit any
-learned weights, in people outside the analyzed sample.
+Save an NPZ file with `numpy.savez` holding the aligned arrays `features` (N ×
+p), `fixed_effects` (N × k) and `phenotype` (N positive raw measurements).
+This file holds one row per person. For a pair of SNPs, the feature is the
+product of the two allele counts. Include an intercept, the covariates and the
+additive and dominance terms of the pair loci in `fixed_effects`. With these
+terms, centering or standardizing the genotypes before taking the product
+leaves the test unchanged. A dominance term is the indicator of a heterozygous
+genotype. Choose the features, and estimate any weights, in people outside the
+analyzed sample.
 
 ```bash
 summit epistasis --step scale-test arrays.npz --out scale.json \
@@ -522,20 +522,20 @@ unsuitable. Positive changes of units leave the test unchanged, while adding
 a constant changes the Box-Cox family.
 
 The result in `tests` bounds the largest P value over the powers in the
-interval. `p_sup_lower` is the largest sampled P value. `p_upper` adds
-Taylor remainder bounds between the evaluated powers. A rejection requires
+interval. `p_sup_lower` is the largest sampled P value. `p_upper` adds Taylor
+remainder bounds between the evaluated powers. A rejection requires
 `p_upper < alpha`, and an unresolved search keeps a conservative bound. A
-failure to reject means that some power is compatible with no interaction.
-The bounds allow for rounding in double precision without formal interval
+failure to reject means that some power is compatible with no interaction. The
+bounds account for rounding in double precision without formal interval
 arithmetic.
 
 `--step scale-test-honest` reads the same arrays plus `sample_ids` and a
 Boolean `pilot_mask`. The pilot people choose the tested contrast and a
-confidence set for the null power, at level `--gamma` (default alpha/10).
-The other people then test that contrast over the confidence set, and the
-reported P value adds `--gamma`. `--max-pilot-evaluations` (default 257)
-caps the pilot search. `--contrast-mode hybrid` adds a contrast learned in
-the pilot to the joint test.
+confidence set for the null power, at level `--gamma` (default alpha/10). The
+other people then test that contrast over the confidence set, and the reported
+P value adds `--gamma`. `--max-pilot-evaluations` (default 257) caps the pilot
+search. `--contrast-mode hybrid` adds a contrast estimated in the pilot to the
+joint test.
 
 The repository has the derivation of
 [the pilot-calibrated test](https://github.com/sriramlab/SUMMIT/blob/main/docs/epistasis_honest_scale.md)

@@ -115,7 +115,7 @@ The steps of `summit epistasis` keep their names, which are `make-inputs`,
 
 These commands keep only their previous form.
 
-| Command | What it does |
+| Command | Description |
 |---|---|
 | `summit --gxe-fit-batch` | one-context G×E fits of many traits in one run ([Batch analyses](Batch-analyses.md#many-one-context-fits)) |
 | `summit --make-rg-manifest` | a table of trait pairs with the overlapping covariance computed from phenotype files ([Commands and options](Commands-and-options.md#rg-manifests)) |

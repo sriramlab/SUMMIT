@@ -1,15 +1,15 @@
 # Mixture priors for polygenic scores
 
-[summit pgs](Polygenic-scores.md#the-model) gives each SNP j a vector b_j of
-Q context coefficients. The first is the baseline coefficient and the others
-are the responses to the contexts. The default prior is normal,
-b_j ~ N(0, Λ_j/M), where M is the number of SNPs. Without SNP classes Λ_j
-equals the candidate covariance Λ for every SNP. With classes,
-Λ_j = M Σ_k A_jk Λ_k / M_k, where A_jk is the weight of SNP j in class k, Λ_k
-the covariance of class k and M_k = Σ_j A_jk
-([Chromosome LD and annotation prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
-A mixture prior keeps the covariance Λ_j/M of each SNP and lets most SNPs have
-small effects and a few have large ones. It is fitted by
+The model of [`summit pgs`](Polygenic-scores.md#the-model) has, for each SNP
+j, a vector b_j of Q context coefficients. The first is the baseline
+coefficient and the others are the responses to the contexts. The default
+prior is normal, b_j ~ N(0, Λ_j/M), where M is the number of SNPs. Without SNP
+classes Λ_j equals the candidate covariance Λ for every SNP. With classes, Λ_j
+= M Σ_k A_jk Λ_k / M_k, where A_jk is the weight of SNP j in class k, Λ_k the
+covariance of class k and M_k = Σ_j A_jk ([Chromosome LD and annotation
+prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
+With a mixture prior, the covariance of each SNP is still Λ_j/M, but most SNPs
+have small effects and a few have large ones. The mixture prior is fitted by
 `fit_mixture_prediction` in Python or by the mixture solver of `summit pgs`.
 
 ## The mixture
@@ -18,23 +18,25 @@ small effects and a few have large ones. It is fitted by
 b_j \sim p\,N\!\left(0,\tfrac{1-f}{p}\,\Lambda_j/M\right)+(1-p)\,N\!\left(0,\tfrac{f}{1-p}\,\Lambda_j/M\right).
 ```
 
-Here p is the probability of the large component and f the share of the
-total variance in the small component. The covariance of b_j stays Λ_j/M, and
-both components scale the whole Q × Q covariance together. The probability p lies
-strictly between 0 and 1. The share f lies between 0 and 1, and f = 0 makes
-the small component a point mass at zero. The choice p = f = 0.5 gives the normal prior.
+Here p is the probability of the large component and f the share of the total
+variance in the small component. The covariance of b_j stays Λ_j/M, and both
+components scale the whole Q × Q covariance together. The probability p lies
+strictly between 0 and 1. The share f lies between 0 and 1, and with f = 0 the
+small component is a point mass at zero. The choice p = f = 0.5 is equivalent
+to the normal prior.
 
 ## Separate sparsity for baseline and response
 
 `SeparateSparsitySpec(baseline=MixtureSpec(...), response=MixtureSpec(...), coupling=0)`
-gives the baseline and the response their own mixture indicators. Partition
-Λ_j as Ω is partitioned on [summit pgs](Polygenic-scores.md#candidate-priors),
-with baseline variance ω_00,j, amplification a_j and residual response S_j. The
-amplification part is A_j = ω_00,j (1, a_jᵀ)ᵀ(1, a_jᵀ), D_j places S_j in the
-context block, and Λ_j = A_j + D_j. The prior has four normal components with
-covariances (s_u A_j + s_v D_j)/M. Here s_u takes the two values (1 − f)/p
-and f/(1 − p) of the baseline `MixtureSpec`, and s_v those of the response
-`MixtureSpec`. The covariance of b_j stays Λ_j/M.
+defines separate mixture indicators for the baseline and the response.
+Partition Λ_j in the same way as Ω for
+[`summit pgs`](Polygenic-scores.md#candidate-priors), with baseline variance
+ω_00,j, amplification a_j and residual response S_j. The amplification part is
+A_j = ω_00,j (1, a_jᵀ)ᵀ(1, a_jᵀ), D_j places S_j in the context block, and Λ_j
+= A_j + D_j. The prior has four normal components with covariances (s_u A_j +
+s_v D_j)/M. Here s_u takes the two values (1 − f)/p and f/(1 − p) of the
+baseline `MixtureSpec`, and s_v those of the response `MixtureSpec`. The
+covariance of b_j stays Λ_j/M.
 
 The first coefficient defines the baseline. With the context recipe of
 `fit_contexts`, the baseline is a person whose context columns are all zero,
@@ -45,17 +47,17 @@ S_j = 0, pure amplification
 By default the two indicators are independent, and the four components have
 the products of their probabilities. `coupling` in (−1, 1) moves the joint
 probabilities toward the largest positive or negative dependence that the two
-marginal probabilities allow. The marginal probabilities, and so the
-covariance, stay the same. Zero means independence. The coupling is a
-fraction of that largest dependence, which differs from a correlation. SUMMIT
-does not estimate it, and it is chosen on a calibration sample like p and f.
+marginal probabilities allow. The marginal probabilities, and therefore the
+covariance, stay the same. Zero means independence. The coupling is a fraction
+of that largest dependence and is not a correlation. SUMMIT does not estimate
+it, and it is chosen on a calibration sample like p and f.
 
 ## Shrinking residual-response directions
 
 `shrink_orthogonal_covariance(covariance, factors, environment_metric=H)`
 shrinks a prior covariance along chosen directions before the prior is built.
 H is the covariance of the context columns other than the baseline
-([summit pgs](Polygenic-scores.md#context-recipe-and-prior)). The function
+([`summit pgs`](Polygenic-scores.md#context-recipe-and-prior)). The function
 orders the eigen-directions of H^(1/2) S H^(1/2) by decreasing eigenvalue,
 multiplies them by the Q − 1 `factors`, each between 0 and 1, and transforms
 back. The baseline variance and the amplification stay the same. Directions
@@ -91,9 +93,9 @@ shrunk = shrink_orthogonal_covariance(omega, [1.0, 0.5, 0.0], environment_metric
 
 `mixtures` maps each (trait ID, candidate ID) to one mixture, and every
 candidate needs one. `MixtureSpec(probability, small_variance_fraction)` holds
-p and f. The fit writes ordinary model directories, which
-[summit pgs](Polygenic-scores.md#score-new-people) and `score_prediction`
-score. Residual variances may differ between people, fixed covariates may be
+p and f. The fit writes ordinary model directories, which can be scored with
+[`summit pgs`](Polygenic-scores.md#score-new-people) and `score_prediction`.
+Residual variances may differ between people, fixed covariates may be
 collinear, Λ may be singular, and traits may have different people. Q is at
 most 32, and `storage` is `stream`, `compact` or `packed`.
 
@@ -133,9 +135,9 @@ optional coupling.
 
 The steps `--step plan`, `fit` and `score` and the options `--checkpoint` and
 `--resume` work as for normal priors. The normal solver refuses candidates
-with a `mixture` field. Fitting several mixtures does not choose among them.
-Compare them on a calibration sample with `select_and_calibrate`
-([PGS API](PGS-API.md#calibration-and-evaluation)).
+with a `mixture` field. The fit does not choose among several mixtures.
+Compare them on a calibration sample with `select_and_calibrate` ([PGS
+API](PGS-API.md#calibration-and-evaluation)).
 
 ## Computation and convergence
 
@@ -154,11 +156,11 @@ these settings. Time a short run with the full candidate list before the full
 fit.
 
 The fit compares its updates and the orthogonality of the fixed effects with
-residuals recomputed independently. The saved model records `method="mixture_vb_fixed_point"`, the convergence error
-and its threshold. The result is a fixed point of the variational updates.
-It need not be the exact posterior or a global optimum, and another program
-with a different update order, starting point or stopping rule can give
-different weights.
+residuals recomputed independently. The saved model records
+`method="mixture_vb_fixed_point"`, the convergence error and its threshold.
+The result is a fixed point of the variational updates. It may not be the
+exact posterior or a global optimum, and another program with a different
+update order, starting point or stopping rule can give different weights.
 
 Checkpoints save the weights, the residuals and the history of the objective
 after each complete sweep over the SNPs. The residuals are recomputed from
@@ -174,14 +176,15 @@ candidate, to start a new fit. Use either `initial_weights` or a checkpoint.
 
 ## Comparing with other PGS software
 
-Before comparing with another program, match the people, the SNPs, the
-counted alleles and the genotype variance used to standardize, either the
-sample or the Hardy–Weinberg variance. Also match the phenotype units, the
-fixed covariates, the residual variance, the total genetic variance and the
-mixture settings. Some programs let the prior variance of a SNP's effect per
-allele grow as v_j^α, where v_j is the variance of its allele count. On
-standardized genotypes this gives covariance weights proportional to
-v_j^(1+α), which an `AnnotationDesign` with one class can hold
-([Chromosome LD and annotation prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
+Before comparing with another program, match the people, the SNPs, the counted
+alleles and the genotype variance used to standardize, either the sample or
+the Hardy–Weinberg variance. Also match the phenotype units, the fixed
+covariates, the residual variance, the total genetic variance and the mixture
+settings. In some programs, the prior variance of a SNP's effect per allele is
+proportional to v_j^α, where v_j is the variance of its allele count. On
+standardized genotypes, this corresponds to covariance weights proportional to
+v_j^(1+α), which can be given by an `AnnotationDesign` with one class
+([Chromosome LD and annotation
+prediction](Chromosome-LD-and-annotation-prediction.md#annotation-dependent-prediction)).
 Express the prior and the residual variance in the variance units of the
 phenotype after the covariates, without assuming unit variance.

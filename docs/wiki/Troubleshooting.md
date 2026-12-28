@@ -2,7 +2,7 @@
 
 ## A command stops with a one-line error
 
-When a step stops with an error, SUMMIT prints one line that says what went wrong. Set the environment variable
+When a step stops with an error, SUMMIT prints one line that describes the error. Set the environment variable
 `SUMMIT_TRACEBACK=1` and run the command again to see where in the code the error arose.
 
 ```bash
@@ -66,9 +66,9 @@ CMAKE_ARGS=-DBLA_VENDOR=OpenBLAS python -m pip install --no-build-isolation -e .
 
 ## Genotype input is ambiguous or unsupported
 
-`--geno` takes the prefix of the PLINK files. When a PLINK 1 and a PLINK 2 file set share the prefix, give the file
-name with its extension (`study.bed` or `study.pgen`). Check that the two companion files exist. PGEN input must hold biallelic
-diploid variants, with a PVAR in plain text or compressed by PLINK 2 (`.pvar.zst`).
+`--geno` accepts the prefix of the PLINK files. When a PLINK 1 and a PLINK 2 file set share the prefix, give the
+file name with its extension (`study.bed` or `study.pgen`). Check that the two companion files exist. PGEN input
+must hold biallelic diploid variants, with a PVAR in plain text or compressed by PLINK 2 (`.pvar.zst`).
 
 Some steps read PLINK 1 files only ([Input files](Input-files.md#genotypes)). Given a PLINK 2 file set, such a step
 stops with one line that names the step and the command that converts the files once.
@@ -89,17 +89,17 @@ and each trait then needs its own saved genotype scale ([Polygenic scores](Polyg
 
 ## An output already exists
 
-The commands never replace earlier outputs silently. When files already start with the `--out` prefix, a command stops
-with a message such as
+The commands do not replace earlier outputs without `--overwrite`. When files already start with the `--out`
+prefix, a command stops with a message such as
 
 ```text
 summit fit: error: 3 file(s) already start with fit/height (such as fit/height.log); choose another --out or add --overwrite
 ```
 
-Add `--overwrite` to replace them, or choose a new prefix. A run that stops still leaves its log. A rerun therefore
-also needs `--overwrite` or a new prefix. `--dry-run` notes existing outputs without running anything. Only files named
-`PREFIX.*`, or a file or folder named `PREFIX`, count. `fit/height` and `fit/height_test` can therefore sit side by
-side.
+Add `--overwrite` to replace them, or choose a new prefix. A run that stops leaves its log, and a rerun
+therefore also needs `--overwrite` or a new prefix. `--dry-run` notes existing outputs without running anything.
+Only files named `PREFIX.*`, or a file or folder named `PREFIX`, count. `fit/height` and `fit/height_test` can
+therefore be used in the same folder.
 
 Five steps refuse `--overwrite`. They are `summit ldscore binary`, `summit sumstats gxe`, `summit fit binary`,
 `summit fit binary --step cross` and `summit fit binary gxe`. Each writes all the files of a run together or none of
@@ -110,7 +110,7 @@ Some outputs are folders. The release of [Admixed samples](Admixed-cohorts-witho
 (`summit ldscore admixed --step release`) writes one, and each new release needs a new folder. A polygenic-score model
 folder is complete only when it holds `COMPLETE.json`, and SUMMIT does not load a folder without it.
 
-## A command says experimental, refused or not available
+## A command is experimental, refused or not available
 
 Each combination of a command and its keywords has a status
 ([Keywords, options and status](Home.md#keywords-options-and-status)). `--help` and `--dry-run` print it, and the run
@@ -124,14 +124,14 @@ defined, as in this message.
 summit sumstats binary quantile: ranks of a 0/1 trait are not defined; use binary alone
 ```
 
-A keyword that a command does not take gives `is not available`, followed by the keywords that command takes.
-`summit COMMAND KEYWORD --dry-run` lists the steps, the inputs with their sizes and the status without running
-anything.
+For a keyword that a command does not accept, the message is `is not available`, followed by the keywords that
+the command accepts. `summit COMMAND KEYWORD --dry-run` lists the steps, the inputs with their sizes and the
+status without running anything.
 
 ## A model is rank-deficient
 
-Look for redundant fixed effects, duplicate annotations, annotation classes without SNPs, or context columns with no
-variation. More random vectors do not help with such a model. Drop the redundant columns, or replace correlated
+Look for redundant fixed effects, duplicate annotations, annotation classes without SNPs, or context columns
+with no variation. More random vectors do not resolve this. Drop the redundant columns, or replace correlated
 context columns by fewer columns that span them.
 
 ## PGS does not converge
@@ -145,10 +145,10 @@ reported with the results.
 
 ## Memory use is too high
 
-Lower `--block-size`, the number of SNPs read per block. In `summit ldscore` the block size is part of the random
-estimate. A different block size changes the LD scores by about as much as a different seed, and runs that will be
-compared should use the same one. For `summit pgs`, also lower `--rhs-columns`, and keep the
-default `--genotype-storage stream`, which holds no copy of the genotypes in memory
-([Memory and speed](Polygenic-scores.md#memory-and-speed)). Cached PGEN uses more memory than cached BED.
-`summit pgs --step plan` estimates the memory of a fit before it runs. The peak memory of the process also includes
-libraries, file parsers and output arrays. Allow room for them.
+Lower `--block-size`, the number of SNPs read per block. In `summit ldscore` the block size is part of the
+random estimate. A different block size changes the LD scores by about as much as a different seed, and runs
+that will be compared should use the same one. For `summit pgs`, also lower `--rhs-columns`, and keep the
+default `--genotype-storage stream`, which holds no copy of the genotypes in memory ([Memory and
+speed](Polygenic-scores.md#memory-and-speed)). Cached PGEN uses more memory than cached BED. `summit pgs --step
+plan` estimates the memory of a fit before it runs. The peak memory of the process also includes libraries, file
+parsers and output arrays, which need additional memory.

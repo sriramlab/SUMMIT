@@ -1,11 +1,11 @@
 # Local heritability and genetic correlation
 
 `summit fit local` estimates the heritability of each trait and the genetic covariance and correlation of each
-pair of traits in every region of the genome. The genome-wide genetic correlation of
-[`summit fit`](Heritability-and-genetic-correlation.md) averages over regions. Two traits with a genome-wide
-genetic correlation near 0 can still share genetic effects, with the same sign in some regions and opposite
-signs in others. The command uses GWAS summary statistics and the LD matrices of the regions. The status is
-experimental, and the method has been evaluated in simulations.
+pair of traits in every region of the genome. The genome-wide genetic correlation of [`summit
+fit`](Heritability-and-genetic-correlation.md) averages over regions. Two traits with a genome-wide genetic
+correlation near 0 can still share genetic effects, with the same sign in some regions and opposite signs in
+others. The command uses GWAS summary statistics and the LD matrices of the regions. The status is experimental.
+The method has been evaluated in simulations only.
 
 `summit fit --annot` estimates heritability and genetic correlation for classes of SNPs. The SNPs of a class are
 spread over the genome, and LD scores are sufficient because a class contains thousands of independent loci. A
@@ -27,11 +27,12 @@ together.
 ## LD of the regions
 
 `summit ldmatrix local` writes the directory `OUT.ldregions` with one file per region. By default, it places the
-boundaries where the LD between the two sides is small and makes regions of about 1 Mb (`--region-size`).
-`--regions FILE` reads the regions from a table with the columns `CHR`, `START` and `END` instead, for example
-published LD blocks. Because some LD remains across the boundaries, each file also stores the correlations with
-the next region. For regions further away, it stores the correlations of the variants that are in LD with
-variants of the region, which occur around some centromeres and between rare variants on the same haplotype.
+boundaries where the LD between the two sides is small, and the regions have a length of about 1 Mb
+(`--region-size`). `--regions FILE` reads the regions from a table with the columns `CHR`, `START` and `END`
+instead, for example published LD blocks. Because some LD remains across the boundaries, each file also stores
+the correlations with the next region. For regions further away, it stores the correlations of the variants that
+are in LD with variants of the region, which occur around some centromeres and between rare variants on the same
+haplotype.
 
 The LD should be computed in the people of the GWAS, with the covariates of the GWAS. The same files can be used
 for a trait that was measured in only some of these people. The fit then accounts for the difference in LD

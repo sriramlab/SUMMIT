@@ -1,28 +1,29 @@
-# summit propagate
+# `summit propagate`
 
 `summit propagate` predicts the genetic covariance of a derived phenotype from
-a fitted genetic model of the traits it is made from. The derived phenotype
-can be the indicator of a tail, the rank functions of
-[Quantile genetics](Quantile-genetics.md), the trait on another scale, or a
-function of several traits such as a ratio. The source model can be a
-SUMMIT-GxE fit of the trait with several contexts
-([Multiple environments](Multiple-environments.md#running-summit-gxe)), a genetic covariance matrix
-of the traits, or a single heritability. The prediction is the delta method
-applied to genetic covariance. Comparing it with the genetic covariance
-estimated from a GWAS of the derived phenotype tests the source model.
+a fitted genetic model of the traits from which it is computed. The derived
+phenotype can be the indicator of a tail, the rank functions of [Quantile
+genetics](Quantile-genetics.md), the trait on another scale, or a function of
+several traits such as a ratio. The source model can be a SUMMIT-GxE fit of
+the trait with several contexts ([Multiple
+environments](Multiple-environments.md#running-summit-gxe)), a genetic
+covariance matrix of the traits, or a single heritability. The prediction
+applies the delta method to the genetic covariance. A comparison with the
+genetic covariance estimated from a GWAS of the derived phenotype is a test of
+the source model.
 
-The status is experimental. The predictions were checked in simulations. A
-G×E fit holds no genetic effects on the spread of the trait within each
+The status is experimental. The method has been evaluated in simulations only.
+A G×E fit contains no genetic effects on the spread of the trait within each
 context, and a prediction from it cannot include such effects. The spread is
-measured by the
-[rank function `hz2`](Quantile-genetics.md#rank-function-phenotypes), and its
-predicted heritability therefore covers only the spread that the contexts of
-the source model explain.
+measured by the [rank function
+`hz2`](Quantile-genetics.md#rank-function-phenotypes), and its predicted
+heritability therefore covers only the spread that the contexts of the source
+model explain.
 
-The command has two steps. The first runs where the participant data are,
-and the second can run anywhere.
+The command has two steps. The first reads the participant-level data. The
+second reads only aggregates and can run on any machine.
 
-| Step | Makes | Reads |
+| Step | Output | Input |
 |---|---|---|
 | `--step loadings` | the loadings of the derived phenotypes on the features of the source model (`PREFIX.loadings.npz`, aggregate) | the phenotypes, covariates and features of the people; no genotypes |
 | `--step predict` | the predicted genetic covariance, and its comparison with a measured matrix | the loadings and the source model |
@@ -56,10 +57,10 @@ first and is added if absent. The measured matrix comes from
 
 `fits/hba1c/fit.model.npz` is the [model file](Reports.md#model-files) of the
 SUMMIT-GxE fit, and `contexts.tsv` and `$RESIDUAL_SD` describe it. No SUMMIT
-command writes the last two. The Python code in
-[Multiple environments](Multiple-environments.md#running-summit-gxe) fits HbA1c
-as the first trait of `phenotypes` and returns `fit`, `reference`, `axes`,
-`fixed`, `contexts` and `exposure_names`. These lines, run after it, write all
+command writes the last two. The Python code in [Multiple
+environments](Multiple-environments.md#running-summit-gxe) fits HbA1c as the
+first trait of `phenotypes` and returns `fit`, `reference`, `axes`, `fixed`,
+`contexts` and `exposure_names`. The code below, run after it, writes all
 three inputs.
 
 ```python
@@ -77,21 +78,21 @@ features.to_csv("contexts.tsv", sep="\t", index=False)
 print(residual_sd)
 ```
 
-`contexts.tsv` holds the standardized exposures of the fit in the order of
-its basis. It is participant-level and stays where the data are. A table of
-the raw exposures gives wrong loadings, and SUMMIT cannot detect it.
-The model file keeps the fit's estimates, its delete-one-block replicates, the
-between-block term that the fit adds to its jackknife
+`contexts.tsv` holds the standardized exposures of the fit in the order of its
+basis. It is participant-level and must be kept with the data. A table of the
+raw exposures would result in wrong loadings, and SUMMIT cannot detect this
+error. The model file contains the fit's estimates, its delete-one-block
+replicates, the between-block term that the fit adds to its jackknife
 ([Uncertainty](#uncertainty)), the names of the features from the reference,
-and counts of people. It holds no value of any person.
+and counts of people. It contains no participant-level values.
 
 `residual_sd` is the unit of the genetic shifts of the fit, and the command
 above passes it as `$RESIDUAL_SD`. The trait step of SUMMIT-GxE scales each
 phenotype to unit residual variance after the design of the fit. The unit is
 therefore √(RSS/(N − F)), with residual sum of squares RSS, N people and
-design rank F. Without `--source-sd`, SUMMIT uses the SD of the trait after
-`--covar` in the evaluation sample ([Targets](#targets)). That is the right
-unit only when `--covar` holds the same design.
+design rank F. Without `--source-sd`, SUMMIT uses the standard deviation (SD)
+of the trait after `--covar` in the evaluation sample ([Targets](#targets)).
+This unit is correct only when `--covar` holds the same design.
 
 `--scale` gives the analysis scale of each trait in the source model, the
 scale on which its genetic effects add. The values are `raw` (the default),
@@ -99,9 +100,9 @@ scale on which its genetic effects add. The values are `raw` (the default),
 and separated by commas. A SUMMIT-GxE fit of log HbA1c needs `--scale log`,
 and its `contexts.tsv` and residual SD then come from that fit.
 
-A genetic covariance matrix of weight and height predicts the heritability of
-a ratio like BMI, and the heritability of LDL predicts that of an indicator
-of high LDL.
+The commands below predict the heritability of a ratio such as BMI from the
+genetic covariance matrix of weight and height, and the heritability of an
+indicator of high LDL from the heritability of LDL.
 
 ```bash
 # BMI-type ratio from the genetic covariance matrix of weight and height
@@ -139,16 +140,16 @@ G = np.array([[row["h2_trait1"], row["gamma_g_total"]],
 np.savez("matrices/weight_height.npz", names=np.array([row["phen1"], row["phen2"]]), G=G)
 ```
 
-This matrix has no jackknife replicates, and the SEs of the prediction then
-leave out the uncertainty of the source.
+This matrix has no jackknife replicates, and the standard errors of the
+prediction then omit the uncertainty of the source.
 
-`--pheno`, `--trait`, `--covar`, `--threads` and `--out` have the same
-meaning as in the other commands. Here `--seed` (default 20261215) seeds the
-random groups of people for the jackknife of the loadings. For `quantile`
-targets, `--tie-seed` (default 20261214) and `--name` order tied values. Give
+`--pheno`, `--trait`, `--covar`, `--threads` and `--out` have the same meaning
+as in the other commands. Here `--seed` (default 20261215) seeds the random
+groups of people for the jackknife of the loadings. For `quantile` targets,
+`--tie-seed` (default 20261214) and `--name` order tied values. Give
 `--tie-seed` the `--seed` of `summit sumstats quantile` and keep `--name`
 equal to the trait name of that run (the default). The ranks then match those
-of the measured phenotypes. The other options belong to the step, and
+of the measured phenotypes. The other options are specific to a step, and
 `summit propagate --help-all` lists them.
 
 ## The first-order map
@@ -161,10 +162,10 @@ trait k on its analysis scale y (raw, log, Box-Cox and so on),
 ```
 
 where k(q) is the trait that feature q belongs to, φ_q(i) is the value of
-feature q for person i, and s_k is the unit of the shifts. The features are
-an intercept and standardized exposures for a SUMMIT-GxE fit, and a single 1
-per trait for a genetic covariance matrix. The effects β have covariance Ω
-over variants. Take a target ψ that is a function of the traits and of
+feature q for person i, and s_k is the unit of the shifts. The features are an
+intercept and standardized exposures for a SUMMIT-GxE fit, and a single 1 per
+trait for a genetic covariance matrix. The effects β have covariance Ω over
+variants. Consider a target ψ that is a function of the traits and of
 variables that do not depend on genotype. The first-order effect of the
 variant on ψ is Σ_q L_ψq β_qj, with the loading
 
@@ -200,8 +201,8 @@ contexts adds further dimensions.
 ## Assumptions
 
 - **First order.** Each variant has a small effect, and a linear expansion in
-  its effect is accurate. This holds for polygenic traits and fails for loci
-  of very large effect.
+  its effect is accurate. This assumption is valid for polygenic traits and
+  fails for loci of very large effect.
 - **Genotype independent of the features.** The loadings average over the
   features of people regardless of their genotype. A feature that is itself
   heritable violates this, as the example below shows.
@@ -215,11 +216,11 @@ contexts adds further dimensions.
 
 Suppose a SUMMIT-GxE fit conditions on a treatment and finds smaller genetic
 effects in treated people. If the treated fill one tail of the trait, the
-propagated quantile matrix predicts little heritability in that tail. That
-tail also carries the genetics of the disease that led to treatment, and the
-measured matrix shows it. Treatment depends on disease liability, and
+propagated quantile matrix predicts little heritability in that tail. The
+measured matrix also includes, in that tail, the genetic effects on the
+disease that led to treatment. Treatment depends on disease liability, and
 treatment status is therefore not independent of genotype. Predictions for
-such exposures describe the genetics given the exposure.
+such exposures describe the genetic effects conditional on the exposure.
 
 ## Targets
 
@@ -250,9 +251,9 @@ defined on the source scale. Without `--features` it is the target sample.
 
 | `--source` | Ω and its replicates | Features |
 |---|---|---|
-| `model:FILE` | a [model file](Reports.md#model-files) `OUT.model.npz`, or its path alone. For a SUMMIT-GxE fit, Ω is summed over the SNP classes, with its jackknife replicates and the fit's between-block term. For a matrix over traits, `--source-names` picks the entries | the model's features, in its order; the `--features` columns must carry the same names |
+| `model:FILE` | a [model file](Reports.md#model-files) `OUT.model.npz`, or its path alone. For a SUMMIT-GxE fit, Ω is summed over the SNP classes, with its jackknife replicates and the fit's between-block term. For a matrix over traits, `--source-names` selects the entries | the model's features, in its order; the `--features` columns must have the same names |
 | `gxe:FIT` | an npz with `omega` (SNP classes × features × features), `coefficients`, `loo_coefficients` and optionally `crossblock_covariance`, saved with `numpy.savez` from the arrays of a SUMMIT-GxE fit in Python. Ω is summed over the SNP classes, and its delete-one-block jackknife replicates are rebuilt from `loo_coefficients`. `crossblock_covariance` adds the fit's between-block term to the SEs | the context basis of the fit, intercept first |
-| `rg:MATRIX` | an npz with `names`, `G` (traits × traits) and optionally `Gr` (blocks × traits × traits), its jackknife replicates. A matrix of `summit fit quantile --step collect` works too, and `--source-names` picks the entries of the traits | one per trait |
+| `rg:MATRIX` | an npz with `names`, `G` (traits × traits) and optionally `Gr` (blocks × traits × traits), its jackknife replicates. A matrix of `summit fit quantile --step collect` can also be used, and `--source-names` selects the entries of the traits | one per trait |
 | `h2:VALUE` | a single heritability, no replicates | one trait |
 
 The context basis of a SUMMIT-GxE fit is the intercept followed by its
@@ -268,60 +269,62 @@ It comes from genetic effects that differ across contexts.
 
 ## Uncertainty
 
-The SE of a prediction combines two independent parts, the jackknife over the
-source's replicates and the delete-one-group jackknife over random groups of
-people in the loadings (`--jackknife-groups`, default 20). Each jackknife
-weights its blocks by size: the replicates of an `rg:` source or a measured
-matrix by the SNPs of each block of the genetic-correlation fits, and the
-groups of people by the number of people in each, which the loadings file
-records.
+The standard error of a prediction combines two independent parts, the
+jackknife over the source's replicates and the delete-one-group jackknife over
+random groups of people in the loadings (`--jackknife-groups`, default 20).
+Each jackknife weights its blocks by size. The blocks of an `rg:` source or a
+measured matrix are weighted by their number of SNPs in the
+genetic-correlation fits, and the groups of people by their number of people,
+which the loadings file records.
 
 For a SUMMIT-GxE source, the jackknife alone understates the uncertainty of
-the fit, most for the amplification at high heritability
-([Outputs and standard errors](Multiple-environments.md#outputs-and-standard-errors)).
-When the model file holds the fit's added terms, such as the between-block,
+the fit, most for the amplification at high heritability ([Outputs and
+standard errors](Multiple-environments.md#outputs-and-standard-errors)). When
+the model file holds the fit's added terms, such as the between-block,
 person-level and random-vector terms (or a `gxe:` file holds
 `crossblock_covariance` or other added covariances by name), the source part
-also includes them. They enter
-by the delta method, exactly for genetic covariances and through numerical
-derivatives for genetic correlations and the quantile statistics. Without the
-between-block term, the log of `--step predict` says that the SEs leave it out. In a synthetic
-example with 1,500 people and 300 SNPs, the term raised the source part of
-the SE by 1% to 13% for the covariances and by 8% for the heritability of z.
+also includes them. They are added by the delta method, exactly for genetic
+covariances and through numerical derivatives for genetic correlations and the
+quantile statistics. Without the between-block term, the log of
+`--step predict` reports that the standard errors omit it. In a synthetic
+example with 1,500 people and 300 SNPs, the term raised the source part of the
+standard error by 1% to 13% for the covariances and by 8% for the heritability
+of z.
 
 A comparison with a measured matrix adds its jackknife as a third independent
 part. The parts are not paired even when both use 200 blocks, because the
 blocks of a SUMMIT-GxE fit and of a genetic-correlation run are in general
-defined on different SNP sets. When the source fit and the measured matrix
-use the same people, their errors are likely to be positively correlated.
-Treating them as independent then overstates the SE of the difference, and
-the comparison is conservative. The finite-difference step trades bias
-against noise. At 1% cut-offs a
-step below 0.1 makes the loadings noisy, and the group jackknife carries that
-noise.
+defined on different SNP sets. When the source fit and the measured matrix use
+the same people, their errors are likely to be positively correlated. Treating
+them as independent then overestimates the standard error of the difference,
+and the comparison is conservative. A smaller finite-difference step reduces
+the bias of the loadings and increases their noise. At 1% cut-offs, the
+loadings are noisy with a step below 0.1, and the group jackknife includes
+this noise.
 
-## Outputs
+## Output
 
 `--step loadings` writes `PREFIX.loadings.npz` with the targets, features,
 scales, source SDs, steps, `L` (steps × targets × features), its group
 replicates `Lg`, the SDs of the targets after (`sd`) and before (`sd_raw`) the
 covariates, and counts. It contains no participant-level values and can be
-copied from where the data are.
+copied to another machine.
 
-`--step predict` writes `PREFIX.propagate.npz` with the predicted G, its SE
-parts, the amplification and heterogeneity parts for SUMMIT-GxE sources and
-the measured G. `PREFIX.entries.tsv` lists every covariance and genetic
-correlation with SEs. With `--measured` it also gives the measured value, its
-SE, the difference and the difference divided by its SE. For `quantile`
-targets the step also writes `PREFIX.statistics.tsv`, with one row per
-statistic of the predicted matrix. The rows are the heritability of the
-trait's rank-based inverse normal score z (`h2_z`) and the genetic variance of
-the spread beyond the level (`P_hz2`, the P_s of
-[Quantile genetics](Quantile-genetics.md#statistics)). They also include the genetic
-correlation of `hz2` with z, and H, T, S, R, `rg` and `proj` at each cut-off,
-which the same section defines. The columns give the prediction, its SEs and,
-for SUMMIT-GxE sources, the prediction from the amplification part alone. Both
-steps write a run record `PREFIX.run.json`.
+`--step predict` writes `PREFIX.propagate.npz` with the predicted G, its
+standard error parts, the amplification and heterogeneity parts for SUMMIT-GxE
+sources and the measured G. `PREFIX.entries.tsv` lists every covariance and
+genetic correlation with standard errors. With `--measured` it also gives the
+measured value, its standard error, the difference and the difference divided
+by its standard error. For `quantile` targets the step also writes
+`PREFIX.statistics.tsv`, with one row per statistic of the predicted matrix.
+The rows are the heritability of the trait's rank-based inverse normal score z
+(`h2_z`) and the genetic variance of the spread beyond the level (`P_hz2`, the
+P_s of [Quantile genetics](Quantile-genetics.md#statistics)). They also
+include the genetic correlation of `hz2` with z, and H, T, S, R, `rg` and
+`proj` at each cut-off, which the same section defines. The columns give the
+prediction, its standard errors and, for SUMMIT-GxE sources, the prediction
+from the amplification part alone. Both steps write a run record
+`PREFIX.run.json`.
 
 ## Python API
 
@@ -334,6 +337,6 @@ src = parse_source("model:fits/hba1c/fit.model.npz", ld.features)
 res = propagate(ld, src, measured="matrices/hba1c.gmat.npz")
 ```
 
-`compute_loadings` takes pandas tables with FID and IID columns, and
+`compute_loadings` accepts pandas tables with FID and IID columns, and
 `summit.propagate.targets` and `summit.propagate.scales` hold the targets and
 analysis scales.
