@@ -15,6 +15,7 @@ Contents:
   other chromosomes (summit.gwas.loco), whose manifest has the entry `predictor`. The score tests are then in that one. It has
   overlap_left.npy (chromosomes and one more x traits x traits), what the predictors leave of the overlapping covariances, with
   the products of related people;
+- with the manifest's entry `columns`, further arrays of a trait's table, such as those of summit sumstats factor (Bundle.columns);
 - firth.tsv: Firth-penalized estimates for the pairs whose P value fell below the Firth threshold;
 - with --pairs, related_c.npy: traits x traits, what the listed pairs of related people add to the mean products of the statistics
   (summit.gwas.related), which the fits take out; the standard errors, and the scores and their variances, are corrected for them;
@@ -257,11 +258,24 @@ class Bundle:
                              "P": np.asarray(self.score_array(trait, "p"), dtype=np.float64),
                              "FIRTH": np.where(firth, "Y", "N"), "P_FIRTH": p_firth})
 
+    def columns(self, trait: str) -> dict:
+        """The further columns that the manifest names under `columns`: arrays of traits x variants (or 1 x variants, for every trait), with
+        the labels that an array of numbers stands for."""
+        out, t = {}, self.traits.index(trait)
+        for name, entry in (self.manifest.get("columns") or {}).items():
+            array = self.array(entry["array"])
+            values = np.asarray(array[t if len(array) > 1 or len(self.traits) == 1 else 0])
+            if entry.get("labels"):
+                labels = np.array([*entry["labels"], None], dtype=object)      # -1: none
+                values = labels[values]
+            out[name] = values
+        return out
+
     def frame(self, trait: str) -> pd.DataFrame:
         """The table of a trait with the model it was tested with."""
         if trait in self.logistic:
             return self.logistic_frame(trait)
-        return self.score_frame(trait) if self.family_of(trait) else self.linear_frame(trait)
+        return self.score_frame(trait) if self.family_of(trait) else self.linear_frame(trait).assign(**self.columns(trait))
 
     def firth(self) -> pd.DataFrame:
         path = self.path / "firth.tsv"

@@ -63,6 +63,9 @@ def main(argv=None):
     if tokens[:1] == ["local"]:
         from .local.cli import main as local_main
         return local_main(tokens[1:])
+    if tokens[:1] == ["factor"]:
+        from .factor.cli import main as factor_main
+        return factor_main(tokens[1:])
     if tokens[:1] == ["propagate"]:
         from .propagate.cli import main as propagate_main
         return propagate_main(tokens[1:])

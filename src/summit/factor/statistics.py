@@ -1,0 +1,123 @@
+"""The association statistics of factors, from those of their traits.
+
+For a variant let b be its effects on the traits, on the scale of standardized traits, with noise covariance N = D C D (D the standard
+errors, C the overlapping covariance of the GWAS). Under the factor model b = L f + d, where f are the effects on the factors and d
+those on single traits, with covariance k S over the variants. The estimate of f is W'b with
+
+    W = O^-1 L (L' O^-1 L)^-1,     O = N + k S,
+
+for the standard errors of a typical variant, and one W serves the whole genome. Since W'L = 1, the statistic of a factor does not
+respond to effects through the other factors. Its variance is W'N W, with the standard errors of the variant itself.
+
+Two more numbers say what an association means.
+
+- Without one trait: the statistic is formed again without each trait in turn, and the largest P value is kept. A variant that acts on
+  at most one trait, and on the traits together only through the other factors, leaves noise when that trait is left out. A small value
+  therefore means that at least two traits are associated with the variant. It does not say that one causal variant is behind both.
+- Heterogeneity: the distance of b from the nearest L f, in units of the noise and of the errors of the loadings.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.stats import chi2
+
+LOST = 1e-6                                          # of the information on a factor that has to remain without a trait
+
+
+@dataclass
+class Weights:
+    """W for all traits, and without each group of traits (NaN where the others do not determine the factor)."""
+    all: np.ndarray                                  # traits x factors
+    without: np.ndarray                              # groups x traits x factors, 0 for the traits left out
+
+
+def weights(L: np.ndarray, S: np.ndarray, noise: np.ndarray, k: float, groups: list) -> Weights:
+    """L: loadings on the scale of the traits' effects. noise: N for a typical variant. k: genetic variance per variant over that of G.
+    groups: the positions of the traits that are left out together."""
+    O = noise + k * S
+    full, information = _joint(L, O)
+    without = np.zeros((len(groups), *L.shape))
+    for g, left in enumerate(groups):
+        keep = np.setdiff1d(np.arange(len(L)), left)
+        found, remains = _joint(L[keep], O[np.ix_(keep, keep)])
+        without[g, keep] = np.where(remains > LOST * information, found, np.nan)
+    return Weights(full, without)
+
+
+def _joint(L: np.ndarray, O: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(W, information on each factor beyond the others). A factor that the traits do not determine has no weights."""
+    solved = np.linalg.solve(O, L)
+    inner = L.T @ solved
+    size = np.sqrt(np.maximum(np.diag(inner), 0.0))
+    if not np.all(size > 0):
+        some = size > 0
+        W, information = np.full(L.shape, np.nan), np.zeros(L.shape[1])
+        if some.any():
+            W[:, some], information[some] = _joint(L[:, some], O)
+        return W, information
+    values, vectors = np.linalg.eigh(inner / np.outer(size, size))
+    values = np.maximum(values, 1e-14)
+    inverse = (vectors / values) @ vectors.T / np.outer(size, size)
+    return solved @ inverse, 1.0 / np.diag(inverse)
+
+
+@dataclass
+class Found:
+    effect: np.ndarray                               # variants x factors
+    se: np.ndarray
+    without: np.ndarray                              # smallest statistic without a group of traits, variants x factors
+    left_out: np.ndarray                             # the group that gives it
+    heterogeneity: np.ndarray                        # P value, variants
+
+
+def combine(b: np.ndarray, se: np.ndarray, C: np.ndarray, w: Weights, L: np.ndarray, L_variance: np.ndarray | None) -> Found:
+    """Statistics of the factors for variants with effects b and standard errors se (variants x traits). L_variance: covariance of the
+    loadings (traits x factors, traits x factors)."""
+    effect, error = _statistic(b, se, C, w.all)
+    z = effect / error
+    without, left_out = np.full(z.shape, np.inf), np.zeros(z.shape, dtype=np.int16)
+    for g, W in enumerate(w.without):
+        value, spread = _statistic(b, se, C, np.nan_to_num(W))
+        with np.errstate(invalid="ignore", divide="ignore"):
+            other = np.where(np.isnan(W).any(axis=0), 0.0, value / spread)
+        nearer = np.abs(other) < np.abs(without)
+        without, left_out = np.where(nearer, other, without), np.where(nearer, g, left_out)
+    return Found(effect, error, without, left_out, heterogeneity(b, se, C, L, L_variance))
+
+
+def noise_variance(se: np.ndarray, C: np.ndarray, W: np.ndarray) -> np.ndarray:
+    """The variance of W'b, variants x factors, for errors with the standard deviations se (variants x traits) and the correlations C."""
+    out = np.empty((len(se), W.shape[1]))
+    for f in range(W.shape[1]):
+        u = se * W[:, f]
+        out[:, f] = np.einsum("va,va->v", u @ C, u)
+    return out
+
+
+def _statistic(b, se, C, W) -> tuple[np.ndarray, np.ndarray]:
+    return b @ W, np.sqrt(noise_variance(se, C, W))
+
+
+def heterogeneity(b: np.ndarray, se: np.ndarray, C: np.ndarray, L: np.ndarray, L_variance: np.ndarray | None) -> np.ndarray:
+    """P value of Q, the generalized least-squares distance of the effects from L f, with one degree of freedom for each trait less one
+    for each factor. The errors of the loadings add f'Var(L)f to the noise, with the squares of f less their own variance."""
+    K, F = L.shape
+    if K <= F:
+        return np.full(len(b), np.nan)
+    z, X = b / se, L[None] / se[:, :, None]
+    noise = np.broadcast_to(C, (len(b), K, K))
+    if L_variance is not None:
+        solved = np.linalg.solve(C, X)
+        inner = np.linalg.inv(np.einsum("vaf,vag->vfg", X, solved))
+        f = np.einsum("vfg,vg->vf", inner, np.einsum("vaf,va->vf", solved, z))
+        square = np.einsum("vf,vg->vfg", f, f)
+        true = np.maximum(np.einsum("vff->vf", square) - np.einsum("vff->vf", inner), 0.0)
+        shrink = np.sqrt(true / np.maximum(np.einsum("vff->vf", square), 1e-300))
+        square = square * shrink[:, :, None] * shrink[:, None]
+        noise = noise + np.einsum("vfg,afbg->vab", square, L_variance.reshape(K, F, K, F)) / (se[:, :, None] * se[:, None])
+    solved = np.linalg.solve(noise, np.concatenate([X, z[:, :, None]], axis=2))
+    inner, cross = np.einsum("vaf,vag->vfg", X, solved[:, :, :F]), np.einsum("vaf,va->vf", X, solved[:, :, F])
+    Q = np.einsum("va,va->v", z, solved[:, :, F]) - np.einsum("vf,vf->v", cross, np.linalg.solve(inner, cross[:, :, None])[:, :, 0])
+    return chi2.sf(Q, K - F)

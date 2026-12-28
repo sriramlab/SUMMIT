@@ -150,6 +150,17 @@ def delete_one_se(full: np.ndarray, replicates: np.ndarray, sizes: np.ndarray) -
     return np.sqrt(np.sum(w * w / (1.0 - w) * (pseudo - center) ** 2, axis=0))
 
 
+def block_contributions(full: np.ndarray, replicates: np.ndarray, sizes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The parts of ``delete_one`` of each block, for replicates of shape (B, ...): the block's own estimate (the pseudovalue), and its
+    contribution, whose squares and products over the blocks sum to the variances and covariances. Every block needs a positive size."""
+    replicates = np.asarray(replicates, dtype=np.float64)
+    w = (np.asarray(sizes, dtype=np.float64) / np.sum(sizes)).reshape((-1,) + (1,) * (replicates.ndim - 1))
+    if not np.all(w > 0):
+        raise ValueError("every block must have a positive size")
+    own = (np.asarray(full, dtype=np.float64)[None] - (1.0 - w) * replicates) / w
+    return own, w / np.sqrt(1.0 - w) * (own - np.sum(w * own, axis=0))
+
+
 def weighted_block_sizes(weights: np.ndarray, block_index: np.ndarray, n_blocks: int) -> np.ndarray:
     """SNPs of each block that have weight in some annotation (SNPs x annotations).
 
