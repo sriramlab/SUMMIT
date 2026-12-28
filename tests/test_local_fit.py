@@ -204,14 +204,31 @@ def test_the_outputs_can_be_described_and_checked(study, tmp_path, capsys):
     assert summit("report", study[0] / "ld", "--release-check") == 0 and summit("report", tmp_path / "d.local.json", "--release-check") == 0
 
 
-def test_ld_of_other_people_needs_a_word(study, tmp_path, capsys):
+def test_ld_of_other_people(study, tmp_path, capsys):
+    """It needs a word, and A/T variants, here one with a strong effect, are left out unless they are said to be on the same strand."""
+    from summit.gwas.bundle import Bundle
+    causal = SHARED * SIZE + 25
+    for name in ("g.bed", "g.fam"):
+        (tmp_path / name).write_bytes((study[0] / name).read_bytes())
+    lines = (study[0] / "g.bim").read_text().splitlines()
+    lines[causal] = lines[causal].replace("\tA\tG", "\tA\tT")
+    (tmp_path / "g.bim").write_text("\n".join(lines) + "\n")
+    frame = Bundle(study[0] / "gwas.sumstats").linear_frame("a").rename(columns={"POS": "BP"})
+    frame.loc[causal, ["A1", "A2"]] = frame.loc[causal, ["A1", "A2"]].replace("G", "T")
+    frame.to_csv(tmp_path / "a.txt", sep="\t", index=False)
     (tmp_path / "keep.txt").write_text("".join(f"fp{i} p{i}\n" for i in range(3000)))
-    assert summit("local", "matrix", "--geno", study[0] / "g", "--regions", study[0] / "regions.txt", "--keep", tmp_path / "keep.txt",
+    assert summit("local", "matrix", "--geno", tmp_path / "g", "--regions", study[0] / "regions.txt", "--keep", tmp_path / "keep.txt",
                   "--out", tmp_path / "other", "--quiet") == 0
-    tokens = ("local", "fit", "--ld", tmp_path / "other", "--sumstats", study[0] / "gwas.sumstats", "--out", tmp_path / "o", "--quiet")
-    assert summit(*tokens) == 2
+    tokens = ("local", "fit", "--ld", tmp_path / "other", "--sumstats", tmp_path / "a.txt", "--quiet", "--out")
+    assert summit(*tokens, tmp_path / "o") == 2
     assert "--reference-ld" in capsys.readouterr().err
-    assert summit(*tokens, "--reference-ld") == 0
+    found = {}
+    for out, more in (("left", ()), ("kept", ("--keep-ambiguous",))):
+        assert summit(*tokens, tmp_path / out, "--reference-ld", *more) == 0
+        found[out] = pd.read_csv(tmp_path / f"{out}.local_h2.tsv", sep="\t").H2[SHARED]
+        assert json.loads((tmp_path / f"{out}.local.json").read_text())["traits"][0]["ambiguous_left_out"] == (out == "left")
+    truth = study[1][SHARED, 0, 0]
+    assert found["left"] < 0.9 * found["kept"] and found["kept"] == pytest.approx(truth, rel=0.2)
 
 
 def test_a_trait_with_missing_values_uses_the_same_reference(study, result, tmp_path):

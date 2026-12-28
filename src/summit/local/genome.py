@@ -150,13 +150,12 @@ class Work:
                 z[np.ix_(gone, traits)] = given[:, :traits.size]
                 less = V[gone].T @ (plain[gone] - given[:, traits.size:])
                 lost[:, k] = less[:, :MADE_UP] / root_of, less[:, MADE_UP:] / root_of ** 2
-        # with a the made-up part of a direction and l_i what it loses in group i, the mean of (a - l_i)(a - l_j) where that of a a is 1
-        shares = [1.0 - np.einsum("kt,ikt->ki", along, l)[:, :, None] / MADE_UP - np.einsum("kt,ikt->ki", along, l)[:, None] / MADE_UP
-                  + np.einsum("ikt,jkt->kij", l, l) / MADE_UP for l in lost]
-        if noise is not None:                        # each group has the variance 1, so only the distance of two matters
-            squares = np.einsum("ikt,jkt->kij", lost[0], lost[0]) / MADE_UP
-            own = np.einsum("kii->ki", squares)
-            shares[0] = 1.0 - 0.5 * (own[:, :, None] + own[:, None] - 2.0 * squares)
+        # the products of two groups less those of the made-up directions themselves, which would only add their own chance
+        kept = along - lost
+        shares = 1.0 + (np.einsum("nikt,njkt->nkij", kept, kept) - np.square(along).sum(axis=1)[:, None, None]) / MADE_UP
+        if noise is not None:                        # the draw gives the noise of each group the variance 1
+            own = np.einsum("kii->ki", shares[0])
+            shares[0] += 1.0 - 0.5 * (own[:, :, None] + own[:, None])
         return z, which.ravel(), estimates.Shares.of(*np.nan_to_num(shares), region.values + region.outside), absent.mean(axis=0)
 
     def _without_others(self, r: int, others: list) -> tuple[np.ndarray, bool]:

@@ -37,6 +37,11 @@ same files. The fit adds the error that the difference between the two groups of
 strong signals. With `--reference-ld` the LD comes from other people, such as a reference panel. That
 error is then larger. The panel should have the same ancestry as the GWAS and at least about 5,000 people.
 
+With `--reference-ld`, A/T and C/G variants are left out by default, because their alleles do not show whether the GWAS and the panel report the same
+strand. They are about 7% of the variants of a typical genotyping array. A region whose strongest signal is at such a variant then loses the part of the signal that
+the other variants do not carry, and the standard error does not include this loss. Give `--keep-ambiguous` when both files are on the same strand. The same
+holds for any causal variant without a statistic.
+
 All variants are used, however rare. A region of p variants takes about 4p² bytes, and the time grows
 with the number of people and with p². The genome can be split into parts that run side by side or on different machines and write into
 the same directory:
@@ -141,3 +146,4 @@ pairs is small. `--device cuda` runs the fits of the strong effects on a GPU ([G
 | `--sumstats FILE ...` | outputs of `summit sumstats`, or tables with one trait each |
 | `--trait NAME` | the traits to use (default all) |
 | `--reference-ld` | the LD comes from other people than the statistics |
+| `--keep-ambiguous` | with `--reference-ld`, use A/T and C/G variants as their alleles are listed; the default leaves them out |

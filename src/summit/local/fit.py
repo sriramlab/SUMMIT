@@ -54,8 +54,9 @@ def read_statistics(reference: Reference, sources: dict, *, other_people: bool, 
         few = float((n < SAME_SAMPLE * people[t]).mean())
         records.append(dict(trait=name, source=source, people=int(people[t]), variants=len(table),
                             without_statistics=len(variants) - len(table), other_allele=counts["n_turned"],
-                            allele_mismatch=counts["n_allele_mismatch"], measured_in_fewer=few))
-        log.info(f"{name}: {len(table)} of the {len(variants)} variants in {source}, N {people[t]:.0f}")
+                            allele_mismatch=counts["n_allele_mismatch"], ambiguous_left_out=counts["n_ambiguous_dropped"], measured_in_fewer=few))
+        log.info(f"{name}: {len(table)} of the {len(variants)} variants in {source}, N {people[t]:.0f}"
+                 + (f"; {counts['n_ambiguous_dropped']} A/T and C/G variants left out" if counts["n_ambiguous_dropped"] else ""))
         if few > 0.01:
             log.warn(f"{name}: {few:.1%} of the variants have less than {SAME_SAMPLE:.0%} of the largest N; the noise of variants "
                      "measured in different people is less correlated than the LD says")
@@ -93,7 +94,8 @@ def run_fit(args) -> dict:
         if args.reference_ld and reference.people < FEW_PEOPLE:
             log.warn(f"{reference.people} people show the LD of others roughly, and the standard errors here are too small; use the LD of "
                      "several thousand people")
-        found = read_statistics(reference, sources, other_people=args.reference_ld, keep_ambiguous=not args.reference_ld, log=log)
+        found = read_statistics(reference, sources, other_people=args.reference_ld, log=log,
+                                keep_ambiguous=args.keep_ambiguous or not args.reference_ld)
         genome = Genome(reference, found.z, ld_error=ld_error(found.people, reference.people, args.reference_ld), threads=_threads(),
                         xp=_arrays(args.device), folder=os.path.dirname(os.path.abspath(args.out)), log=log)
         local = list(genome.fit())

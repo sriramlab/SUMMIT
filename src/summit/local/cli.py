@@ -31,6 +31,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="summary statistics: summit sumstats outputs, as PREFIX.sumstats[:TRAIT], or text tables with one trait each")
     f.add_argument("--trait", action="append", metavar="NAME", help="trait(s); repeat or separate with commas (default: all)")
     f.add_argument("--reference-ld", action="store_true", help="the LD comes from other people than --sumstats (by default those of --sumstats are among them)")
+    f.add_argument("--keep-ambiguous", action="store_true",
+                   help="with --reference-ld, use A/T and C/G variants as their alleles are listed. They are left out by default, because the "
+                        "alleles do not show the strand; keep them when both files are on the same strand")
     f.add_argument("--device", type=device_name, default="cpu", help=DEVICE_HELP)
     f.set_defaults(run=_fit)
     for step in (m, f):
