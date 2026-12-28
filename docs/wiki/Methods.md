@@ -1626,8 +1626,9 @@ and scaled to a covariance, without the share of the genome's `s_ij`. Under the 
 without the terms in `m_i'm_j`, whose expectation is then 0. How far a sum of products strays depends on the size of its factors, which the region shows
 in the sums of squares `Σ_k w_k x_ik²` and `Σ_k w_k x_jk²`. The P value is therefore conditional on these two, each less its regression on the sum of products
 (shared noise moves them together). The law also needs the variance of each trait's small effects in the region. It is the shrunken value for the trait's own
-estimate less the regression of that estimate on the sum of products, so that an excursion of the shared noise is not taken for unrelated effects of both traits. Where the
-traits are strongly correlated in the region, the conditional law gives more power than the plain law of the sum. Its tails come from
+estimate less the regression of that estimate on the sum of products, so that an excursion of the shared noise is not taken for unrelated effects of both traits. The regression and
+the sampling variance depend on these variances themselves and are computed in turns. P values below about 0.05 are averaged over the distribution of the two variances
+given the data. Where the traits are strongly correlated in the region, the conditional law gives more power than the plain law of the sum. Its tails come from
 the double saddlepoint approximation of [Skovgaard](https://doi.org/10.2307/3214212). In a region whose products come from only a few directions
 the plain law is used.
 

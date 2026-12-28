@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.special import log_ndtr, logsumexp, ndtri_exp
 
 from .signals import Signals
 
@@ -29,6 +30,8 @@ BOUNDS = np.exp(np.linspace(np.log(0.1), np.log(1000.0), 46))    # of the eigenv
 LARGEST, GROUPS = 16, 24                             # directions that enter `score` one by one, and groups of the others
 FEW = 6                                              # directions' worth of products from which `score` uses the sums of squares
 SPREADS = 4.0 ** np.arange(-2, 5)                    # variances of the regions around the genome that `pool` mixes, in sampling variances
+REFINED = 2.0                                        # `score` allows for the error of the variances beyond this
+TURNS = 4                                            # of `Pairs.unrelated`
 TRIM = 30.0                                          # squared statistics of a direction left out before any fit
 
 
@@ -113,11 +116,10 @@ class Moments:
 def regional(x, spent: Spent, values, outside, C, S, test: bool = False):
     """The covariance of the small effects of one region as its own data give it, and the variance of that estimate if S held here
     (for `pool`: a variance that grew with the estimate would pull large values down). With `test` also what `estimate` needs for the P
-    value: [i, j] the sum of squares of trait i with the weights that the products of i and j have, on the same scale, and the
-    regression of the estimate for trait i alone on that for i and j when the two have unrelated effects."""
+    value: [i, j] the sum of squares of trait i with the weights that the products of i and j have, on the same scale."""
     c, s = np.diag(C), np.diag(S)
     P, part = len(C), spent.part * (1.0 - np.eye(len(C)))
-    top, information, squares, moves, varies = np.zeros((5, P, P))
+    top, information, squares = np.zeros((3, P, P))
     step = max(1, (1 << 22) // (P * P))              # directions at a time, for many traits
     for a in range(0, values.size, step):
         w, o, y = values[a: a + step], outside[a: a + step], x[a: a + step]
@@ -132,10 +134,7 @@ def regional(x, spent: Spent, values, outside, C, S, test: bool = False):
         information += (weight * w[:, None, None]).sum(axis=0)
         if test:
             squares += np.einsum("kij,ki->ij", weight, y * y + spent.spread[a: a + step])
-            moves += 2.0 * np.einsum("kij,ki,kij->ij", weight, np.einsum("kii->ki", weight) * own, noise)
-            varies += (weight ** 2 * (own[:, :, None] * own[:, None, :] + noise ** 2)).sum(axis=0)
-    out = top / information, 1.0 / information
-    return (*out, squares / information, moves * information / (varies * np.diag(information)[:, None])) if test else out
+    return (top / information, 1.0 / information) + ((squares / information,) if test else ())
 
 
 @dataclass
@@ -193,42 +192,101 @@ def pool(B: np.ndarray, V: np.ndarray, S: float) -> Law:
     return Law(np.float64(centre), scales, share)
 
 
-def score(value, normal, share, squares, values, outside, C, S, small) -> np.ndarray:
+@dataclass
+class Pairs:
+    """The pairs i < j of the traits of a region, over the directions (first axis): those with the largest eigenvalues one by one and the
+    others in groups of similar ones."""
+    i: np.ndarray
+    j: np.ndarray
+    n: np.ndarray                                    # directions of a group
+    w: np.ndarray                                    # eigenvalues
+    still: np.ndarray                                # directions x traits: variance without the small effects of the region
+    noise: np.ndarray                                # directions x pairs: covariance when these are unrelated
+    alone: np.ndarray                                # directions x traits: weights of the squares in `regional`
+    weight: np.ndarray                               # directions x pairs: weights of the products there
+
+    @classmethod
+    def of(cls, values, outside, C, S) -> "Pairs":
+        order = np.argsort(-values, kind="stable")
+        few = min(LARGEST, values.size)
+        groups = [order[k: k + 1] for k in range(few)] + [g for g in np.array_split(order[few:], GROUPS) if g.size]
+        n = np.array([g.size for g in groups], dtype=float)[:, None]
+        w, o = (np.array([a[g].mean() for g in groups])[:, None] for a in (values, outside))
+        i, j = np.triu_indices(len(C), 1)
+        still = np.diag(C) + o * np.diag(S)
+        assumed, noise = still + w * np.diag(S), C[i, j] + o * S[i, j]
+        alone, weight = 0.5 * w / assumed ** 2, w / (assumed[:, i] * assumed[:, j] + (noise + w * S[i, j]) ** 2)
+        return cls(i, j, n, w, still, noise, alone / (n * w * alone).sum(axis=0), weight / (n * w * weight).sum(axis=0))
+
+    def variances(self, first, second, use=slice(None)) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Of the statistics of i and of j, and their covariance, for the pairs `use` when the small effects of i and j have the variances
+        `first` and `second`."""
+        one, two = self.still[:, self.i[use]] + self.w * first, self.still[:, self.j[use]] + self.w * second
+        most = 0.999 * np.sqrt(one * two)
+        return one, two, np.clip(self.noise[:, use], -most, most)
+
+    def unrelated(self, own, laws: Law) -> tuple[np.ndarray, np.ndarray]:
+        """[i, j]: the variance of the small effects of trait i for the test with j, given that the two have unrelated effects, and its
+        standard error.
+
+        Shared noise moves a trait's own estimate along with the products, and a variance raised by the very products under test would
+        make them look less likely than they are. It comes from the part of the estimate that does not move with them. How far it moves
+        depends on the variances themselves, so this takes turns."""
+        P = len(own)
+        out, error = np.tile(np.maximum(laws.centre, 0.0)[:, None], (1, P)), np.zeros((P, P))
+        for _ in range(TURNS):
+            one, two, noise = self.variances(out[self.i, self.j], out[self.j, self.i])
+            products = (self.n * self.weight ** 2 * (one * two + noise ** 2)).sum(axis=0)
+            for a, b, own_part in ((self.i, self.j, one), (self.j, self.i, two)):
+                moves = 2.0 * (self.n * self.weight * self.alone[:, a] * own_part * noise).sum(axis=0)
+                squares = 2.0 * (self.n * self.alone[:, a] ** 2 * own_part ** 2).sum(axis=0)
+                rest = np.maximum(1.0 - moves ** 2 / (products * squares), 1e-3)
+                law = Law(laws.centre[a], laws.scales[a], laws.share[a])
+                found, doubt, _ = law.given(own[a, a] - moves / products * own[a, b], rest * squares)
+                out[a, b], error[a, b] = np.maximum(found, 0.0), np.sqrt(np.maximum(doubt, 0.0))
+        return out, error
+
+
+def score(value, null, slope, share, squares, pairs: Pairs, small, error) -> np.ndarray:
     """The standard normal score of `value` when the small effects of the two traits are unrelated in the region.
 
-    The value is then a normal part (variance `normal`) and `share` times the estimate of `regional`, a weighted sum of products of
-    two normal variables over the directions. How far such a sum strays depends on the size of the two factors, which the region
-    itself shows, so the law is the one given the sums of squares of both traits (`squares`, from `regional`), each less its regression
-    on the sum of products: with shared noise a sum of squares moves with the products, and that part says nothing about the scale.
-    small: [i, j] the variance of the small effects of trait i in the test with trait j (see `estimate`). Tail probabilities are
-    saddlepoint approximations (r*). The directions with the largest eigenvalues enter one by one and the others in groups of similar
-    ones."""
-    order = np.argsort(-values, kind="stable")
-    alone = min(LARGEST, values.size)
-    groups = [order[k: k + 1] for k in range(alone)]
-    groups += [g for g in np.array_split(order[alone:], GROUPS) if g.size]
-    n = np.array([g.size for g in groups], dtype=float)[:, None]
-    w, o = (np.array([a[g].mean() for g in groups])[:, None] for a in (values, outside))
-    i, j = np.triu_indices(len(C), 1)
-    c, s = np.diag(C), np.diag(S)
-    assumed = c + (w + o) * s
-    noise = C[i, j] + o * S[i, j]
-    one, two = (c[a] + o * s[a] + w * small[a, b] for a, b in ((i, j), (j, i)))
-    noise = np.clip(noise, -0.999 * np.sqrt(one * two), 0.999 * np.sqrt(one * two))
-    weight = w / (assumed[:, i] * assumed[:, j] + (noise + w * S[i, j]) ** 2)
-    a = share[i, j] * weight / (n * w * weight).sum(axis=0)
-    each = n * a * a * (one * two + noise ** 2)      # variance of the products of a group
-    products = each.sum(axis=0)
-    sd = np.sqrt(np.maximum(normal[i, j] + products, 1e-300))
-    a, x = a / sd, value[i, j] / sd + (n * a / sd * noise).sum(axis=0)
-    given = share[i, j] * np.stack([squares[i, j], squares[j, i]]) / sd
-    # the sums of squares say something when there are products to speak of, in more than a few directions
-    enough = (products > 1e-3 * sd ** 2) & (products ** 2 > FEW * (each * each / n).sum(axis=0))
-    out, found = np.zeros_like(C), np.empty(i.size)
-    for at, known in ((np.flatnonzero(enough), True), (np.flatnonzero(~enough), False)):
-        if at.size:
-            found[at] = _saddlepoint(x[at], normal[i, j][at] / sd[at] ** 2, a[:, at], noise[:, at], one[:, at], two[:, at], n,
-                                     given[:, at] if known else None)
+    The value is then a normal part and `share` times the estimate of `regional`, a weighted sum of products of two normal variables
+    over the directions. The normal part has the variance `null` + slope_i small_ji + slope_j small_ij. How far the sum strays depends
+    on the size of the two factors, which the region itself shows, so the law is the one given the sums of squares of both traits
+    (`squares`, from `regional`), each less its regression on the sum of products: with shared noise a sum of squares moves with the
+    products, and that part says nothing about the scale. Tail probabilities are saddlepoint approximations (r*).
+
+    small, error: as Pairs.unrelated gives them. A P value that is small at these variances is averaged over their distribution,
+    for which five points stand (exact for polynomials of the third degree)."""
+    i, j, n = pairs.i, pairs.j, pairs.n
+
+    def at(first, second, use):
+        one, two, noise = pairs.variances(first, second, use)
+        k, l = i[use], j[use]
+        normal, a = null[k, l] + slope[k] * second + slope[l] * first, share[k, l] * pairs.weight[:, use]
+        each = n * a * a * (one * two + noise ** 2)  # variance of the products of a group
+        products = each.sum(axis=0)
+        sd = np.sqrt(np.maximum(normal + products, 1e-300))
+        a, x = a / sd, value[k, l] / sd + (n * a / sd * noise).sum(axis=0)
+        given = share[k, l] * np.stack([squares[k, l], squares[l, k]]) / sd
+        # the sums of squares say something when there are products to speak of, in more than a few directions
+        enough = (products > 1e-3 * sd ** 2) & (products ** 2 > FEW * (each * each / n).sum(axis=0))
+        found = np.empty(use.size)
+        for part, known in ((np.flatnonzero(enough), True), (np.flatnonzero(~enough), False)):
+            if part.size:
+                found[part] = _saddlepoint(x[part], normal[part] / sd[part] ** 2, a[:, part], noise[:, part], one[:, part], two[:, part],
+                                           n, given[:, part] if known else None)
+        return found
+
+    found = at(small[i, j], small[j, i], np.arange(i.size))
+    far = np.flatnonzero(np.abs(found) > REFINED)
+    if far.size:
+        side, k, l, step = np.sign(found[far]), i[far], j[far], 3.0 ** 0.5 * np.array([[1.0], [-1.0], [0.0], [0.0]])
+        first, second = small[k, l] + step * error[k, l], small[l, k] + step[::-1] * error[l, k]
+        points = at(np.maximum(first, 0.0).ravel(), np.maximum(second, 0.0).ravel(), np.tile(far, 4)).reshape(4, -1)
+        logs = np.log([[1 / 3]] + 4 * [[1 / 6]]) + log_ndtr(-side * np.vstack([found[far], points]))
+        found[far] = -side * ndtri_exp(np.minimum(logsumexp(logs, axis=0), -1e-12))
+    out = np.zeros_like(value)
     out[i, j] = out[j, i] = found
     return out
 
@@ -337,7 +395,7 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, do
     `regional` gives for a test; between: the mean square of the regions' distances from the centre of all (`Law.spread`); laws: those
     of the variances of the traits; ld_error: summit.local.fit.ld_error (C has the part of it that is noise in all directions)."""
     m, spread, both = signals.total, spent.spread, spent.both
-    own, own_variance, squares, slope = own
+    own, own_variance, squares = own
     c, s, r = np.diag(C), np.diag(S), np.maximum(np.diag(small), 0.0)
     traits = np.arange(len(C))
     total = values.sum()
@@ -365,15 +423,11 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, do
     alone = 0.0 if ld_error is None else 4.0 * np.diag(ld_error) * A ** 2
     A, Ao = A + spread.sum(0), Ao + (spread * outside[:, None]).sum(0)
     noise[traits, traits] = 4.0 * c * A + 4.0 * s * Ao + alone + (0.0 if signals.unsure is None else signals.unsure)
-    # The variances of unrelated small effects. Shared noise moves a trait's own estimate along with the products, and a variance raised
-    # by the very products under test would make them look less likely than they are. It comes from the part that does not move with them
-    laws = Law(laws.centre[:, None], laws.scales[:, None], laws.share[:, None])
-    apart = np.maximum(laws.given(np.diag(own)[:, None] - slope * own, np.diag(own_variance)[:, None])[0], 0.0)
-    background = Ab[:, None] * apart.T + Ab[None] * apart
+    pairs = Pairs.of(values, outside, C, S)
     size = float((values * values).sum())
     variance = noise + (np.outer(r, r) + small ** 2) * size + left ** 2 * doubt
     use = (between + S ** 2) / (between + S ** 2 + own_variance)
-    standard = score(strong + left * use * own, null + background, left * use, squares, values, outside, C, S, apart)
+    standard = score(strong + left * use * own, null, Ab, left * use, squares, pairs, *pairs.unrelated(own, laws))
     n, o = values.size, float(outside.sum())
     everywhere = u.T @ u - C * n - S * o
     h = np.maximum(np.diag(everywhere), 0.0)

@@ -236,8 +236,10 @@ def test_the_score_holds_when_the_variance_of_the_small_effects_is_wrong_and_gai
         for _ in range(400):
             y = rng.standard_normal(none.shape) @ np.linalg.cholesky(C).T
             y += np.sqrt(small * values)[:, None] * (rng.standard_normal(none.shape) @ np.linalg.cholesky(in_pairs(correlation)).T)
-            own, _, squares, _ = estimates.regional(y, spent, values, outside, C, S, test=True)
-            found = estimates.score(own, np.zeros((P, P)), np.ones((P, P)), squares, values, outside, C, S, np.full((P, P), small * assumed))
+            own, _, squares = estimates.regional(y, spent, values, outside, C, S, test=True)
+            zero, ones = np.zeros((P, P)), np.ones((P, P))
+            found = estimates.score(own, zero, np.zeros(P), ones, squares, estimates.Pairs.of(values, outside, C, S),
+                                    small * assumed * ones, zero)
             out.append(found[np.arange(0, P, 2), np.arange(1, P, 2)])
         p = 2.0 * stats.norm.sf(np.abs(out))
         return (p < 0.05).mean(), (p < 0.001).mean()
@@ -268,7 +270,7 @@ def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
         big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
         spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
         none = np.zeros((120, 120))
-        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none, none), none,
+        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none), none,
                                _same_everywhere(np.zeros(120)))
         scores.append(e.score[np.arange(60), np.arange(60, 120)])
     p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
