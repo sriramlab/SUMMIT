@@ -1627,7 +1627,7 @@ The statistic is `g_ij` plus the region's own estimate of the covariance of the 
 and scaled to a covariance, without the share of the genome's `s_ij`. Under the hypothesis `g_ij` is close to normal, and its variance is the one above
 without the terms in `m_i'm_j`, whose expectation is then 0. It is not independent of the sum of products. A fit that takes only a part of what a direction shows
 leaves an `x_j` that still points along `m_j`. Given trait j and with a the scale of the sum, the statistic has the part `Σ_k u_ik (m_jk + a w_k x_jk)`, and the
-variance has twice the product of the two terms as well, `2a Σ_k w_k m_jk x_jk Var(u_ik)`, and the same with the traits exchanged. How far a sum of products strays depends on the size of its factors, which the region shows
+variance has twice the product of the two terms as well, `2a Σ_k w_k m_jk x_jk Var(u_ik)`, and the same with the traits exchanged. They are added when they are above 0. How far a sum of products strays depends on the size of its factors, which the region shows
 in the sums of squares `Σ_k w_k x_ik²` and `Σ_k w_k x_jk²`. The P value is therefore conditional on these two, each less its regression on the sum of products
 (shared noise moves them together). The law also needs the variance of each trait's small effects in the region. It is the shrunken value for the trait's own
 estimate less the regression of that estimate on the sum of products, so that an excursion of the shared noise is not taken for unrelated effects of both traits. The regression and

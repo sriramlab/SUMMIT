@@ -47,6 +47,9 @@ summit ldmatrix local --geno data/genome --covar covar.tsv --regions ld/cuts.ldr
   --part 3/20 --out ld/regions
 ```
 
+Parts also make better use of one machine with many cores when the regions are small, as with array data. Several parts at a time with
+`--threads 4` each are then much faster than one run with all cores.
+
 A run that stopped goes on where it was when the same command is given again. `--merge` in the place of `--part` reports whether all regions are there.
 
 ## The fit

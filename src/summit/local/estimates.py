@@ -32,7 +32,6 @@ FEW = 6                                              # directions' worth of prod
 SPREADS = 4.0 ** np.arange(-2, 5)                    # variances of the regions around the genome that `pool` mixes, in sampling variances
 REFINED = (1.5, 2.5)                                 # `score` allows for the error of the variances from the first on, fully from the second
 TURNS = 4                                            # of `Pairs.unrelated`
-MOST_LESS = 0.75                                     # share of its variance that the first part of an estimate can lose to the second
 TRIM = 30.0                                          # squared statistics of a direction left out before any fit
 
 
@@ -441,12 +440,13 @@ def estimate(u, signals: Signals, spent: Spent, values, outside, C, S, small, do
     use = (between + S ** 2) / (between + S ** 2 + own_variance)
     # Where a fit took only a part of a direction, the rest still points along it, and the products x_i x_j move with the first part of
     # the estimate: given trait j, the sum over the directions of u_i (m_j + share W x_j) has twice the product of the two in its variance.
+    # Below 0 it is noise in the fit of a clear signal, and the variance stays as it is.
     own_part, mixed = along
     moves = own_part[0] * c[:, None] + own_part[1] * s[:, None]
     moves = moves + moves.T + C * (mixed[0] + mixed[0].T) + S * (mixed[1] + mixed[1].T)
     share = left * use
-    standard = score(strong + share * own, null + np.maximum(2.0 * share * moves, -MOST_LESS * null),
-                     Ab + np.maximum(2.0 * share * own_part[2], -MOST_LESS * Ab), share, squares, pairs, *pairs.unrelated(own, laws))
+    standard = score(strong + share * own, null + np.maximum(2.0 * share * moves, 0.0),
+                     Ab + np.maximum(2.0 * share * own_part[2], 0.0), share, squares, pairs, *pairs.unrelated(own, laws))
     n, o = values.size, float(outside.sum())
     everywhere = u.T @ u - C * n - S * o
     h = np.maximum(np.diag(everywhere), 0.0)
