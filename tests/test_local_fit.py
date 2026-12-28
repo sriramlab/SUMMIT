@@ -1,5 +1,6 @@
 """summit fit local from genotypes to tables."""
 import json
+import os
 
 import numpy as np
 import pandas as pd
@@ -173,3 +174,20 @@ def test_a_signal_in_ld_with_several_regions_counts_once(tmp_path):
     _, h2, _ = fit(tmp_path, tmp_path / "x")
     block = h2[(h2.TRAIT == "a") & h2.REGION.isin([9, 10, 11, 12])]
     assert abs(block.STRONG.sum() - effect.var() / y.var()) < 0.03 and block.SIGNALS.sum() < 2.5
+
+
+@pytest.mark.skipif("cuda" not in os.environ.get("SUMMIT_TEST_DEVICE", ""), reason="needs SUMMIT_TEST_DEVICE=cuda")
+def test_a_gpu_gives_the_same_tables(study, result, tmp_path):
+    path = study[0]
+    device = os.environ["SUMMIT_TEST_DEVICE"].split("+")[0]
+    assert summit("ldmatrix", "local", "--geno", path / "g", "--regions", path / "regions.txt", "--out", tmp_path / "ld", "--device", device,
+                  "--quiet") == 0
+    one, two = reference.Reference(path / "ld"), reference.Reference(tmp_path / "ld")
+    for k in range(REGIONS):
+        a, b = one.region(k), two.region(k)
+        np.testing.assert_allclose(a.values, b.values, rtol=1e-4)
+        np.testing.assert_allclose((a.vectors * a.values) @ a.vectors.T, (b.vectors * b.values) @ b.vectors.T, atol=1e-4)
+    rg, h2, _ = fit(path, tmp_path / "x", "--device", device)
+    np.testing.assert_allclose(rg.COV, result[0].COV, atol=1e-5)
+    np.testing.assert_allclose(h2.H2, result[1].H2, atol=1e-5)
+    np.testing.assert_allclose(rg.P, result[0].P, rtol=0.02, atol=1e-6)
