@@ -125,6 +125,9 @@ OPTION_HELP = {
                         help="also write the model file OUT.model.npz (estimates, jackknife replicates and block "
                              "weights), which summit report --function and summit propagate read; with --matrix it "
                              "holds the genetic covariance matrix of the traits, on the SNPs that every trait keeps"),
+    "no_overlap": dict(action="store_true",
+                       help="with --matrix: the GWAS of different outputs or files have no people in common, so that the overlapping "
+                            "covariance of their traits is 0 and is not estimated"),
 }
 
 FLAG = dict(out="--out", threads="--num-threads", memory_gib="--memory-gib", seed="--seed", block_size="--block-size",

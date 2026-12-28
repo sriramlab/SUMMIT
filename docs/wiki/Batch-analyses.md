@@ -56,7 +56,8 @@ summit fit --sumstats gwas/traits.sumstats --trait ldl,hdl,tg --ldscores ld/refe
 
 Traits of one `summit sumstats` output use the overlapping covariance stored with them. Text files do not
 contain this value. SUMMIT then estimates the overlapping covariance from the summary statistics, which is less
-precise ([`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation)).
+precise ([`summit fit`](Heritability-and-genetic-correlation.md#genetic-correlation)). If the GWAS of different
+outputs or files have no people in common, `--no-overlap` sets the overlapping covariance of their traits to 0.
 
 For other sets of pairs, or a supplied overlapping covariance, write a table of
 pairs with one pair per row. Separate the fields with tabs, as in this example.

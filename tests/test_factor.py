@@ -412,6 +412,14 @@ def test_errors_of_the_loadings_on_other_factors_enter_the_standard_errors():
 
 def test_messages_of_the_statistics(gwas, tmp_path, capsys):
     tmp = gwas["tmp"]
+    # Noise of the model file that is known badly.
+    m = read_model(tmp / "f.model.npz")
+    m.extra["overlap_covariance_se"] = np.full((4, 4), 0.08)
+    write_model(tmp_path / "f.model.npz", m, overwrite=True)
+    table = tmp_path / "d.tsv"
+    Bundle(tmp / "plain.sumstats").linear_frame("d").to_csv(table, sep="\t", index=False)
+    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "abc"), f"d={table}", "--out", tmp_path / "w")
+    assert "standard error of 0.08" in "".join(capsys.readouterr())
     _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", f"{tmp / 'plain.sumstats'}:a", "--out", tmp_path / "x", "--quiet", status=2)
     assert "no trait b, c, d" in capsys.readouterr().err
     _run("factor", "sumstats", "--factor", tmp / "g.model.npz", "--sumstats", tmp / "plain.sumstats", "--out", tmp_path / "x", "--quiet", status=2)

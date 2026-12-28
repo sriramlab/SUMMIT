@@ -65,6 +65,22 @@ def test_classes_add_to_the_total(fits):
     np.testing.assert_allclose(parts, model.group_values("G", model.replicates), rtol=1e-12)
 
 
+def test_gwas_without_people_in_common(fits, capsys):
+    text = str(fits / "other.tsv")
+    from summit.gwas.bundle import Bundle
+    Bundle(fits / "gw.sumstats").linear_frame("c").to_csv(text, sep="\t", index=False)
+    run = ["fit", "--matrix", "--sumstats", f"{fits}/gw.sumstats:a", f"{fits}/gw.sumstats:b", text, "--ldscores", f"{fits}/ld", "--njack", "20", "--quiet",
+           "--write-model", "--out"]
+    assert main([*run, f"{fits}/apart", "--no-overlap"]) in (0, None) and main([*run, f"{fits}/unknown"]) in (0, None)
+    apart, unknown = (read_model(fits / f"{name}.model.npz") for name in ("apart", "unknown"))
+    c, se = apart.extra["overlap_covariance"], apart.extra["overlap_covariance_se"]
+    assert (c[:2, 2] == 0).all() and (se == 0).all()
+    np.testing.assert_allclose(c[0, 1], Bundle(fits / "gw.sumstats").overlap("a", "b")[0])
+    assert (unknown.extra["overlap_covariance_se"][:2, 2] > 0).all() and unknown.extra["overlap_covariance_se"][0, 1] == 0
+    assert main(["fit", "--sumstats", f"{fits}/gw.sumstats:a", text, "--ldscores", f"{fits}/ld", "--no-overlap", "--out", f"{fits}/x"]) == 2
+    assert "--no-overlap goes with --matrix" in capsys.readouterr().err
+
+
 def test_write_model_needs_the_matrix(fits, capsys):
     assert main(["fit", "--sumstats", f"{fits}/gw.sumstats:a", "--ldscores", f"{fits}/ld", "--write-model", "--out",
                  f"{fits}/x"]) == 2

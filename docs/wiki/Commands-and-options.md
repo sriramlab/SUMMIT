@@ -58,6 +58,7 @@ the previous form ([below](#options-of-the-previous-form)).
 |---|---|
 | `--method NAME` | estimator of `summit fit binary`, `pcgc` (default), `liability`, `pcgc-inverse`, `pcgc-basis` or `pcgc-ld` ([PCGC methods](PCGC-methods.md)) |
 | `--matrix` | in `summit fit`, h² of each trait and rg of every pair ([`summit fit`](Heritability-and-genetic-correlation.md#many-traits)) |
+| `--no-overlap` | with `--matrix` and in `summit fit factor`, the GWAS of different outputs or files have no people in common ([Batch analyses](Batch-analyses.md)) |
 | `--write-model` | also write the estimates and their jackknife replicates as `OUT.model.npz`, in `summit fit --matrix`, `summit fit gxe` and `summit fit genes` ([Reports](Reports.md#model-files)) |
 | `--njack N` | number of jackknife blocks (default 200; `chr` for `summit fit gxe`), or `chr` for one block per chromosome |
 | `--nxe-se auto\|on\|off` | in `summit sumstats gxe` and `summit fit gxe`, the [person-level term](Methods.md#person-level-variance) of the standard errors of N×E, the residual variance that depends on the context (default `auto`); `off` saves the time of two more phenotypes per trait and leaves the N×E standard errors blank ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |

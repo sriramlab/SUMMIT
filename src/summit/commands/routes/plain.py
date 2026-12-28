@@ -1,6 +1,8 @@
 """Routes without a keyword: LD scores, summary statistics, heritability and genetic correlation, and the commands themselves."""
 from __future__ import annotations
 
+import os
+
 from ...core import cli as core_cli
 from ..registry import VALIDATED, command, route
 from ..steps import Call, Context, FLAG, Step, find_relatives, is_rg_manifest, ld_header, ldscore_file, tokens_for
@@ -11,6 +13,8 @@ def _fit_sumstats(ctx: Context) -> list[Call]:
     a = ctx.args
     if a.write_model and not a.matrix:
         raise core_cli.CommandError("--write-model goes with --matrix: it writes the genetic covariance matrix of the traits")
+    if a.no_overlap and not a.matrix:
+        raise core_cli.CommandError("--no-overlap goes with --matrix; for two inputs give --overlap-covariance-rg 0")
     if (a.geno or a.pheno) and "relatives" in ctx.keywords:
         raise core_cli.CommandError("summit fit relatives starts from statistics that carry the related pairs' part "
                                     "(summit sumstats relatives) and LD scores with LD_REL columns (summit ldscore "
@@ -83,11 +87,18 @@ def _fit_matrix(ctx: Context, items=None, ldscores=None) -> list[Call]:
 def fit_pairs(ctx: Context, pairs, out: str, ldscores: str, *, write_model: bool = False) -> list[Call]:
     """The genetic correlation of pairs of traits, each trait given as (name, summary statistics): the table of the pairs,
     then the fits (a directory ``out``), and with ``write_model`` their joint matrix OUT.model.npz."""
+    from ...gwas.bundle import parse_trait_spec
     pairs_file = out + ".pairs.tsv"
+
+    def source(item) -> str:
+        parsed = parse_trait_spec(item[1])
+        return os.path.realpath(item[1] if parsed is None else parsed[0])
 
     def write_pairs() -> int:
         from ...core import io as core_io
         rows = ["phen1\tphen2\tsumstats1\tsumstats2"] + ["\t".join((a[0], b[0], a[1], b[1])) for a, b in pairs]
+        if getattr(ctx.args, "no_overlap", False):                      # an empty cell: the value of the output, or estimated
+            rows = [row + end for row, end in zip(rows, ["\toverlap_covariance", *("\t" if source(a) == source(b) else "\t0" for a, b in pairs)])]
         core_io.atomic_write_text(pairs_file, "\n".join(rows) + "\n")
         return 0
 
@@ -155,7 +166,7 @@ command("report", "a readable description and check of a SUMMIT output", rank=8,
 FIT_PLAIN = Step((), "heritability (one input) or genetic correlation (two inputs, or an rg manifest); with --geno "
                      "and --pheno, the LD scores and summary statistics first (kept as OUT.ld.* and OUT.gwas.sumstats)",
                  {n: None for n in ("sumstats", "ldscores", "annot", "njack", "seed", "geno", "pheno", "trait",
-                                    "covar", "keep", "pairs", "matrix", "write_model", "device", "threads", "memory_gib", "quiet",
+                                    "covar", "keep", "pairs", "matrix", "write_model", "no_overlap", "device", "threads", "memory_gib", "quiet",
                                     "overwrite")},
                  build=_fit_sumstats, older="--h2, --rg", results=("{out}.results.tsv",))
 

@@ -375,7 +375,7 @@ class GeneticMatrix:
 
     def __init__(self) -> None:
         self.entries: dict[tuple[str, str], np.ndarray] = {}
-        self.overlap: dict[tuple[str, str], float] = {}
+        self.overlap: dict[tuple[str, str], tuple[float, float]] = {}          # overlapping covariance and its standard error
         self.people: dict[str, int] = {}
         self.sizes = self.view = None
 
@@ -402,7 +402,8 @@ class GeneticMatrix:
             raise ModelError(f"the replicates of {name1} and {name2} do not reproduce the SE of their fit ({se:.6g} and "
                              f"{float(fit.gamma_total[1]):.6g})")
         self.entries[name1, name2] = reps
-        self.overlap[name1, name2] = float(fit.intercept.c[0])
+        c = np.asarray(fit.intercept.c, dtype=np.float64).ravel()
+        self.overlap[name1, name2] = float(c[0]), float(np.nan_to_num(c[1])) if c.size > 1 else 0.0
         self.people.update({name1: int(round(float(p.n1_scale))), name2: int(round(float(p.n2_scale)))})
 
     def model(self, traits: Sequence[str], *, made_from: str) -> Model:
@@ -413,10 +414,10 @@ class GeneticMatrix:
             i, j = traits.index(a), traits.index(b)
             values[:, :, i, j] = values[:, :, j, i] = reps.T
         names, estimate, replicates, groups = genetic_matrix(traits, components, values[:, -1], values[:, :-1])
-        overlap = np.full((n, n), np.nan)
+        overlap = np.full((2, n, n), np.nan)
         for (a, b), c in self.overlap.items():
             i, j = traits.index(a), traits.index(b)
-            overlap[i, j] = overlap[j, i] = c
+            overlap[:, i, j] = overlap[:, j, i] = c
         blocks, weights = block_definition(
             B, sizes=self.sizes, rule="chromosomes" if self.chromosomes else "contiguous, equal SNP counts",
             n_snps=self.n_snps, snp_axis=self.snp_axis, weights_source="the SNPs of each block of the fits")
@@ -425,7 +426,7 @@ class GeneticMatrix:
             groups=groups, command="fit", status=_route_status("fit", ()), traits=list(traits),
             classes=self.classes if len(self.classes) > 1 else [], sample={"n_snps": self.n_snps},
             counts={f"GWAS N of {name} less its covariate rank": self.people[name] for name in traits},
-            source={"made_from": made_from}, extra={"overlap_covariance": overlap},
+            source={"made_from": made_from}, extra={"overlap_covariance": overlap[0], "overlap_covariance_se": overlap[1]},
             notes=["G is the genetic covariance of the standardized traits; its diagonal is the covariance of each trait "
                    "with itself (close to its h2)"]).validate()
 

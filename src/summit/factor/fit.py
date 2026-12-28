@@ -35,6 +35,7 @@ class Matrix:
     replicates: np.ndarray                           # blocks x traits x traits
     sizes: np.ndarray                                # weight of each block
     noise: np.ndarray | None                         # overlapping covariance of the GWAS, traits x traits
+    noise_se: np.ndarray | None = None               # its standard error, 0 where it is known
 
     def __post_init__(self) -> None:
         self.own, self.contributions = block_contributions(self.G, self.replicates, self.sizes)
@@ -73,8 +74,8 @@ def read_matrix(path: str, wanted=None, least: int = 3) -> Matrix:
         raise FactorError(f"{path} has no estimate for {len(missing)} pair(s) of traits, such as {missing[0]}")
     if source.n_blocks < 20:
         raise FactorError(f"{path} has {source.n_blocks} jackknife blocks; fit the matrix again with more (--njack)")
-    noise = source.extra.get("overlap_covariance")
-    return Matrix(source, traits, G, replicates, np.asarray(source.block_weights), None if noise is None else noise[at])
+    noise, noise_se = (None if name not in source.extra else source.extra[name][at] for name in ("overlap_covariance", "overlap_covariance_se"))
+    return Matrix(source, traits, G, replicates, np.asarray(source.block_weights), noise, noise_se)
 
 
 def check_heritability(m: Matrix, log) -> None:
@@ -299,7 +300,8 @@ def as_model(s: Solution, status: str | None) -> Model:
                          **{k: None if v is None else float(f"{v:.6g}") for k, v in (("chi2", test["chi2"]), ("p", test["p"]), ("residual_rms", off["rms"]))}},
                  counts=dict(m.source.counts), source={"made_from": m.source.path or ""}, notes=notes,
                  extra={"together": np.array(s.design.together, dtype=np.int64).reshape(-1, 2),
-                        **({} if m.noise is None else {"overlap_covariance": m.noise})}).validate()
+                        **({} if m.noise is None else {"overlap_covariance": m.noise}),
+                        **({} if m.noise_se is None else {"overlap_covariance_se": m.noise_se})}).validate()
 
 
 def report(s: Solution, row: dict, log) -> None:

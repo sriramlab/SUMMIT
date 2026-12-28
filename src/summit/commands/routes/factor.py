@@ -10,7 +10,7 @@ from ..steps import Call, Context, Step, ldscore_file, tokens_for
 keyword("factor", "factors shared by several traits, and their association statistics", rank=14)
 
 NOTE = "evaluated in simulations only"
-MATRIX = ("sumstats", "ldscores", "annot", "njack", "seed")
+MATRIX = ("sumstats", "ldscores", "annot", "njack", "seed", "no_overlap")
 RUN = dict(threads="--threads", quiet="--quiet")
 
 
@@ -33,7 +33,7 @@ def _fit(ctx: Context) -> list[Call]:
     if model:
         given = [name for name in MATRIX if getattr(a, name, None) not in (None, False, [])]
         if given or extra:
-            raise core_cli.CommandError(f"{', '.join(['--' + n for n in given] + extra)}: --model holds the fitted matrix, and nothing is fitted again")
+            raise core_cli.CommandError(f"{', '.join(['--' + n.replace('_', '-') for n in given] + extra)}: --model holds the fitted matrix, and nothing is fitted again")
     elif a.sumstats and a.ldscores:
         items = _matrix_inputs(ctx)
         # Every pair of traits, each with itself too, on the same SNPs and blocks.

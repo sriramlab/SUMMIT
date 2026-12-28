@@ -32,6 +32,7 @@ from .model import FactorError
 CHUNK = 1 << 17                                      # variants at a time
 SIGNIFICANT, WINDOW = 5e-8, 500_000
 DISTINCT = 1e-4                                      # smallest eigenvalue of the overlapping covariance
+IMPRECISE_NOISE = 0.03                               # standard error of an estimated overlapping covariance; 0.03 changes the SD of z by 1 to 2%
 
 
 # ------------------------------------------------------------------------------------------------------- the model
@@ -45,6 +46,7 @@ class Factors:
     h2: np.ndarray
     together: list                                   # pairs of traits that share more than the factors
     noise: np.ndarray | None
+    noise_se: np.ndarray | None = None
     shown: tuple = ()                                # the factors to write, by default all
 
     def __post_init__(self) -> None:
@@ -73,7 +75,7 @@ class Factors:
         return Factors(self.names, [self.traits[k] for k in keep], self.loadings[keep], self.loading_variance[np.ix_(flat, flat)],
                        self.specific[np.ix_(keep, keep)], self.h2[keep],
                        [(new[a], new[b]) for a, b in self.together if a in new and b in new],
-                       None if self.noise is None else self.noise[np.ix_(keep, keep)], self.shown)
+                       *(None if x is None else x[np.ix_(keep, keep)] for x in (self.noise, self.noise_se)), self.shown)
 
 
 def _variance(L: np.ndarray, each: np.ndarray, sizes: np.ndarray) -> np.ndarray:
@@ -113,7 +115,7 @@ def adjusted(path: str, text: str, log=None) -> Factors:
                  f", genetic values of standardized traits; {left / m.G[0, 0]:.0%} of the heritability of {traits[0]} remains")
     L = loadings(m.G, left)
     return Factors([name.strip(), *traits[1:]], traits, L, _variance(L, np.stack([loadings(G, max(v, 0.0)) for G, (_, v) in zip(m.replicates, each)]), m.sizes),
-                   np.zeros_like(m.G), np.diag(m.G).copy(), [], m.noise, shown=(0,))
+                   np.zeros_like(m.G), np.diag(m.G).copy(), [], m.noise, m.noise_se, shown=(0,))
 
 
 def read_factors(path: str) -> Factors:
@@ -132,7 +134,7 @@ def read_factors(path: str) -> Factors:
     values, vectors = np.linalg.eigh(specific)       # block diagonal: single traits and the pairs of --same
     specific = (vectors * np.maximum(values, 0.0)) @ vectors.T
     return Factors(list(names), list(traits), L, _variance(L, each, m.block_weights), specific, size ** 2, [tuple(p) for p in m.extra["together"].tolist()],
-                   m.extra.get("overlap_covariance"))
+                   m.extra.get("overlap_covariance"), m.extra.get("overlap_covariance_se"))
 
 
 # ------------------------------------------------------------------------------------------------------- the statistics of the traits
@@ -158,7 +160,7 @@ class Sources:
         self.traits, self.specs = factors.traits, [parse_trait_spec(found[t]) for t in factors.traits]
         self.bundles = {str(s[0]): Bundle(s[0]) for s in self.specs if s is not None}
         first = next((b for b in self.bundles.values()), None)
-        self.first, self.log = first, log
+        self.first, self.log, self.from_model = first, log, set()                # from_model: pairs whose noise is that of the model file
         self.variants = first.variants if first is not None else self._table(found[self.traits[0]])
         M, K = len(self.variants), len(self.traits)
         self.effect, self.se = np.full((K, M), np.nan, np.float32), np.full((K, M), np.nan, np.float32)
@@ -248,9 +250,20 @@ class Sources:
         C = C / np.outer(size, size)
         smallest = np.linalg.eigvalsh(C)[0]
         if smallest < DISTINCT:
-            raise FactorError(f"the errors of the traits' statistics are not distinct (smallest eigenvalue {smallest:.1g} of their correlations), as when one trait "
-                              "is computed from others; fit the model without it")
+            raise FactorError(f"the errors of the traits' statistics are not distinct (smallest eigenvalue {smallest:.1g} of their correlations). This happens when one "
+                              "trait is computed from others, which has to be left out of the model, and when the overlapping covariance of different "
+                              "GWAS is estimated imprecisely (--no-overlap in the fit of the matrix if they have no people in common)")
         return C
+
+    def describe_noise(self, factors: Factors) -> None:
+        """Whether the noise that the statistics of different GWAS share is known well enough."""
+        if factors.noise_se is None or not self.from_model:
+            return
+        se, (i, j) = max((factors.noise_se[pair], pair) for pair in self.from_model)
+        if se > IMPRECISE_NOISE:
+            self.log.warn(f"the overlapping covariance of {self.traits[i]} and {self.traits[j]} was estimated with a standard error of {se:.2g}, and the "
+                          "P values are approximate. If the GWAS have no people in common, fit the matrix with --no-overlap; if they do, put the "
+                          "traits into one run of summit sumstats, or fit the matrix from more SNPs")
 
     def _matrix(self, factors: Factors, value) -> np.ndarray:
         K = len(self.traits)
@@ -265,6 +278,7 @@ class Sources:
                     found = 1.0
                 if found is None and factors.noise is not None:
                     found = factors.noise[i, j]
+                    self.from_model.add((i, j))
                 if found is None or not np.isfinite(found):
                     raise FactorError(f"the overlapping covariance of {self.traits[i]} and {self.traits[j]} is not in --sumstats or the model file")
                 C[i, j] = C[j, i] = found
@@ -298,6 +312,7 @@ def run_gwas(args) -> None:
         chromosomes = s.chromosomes()
         plain = s.least_squares(factors)
         noises = {name: s.noise(factors, name) for name, _ in chromosomes}
+        s.describe_noise(factors)
         # The weights are those of a variant seen in the usual number of people, the same for the whole genome.
         typical = np.array([np.sqrt(np.median(s.share[k, present[k]] / s.n[k, present[k]])) for k in range(K)])
         mean_noise = sum(C * len(rows) for (_, rows), C in zip(chromosomes, noises.values())) / M

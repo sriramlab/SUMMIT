@@ -24,6 +24,12 @@ replicates ([many traits](Heritability-and-genetic-correlation.md#many-traits)).
 this matrix, and the fifth computes their association statistics. `summit fit factor` also accepts `--sumstats`
 and `--ldscores` in place of `--model` and then estimates the matrix first.
 
+The traits can come from different GWAS. If these have no people in common, give `--no-overlap` when the matrix
+is estimated. The noise of traits from different GWAS is then uncorrelated. Otherwise, this correlation is
+estimated from the summary statistics ([rg](Heritability-and-genetic-correlation.md#genetic-correlation)), and
+the P values of the factors are approximate when its standard error is large. The log reports standard errors
+above 0.03.
+
 ## Model
 
 The genetic value of each trait is modeled as a weighted sum of the factors and a component that is specific to
@@ -132,6 +138,7 @@ the association statistics also depend on the sample sizes and on the number of 
 | `summit fit factor` | |
 | `--model FILE` | the genetic covariance matrix from `summit fit --matrix --write-model` |
 | `--sumstats FILE ...`, `--ldscores PATH` | in place of `--model`, summary statistics and LD scores to estimate the matrix from |
+| `--no-overlap` | with `--sumstats`, the GWAS of different outputs or files have no people in common |
 | `--trait NAME` | traits to use (default all) |
 | `--factor NAME=TRAIT,...` | a factor and the traits that load on it; repeat for each factor |
 | `--factors N`, `--factors N-M` | number of exploratory factors; a range compares the numbers |
