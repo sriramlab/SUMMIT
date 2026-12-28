@@ -169,6 +169,10 @@ class Work:
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
         return out
 
+    def effects(self, _, traits) -> list:
+        """The prior of strong effects of each trait: (prior of the last round, evidence of all regions)."""
+        return [prior.learn(evidence) for prior, evidence in traits]
+
     def doubles(self, _, borders) -> list:
         """The pairs of effects that may be one signal seen from the two sides of a border. borders: (region, Kept, region after it
         in LD with it, Kept). Returns ((what it explains, region, effect, trait) of the stronger one, the same of the weaker one)."""
@@ -235,21 +239,21 @@ class Genome:
 
     @contextmanager
     def _workers(self):
-        """run(name of a method of Work, first argument or None, jobs) -> results of the chunks of jobs, in order."""
-        chunks = lambda jobs: [jobs[a: a + CHUNK] for a in range(0, len(jobs), CHUNK)]
+        """run(name of a method of Work, first argument or None, jobs, how many at once) -> results of the chunks of jobs, in order."""
+        chunks = lambda jobs, size: [jobs[a: a + size] for a in range(0, len(jobs), size)]
         if self.threads == 1:
             from threadpoolctl import threadpool_limits
             work = Work(self.reference, self.z, self.first, self.ld_error, self.xp)
             with threadpool_limits(1 if self.xp is np else None):
-                yield lambda name, given, jobs: (getattr(work, name)(*given, part) for part in chunks(jobs))
+                yield lambda name, given, jobs, size=CHUNK: (getattr(work, name)(*given, part) for part in chunks(jobs, size))
             return
         with tempfile.TemporaryDirectory(dir=self.folder, prefix=".summit-local-") as folder:
             file = os.path.join(folder, "statistics.npy")
             np.save(file, self.z)
             with ProcessPoolExecutor(self.threads, mp_context=get_context("spawn"), initializer=_open,
                                      initargs=(os.fspath(self.reference.path), file, self.first, self.ld_error)) as pool:
-                def run(name, given, jobs):
-                    waiting = [pool.submit(_do, name, *given, part) for part in chunks(jobs)]
+                def run(name, given, jobs, size=CHUNK):
+                    waiting = [pool.submit(_do, name, *given, part) for part in chunks(jobs, size)]
                     return (one.result() for one in waiting)
                 yield run
 
@@ -284,7 +288,8 @@ class Genome:
                             evidence.append(found)
                 C, S, S_variance = moments.line()
                 between, weight, small = estimates.pool(own, own_variance, S)
-                effects = before.effects.learn(evidence)
+                each = [(before.effects.of([t]), [e[..., [t]] for e in evidence]) for t in range(P)]
+                effects = signals.Prior.join([one for part in run("effects", (None,), each, 1) for one in part])
                 self.parameters = Parameters(C, S, S_variance, effects, between)
                 dropped = self._resolve(run) if number == 1 else 0
                 change = np.abs(C - before.noise).max(), (np.abs(S - before.small) / np.sqrt(np.maximum(S_variance, 1e-300))).max()

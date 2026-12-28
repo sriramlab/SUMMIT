@@ -90,26 +90,32 @@ class Prior:
     def of(self, traits) -> "Prior":
         return Prior(self.exists[:, traits], self.sizes[:, traits])
 
-    def learn(self, evidence: list[np.ndarray], rounds: int = 300) -> "Prior":
-        """The prior that maximizes the likelihood of the effects of all regions (EM). evidence: per region, effects x SIZES x traits.
-        Effects beyond the first EFFECTS exist as often as the last of these."""
+    @classmethod
+    def join(cls, parts) -> "Prior":
+        """The prior of all traits from those of some traits each."""
+        return cls(*(np.concatenate([getattr(p, name) for p in parts], axis=1) for name in ("exists", "sizes")))
+
+    def learn(self, evidence: list[np.ndarray], rounds: int = 100) -> "Prior":
+        """The prior that maximizes the likelihood of the effects of all regions (EM; it goes on from this prior, and 100 rounds bring
+        it much closer to the maximum than its standard error). evidence: per region, effects x SIZES x traits. Effects beyond the first
+        EFFECTS exist as often as the last of these."""
         found = [self._learn(evidence, t, rounds) for t in range(self.sizes.shape[1])]
         return Prior(*(np.stack(part, axis=1) for part in zip(*found)))
 
     def _learn(self, evidence, t, rounds):
         place = np.concatenate([np.minimum(np.arange(len(e)), EFFECTS - 1) for e in evidence])
         first = np.concatenate([np.arange(len(e)) < EFFECTS for e in evidence])
-        table = np.concatenate([e[..., t] for e in evidence])
+        table = np.concatenate([e[..., t] for e in evidence]).astype(np.float64)
         top = np.maximum(table.max(axis=1), 0.0)
         none, factor = np.exp(-top), np.exp(table - top[:, None])
-        regions = np.bincount(place[first], minlength=EFFECTS)
+        regions, place1 = np.bincount(place[first], minlength=EFFECTS), place[first]
         q, w = self.exists[:, t].copy(), self.sizes[:, t].copy()
         for _ in range(rounds):
-            part = factor * w * q[place][:, None]
-            part /= part.sum(axis=1, keepdims=True) + (none * (1.0 - q[place]))[:, None]
-            real = part.sum(axis=1)
-            q1 = np.clip(np.bincount(place[first], real[first], EFFECTS) / regions, 1e-6, 1.0 - 1e-6)
-            w1 = np.maximum(part.sum(axis=0) / max(real.sum(), 1e-300), 1e-6)
+            yes, some = q[place], factor @ w         # `some`: likelihood of an effect of whatever size
+            share = yes / (yes * some + none * (1.0 - yes))
+            real = share * some                      # probability that the effect exists
+            q1 = np.clip(np.bincount(place1, real[first], EFFECTS) / regions, 1e-6, 1.0 - 1e-6)
+            w1 = np.maximum(w * (share @ factor) / max(real.sum(), 1e-300), 1e-6)
             q1, w1 = _decreasing(q1), w1 / w1.sum()
             settled = max(np.abs(q1 - q).max(), (np.abs(w1 - w) * q1.sum()).max()) < 1e-6
             q, w = q1, w1
