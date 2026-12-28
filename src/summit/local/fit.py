@@ -1,0 +1,176 @@
+"""summit fit local: local heritability and genetic covariance of every region and pair of traits."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import os
+
+import numpy as np
+import pandas as pd
+from scipy import stats
+
+from ..core import cli as core_cli
+from ..core import io as core_io
+from ..core.log import RunLog
+from ..finemap.run import SAME_SAMPLE, correlation_scale
+from ..finemap.statistics import align_statistics, trait_sources
+from . import estimates, signals
+from .genome import Genome, MOST_MISSING
+from .reference import Reference, ReferenceError
+
+OUTPUTS = (".local_rg.tsv", ".local_h2.tsv", ".local.json")
+H2_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT", "VARIANTS", "DIRECTIONS", "H2", "SE", "STRONG", "SIGNALS"]
+RG_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT1", "TRAIT2", "COV", "SE", "P", "RG", "RG_LOW", "RG_HIGH", "COV_ALL", "SE_ALL"]
+
+
+@dataclass
+class Statistics:
+    """The statistics of the traits for the variants of a reference."""
+    traits: list
+    z: np.ndarray                                    # variants x traits; NaN where a trait has none
+    people: np.ndarray                               # largest N of each trait
+    power: np.ndarray                                # regions x traits: statistic squared per unit of variance explained
+    records: list
+
+
+def read_statistics(reference: Reference, sources: dict, *, other_people: bool, keep_ambiguous: bool, log) -> Statistics:
+    variants = reference.all_variants()
+    first, c = reference.first_variants(), float(reference.manifest["covariate_columns"])
+    z = np.full((len(variants), len(sources)), np.nan, dtype=np.float32)
+    people, power, records = np.zeros(len(sources)), np.ones((len(reference), len(sources))), []
+    for t, (name, source) in enumerate(sources.items()):
+        table, counts = align_statistics(source, variants, keep_ambiguous=keep_ambiguous)
+        table = table[np.isfinite(table.Z) & np.isfinite(table.N) & (table.N > c + 1)]
+        if not len(table):
+            raise ReferenceError(f"{name}: no variant of the reference has a statistic in {source}")
+        rows, n = table.ROW.to_numpy(np.int64), table.N.to_numpy(np.float64)
+        noise, share = (table[key].to_numpy(np.float64) if key in table else np.ones(len(table)) for key in ("NOISE", "SHARE"))
+        z[rows, t] = correlation_scale(table.Z.to_numpy(np.float64), (n - c) / noise)
+        people[t] = n.max()
+        region = np.searchsorted(first, rows, side="right") - 1
+        at, place = np.unique(region, return_index=True)
+        power[at, t] = ((people[t] - c) / (noise * share))[place]
+        few = float((n < SAME_SAMPLE * people[t]).mean())
+        records.append(dict(trait=name, source=source, people=int(people[t]), variants=len(table),
+                            without_statistics=len(variants) - len(table), other_allele=counts["n_turned"],
+                            allele_mismatch=counts["n_allele_mismatch"], measured_in_fewer=few))
+        log.info(f"{name}: {len(table)} of the {len(variants)} variants in {source}, N {people[t]:.0f}")
+        if few > 0.01:
+            log.warn(f"{name}: {few:.1%} of the variants have less than {SAME_SAMPLE:.0%} of the largest N; the noise of variants "
+                     "measured in different people is less correlated than the LD says")
+        if not other_people and abs(people[t] / reference.people - 1.0) > 0.01:
+            raise ReferenceError(f"{name}: the statistics have N = {people[t]:.0f} and the LD {reference.people} people; make the "
+                                 "reference from the people of the GWAS, or say --reference-ld if they are other people")
+    return Statistics(list(sources), z, people, power, records)
+
+
+def run_fit(args) -> dict:
+    names = [args.out + suffix for suffix in OUTPUTS]
+    if not args.overwrite:
+        for name in names:
+            if os.path.exists(name):
+                raise FileExistsError(f"{name} already exists; pass --overwrite to replace it")
+    sources: dict = {}
+    wanted = core_cli.split_list(args.trait)
+    for given in args.sumstats:
+        found = trait_sources(given, wanted if len(args.sumstats) == 1 else None)
+        twice = sorted(set(found) & set(sources))
+        if twice:
+            raise core_cli.CommandError(f"--sumstats gives {', '.join(twice)} twice")
+        sources.update(found)
+    if wanted:
+        absent = [name for name in wanted if name not in sources]
+        if absent:
+            raise core_cli.CommandError(f"--sumstats has no trait {', '.join(absent)}; it has {', '.join(sources)}")
+        sources = {name: sources[name] for name in wanted}
+    if args.dry_run:
+        core_cli.print_plan([f"summit fit local: {len(sources)} trait(s) with the regions of {args.ld}", f"  writes {', '.join(names)}"])
+        return {}
+    with RunLog(args.out + ".local", command="fit", argv=args.argv, quiet=args.quiet) as log:
+        reference = Reference(args.ld)
+        log.info(f"{len(reference)} regions, LD of {reference.people} people")
+        found = read_statistics(reference, sources, other_people=args.reference_ld, keep_ambiguous=not args.reference_ld, log=log)
+        other = None
+        if args.reference_ld:                        # errors of the LD matrix, for each trait's own strong effects
+            least = np.minimum(found.people[:, None], found.people[None])
+            other = 1.0 / reference.people + 1.0 / least
+        genome = Genome(reference, found.z, reference.first_variants(), other_people=other, threads=_threads(), xp=_arrays(args.device),
+                        log=log)
+        local = list(genome.fit())
+        h2, rg = tables(reference, found, genome, sorted(local, key=lambda item: item[0]))
+        for name, table in zip(names, (rg, h2)):
+            core_io.atomic_write_text(name, table.to_csv(sep="\t", index=False, na_rep="NA", float_format="%.6g"))
+        header = core_io.make_header("local", 1, command="fit", content=core_io.SHAREABLE, ld=args.ld, people=reference.people,
+                                     regions=len(reference), reference_ld=bool(args.reference_ld), traits=found.records,
+                                     **parameters(genome, found, h2, rg))
+        core_io.write_json(names[2], header)
+        for name in names:
+            log.info(f"wrote {name}")
+    return header
+
+
+def tables(reference: Reference, found: Statistics, genome: Genome, local: list) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """The local heritabilities, and the local covariances and correlations."""
+    P, R = len(found.traits), len(local)
+    at = np.array([item[0] for item in local])
+    every = {name: np.array([getattr(item[1], name) for item in local]) for name in estimates.Estimates.__dataclass_fields__}
+    known = genome.missing[at] <= MOST_MISSING
+    unit = np.sqrt(found.power[at])
+    regions = reference.regions.iloc[at].reset_index(drop=True)
+    where = lambda count: regions[["REGION", "CHR", "START", "END"]].loc[np.repeat(np.arange(R), count)].reset_index(drop=True)
+    of = lambda name: np.einsum("rii->ri", every[name])
+    blank = lambda values, ok: np.where(ok, values, np.nan).ravel()
+    variants = np.diff(reference.first_variants())[at]
+    h2 = where(P).assign(
+        TRAIT=np.tile(found.traits, R), VARIANTS=np.repeat(variants, P), DIRECTIONS=np.repeat([item[3] for item in local], P),
+        H2=blank(of("value") / unit ** 2, known), SE=blank(np.sqrt(of("variance")) / unit ** 2, known),
+        STRONG=blank(of("strong") / unit ** 2, known), SIGNALS=blank(np.array([item[2] for item in local]), known))
+    i, j = np.triu_indices(P, 1)
+    if not i.size:
+        return h2[H2_COLUMNS], pd.DataFrame(columns=RG_COLUMNS)
+    pick = lambda name: every[name][:, i, j]
+    scale, ok = unit[:, i] * unit[:, j], known[:, i] & known[:, j]
+    z = pick("test") / np.sqrt(np.maximum(pick("test_variance"), 1e-300))
+    V = np.empty((R, i.size, 3, 3))
+    V[..., 0, 0], V[..., 1, 1], V[..., 2, 2] = every["variance"][:, i, i], every["variance"][:, j, j], pick("variance")
+    V[..., 0, 1] = V[..., 1, 0] = pick("variances_together")
+    V[..., 0, 2] = V[..., 2, 0] = pick("with_first")
+    V[..., 1, 2] = V[..., 2, 1] = every["with_first"][:, j, i]
+    r, low, high = estimates.correlation(every["value"][:, i, i].ravel(), every["value"][:, j, j].ravel(), pick("value").ravel(),
+                                         V.reshape(-1, 3, 3))
+    names = np.array(found.traits, dtype=object)
+    rg = where(i.size).assign(
+        TRAIT1=np.tile(names[i], R), TRAIT2=np.tile(names[j], R), COV=blank(pick("value") / scale, ok),
+        SE=blank(np.sqrt(pick("variance")) / scale, ok), P=blank(2.0 * stats.norm.sf(np.abs(z)), ok), RG=np.where(ok.ravel(), r, np.nan),
+        RG_LOW=np.where(ok.ravel(), low, np.nan), RG_HIGH=np.where(ok.ravel(), high, np.nan),
+        COV_ALL=blank(pick("everywhere") / scale, ok), SE_ALL=blank(np.sqrt(pick("everywhere_variance")) / scale, ok))
+    return h2[H2_COLUMNS], rg[RG_COLUMNS]
+
+
+def parameters(genome: Genome, found: Statistics, h2: pd.DataFrame, rg: pd.DataFrame) -> dict:
+    """What was learned from the whole genome, for the JSON file."""
+    p, names = genome.parameters, found.traits
+    total = h2.groupby("TRAIT", sort=False).H2.sum()
+    sizes = {name: dict(none=float(p.sizes[0, t]), **{f"{v:.3g}": float(w) for v, w in zip(signals.SIZES, p.sizes[1:, t]) if w > 1e-4})
+             for t, name in enumerate(names)}
+    pairs = []
+    if len(rg):
+        for (one, two), part in rg.groupby(["TRAIT1", "TRAIT2"], sort=False):
+            both = float(np.sqrt(max(total[one], 0.0) * max(total[two], 0.0)))
+            pairs.append(dict(traits=[one, two], covariance=float(part.COV.sum()), correlation=float(part.COV.sum() / both) if both else None))
+    return dict(noise=p.noise.tolist(), small_effects=p.small.tolist(), small_effects_between_regions=p.between.tolist(),
+                effect_sizes=sizes, total_h2={name: float(total[name]) for name in names}, totals=pairs)
+
+
+def _threads() -> int:
+    from ..core.runtime import allowed_cpus
+    return min(len(allowed_cpus()), int(os.environ.get("OMP_NUM_THREADS") or 1))
+
+
+def _arrays(device: str):
+    from ..core.devices import resolve_devices
+    found = resolve_devices(device)[:1]
+    if not found:
+        return np
+    import cupy
+    cupy.cuda.Device(int(found[0].partition(":")[2])).use()
+    return cupy

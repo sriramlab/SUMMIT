@@ -1,0 +1,129 @@
+"""summit fit local from genotypes to tables."""
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gwas_helpers import write_bed
+from summit.local import estimates, reference
+
+REGIONS, SIZE, PEOPLE = 16, 50, 4000
+SHARED, APART, BORDER = 3, 6, 10                     # regions with a shared variant, with two variants, and before a border signal
+
+
+def summit(*tokens) -> int:
+    from summit.entrypoint import main
+    return main([str(token) for token in tokens])
+
+
+@pytest.fixture(scope="module")
+def study(tmp_path_factory):
+    path = tmp_path_factory.mktemp("fit")
+    rng = np.random.default_rng(5)
+    G = np.zeros((PEOPLE, REGIONS * SIZE))
+    for _ in range(2):
+        x = rng.standard_normal(PEOPLE)
+        for j in range(G.shape[1]):                  # the LD goes on across the borders of the regions
+            x = 0.9 * x + np.sqrt(1 - 0.81) * rng.standard_normal(PEOPLE)
+            G[:, j] += x > 0.3
+    X = (G - G.mean(0)) / G.std(0)
+    effects = np.zeros((G.shape[1], 3))
+    effects[SHARED * SIZE + 25, :2] = 0.25, 0.22
+    effects[APART * SIZE + 10, 0], effects[APART * SIZE + 40, 1] = 0.22, 0.25
+    effects[(BORDER + 1) * SIZE - 1, 0] = 0.3        # the last variant of the region
+    noise = rng.standard_normal((PEOPLE, 3)) @ np.linalg.cholesky(np.array([[1, 0.4, 0], [0.4, 1, 0], [0, 0, 1]])).T
+    Y = X @ effects + noise
+    write_bed(path / "g", G, chrom=np.ones(G.shape[1], int), pos=1000 * (1 + np.arange(G.shape[1])))
+    ids = {"FID": [f"fp{i}" for i in range(PEOPLE)], "IID": [f"p{i}" for i in range(PEOPLE)]}
+    pd.DataFrame({**ids, "a": Y[:, 0], "b": Y[:, 1], "c": Y[:, 2]}).to_csv(path / "pheno.tsv", sep="\t", index=False)
+    pd.DataFrame({"CHR": 1, "START": 1000 * (SIZE * np.arange(REGIONS) + 1), "END": 1000 * SIZE * np.arange(1, REGIONS + 1)}).to_csv(
+        path / "regions.txt", sep="\t", index=False)
+    assert summit("sumstats", "--geno", path / "g", "--pheno", path / "pheno.tsv", "--out", path / "gwas", "--quiet") == 0
+    assert summit("local", "matrix", "--geno", path / "g", "--regions", path / "regions.txt", "--out", path / "ld", "--quiet") == 0
+    variance = Y.var(axis=0)
+    parts = [X[:, r * SIZE: (r + 1) * SIZE] @ effects[r * SIZE: (r + 1) * SIZE] for r in range(REGIONS)]
+    truth = np.array([(q - q.mean(0)).T @ (q - q.mean(0)) / PEOPLE / np.sqrt(np.outer(variance, variance)) for q in parts])
+    return path, truth
+
+
+def fit(path, out, *more, sumstats="gwas.sumstats"):
+    assert summit("local", "fit", "--ld", path / "ld", "--sumstats", path / sumstats, "--out", out, "--quiet", *more) == 0
+    rg, h2 = (pd.read_csv(f"{out}{name}", sep="\t") for name in (".local_rg.tsv", ".local_h2.tsv"))
+    return rg, h2, json.loads(open(f"{out}.local.json").read())
+
+
+@pytest.fixture(scope="module")
+def result(study, tmp_path_factory):
+    return fit(study[0], tmp_path_factory.mktemp("out") / "x")
+
+
+def test_local_variances_and_covariances(study, result):
+    truth, (rg, h2, record) = study[1], result
+    assert len(h2) == 3 * REGIONS and len(rg) == 3 * REGIONS and record["regions"] == REGIONS
+    got = h2.pivot(index="REGION", columns="TRAIT", values="H2")[["a", "b", "c"]].to_numpy()
+    se = h2.pivot(index="REGION", columns="TRAIT", values="SE")[["a", "b", "c"]].to_numpy()
+    away = got - truth[:, range(3), range(3)]
+    assert (np.abs(away) < 4 * se + 2e-3).all()
+    ab = rg[(rg.TRAIT1 == "a") & (rg.TRAIT2 == "b")].set_index("REGION")
+    assert ab.P[SHARED + 1] < 1e-8 and abs(ab.COV[SHARED + 1] - truth[SHARED, 0, 1]) < 4 * ab.SE[SHARED + 1]
+    assert ab.RG_LOW[SHARED + 1] > 0.8 and ab.RG_HIGH[SHARED + 1] > 0.98
+    assert ab.P[APART + 1] > 1e-3 and ab.RG_LOW[APART + 1] < 0.1 < 0.5 > ab.RG_HIGH[APART + 1] > 0.0
+    others = ab.drop([SHARED + 1, APART + 1])
+    assert others.RG.isna().all() and (others.P > 1e-3).all()
+    noise = np.array(record["noise"])
+    np.testing.assert_allclose(noise, [[1, noise[0, 1], noise[0, 2]], [noise[0, 1], 1, noise[1, 2]], [noise[0, 2], noise[1, 2], 1]], atol=0.25)
+
+
+def test_a_signal_at_a_border_counts_once(study, result):
+    truth, h2 = study[1], result[1]
+    a = h2[h2.TRAIT == "a"].set_index("REGION")
+    both = a.H2[BORDER + 1] + a.H2[BORDER + 2]
+    assert abs(both - truth[BORDER, 0, 0]) < 4 * a.SE[BORDER + 1] + 2e-3
+    assert a.H2[BORDER + 2] < 0.1 * a.H2[BORDER + 1]
+
+
+def test_the_work_does_not_depend_on_threads_or_on_the_order_of_traits(study, result, tmp_path):
+    rg, h2, _ = fit(study[0], tmp_path / "t", "--threads", "3", "--trait", "b,a")
+    one = result[1].set_index(["TRAIT", "REGION"]).H2
+    two = h2.set_index(["TRAIT", "REGION"]).H2
+    np.testing.assert_allclose(one.loc[two.index], two, atol=2e-5)
+    ab = result[0][(result[0].TRAIT1 == "a") & (result[0].TRAIT2 == "b")]
+    np.testing.assert_allclose(ab.COV, rg.COV, atol=2e-5)
+
+
+def test_variants_without_statistics_are_filled_in(study, result, tmp_path):
+    from summit.gwas.bundle import Bundle
+    frame = Bundle(study[0] / "gwas.sumstats").linear_frame("a").rename(columns={"POS": "BP"})
+    rng = np.random.default_rng(1)
+    causal = np.array([SHARED * SIZE + 25, APART * SIZE + 10, (BORDER + 1) * SIZE - 1])
+    free = np.setdiff1d(np.arange(len(frame)), causal)
+    frame.drop(index=rng.choice(free, 60, replace=False)).to_csv(study[0] / "a.txt", sep="\t", index=False)
+    _, h2, record = fit(study[0], tmp_path / "m", sumstats="a.txt")
+    assert record["traits"][0]["without_statistics"] == 60
+    whole = result[1][result[1].TRAIT == "a"]
+    assert np.corrcoef(whole.H2, h2.H2)[0, 1] > 0.98
+    assert (np.abs(whole.H2.to_numpy() - h2.H2) < 2.5 * h2.SE + 2e-3).all()
+
+
+def test_ld_of_other_people_needs_a_word(study, tmp_path, capsys):
+    (tmp_path / "keep.txt").write_text("".join(f"fp{i} p{i}\n" for i in range(3000)))
+    assert summit("local", "matrix", "--geno", study[0] / "g", "--regions", study[0] / "regions.txt", "--keep", tmp_path / "keep.txt",
+                  "--out", tmp_path / "other", "--quiet") == 0
+    tokens = ("local", "fit", "--ld", tmp_path / "other", "--sumstats", study[0] / "gwas.sumstats", "--out", tmp_path / "o", "--quiet")
+    assert summit(*tokens) == 2
+    assert "--reference-ld" in capsys.readouterr().err
+    assert summit(*tokens, "--reference-ld") == 0
+
+
+def test_correlation_intervals_cover():
+    rng = np.random.default_rng(3)
+    V = np.array([[100.0, 5.0, 30.0], [5.0, 80.0, 25.0], [30.0, 25.0, 40.0]])
+    truth = np.array([60.0, 50.0, 0.6 * np.sqrt(3000.0)])
+    draws = truth + rng.standard_normal((400, 3)) @ np.linalg.cholesky(V).T
+    estimate, low, high = estimates.correlation(*draws.T, np.repeat(V[None], 400, 0))
+    covered = np.isnan(estimate) | ((low <= 0.6) & (high >= 0.6))
+    assert 0.90 < covered.mean() < 0.99
+    assert np.nanmax(np.abs(np.r_[low, high, estimate])) <= 1.0
+    nothing = estimates.correlation(np.array([5.0]), np.array([4.0]), np.array([3.0]), V[None])
+    assert np.isnan(nothing).all()

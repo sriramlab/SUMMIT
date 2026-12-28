@@ -1,0 +1,116 @@
+"""Regions that cut a chromosome where the LD across the cut is small.
+
+The LD across a cut is the sum of r^2 over the pairs of variants on its two sides, up to MAX_SPAN base pairs apart, less what
+unlinked variants have by chance. It comes from every variant and at most PEOPLE people: a sum over that many pairs needs no more.
+The cuts minimize, by dynamic programming,
+
+    sum over cuts of (LD across the cut) / (its median over all places) + SPREAD * sum over regions of (length / target)^2,
+
+with every region between SMALLEST and LARGEST times the target length. Without the second term the longest regions always win.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pandas as pd
+
+PEOPLE = 10_000
+MAX_SPAN = 2_000_000
+SMALLEST, LARGEST, SPREAD = 0.4, 2.5, 0.5
+FEWEST_VARIANTS = 20
+PLACES = 400                                         # candidate cuts per target length
+TARGET = 1_000_000
+
+
+def subset(cohort, people: int = PEOPLE):
+    """The cohort with evenly spaced people."""
+    if cohort.rows.size <= people:
+        return cohort
+    return replace(cohort, rows=cohort.rows[np.linspace(0, cohort.rows.size - 1, people).astype(np.int64)])
+
+
+def across(reader, positions: np.ndarray, bp: np.ndarray, *, width: int = 2048, span: int = MAX_SPAN) -> np.ndarray:
+    """LD across the cut before each of the variants (0 for the first)."""
+    step = np.zeros(positions.size + 1)              # what entering a variant adds to the sum
+    free = 1.0 / (reader.n - reader.c - 1)
+    held = {}
+    tiles = [np.arange(a, min(positions.size, a + width)) for a in range(0, positions.size, width)]
+    lookup = {row: k for k, row in enumerate(positions)}
+
+    def load(k):
+        if k not in held:
+            found = reader.load(positions[tiles[k]])
+            held[k] = found, np.array([lookup[row] for row in found.positions], dtype=np.int64)
+        return held[k]
+
+    for i in range(len(tiles)):
+        for k in [k for k in held if k < i]:
+            del held[k]
+        first, here = load(i)
+        for k in range(i, len(tiles)):
+            if bp[tiles[k][0]] - bp[tiles[i][-1]] > span:
+                break
+            second, there = load(k)
+            if not len(first) or not len(second):
+                continue
+            R = reader.correlation(first) if k == i else reader.correlation(first, second)
+            square = np.square(R, dtype=np.float64)
+            square -= (1.0 - square) * free
+            square[(bp[there][None] - bp[here][:, None]) > span] = 0.0
+            if k == i:
+                square = np.triu(square, 1)
+            np.add.at(step, here + 1, square.sum(axis=1))        # the pair counts from just after the first ...
+            np.add.at(step, there + 1, -square.sum(axis=0))      # ... up to and with the cut before the second
+    return np.maximum(np.cumsum(step)[:-1], 0.0)
+
+
+def cut(bp: np.ndarray, crossing: np.ndarray, target: int = TARGET) -> np.ndarray:
+    """Indices of the first variant of each region."""
+    length = float(bp[-1] - bp[0]) + 1.0
+    if length <= target * SMALLEST * 2 or bp.size < 2 * FEWEST_VARIANTS:
+        return np.array([0])
+    # the best place in every small stretch of the chromosome is a candidate; two variants at one position stay together
+    stretch = ((bp - bp[0]) / (target / PLACES)).astype(np.int64)
+    allowed = np.flatnonzero(np.r_[False, np.diff(bp) > 0])
+    order = allowed[np.lexsort((crossing[allowed], stretch[allowed]))]
+    places = np.sort(order[np.r_[True, np.diff(stretch[order]) > 0]])
+    places = np.r_[0, places, bp.size]
+    where = np.r_[bp[0], bp[places[1:-1]], bp[-1] + 1].astype(np.float64)
+    price = np.r_[0.0, crossing[places[1:-1]] / max(float(np.median(crossing[allowed])), 1e-12), 0.0]
+    best, back = np.full(places.size, np.inf), np.zeros(places.size, dtype=np.int64)
+    best[0] = 0.0
+    for limit in (LARGEST, np.inf):                  # a long stretch without variants can make LARGEST impossible
+        for j in range(1, places.size):
+            size = where[j] - where[:j]
+            ok = (size >= SMALLEST * target) & (size <= limit * target) & (places[j] - places[:j] >= FEWEST_VARIANTS)
+            value = np.where(ok, best[:j] + SPREAD * (size / target) ** 2, np.inf)
+            back[j] = int(np.argmin(value))
+            best[j] = value[back[j]] + price[j]
+        if np.isfinite(best[-1]):
+            break
+    if not np.isfinite(best[-1]):
+        return np.array([0])
+    cuts, j = [], places.size - 1
+    while j > 0:
+        j = back[j]
+        cuts.append(places[j])
+    return np.array(cuts[::-1])
+
+
+def regions(reader, bim: pd.DataFrame, *, target: int = TARGET, chromosomes=None, log=None) -> pd.DataFrame:
+    """CHR START END REGION and ACROSS, the LD across the start of each region (its share of the chromosome's median)."""
+    rows, names = [], bim.CHR.astype(str).to_numpy()
+    for name in dict.fromkeys(names) if chromosomes is None else chromosomes:
+        here = np.flatnonzero(names == name)
+        bp = bim.POS.to_numpy(np.int64)[here]
+        crossing = across(reader, here, bp)
+        first = cut(bp, crossing, target)
+        middle = max(float(np.median(crossing[1:])), 1e-12) if bp.size > 1 else 1.0
+        last = np.r_[first[1:], bp.size] - 1
+        for a, b in zip(first, last):
+            rows.append([name, int(bp[a]), int(bp[b]), str(len(rows) + 1), float(crossing[a] / middle)])
+        if log:
+            log.info(f"chromosome {name}: {first.size} regions of {bp.size} variants; the LD across the borders is "
+                     f"{np.mean(crossing[first[1:]]) / middle if first.size > 1 else 0:.2f} of its median over all places")
+    return pd.DataFrame(rows, columns=["CHR", "START", "END", "REGION", "ACROSS"])

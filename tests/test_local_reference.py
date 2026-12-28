@@ -1,0 +1,137 @@
+"""The regional LD reference (summit ldmatrix local) against dense arithmetic."""
+import os
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gwas_helpers import write_bed
+from summit.local import partition, reference
+
+
+def genotypes(seed=1, n=700, p=400, link=100, chromosomes=(260, 140), missing=0.01):
+    """Counts with LD that is weak every `link` variants, and a second chromosome without LD to the first."""
+    rng = np.random.default_rng(seed)
+    G = np.zeros((n, p))
+    for _ in range(2):
+        x, start = rng.standard_normal(n), chromosomes[0]
+        for j in range(p):
+            r = 0.0 if j == start else 0.1 if j % link == 0 else 0.93
+            x = r * x + np.sqrt(1.0 - r * r) * rng.standard_normal(n)
+            G[:, j] += x > rng.normal(0.0, 0.5)
+    G[rng.random(G.shape) < missing] = np.nan
+    chromosome = np.repeat([1, 2], chromosomes)
+    position = np.concatenate([1000 + 5000 * np.arange(k) for k in chromosomes])
+    return G, chromosome, position
+
+
+@pytest.fixture(scope="module")
+def cohort(tmp_path_factory):
+    path = tmp_path_factory.mktemp("local")
+    G, chromosome, position = genotypes()
+    write_bed(path / "g", G, chrom=chromosome, pos=position)
+    rng = np.random.default_rng(2)
+    covar = rng.standard_normal((len(G), 2)) + 0.3 * np.nan_to_num(G[:, :2])
+    pd.DataFrame({"FID": [f"fp{i}" for i in range(len(G))], "IID": [f"p{i}" for i in range(len(G))], "a": covar[:, 0],
+                  "b": covar[:, 1]}).to_csv(path / "covar.tsv", sep="\t", index=False)
+    pd.DataFrame({"CHR": [1, 1, 1, 2], "START": [1, 400_001, 900_001, 1], "END": [400_000, 900_000, 2_000_000, 2_000_000]}).to_csv(
+        path / "regions.txt", sep="\t", index=False)
+    X = np.where(np.isfinite(G), G, np.nanmean(G, axis=0))
+    design = np.column_stack([np.ones(len(G)), covar])
+    X = X - design @ np.linalg.lstsq(design, X, rcond=None)[0]
+    X /= np.linalg.norm(X, axis=0)
+    return path, X, chromosome, position
+
+
+def summit(*tokens) -> int:
+    from summit.entrypoint import main
+    return main([str(token) for token in tokens])
+
+
+def build(path, out, *more) -> int:
+    return summit("local", "matrix", "--geno", path / "g", "--covar", path / "covar.tsv", "--out", out, "--quiet", *more)
+
+
+def test_the_reference_is_the_dense_one(cohort, tmp_path):
+    path, X, chromosome, position = cohort
+    assert build(path, tmp_path / "r", "--regions", path / "regions.txt") == 0
+    found = reference.Reference(tmp_path / "r")
+    assert len(found) == 4 and found.people == len(X)
+    members = [np.flatnonzero((chromosome == 1) & (position <= 400_000)),
+               np.flatnonzero((chromosome == 1) & (position > 400_000) & (position <= 900_000)),
+               np.flatnonzero((chromosome == 1) & (position > 900_000)), np.flatnonzero(chromosome == 2)]
+    R = X.T @ X
+    for k, here in enumerate(members):
+        region, own = found.region(k), R[np.ix_(here, here)]
+        assert found.variants(k).SNP.tolist() == [f"v{j}" for j in here]
+        np.testing.assert_allclose(region.matrix(), own, atol=2e-5)
+        values, vectors = np.linalg.eigh(own)
+        kept = values >= reference.MIN_VALUE
+        np.testing.assert_allclose(region.values, values[kept][::-1], rtol=1e-5)
+        np.testing.assert_allclose((region.vectors * region.values) @ region.vectors.T, (vectors[:, kept] * values[kept]) @ vectors[:, kept].T,
+                                   atol=1e-5)
+        near = np.concatenate([members[j] for j in (k - 1, k + 1) if 0 <= j < 3 and k < 3] or [np.empty(0, int)])
+        np.testing.assert_allclose(region.outside, np.square(R[np.ix_(near, here)] @ region.vectors).sum(axis=0) / region.values, atol=1e-4)
+        assert (found.neighbour(k) is None) == (k in (2, 3))
+        if found.neighbour(k) is not None:
+            np.testing.assert_allclose(found.across(k), R[np.ix_(here, members[k + 1])], atol=2e-5)
+
+
+def test_parts_and_a_stopped_run_give_the_same_files(cohort, tmp_path):
+    path = cohort[0]
+    assert build(path, tmp_path / "whole", "--regions", path / "regions.txt") == 0
+    for k in (2, 1, 3):
+        assert build(path, tmp_path / "parts", "--regions", path / "regions.txt", "--part", f"{k}/3") == 0
+    missing = reference.region_file(reference.directory(tmp_path / "parts"), 1)
+    os.remove(missing)
+    with pytest.raises(reference.ReferenceError, match="1 of 4 regions are missing"):
+        reference.Reference(tmp_path / "parts")
+    assert build(path, tmp_path / "parts", "--regions", path / "regions.txt") == 0
+    for k in range(4):
+        with np.load(reference.region_file(reference.directory(tmp_path / "whole"), k)) as a, \
+                np.load(reference.region_file(reference.directory(tmp_path / "parts"), k)) as b:
+            assert a.files == b.files
+            for name in a.files:
+                if name != "vectors":                        # whose signs are free
+                    np.testing.assert_allclose(a[name], b[name], rtol=1e-6) if a[name].dtype.kind == "f" else np.testing.assert_array_equal(a[name], b[name])
+
+
+def test_other_data_do_not_go_into_the_same_reference(cohort, tmp_path, capsys):
+    path = cohort[0]
+    assert build(path, tmp_path / "r", "--regions", path / "regions.txt") == 0
+    (tmp_path / "keep.txt").write_text("".join(f"fp{i} p{i}\n" for i in range(500)))
+    assert build(path, tmp_path / "r", "--regions", path / "regions.txt", "--keep", tmp_path / "keep.txt") == 2
+    assert "made with other people" in capsys.readouterr().err
+    assert build(path, tmp_path / "s", "--part", "1/2") == 2
+    assert "--regions-only" in capsys.readouterr().err
+
+
+def test_cuts_fall_where_the_ld_is_weak(cohort, tmp_path):
+    path, X, chromosome, position = cohort
+    assert build(path, tmp_path / "cut", "--regions-only", "--region-size", "0.5") == 0
+    table = pd.read_csv(reference.directory(tmp_path / "cut") / "regions.tsv", sep="\t")
+    first = table[table.CHR == 1].START.tolist()
+    assert first == [1000, 1000 + 5000 * 100, 1000 + 5000 * 200]     # the weak links of the first chromosome
+    assert build(path, tmp_path / "cut", "--regions", reference.directory(tmp_path / "cut") / "regions.tsv") == 0
+    assert len(reference.Reference(tmp_path / "cut")) == len(table)
+
+
+def test_ld_across_a_cut_is_the_sum_of_squares(cohort):
+    path, X, chromosome, position = cohort
+    from summit.core.cohort import read_cohort
+    from summit.finemap.matrix import RegionReader
+    data = read_cohort(str(path / "g"), None, covar=str(path / "covar.tsv"))
+    here = np.flatnonzero(chromosome == 1)
+    with RegionReader(data) as reader:
+        crossing = partition.across(reader, here, position[here], width=64, span=300_000)
+    square = np.square(X[:, here].T @ X[:, here])
+    square -= (1.0 - square) / (len(X) - 4)
+    square[np.abs(position[here][:, None] - position[here]) > 300_000] = 0.0
+    dense = np.array([square[:s, s:].sum() for s in range(here.size)])
+    np.testing.assert_allclose(crossing, np.maximum(dense, 0.0), atol=1e-3)
+
+
+def test_every_variant_has_one_region():
+    bim = pd.DataFrame({"CHR": ["1"] * 6 + ["3"], "POS": [5, 10, 14, 17, 20, 99, 7]})
+    table = pd.DataFrame({"CHR": ["1", "1"], "START": [8, 20], "END": [12, 30], "REGION": ["a", "b"]})
+    assert reference.assign(bim, table).tolist() == [0, 0, 0, 1, 1, 1, -1]

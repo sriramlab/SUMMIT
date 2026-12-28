@@ -107,18 +107,7 @@ def trait_tables(region: Region, sumstats: str | None = None, traits=None, *, re
             raise RegionError(f"{region.prefix}.z.tsv has no trait {', '.join(absent)}; it has {', '.join(own)}")
         return {name: table for name, table in own.items() if not traits or name in traits}, region.in_sample
 
-    from ..gwas.bundle import Bundle, parse_trait_spec
-    spec = parse_trait_spec(sumstats)
-    if spec is not None and spec[1] is None:                             # every trait of a summit sumstats output
-        names = [name for name in Bundle(spec[0]).traits if not traits or name in traits]
-        sources = {name: f"{spec[0]}:{name}" for name in names}
-        if not names:
-            raise RegionError(f"{sumstats} has none of the traits {', '.join(traits)}")
-    else:
-        if traits and len(traits) > 1:
-            raise RegionError(f"{sumstats} holds one trait; give one name with --trait")
-        from .. import utils
-        sources = {traits[0] if traits else spec[1] if spec is not None else utils._phen_name_from_path(sumstats): sumstats}
+    sources = trait_sources(sumstats, traits)
     in_sample = region.in_sample and not reference
     tables = {}
     for name, source in sources.items():
@@ -134,6 +123,21 @@ def trait_tables(region: Region, sumstats: str | None = None, traits=None, *, re
                      "the LD gives; the least-squares statistics of the same run have no such error")
         tables[name] = table
     return tables, in_sample
+
+
+def trait_sources(sumstats: str, traits=None) -> dict:
+    """{trait: what align_statistics reads} for a text table (one trait) or a summit sumstats output PREFIX.sumstats[:TRAIT]."""
+    from ..gwas.bundle import Bundle, parse_trait_spec
+    spec = parse_trait_spec(sumstats)
+    if spec is not None and spec[1] is None:                             # every trait of a summit sumstats output
+        names = [name for name in Bundle(spec[0]).traits if not traits or name in traits]
+        if not names:
+            raise RegionError(f"{sumstats} has none of the traits {', '.join(traits)}")
+        return {name: f"{spec[0]}:{name}" for name in names}
+    if traits and len(traits) > 1:
+        raise RegionError(f"{sumstats} holds one trait; give one name with --trait")
+    from .. import utils
+    return {traits[0] if traits else spec[1] if spec is not None else utils._phen_name_from_path(sumstats): sumstats}
 
 
 def _own_statistics(region: Region) -> dict:
