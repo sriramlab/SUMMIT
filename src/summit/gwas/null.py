@@ -36,7 +36,8 @@ def fit_logistic_null(design: np.ndarray, y: np.ndarray, names: Sequence[str], *
     likelihood = lambda eta: float(y @ eta - np.logaddexp(0.0, eta).sum())
     reached = likelihood(eta)
     for iteration in range(1, max_iter + 1):
-        mu = 1.0 / (1.0 + np.exp(-eta))
+        with np.errstate(over="ignore"):                             # a probability of 0 when a covariate separates the cases
+            mu = 1.0 / (1.0 + np.exp(-eta))
         w = mu * (1.0 - mu)
         hessian = (design * w[:, None]).T @ design
         gradient = design.T @ (y - mu)

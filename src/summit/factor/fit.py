@@ -85,7 +85,7 @@ def read_matrix(path: str, wanted=None, least: int = 3) -> Matrix:
     return Matrix(source, traits, G, replicates, np.asarray(source.block_weights), noise, noise_se)
 
 
-def check_heritability(m: Matrix, log) -> None:
+def check_heritability(m: Matrix, log, tested: bool = True) -> None:
     h2 = np.diag(m.G)
     ratio = h2 / np.sqrt(np.diag(m.variance))
     bad = [f"{t} ({h:.3g}, {r:.1f} standard errors)" for t, h, r in zip(m.traits, h2, ratio) if not r > NO_HERITABILITY]
@@ -98,7 +98,7 @@ def check_heritability(m: Matrix, log) -> None:
     one = [f"{t} ({share:.0%})" for t, share in zip(m.traits, m.largest_block()) if share > m.usual_block]
     if one:
         log.warn(f"one jackknife block gives much of the variance of the heritability of {', '.join(one)}, as when a trait has a very "
-                 "strong locus. The P value of the test of fit and the standard errors are then approximate")
+                 f"strong locus. {'The P value of the test of fit and the' if tested else 'The'} standard errors are then approximate")
 
 
 class Undetermined(FactorError):
@@ -196,9 +196,9 @@ def _unidentified(m: Matrix, design: Design, factors: list) -> str:
     few = [f"{name} ({count})" for name, count in zip(factors, design.pattern.sum(axis=0)) if count < 3]
     text = "the genetic covariances do not determine this model"
     if design.exploratory:
-        return f"{text}; use fewer factors than {design.factors}"
+        return f"{text}; use fewer factors than {design.factors}, or leave out traits whose genetic covariances with the others are near 0"
     return text + (f"; factors with fewer than three traits, {', '.join(few)}, need clear correlations with the others" if few
-                   else "; use fewer factors, or let fewer traits load on more than one")
+                   else "; use fewer factors, let fewer traits load on more than one, or leave out traits whose genetic covariances with the others are near 0")
 
 
 # ------------------------------------------------------------------------------------------------------- what is asked for
@@ -360,7 +360,7 @@ def run_fit(args) -> None:
         core_cli.print_plan([f"summit fit factor: the matrix of {args.model}", f"  writes {', '.join(paths.values())}"])
         return
     from ..commands.registry import route_status
-    with RunLog(args.out + ".factor", command="fit", argv=args.argv, quiet=args.quiet) as log:
+    with RunLog(args.out + ".factor", command="factor", argv=args.argv, quiet=args.quiet) as log:
         m = read_matrix(args.model, core_cli.split_list(args.trait))
         if args.factor:                              # a trait of no factor says nothing about them
             used = named_design(m, args.factor, (), False)[0].pattern.any(axis=1)

@@ -158,8 +158,7 @@ def rg_command(a, b, files, out_prefix, *, ldscores, annot=None, ldscores_reg=No
     cmd += ["--pheno-rg", f"{fa['pheno']},{fb['pheno']}", "--pheno-rg-cov", f"{fa['covar']},{fb['covar']}",
             "--pheno-rg-cov-missing-values", COVAR_MISSING, "--out", out_prefix, "--njack", str(njack),
             "--rg-se-method", "jackknife", "--num-threads", str(num_threads), "--write-jack", "--max-chisq", "auto"]
-    if keep_ambiguous:
-        cmd.insert(cmd.index("--max-chisq"), "--keep-ambiguous")
+    cmd.insert(cmd.index("--max-chisq"), "--keep-ambiguous" if keep_ambiguous else "--drop-ambiguous")
     if related is not None:
         cmd.append(f"--rel-m12={float(related)!r}")
     return cmd

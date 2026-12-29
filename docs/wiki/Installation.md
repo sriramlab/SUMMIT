@@ -34,7 +34,7 @@ These pages describe version 1.8.0. The table lists the features that each versi
 
 | Version | Features |
 | --- | --- |
-| 1.8.0 | [event times](Event-times.md), `summit sumstats survival` and `summit fit survival`, and [factor models](Factor-models.md), `summit fit factor` and `summit sumstats factor` |
+| 1.8.0 | [event times](Event-times.md), `summit sumstats survival` and `summit fit survival`, and [factor models](Factor-models.md), `summit fit factor` and `summit sumstats factor`; fits of several traits of one GWAS output use [A/T and C/G SNPs](Heritability-and-genetic-correlation.md#allele-alignment) |
 | 1.7.0 | [local heritability and genetic correlation](Local-genetic-correlation.md), `summit ldmatrix local` and `summit fit local` |
 | 1.6.0 | the option `--pairs` for samples with [related individuals](Related-individuals.md), `summit relatives find`, `summit sumstats mixed` for [statistics of mixed-model programs](Input-files.md#statistics-of-mixed-model-programs), and [G×E after whole-genome predictors](GxE-models.md#after-whole-genome-predictors) |
 | 1.5.0 | [whole-genome predictors](Whole-genome-predictors.md), `summit pgs loco` and `summit sumstats --loco` |

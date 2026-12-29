@@ -86,7 +86,7 @@ def align_statistics(path: str, variants: pd.DataFrame, *, keep_ambiguous: bool 
         beta, se = sign * stats.beta[found], stats.se[found]
         table = pd.DataFrame({"ROW": rows, "BETA": beta, "SE": se, "Z": beta / se, "N": stats.n[found]})
     if len(table) < 2:
-        raise RegionError(f"fewer than two of the region's variants are in {path} with matching alleles")
+        raise RegionError(f"fewer than two of the variants are in {path} with matching alleles")
     return table, dict(counts)
 
 

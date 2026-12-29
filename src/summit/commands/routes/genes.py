@@ -27,7 +27,7 @@ def _sumstats(ctx: Context) -> list[Call]:
 def _fit(ctx: Context) -> list[Call]:
     _needs(ctx, "sumstats", "out")
     if ctx.args.njack:
-        raise core_cli.CommandError("the jackknife of summit fit genes has blocks of 25 neighbouring genes, which summit sumstats "
+        raise core_cli.CommandError("the jackknife of summit fit genes has blocks of 25 neighboring genes, which summit sumstats "
                                     "genes sums; leave out --njack")
     return [Call(["genes", "fit", *tokens_for(ctx, list(FIT), FIT), *ctx.extra])]
 

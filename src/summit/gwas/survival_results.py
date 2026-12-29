@@ -32,7 +32,7 @@ from typing import Sequence
 
 import numpy as np
 
-from .survival import BANDS, EULER, GRID
+from .survival import BANDS, EULER, GRID, earlier_events
 
 KIND = "survival"
 SCHEMA = 1
@@ -41,6 +41,7 @@ _VU = np.asarray(GRID, dtype=float)
 KNOTS = np.r_[_VU / (_VU + EULER), 1.0]                    # the risk share at each tabulated variance, and its limit
 FINE = np.unique(np.r_[np.linspace(0.0, 0.1, 1001), np.linspace(0.1, 1.0, 1801), KNOTS])
 CHI2_95 = 3.841458820694124
+MIN_BLOCKS = 10                                            # jackknife blocks that the covariance of the thirds needs (effective number)
 
 
 # --------------------------------------------------------------------------------------------------- conversions
@@ -81,17 +82,24 @@ def boundary_p(statistic: float) -> float:
     return 0.5 * float(chi2.sf(statistic, 1)) if statistic > 0 else 1.0
 
 
-def fit_share(h: float, variance: float, A: np.ndarray, thirds: np.ndarray, V: np.ndarray, A_thirds: np.ndarray) -> dict | None:
+def fit_share(h: float, variance: float, A: np.ndarray, thirds: np.ndarray, V: np.ndarray, A_thirds: np.ndarray,
+              blocks: float = float("inf")) -> dict | None:
     """The risk share s and the heritability h2 of a trait. h, variance and A (on FINE) are the residual heritability of the
     whole trait, its sampling variance and its conversion; thirds, V and A_thirds (thirds x FINE) those of the thirds, with
     their covariance. None when the whole trait or its thirds show no positive heritability: every risk share then fits alike.
 
     The criterion at s and h2 is Q(s) + (h - h2 / A(s))^2 / variance with h2 <= s, where Q(s) is the generalized
     least-squares misfit of the thirds to one heritability of their own. The thirds tell the risk shares apart by their
-    pattern, and the whole trait, whose estimate is the more precise, fixes the level."""
+    pattern, and the whole trait, whose estimate is the more precise, fixes the level.
+
+    `blocks`: the effective number of the jackknife blocks behind V. The inverse of a covariance matrix estimated from b blocks is
+    too large on average, by (b - 1) / (b - 2 - 3) for three estimates, and is scaled down by it."""
     from scipy.stats import chi2
 
-    c, Vinv = 1.0 / A_thirds, np.linalg.inv(V)                  # the expected heritability of a residual is h2 c(s)
+    Vinv = np.linalg.inv(V)
+    if np.isfinite(blocks):
+        Vinv = Vinv * ((blocks - 2.0 - thirds.size) / (blocks - 1.0))
+    c = 1.0 / A_thirds                                          # the expected heritability of a residual is h2 c(s)
     level = np.maximum(np.einsum("kf,kl,l->f", c, Vinv, thirds) / np.einsum("kf,kl,lf->f", c, Vinv, c), 0.0)
     if h <= 0 or not (level > 0).any():
         return None
@@ -143,22 +151,6 @@ def _row(trait: str, name: str, estimate: float, se: float = float("nan"), low: 
             "ci_high": float("nan") if high is None else high, "p": p, "note": note}
 
 
-UNDER_RECORDED = 0.9          # a recorded share of earlier events below this multiple of the implied one is reported
-
-
-def earlier_events(record: dict) -> tuple[float, float, str]:
-    """The share of people with the event before entry as recorded, as the hazards during follow-up imply it, and a note when
-    the recorded share is the smaller by more than a tenth."""
-    recorded = float(record.get("share_with_event_before_entry_mean", 0.0))
-    implied = float(record.get("share_with_event_before_entry_from_hazards_mean", 0.0))
-    note = ""
-    if recorded < UNDER_RECORDED * implied:
-        note = (f"{100 * recorded:.1f}% of people have the event recorded before entry, and the hazards during follow-up imply "
-                f"{100 * implied:.1f}% or more: earlier events may be missing, which makes the heritability on every scale too small "
-                "(a rate of diagnosis that rose over the years gives the same pattern)")
-    return recorded, implied, note
-
-
 def trait_results(trait: str, names: Sequence[str], record: dict, variances: dict, G: np.ndarray, reps: np.ndarray,
                   weights: np.ndarray) -> tuple[list[dict], dict]:
     """Rows of the results table and the record of one event-time trait. G: the genetic covariance matrix of its residual
@@ -174,33 +166,38 @@ def trait_results(trait: str, names: Sequence[str], record: dict, variances: dic
     A = np.array([conversion(r["event_sums"], record["people"], variances[n]) for r, n in zip(records, names)])
     h, h_reps = np.diag(G).copy(), np.einsum("bkk->bk", reps)
     labels = ["", *(f"_{n[len(trait) + 1:]}" for n in names[1:])]
-    rows, note = [], ""
-    if record["events"] < 5000:
-        note = f"{record['events']} events: the heritabilities of a trait with fewer than about 5,000 events are imprecise"
+    rows, residual_rows = [], []
     for k, label in enumerate(labels):
         se = float(jack(h[k], h_reps[:, k]).se[0])
-        rows.append(_row(trait, "h2_residual" + label, h[k], se, p=float(2 * norm.sf(abs(h[k] / se))) if se > 0 else float("nan"),
-                         note=note if k == 0 else ""))
+        residual_rows.append(_row(trait, "h2_residual" + label, h[k], se, p=float(2 * norm.sf(abs(h[k] / se))) if se > 0 else float("nan"),
+                                  note="heritability of the residual of the Cox model, which depends on the number of events" if k == 0 else ""))
     recorded, implied, warning = earlier_events(record)
-    out = {"events": record["events"], "people": record["people"], "thirds": [n for n in names[1:]],
+    few = f"{record['events']} events; with fewer than about 5,000 the estimates are imprecise" if record["events"] < 5000 else ""
+    out = {"events": record["events"], "people": record["people"], "events_before_entry": record["events_before_entry"],
+           "thirds": {t["name"]: {"events": t["events"]} for t in record["thirds"]},
            "earlier_events": {"recorded": recorded, "implied_by_hazards": implied, "note": warning}}
     for k, label in enumerate(labels):
         liability, liability_reps = h[k] * A[k, -1], h_reps[:, k] * A[k, -1]
         rows.append(_row(trait, "h2_liability" + label, liability, float(jack(liability, liability_reps).se[0]),
-                         note=warning if k == 0 else ""))
+                         note=". ".join(x for x in (few, warning) if x) if k == 0 else ""))
         point = hazards_point(h[k], A[k])
         point_reps = np.array([hazards_point(x, A[k]) for x in h_reps[:, k]])
-        rows.append(_row(trait, "h2_hazards" + label, point, float(jack(point, point_reps).se[0])))
+        if abs(point) < 1.0:
+            rows.append(_row(trait, "h2_hazards" + label, point, float(jack(point, point_reps).se[0])))
+        else:                                        # no hazard ratios are large enough; an estimate held at its limit has no standard error
+            rows.append(_row(trait, "h2_hazards" + label, point, note="at the limit of 1: proportional hazards cannot give a heritability this large"))
         vg = np.sign(point) * variance_of(abs(point))
         vg_reps = np.sign(point_reps) * np.array([variance_of(abs(x)) for x in point_reps])
         rows.append(_row(trait, "log_hazard_variance" + label, vg, float(jack(vg, vg_reps).se[0])))
         if k == 0:
             out.update(h2_residual=float(h[0]), h2_liability=float(liability), h2_hazards=float(point), log_hazard_variance=float(vg))
     if len(names) == 1 + len(BANDS):
-        V = jack(h, h_reps).covariance
-        fit = fit_share(h[0], float(V[0, 0]), A[0], h[1:], V[1:, 1:], A[1:])
+        jackknife = jack(h, h_reps)
+        V, blocks = jackknife.covariance, jackknife.n_eff
+        fit = fit_share(h[0], float(V[0, 0]), A[0], h[1:], V[1:, 1:], A[1:], blocks) if blocks >= MIN_BLOCKS else None
         if fit is None:
-            fit, note = {}, "not fitted: the trait or its thirds show no positive heritability"
+            fit, note = {}, ("not fitted: the trait or its thirds show no positive heritability" if blocks >= MIN_BLOCKS else
+                             f"not fitted: {blocks:.0f} jackknife blocks are too few; use --njack 200")
             out["note"] = note
         else:
             note = "" if fit["informative"] else "the thirds of the event times do not distinguish the risk shares"
@@ -227,7 +224,7 @@ def trait_results(trait: str, names: Sequence[str], record: dict, variances: dic
         out.update(fit)
     else:
         out["note"] = "not fitted: the trait has no thirds (too few events, or too many tied times)"
-    return rows, out
+    return rows + residual_rows, out
 
 
 def run(*, model: str, sumstats: str, traits=None, out: str, argv=(), quiet: bool = False) -> None:
@@ -238,7 +235,6 @@ def run(*, model: str, sumstats: str, traits=None, out: str, argv=(), quiet: boo
     from ..core.tables import TableError
     from .bundle import Bundle, parse_trait_spec
 
-    log = RunLog(None, command="survival", argv=argv, quiet=quiet)
     spec = parse_trait_spec(sumstats)
     if spec is None:
         raise TableError(f"--sumstats takes the output of summit sumstats survival (PREFIX.sumstats), not {sumstats}")
@@ -250,6 +246,7 @@ def run(*, model: str, sumstats: str, traits=None, out: str, argv=(), quiet: boo
     G_all, reps_all = group.values(fitted.estimate), group.values(fitted.replicates)
     weights = np.asarray(fitted.block_weights, dtype=float)
     rows, records = [], {}
+    log = RunLog(out + ".survival", command="survival", argv=argv, quiet=quiet)
     for trait, own in names.items():
         absent = [n for n in own if n not in group.axes[0]]
         if absent:
@@ -272,6 +269,7 @@ def run(*, model: str, sumstats: str, traits=None, out: str, argv=(), quiet: boo
     core_io.write_json(out + RECORD, {**header, "made_from": f"{model}, traits of {sumstats}",
                                       "scales": SCALES, "traits": records})
     log.info(f"wrote {table} and {out + RECORD}")
+    log.close()
 
 
 SCALES = {
@@ -295,7 +293,8 @@ def _text(x) -> str:
 def describe(trait: str, record: dict, rows: dict) -> str:
     def shown(name, digits=3):
         r = rows[name]
-        return f"{r['estimate']:.{digits}f} (SE {r['se']:.{digits}f})"
+        value = f"{r['estimate']:.{digits}f}"
+        return f"{value} (SE {r['se']:.{digits}f})" if np.isfinite(r["se"]) else value
 
     text = (f"{trait}: {record['events']} events among {record['people']} people. Heritability {shown('h2_liability')} on the "
             f"liability scale, {shown('h2_hazards')} under proportional hazards (variance of the log hazard ratio "

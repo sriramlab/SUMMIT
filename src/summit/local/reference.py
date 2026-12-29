@@ -243,7 +243,7 @@ def write_regions(path: Path, reader: RegionReader, members: list[np.ndarray], n
                 held[k] = reader.load(members[k])
         here = held[number]
         if len(here) < FEWEST:
-            raise GenotypeError(f"region {number + 1} has {len(here)} variant(s) with variation; join it to a neighbour")
+            raise GenotypeError(f"region {number + 1} has {len(here)} variant(s) with variation; join it to a neighbor")
         R = reader.correlation(here)
         for pair in [(k, number) for k in before] + [(number, k) for k in after]:
             if pair not in crossed:

@@ -66,12 +66,16 @@ def _matrix_inputs(ctx: Context) -> list[tuple[str, str]]:
                 traits = [t for t in traits if t in chosen]
             items += [(t, f"{path}:{t}") for t in traits]
         else:
-            items.append((utils._phen_name_from_path(spec), spec))
+            name, named, path = spec.partition("=")                    # TRAIT=FILE
+            named = bool(named) and parsed is None and not os.path.exists(spec)
+            items.append((name, path) if named else (utils._phen_name_from_path(spec), spec))
     names = [n for n, _ in items]
     if len(items) < 2:
         raise core_cli.CommandError("--matrix needs at least two traits")
     if len(set(names)) != len(names):
-        raise core_cli.CommandError("--matrix: two inputs have the same trait name; rename the files")
+        twice = next(n for n in names if names.count(n) > 1)
+        raise core_cli.CommandError(f"--sumstats has the trait {twice} twice; name one trait of an output as PREFIX.sumstats:TRAIT, and "
+                                    "a text table as TRAIT=FILE")
     return items
 
 
@@ -84,11 +88,14 @@ def _fit_matrix(ctx: Context, items=None, ldscores=None) -> list[Call]:
     return fit_pairs(ctx, pairs, a.out, ldscores or ldscore_file(a.ldscores), write_model=a.write_model)
 
 
-def fit_pairs(ctx: Context, pairs, out: str, ldscores: str, *, write_model: bool = False) -> list[Call]:
+def fit_pairs(ctx: Context, pairs, out: str, ldscores: str, *, write_model: bool = False, extra=None) -> list[Call]:
     """The genetic correlation of pairs of traits, each trait given as (name, summary statistics): the table of the pairs,
-    then the fits (a directory ``out``), and with ``write_model`` their joint matrix OUT.model.npz."""
+    then the fits (a directory ``out``), and with ``write_model`` their joint matrix OUT.model.npz. With ``out`` other than --out
+    the fits are the first step of another analysis, and their log goes to its file only. ``extra``: further options of the
+    fits, by default those of the command line."""
     from ...gwas.bundle import parse_trait_spec
-    pairs_file = out + ".pairs.tsv"
+    first_step = out != ctx.args.out
+    pairs_file = ctx.args.out + ".pairs.tsv"
 
     def source(item) -> str:
         parsed = parse_trait_spec(item[1])
@@ -108,7 +115,10 @@ def fit_pairs(ctx: Context, pairs, out: str, ldscores: str, *, write_model: bool
     tokens = ["--rg", pairs_file, "--ldscores", ldscores, "--out", out]
     tokens += tokens_for(ctx, ["annot", "njack", "seed", "threads", "quiet"],
                           dict(FLAG, annot="--annot", njack="--njack")) + (["--write-model"] if write_model else [])
-    return [write, Call(tokens + ctx.extra, label="heritability of each trait and genetic correlation of each pair")]
+    if first_step and not ctx.args.quiet:
+        tokens.append(FLAG["quiet"])
+    label = "heritability of each trait and genetic correlation of each pair" + (f" (log in {out}.log)" if first_step else "")
+    return [write, Call(tokens + list(ctx.extra if extra is None else extra), label=label)]
 
 
 def _fit_from_genotypes(ctx: Context) -> list[Call]:

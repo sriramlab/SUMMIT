@@ -482,9 +482,10 @@ def _phen_name_from_path(path: str) -> str:
         if parsed is not None and parsed[1]:
             return parsed[1]
     name = os.path.basename(path)
-    for suf in (".sumstats.gz", ".sumstats", ".txt.gz", ".txt", ".tsv.gz", ".tsv", ".gz"):
-        if name.endswith(suf):
-            return name[: -len(suf)]
+    for packed in (".gz", ".zst", ""):
+        for suf in (".sumstats", ".txt", ".tsv", ""):
+            if packed + suf and name.endswith(suf + packed):
+                return name[: -len(suf + packed)]
     return Path(name).stem
 
 

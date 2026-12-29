@@ -46,5 +46,7 @@ route("fit", "survival", {
                                       "hazards and at the risk share fitted from the thirds of its event times, with tests of "
                                       "both models (OUT.results.tsv, OUT.survival.json; the pairs are kept in OUT.pairs)",
              {n: None for n in ("sumstats", "trait", "ldscores", "annot", "njack", "seed", "threads", "quiet")},
-             ("sumstats", "ldscores", "out"), build=_fit, results=("{out}.results.tsv",))},
+             ("sumstats", "ldscores", "out"), build=_fit, results=("{out}.results.tsv",), further="--h2, --rg",
+             helps=dict(sumstats="the output of summit sumstats survival, PREFIX.sumstats",
+                        trait="event-time trait(s); repeat or separate with commas (default: every one)"))},
       status=EXPERIMENTAL, note=NOTE)

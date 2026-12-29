@@ -267,7 +267,7 @@ def finemap_trait(region: Region, table: pd.DataFrame, trait: str, *, in_sample:
     if record.get("residual_variance", 1.0) < 0.5:
         say(f"{trait}: the region explains more than half of the variance (residual {record['residual_variance']:.2f})")
     if record.get("misfit", 0.0) > 6.0:
-        warn(f"{trait}: after the fit a variant is {record['misfit']:.1f} standard errors from what its neighbours predict")
+        warn(f"{trait}: after the fit a variant is {record['misfit']:.1f} standard errors from what its neighbors predict")
     explained, alone = 1.0 - record.get("residual_variance", 1.0), float((host_z ** 2).max()) / n
     if in_sample and explained > max(0.1, MANY_TIMES * alone):
         warn(f"{trait}: together the variants explain {explained:.0%} of the variance and none explains more than {alone:.1%} "

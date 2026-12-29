@@ -37,12 +37,16 @@ def _routes(command: str, keywords: Sequence[str]) -> dict[str, Step]:
     return registry.steps(command, keywords)
 
 
-def _engine_options(step: Step, shown: set[str]) -> str:
-    """The options of the program that runs a step, without those `shown` already, as a section of the help."""
+def engine_parser(step: Step) -> argparse.ArgumentParser:
+    """The parser of the program that runs a step (Step.parser)."""
     module, _, name = step.parser.partition(":")
     parser = importlib.import_module(f"summit.{module}").build_parser()
-    if name:
-        parser = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices[name]
+    return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices[name] if name else parser
+
+
+def _engine_options(step: Step, shown: set[str]) -> str:
+    """The options of the program that runs a step, without those `shown` already, as a section of the help."""
+    parser = engine_parser(step)
     formatter = argparse.HelpFormatter(prog="")          # as wide as the rest of the help
     formatter.start_section("options of this analysis")
     formatter.add_arguments([a for a in parser._actions if a.help != argparse.SUPPRESS and not shown & set(a.option_strings)])
@@ -85,6 +89,7 @@ def build_parser(command: str, keywords: Sequence[str], for_help: bool = False) 
     for name in OPTION_HELP:
         if name in used:
             kwargs = dict(OPTION_HELP[name])
+            kwargs["help"] = next((step.helps[name] for step in steps.values() if name in step.helps), kwargs["help"])
             group.add_argument("--" + name.replace("_", "-"), dest=name, **kwargs)
     assembled = any(step.build is not None for step in steps.values())
     for name in OPTION_HELP:     # steps SUMMIT assembles itself accept every shared option, to name a misplaced one
@@ -135,7 +140,8 @@ def _reexecuted_after_check(out: str) -> bool:
 def _existing_outputs(out: str | None) -> list[str]:
     if not out or _reexecuted_after_check(out):
         return []
-    found = glob.glob(glob.escape(out) + ".*")
+    # a log or a run record is no result: the rerun of a command that failed writes them again
+    found = [path for path in glob.glob(glob.escape(out) + ".*") if not path.endswith((".log", ".run.json"))]
     if os.path.exists(out):
         found.append(out)
     return sorted(found)
@@ -145,7 +151,11 @@ def _given_files(args) -> set[str]:
     """The files that the options name, with the files of a genotype prefix."""
     values = [v for name, value in vars(args).items() if name != "out" for v in (value if isinstance(value, (list, tuple)) else [value])]
     suffixes = ("", ".bed", ".bim", ".fam", ".pgen", ".pvar", ".pvar.zst", ".psam")
-    return {os.path.realpath(v + suffix) for v in values if isinstance(v, str) and v for suffix in suffixes if os.path.isfile(v + suffix)}
+    from ..gwas.bundle import parse_trait_spec
+
+    values = [part for v in values if isinstance(v, str) and v for part in {v, v.partition("=")[2]} if part]       # also TRAIT=FILE
+    outputs = [found[0] for found in map(parse_trait_spec, values) if found is not None]
+    return {os.path.realpath(path) for path in (*(v + suffix for v in values for suffix in suffixes if os.path.isfile(v + suffix)), *outputs)}
 
 
 def _describe_genotypes(value: str) -> str:
@@ -242,19 +252,20 @@ def _print_further_options(steps: dict[str, Step]) -> None:
     shown = set()
     flag_help = None
     for name, step in steps.items():
-        key = step.engine or step.older
+        older = step.further or step.older
+        key = older if step.further else step.engine or older
         if key in shown:
             continue
         shown.add(key)
         label = "--step " + name if name else "the default step"
-        engine = " ".join(step.engine) if step.engine else step.older
+        engine = " ".join(step.engine) if step.engine and not step.further else older
         print(f"\n--- further options of {label} (those of summit {engine}, the previous form):", flush=True)
-        if step.engine:
+        if step.engine and not step.further:
             run_engine([*step.engine, "--help"])
             continue
         if flag_help is None:
             flag_help = _flag_help_sections()
-        titles = _FLAG_SECTIONS.get(step.older)
+        titles = _FLAG_SECTIONS.get(older)
         if titles is None:
             print("summit --help-flags lists them.")
             continue
@@ -284,7 +295,8 @@ def _record(ctx: Context, calls: list[Call], argv: Sequence[str], state: str, no
                                  argv=[ctx.command, *argv], engine=[c.show() for c in calls],
                                  output_content=ctx.step.content, seconds=round(seconds, 3), **fields)
     target = ctx.args.out.rstrip("/") + ".run.json"   # beside an output folder, never inside one that is shared
-    if os.path.exists(target):          # the record of an inner summit sumstats step: keep it under "engine_record"
+    # the record of an inner summit sumstats step is kept under "engine_record"; an older one is that of an earlier run
+    if os.path.exists(target) and os.path.getmtime(target) >= time.time() - seconds - 2.0:
         header["engine_record"] = core_io.read_json(target)
     core_io.write_json(target, header)
 
@@ -301,7 +313,8 @@ def prepare(ctx: Context) -> list[Call]:
 
 def existing_outputs_error(ctx: Context) -> str | None:
     """Why the step cannot write under --out (files already there), or None."""
-    existing = _existing_outputs(ctx.args.out)
+    dumped = getattr(ctx.args, "dump_spec", None)                   # written just now, by this command
+    existing = [path for path in _existing_outputs(ctx.args.out) if not (dumped and os.path.realpath(path) == os.path.realpath(dumped))]
     if not existing or ctx.args.overwrite or ctx.step.resumes:
         if ctx.args.out:
             os.environ[_CHECKED_OUT_ENV] = os.path.abspath(ctx.args.out)
@@ -358,8 +371,9 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
         parser = build_parser(command, keywords, for_help=bool(asked))
         if asked:
             parser.print_help()
-            if "--help-all" in asked:
-                _print_further_options({name: step for name, step in _routes(command, keywords).items() if not step.parser})
+            if "--help-all" not in asked:
+                parser.exit()                      # as argparse does after --help
+            _print_further_options({name: step for name, step in _routes(command, keywords).items() if not step.parser})
             return 0
         args, extra = _parse(parser, command, keywords, rest)
         step_name, step = _select_step(command, keywords, args)
@@ -422,4 +436,17 @@ def _parse(parser, command, keywords, rest):
             raise core_cli.CommandError(f"{known.spec}: unknown option(s) {', '.join(unknown)}")
         parser.set_defaults(**options)
     args, extra = parser.parse_known_args(rest)
-    return args, (extra or spec_extra)
+    return args, merge_options(spec_extra, extra)
+
+
+def merge_options(first: Sequence[str], over: Sequence[str]) -> list[str]:
+    """The options `first` with those of `over` in the place of the ones that both name (every occurrence of an option goes)."""
+    name = lambda token: token.split("=", 1)[0] if token.startswith("--") else None
+    named = {name(token) for token in over} - {None}
+    kept, keep = [], True
+    for token in first:
+        if name(token) is not None:
+            keep = name(token) not in named
+        if keep:
+            kept.append(token)
+    return [*kept, *over]

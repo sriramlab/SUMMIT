@@ -49,34 +49,77 @@ BANDS = ("early", "middle", "late")     # thirds of the event times
 MIN_BAND_EVENTS = 30                    # per third, for the thirds to be made
 RISK_GROUPS = 10                        # baselines of the null model by the covariates' fitted log hazard
 EVENTS_PER_GROUP = 300                  # events that a risk group of a stratum should hold (about 100 in each third)
+FEW_AT_RISK = 100                       # people at risk that an event time needs, to say what the hazards imply for earlier ages
+UNDER_RECORDED = 0.9                    # a recorded share of earlier events below this multiple of the implied one is reported
 STRATUM_GAP = 4.0                       # strata are put this many time ranges apart on one axis
+NO_HAZARD = 15.0                        # a log hazard this far below that of every event is the hazard of people without events
+LARGEST_STEP = 6.0                      # change of a log hazard in one step of the fit
 LOST_INFORMATION = 1e-6                 # a covariate whose information fell to this share of its first value has no events to fit
 
 
-class RiskSets:
-    """Sums over the people at risk at each distinct event time, by cumulative sums over people sorted by time. Everyone
-    given must be at risk at some time: entry < exit."""
+def earlier_events(record: dict) -> tuple[float, float, str]:
+    """The share of people with the event before entry as recorded, the same as the hazards during follow-up imply it, and a note
+    when the recorded share is smaller by more than a tenth and by more than two standard errors. `record` is that of a trait
+    (`survival_trait`); the hazards rest on its events."""
+    recorded = float(record.get("share_with_event_before_entry_mean", 0.0))
+    implied = float(record.get("share_with_event_before_entry_from_hazards_mean", 0.0))
+    error = np.sqrt(recorded * (1.0 - recorded) / max(record["people"], 1) + implied ** 2 / max(record["events"], 1))
+    note = ""
+    if recorded < UNDER_RECORDED * implied and implied - recorded > 2.0 * error:
+        note = (f"{100 * recorded:.1f}% of people have the event recorded before entry, and the hazards during follow-up imply "
+                f"{100 * implied:.1f}% or more. Earlier events may be missing, which makes the heritability on every scale too small "
+                "(a rate of diagnosis that rose over the years gives the same pattern)")
+    return recorded, implied, note
 
-    def __init__(self, entry: np.ndarray, exit_: np.ndarray, status: np.ndarray) -> None:
+
+class RiskSets:
+    """Sums over the people at risk at each distinct event time. Everyone given must be at risk at some time (entry < exit), and
+    the people are in the order of their exit times. The people at risk at t are those with exit >= t less those with entry >= t,
+    and both sums add up what lies between two event times, from the last one back.
+
+    `strata`: the stratum of each person, for times that `on_one_axis` put apart (the people are then also in the order of
+    their strata). Every sum stays within a stratum, because the hazards of two strata can differ by many orders of magnitude."""
+
+    def __init__(self, entry: np.ndarray, exit_: np.ndarray, status: np.ndarray, strata: np.ndarray | None = None) -> None:
         self.entry, self.exit, self.status = entry, exit_, status
+        self.strata = np.zeros(exit_.size, dtype=np.int64) if strata is None else np.asarray(strata, dtype=np.int64)
         self.events = np.flatnonzero(status)
         self.times, self.of, self.deaths = np.unique(exit_[self.events], return_inverse=True, return_counts=True)
-        self.by_exit, self.by_entry = np.argsort(exit_, kind="stable"), np.argsort(entry, kind="stable")
-        self.at_exit = np.searchsorted(exit_[self.by_exit], self.times, side="left")
-        self.at_entry = np.searchsorted(entry[self.by_entry], self.times, side="left")
+        self.by_entry = np.argsort(entry, kind="stable")
+        self.at_exit = np.searchsorted(exit_, self.times, side="left")
+        self.at_entry = np.searchsorted(entry, self.times, side="left", sorter=self.by_entry)
+        self.up_to_exit, self.up_to_entry = (np.searchsorted(self.times, t, side="right") for t in (exit_, entry))
         # one term per event, in the order of time: its event time and how many of the people tied with it come before
         first = np.r_[0, np.cumsum(self.deaths)[:-1]]
         self.term = np.repeat(np.arange(self.times.size), self.deaths)
         self.before = (np.arange(self.term.size) - first[self.term]) / self.deaths[self.term]
+        # the event times and the people of each stratum: from start[s] to start[s + 1], and from people[s] to people[s + 1]
+        labels = np.arange((int(self.strata[-1]) if self.strata.size else 0) + 2)
+        self.people = np.searchsorted(self.strata, labels)
+        self.start = np.searchsorted(self.strata[self.at_exit], labels)
 
     def at_risk(self, values: np.ndarray) -> np.ndarray:
         """Sum of `values` (people, or people x columns) over the people at risk at each event time."""
-        v = values if values.ndim == 2 else values[:, None]
-        zero = np.zeros((1, v.shape[1]))
-        up_exit = np.concatenate([zero, np.cumsum(v[self.by_exit], axis=0)])
-        up_entry = np.concatenate([zero, np.cumsum(v[self.by_entry], axis=0)])
-        out = (up_exit[-1] - up_exit[self.at_exit]) - (up_entry[-1] - up_entry[self.at_entry])
-        return out if values.ndim == 2 else out[:, 0]
+        out = np.zeros((self.times.size, *values.shape[1:]))
+        for t0, t1, p0, p1 in zip(self.start[:-1], self.start[1:], self.people[:-1], self.people[1:]):
+            if t0 == t1:
+                continue
+            out[t0:t1] = self._from(values[p0:p1], self.at_exit[t0:t1] - p0)
+            first = int(self.at_entry[t0])
+            if first < p1:                                                 # someone enters after the first event
+                out[t0:t1] -= self._from(np.take(values, self.by_entry[first:p1], axis=0), self.at_entry[t0:t1] - first)
+        return out
+
+    @staticmethod
+    def _from(values: np.ndarray, start: np.ndarray) -> np.ndarray:
+        """The sum of `values` from each row of `start` (increasing) to the last."""
+        out = np.zeros((start.size, *values.shape[1:]))
+        inside = start[:np.searchsorted(start, values.shape[0])]            # nobody is left from the other rows on
+        if inside.size:
+            between = np.add.reduceat(values, inside, axis=0)
+            between[:-1][inside[1:] == inside[:-1]] = 0.0                   # nobody is between these two
+            out[:inside.size] = np.cumsum(between[::-1], axis=0)[::-1]
+        return out
 
     def tied(self, values: np.ndarray) -> np.ndarray:
         """Sum of `values` over the people with an event at each event time."""
@@ -85,10 +128,25 @@ class RiskSets:
         np.add.at(out, self.of, v[self.events])
         return out if values.ndim == 2 else out[:, 0]
 
-    def upto(self, increments: np.ndarray, t: np.ndarray, inclusive: bool = True) -> np.ndarray:
-        """Sum of `increments` over the event times up to t."""
-        total = np.r_[0.0, np.cumsum(increments)]
-        return total[np.searchsorted(self.times, t, side="right" if inclusive else "left")]
+    def running(self, increments: np.ndarray) -> np.ndarray:
+        """The sum of `increments` over the event times of a stratum up to each of them."""
+        out = np.empty(self.times.size)
+        for t0, t1 in zip(self.start[:-1], self.start[1:]):
+            np.cumsum(increments[t0:t1], out=out[t0:t1])
+        return out
+
+    def reached(self, total: np.ndarray, count: np.ndarray, strata: np.ndarray) -> np.ndarray:
+        """The entry of `total` (see running) after `count` event times of the axis, for people of `strata`; 0 before the first
+        event time of the stratum."""
+        strata = np.minimum(strata, self.start.size - 1)
+        return np.where(count > self.start[strata], total[count - 1], 0.0)
+
+    def top(self, values: np.ndarray) -> np.ndarray:
+        """The largest of `values` (people) in each stratum; -inf in one without people at risk."""
+        out = np.full(self.people.size - 1, -np.inf)
+        held = np.flatnonzero(np.diff(self.people))
+        out[held] = np.maximum.reduceat(values, self.people[held])
+        return out
 
 
 @dataclass
@@ -100,6 +158,7 @@ class Hazards:
     loglik: float
 
 
+@np.errstate(all="ignore")                  # a step of the fit that goes too far gives infinite values, and is halved
 def hazards(risk: RiskSets, eta: np.ndarray, efron: bool) -> Hazards:
     a = np.exp(eta)
     s0 = risk.at_risk(a)
@@ -111,7 +170,8 @@ def hazards(risk: RiskSets, eta: np.ndarray, efron: bool) -> Hazards:
     else:
         den = s0[risk.term]
         step = step_tied = risk.deaths / s0
-    H = a * (risk.upto(step, risk.exit) - risk.upto(step, risk.entry))
+    total = risk.running(step)
+    H = a * (risk.reached(total, risk.up_to_exit, risk.strata) - risk.reached(total, risk.up_to_entry, risk.strata))
     if efron:
         H[risk.events] -= a[risk.events] * (step - step_tied)[risk.of]
     return Hazards(den, step, step_tied, H, float(eta[risk.events].sum() - np.log(den).sum()))
@@ -133,7 +193,7 @@ class CoxFit:
     H: np.ndarray                       # cumulative hazard accrued while at risk; 0 for the people never at risk
     residual: np.ndarray                # status - H; 0 for the people never at risk
     status: np.ndarray                  # 1 for an event while at risk
-    multiplier: np.ndarray              # exp(z'c)
+    multiplier: np.ndarray              # exp(z'c), relative to its largest value among the people at risk of the stratum
     at_risk: np.ndarray                 # people with entry < exit
     risk: RiskSets                      # of the people at risk
     step: np.ndarray
@@ -143,24 +203,41 @@ class CoxFit:
     lost: tuple = ()                    # columns whose information the fit lost (they set apart people without events)
     estimable: int = 0                  # rank of the information at the start: the columns that neither the strata nor the
                                         # other columns determine
+    entry: np.ndarray | None = None     # the times of everyone on the axis of the fit (on_one_axis), and their strata
+    exit: np.ndarray | None = None
+    strata: np.ndarray | None = None
 
-    def baseline(self, t: np.ndarray, inclusive: bool = True) -> np.ndarray:
-        """The cumulative baseline hazard up to t, on the time axis of the fit."""
-        return self.risk.upto(self.step, t, inclusive)
+    def baseline(self, t: np.ndarray, rows=slice(None), inclusive: bool = True, least: int = 0) -> np.ndarray:
+        """The cumulative baseline hazard, in the stratum of each person of `rows`, up to the time t on the axis of the fit.
+        `least`: without the event times at which fewer people are at risk."""
+        step = self.step if not least else np.where(self.risk.at_risk(np.ones(self.risk.exit.size)) >= least, self.step, 0.0)
+        count = np.searchsorted(self.risk.times, t, side="right" if inclusive else "left")
+        return self.risk.reached(self.risk.running(step), count, self.strata[rows])
 
 
-def fit_cox(Z: np.ndarray, entry: np.ndarray, exit_: np.ndarray, status: np.ndarray, *, ties: str = "efron", trait: str = "",
-            names=(), tol: float = 1e-9, max_iter: int = 60) -> CoxFit:
-    """Maximum partial likelihood on the columns of Z (people x k, no intercept, any scale), by Newton steps that are halved
-    where a whole one would lower the likelihood. Columns that the others or the strata determine keep a coefficient of 0.
-    People with exit <= entry are never at risk: they take no part, and H and the residual are 0 for them."""
+def fit_cox(Z: np.ndarray, entry: np.ndarray, exit_: np.ndarray, status: np.ndarray, strata: np.ndarray | None = None, *,
+            ties: str = "efron", trait: str = "", names=(), tol: float = 1e-9, max_iter: int = 100) -> CoxFit:
+    """Maximum partial likelihood on the columns of Z (people x k, no intercept, any scale), by Newton steps that change no
+    linear predictor by more than LARGEST_STEP and are halved where they would lower the likelihood. Columns that the others or
+    the strata determine keep a coefficient of 0. People with exit <= entry are never at risk: they take no part, and H and the
+    residual are 0 for them. Each stratum has its own baseline hazard. The times may be on any scale, also below 0.
+
+    A covariate that sets apart people without events has no finite estimate. Its coefficient grows by about 1 per step until
+    the information on it is gone, near 23, when the hazard of these people is 0 for all purposes. The fit is then that of
+    the other people. Someone can be in several such groups, and the linear predictor is therefore kept relative to its largest
+    value in the stratum, where it may be far below 0."""
     efron = ties == "efron"
+    strata = np.zeros(Z.shape[0], dtype=np.int64) if strata is None else np.asarray(strata, dtype=np.int64)
+    entry, exit_ = on_one_axis(entry, exit_, strata)
     at_risk = exit_ > entry
     use = np.flatnonzero(at_risk)
+    use = use[np.argsort(exit_[use], kind="stable")]
     d = (status > 0) & at_risk
     if int(d.sum()) < 1:
-        raise TableError(f"trait {trait!r} has no event among the people at risk")
-    risk = RiskSets(entry[use], exit_[use], d[use])
+        late = int(((status > 0) & ~at_risk).sum())
+        raise TableError(f"trait {trait!r} has no event among the people at risk" +
+                         (f"; the {late} event(s) are at the entry time or before it, so the two times may be on different scales" if late else ""))
+    risk = RiskSets(entry[use], exit_[use], d[use], strata[use])
     X = Z[use]
     k = X.shape[1]
     beta = np.zeros(k)
@@ -180,12 +257,18 @@ def fit_cox(Z: np.ndarray, entry: np.ndarray, exit_: np.ndarray, status: np.ndar
             # with each column on the scale of its sum of squares
             scale = np.sqrt(np.maximum(np.einsum("ij,ij,i->j", X, X, hz.H), 1e-300))
             first, estimable = last, int(np.linalg.matrix_rank(held / np.outer(scale, scale), tol=1e-8))
-        step = np.linalg.lstsq(held, score, rcond=1e-10)[0]
-        whole = True
+        if not np.all(np.isfinite(held)):
+            raise TableError(_no_convergence(trait, names, beta))
+        step = _newton_step(held / np.outer(scale, scale), score / scale) / scale
+        reach = float(np.max(np.abs(X @ step), initial=0.0))
+        whole = reach <= LARGEST_STEP
+        if not whole:
+            step *= LARGEST_STEP / reach
         for _ in range(40):
             moved = X @ (beta + step)
+            moved -= risk.top(moved)[risk.strata]
             now = hazards(risk, moved, efron)
-            if now.loglik >= hz.loglik - 1e-10 * (1.0 + abs(hz.loglik)):          # False for NaN too
+            if np.isfinite(now.loglik) and now.loglik >= hz.loglik - 1e-10 * (1.0 + abs(hz.loglik)):
                 break
             step, whole = 0.5 * step, False
         beta, eta, hz = beta + step, moved, now
@@ -193,17 +276,33 @@ def fit_cox(Z: np.ndarray, entry: np.ndarray, exit_: np.ndarray, status: np.ndar
             break
     else:
         raise TableError(_no_convergence(trait, names, beta))
-    if not np.all(np.isfinite(beta)) or np.max(np.abs(eta), initial=0.0) > 30:
-        raise TableError(_no_convergence(trait, names, beta))
     n = Z.shape[0]
-    H, multiplier = np.zeros(n), np.exp(Z @ beta)
+    H = np.zeros(n)
     H[use] = hz.H
+    # covariates that tell who has the event and when leave residuals of 0, and nothing to test
+    if not (np.isfinite(hz.loglik) and float(np.sum((d - H) ** 2)) > 1e-6 * d.sum()):
+        raise TableError(_no_convergence(trait, names, beta))
+    top = np.full(int(strata.max()) + 1, -np.inf)
+    top[:risk.people.size - 1] = risk.top(X @ beta)
+    top[~np.isfinite(top)] = 0.0                                          # nobody of this stratum is at risk
+    multiplier = np.exp(np.minimum(Z @ beta - top[strata], 600.0))
     # a covariate that sets apart people without events: its coefficient runs away until the information on it is gone. A
     # column that the strata determine had none at the start apart from rounding, of either sign, and is not such a column
-    had = first > 1e-8 * scale ** 2
-    lost = tuple(int(c) for c in np.flatnonzero(had & (last < LOST_INFORMATION * first)))
+    gone = 1e-9 * k * scale ** 2                                          # below this the steps above leave a direction out
+    lost = tuple(int(c) for c in np.flatnonzero((first > 10.0 * gone) & (last < np.maximum(LOST_INFORMATION * first, gone))))
     return CoxFit(beta, H, d.astype(float) - H, d.astype(float), multiplier, at_risk, risk, hz.step, hz.loglik, iteration, ties,
-                  lost, estimable)
+                  lost, estimable, entry, exit_, strata)
+
+
+def _newton_step(information_: np.ndarray, score: np.ndarray) -> np.ndarray:
+    """The Newton step for columns scaled to a sum of squares of 1. A direction without information is left out if its score is 0: the strata
+    or the other columns determine it, or the fit is done with it. If its score is not 0, an earlier step went too far, and the
+    step back is long and will be shortened."""
+    value, Q = np.linalg.eigh(information_)
+    along = Q.T @ score
+    least = 1e-10 * max(float(value[-1]), 1.0)
+    taken = (value > least) | (np.abs(along) > 1e-6)
+    return Q[:, taken] @ (along[taken] / np.maximum(value[taken], 1e-3 * least))
 
 
 def _no_convergence(trait: str, names, beta: np.ndarray) -> str:
@@ -237,7 +336,7 @@ def liability_profile(S: np.ndarray) -> np.ndarray:
 
 
 @lru_cache(maxsize=None)
-def _profile_table(vu: float, points: int = 1200) -> tuple[np.ndarray, np.ndarray]:
+def profile_table(vu: float, points: int = 1200) -> tuple[np.ndarray, np.ndarray]:
     """B(S; vu) on the probit of S. L(a) = E exp(-a e^u) is the share free of the event at cumulative baseline hazard a."""
     sd = np.sqrt(vu)
     u = sd * _NODES
@@ -263,7 +362,7 @@ def profile(S: np.ndarray, vu: float) -> np.ndarray:
     S = np.asarray(S, dtype=float)
     if vu <= 0:
         return np.ones_like(S)
-    tau, b = _profile_table(float(vu))
+    tau, b = profile_table(float(vu))
     return np.interp(norm.ppf(np.clip(S, 1e-300, 1.0 - 1e-16)), tau, b)
 
 
@@ -288,17 +387,27 @@ def spline_columns(x: np.ndarray, knots: int = 5) -> np.ndarray:
     return (out[:, keep] - out[:, keep].mean(axis=0)) / sd[keep]
 
 
-def before_entry(earlier: np.ndarray, entry: np.ndarray, Z: np.ndarray) -> tuple[np.ndarray, str]:
+def before_entry(earlier: np.ndarray, entry: np.ndarray, Z: np.ndarray, predictor: np.ndarray, able: np.ndarray) -> tuple[np.ndarray, str]:
     """The probability that a person had the event before entry, from a logistic regression of `earlier` (who had) on a
-    curve of the entry time and the covariates Z. Returns it per person, and how it was obtained."""
+    curve of the entry time and the covariates Z. Returns it per person, and how it was obtained.
+
+    The regression is that of the people of `able`: the null model gives the others, such as those of the other sex, a hazard
+    of 0. Where a covariate sets apart people without earlier events, the covariates enter through `predictor`, their fitted
+    log hazard."""
     from .null import SeparationError, fit_logistic_null
 
+    if not able.all():
+        out = np.full(entry.size, earlier[~able].mean())
+        out[able], how = before_entry(earlier[able], entry[able], Z[able], predictor[able], np.ones(int(able.sum()), dtype=bool))
+        return out, how
     cases = int(earlier.sum())
     if cases == 0:
         return np.zeros(entry.size), "none"
     y = earlier.astype(float)
     curve = spline_columns(entry) if np.ptp(entry) > 0 else np.empty((entry.size, 0))
+    level = (predictor - predictor.mean()) / max(float(predictor.std()), 1e-300)
     for design, how in ((np.column_stack([np.ones(entry.size), curve, Z]), "entry time and covariates"),
+                        (np.column_stack([np.ones(entry.size), curve, level]), "entry time and the fitted log hazard of the covariates"),
                         (np.column_stack([np.ones(entry.size), curve]), "entry time"),
                         (np.ones((entry.size, 1)), "one share for everyone")):
         from scipy import linalg
@@ -315,15 +424,11 @@ def before_entry(earlier: np.ndarray, entry: np.ndarray, Z: np.ndarray) -> tuple
     return np.full(entry.size, cases / entry.size), "one share for everyone"
 
 
-def implied_before_entry(fit: CoxFit, entry: np.ndarray, strata: np.ndarray | None) -> np.ndarray:
+def implied_before_entry(fit: CoxFit) -> np.ndarray:
     """The share with the event before entry that the null model's hazards imply for each person: one minus the exponential of
-    minus the cumulative hazard from the first entry time of the person's group to the person's own entry (times on the
-    axis of the fit). 0 for a group without people at risk."""
-    codes = np.zeros(entry.size, dtype=np.int64) if strata is None else np.asarray(strata, dtype=np.int64)
-    first = np.full(int(codes.max()) + 1, np.inf)
-    np.minimum.at(first, codes[fit.at_risk], entry[fit.at_risk])
-    start = np.where(np.isfinite(first[codes]), first[codes], entry)
-    return 1.0 - np.exp(-fit.multiplier * np.maximum(fit.baseline(entry) - fit.baseline(np.minimum(start, entry)), 0.0))
+    minus the cumulative hazard of the person's stratum up to the person's entry. Event times with fewer than FEW_AT_RISK
+    people at risk are left out: their steps are large and uncertain, and everyone who enters later would accrue them."""
+    return 1.0 - np.exp(-fit.multiplier * fit.baseline(fit.entry, least=FEW_AT_RISK))
 
 
 # ------------------------------------------------------------------------------------------------- one trait
@@ -357,7 +462,7 @@ class SurvivalTrait:
     tail: np.ndarray | None = None      # the variance of each person's residual given the covariates (tail_variances)
 
 
-def tail_variances(fit: CoxFit, strata: np.ndarray | None) -> tuple[np.ndarray, dict]:
+def tail_variances(fit: CoxFit) -> tuple[np.ndarray, dict]:
     """The variance of each person's residual given the covariates, and how it was made (aggregates).
 
     It is the person's hazard multiplier exp(z'c), raised to a power between 0 and 1, times the sum of the squared residuals
@@ -368,14 +473,13 @@ def tail_variances(fit: CoxFit, strata: np.ndarray | None) -> tuple[np.ndarray, 
     The power is 1 - k / chi-square, with chi-square the likelihood-ratio statistic of the k covariates in the null model:
     the share of the fitted covariate effects that is expected to hold in new data. With few events the fitted multipliers
     follow the events themselves; the power is then near 0 and everyone in a stratum has the same variance."""
-    g = np.zeros(fit.H.size, dtype=np.int64) if strata is None else np.asarray(strata, dtype=np.int64)
+    g = fit.strata
     # the covariates that the model fitted, which are the ones behind the likelihood ratio: not those that the strata or the
     # other covariates determine. A covariate whose information the fit lost is among them
     k = fit.estimable
     gained = 2.0 * (fit.loglik - hazards(fit.risk, np.zeros(fit.risk.exit.size), fit.ties == "efron").loglik) if k else 0.0
     power = max(0.0, 1.0 - k / gained) if gained > 0 else 0.0
-    with np.errstate(over="ignore"):
-        multiplier = np.where(fit.at_risk, fit.multiplier ** power, 0.0)
+    multiplier = np.where(fit.at_risk, fit.multiplier ** power, 0.0)
     squares = np.bincount(g, weights=fit.residual ** 2)
     total = np.bincount(g, weights=multiplier, minlength=squares.size)
     made = {"covariates": k, "likelihood_ratio": float(gained), "power_of_the_hazard_multiplier": float(power)}
@@ -412,30 +516,32 @@ def survival_trait(name: str, Z: np.ndarray, entry: np.ndarray | None, exit_: np
     if origin:
         entry = np.full(n, min(0.0, float(exit_.min())) - 1.0)
     earlier = (status > 0) & (exit_ <= entry)
-    e, t = on_one_axis(entry, exit_, strata)
-    fit = fit_cox(Z, e, t, status, ties=ties, trait=name, names=columns)
+    fit = fit_cox(Z, entry, exit_, status, strata, ties=ties, trait=name, names=columns)
     given = 1 if strata is None else int(strata.max()) + 1
-    groups = risk_groups_of(Z @ fit.coefficients, fit.at_risk, int(fit.status.sum()), given, risk_groups)
+    predictor = Z @ fit.coefficients
+    # the groups are cut among the people whose hazard is not 0 beside that of the events (see fit_cox)
+    able = predictor > predictor[fit.status > 0].min() - NO_HAZARD
+    groups = risk_groups_of(predictor, able & fit.at_risk, int(fit.status.sum()), given, risk_groups)
     made_groups = 1
     if groups is not None:
         made_groups = int(groups.max()) + 1
         strata = groups if strata is None else strata * made_groups + groups
-        e, t = on_one_axis(entry, exit_, strata)
-        fit = fit_cox(Z, e, t, status, ties=ties, trait=name, names=columns)
+        fit = fit_cox(Z, entry, exit_, status, strata, ties=ties, trait=name, names=columns)
     event = fit.status > 0
     people_at_risk = int(fit.at_risk.sum())
     # the share free of the event among people with a person's covariates, at the person's event: free at entry, and then
     # through the hazard accrued up to the event, halfway through the step of the event time itself
-    prior, how = (np.zeros(n), "none: everyone is followed from the time origin") if origin else before_entry(earlier, entry, Z)
+    prior, how = (np.zeros(n), "none: everyone is followed from the time origin") if origin else before_entry(earlier, entry, Z, predictor, able)
     ev = np.flatnonzero(event)
-    accrued = fit.multiplier[ev] * (fit.baseline(t[ev], False) - fit.baseline(e[ev]))
-    full = fit.multiplier[ev] * (fit.baseline(t[ev]) - fit.baseline(e[ev]))
+    at_entry = fit.baseline(fit.entry[ev], ev)
+    accrued = fit.multiplier[ev] * (fit.baseline(fit.exit[ev], ev, inclusive=False) - at_entry)
+    full = fit.multiplier[ev] * (fit.baseline(fit.exit[ev], ev) - at_entry)
     after = 0.5 * (np.exp(-accrued) + np.exp(-full))
     S = (1.0 - prior[ev]) * after
     # what the hazards during follow-up imply for the share before entry: the cumulative hazard of the null model from the first
     # entry time of the person's group to the person's entry, with no event before that time. Without changes of the hazards
     # over calendar time it is at most the true share, so a smaller recorded share points to earlier events that are missing
-    implied = np.zeros(n) if origin else implied_before_entry(fit, e, strata)
+    implied = np.zeros(n) if origin else implied_before_entry(fit)
     record = {"people": int(n), "people_at_risk": people_at_risk, "events": int(event.sum()),
               "events_before_entry": int(earlier.sum()), "never_at_risk_without_event": int((~fit.at_risk & ~earlier).sum()),
               "entry": "the time origin" if origin else "the entry column",
@@ -453,7 +559,7 @@ def survival_trait(name: str, Z: np.ndarray, entry: np.ndarray | None, exit_: np
     residuals, names = [fit.residual], []
     for label, lower, upper in (thirds_of(exit_, event) if thirds else []):
         inside = event & (exit_ > lower) & (exit_ <= upper)
-        part = fit_cox(Z, *on_one_axis(np.maximum(entry, lower), np.minimum(exit_, upper), strata), inside, ties=ties,
+        part = fit_cox(Z, np.maximum(entry, lower), np.minimum(exit_, upper), inside, strata, ties=ties,
                        trait=f"{name} ({label} third)", names=columns)
         residuals.append(part.residual)
         names.append(label)
@@ -462,7 +568,7 @@ def survival_trait(name: str, Z: np.ndarray, entry: np.ndarray | None, exit_: np
             "events": int(inside.sum()), "people_at_risk": int(part.at_risk.sum()), "iterations": part.iterations,
             "sum_residual_squares": float(part.residual @ part.residual),
             "share_with_event_at_events_mean": float(1.0 - S[inside[ev]].mean()), "event_sums": event_sums(S[inside[ev]])})
-    tail, record["tail_variances"] = tail_variances(fit, strata)
+    tail, record["tail_variances"] = tail_variances(fit)
     return SurvivalTrait(fit, np.column_stack(residuals), tuple(names), record, tail)
 
 

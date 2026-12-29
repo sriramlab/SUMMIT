@@ -37,7 +37,16 @@ _SHOWN_IN_MESSAGES = 5
 
 
 # ------------------------------------------------------------------------------------------------ the table
-def read_table(path: str, parser) -> tuple[list[tuple[str, dict]], str]:
+def engine_actions(parser, step) -> dict:
+    """{dest: action} of the options that the program of the step takes besides the shared ones."""
+    from .translate import engine_parser
+
+    shared = {flag for action in parser._actions for flag in action.option_strings if action.help != argparse.SUPPRESS}
+    return {a.dest: a for a in engine_parser(step)._actions if a.option_strings and not shared & set(a.option_strings)
+            and a.dest not in _NOT_PER_UNIT} if step.parser else {}
+
+
+def read_table(path: str, parser, engine: dict | None = None) -> tuple[list[tuple[str, dict]], str]:
     """Rows (unit, {option dest: text}) of a units table, and the SHA-256 of the file."""
     try:
         with open(path, "rb") as handle:
@@ -52,7 +61,7 @@ def read_table(path: str, parser) -> tuple[list[tuple[str, dict]], str]:
     if "unit" not in header:
         raise core_cli.CommandError(f"--each {path} has no column unit (columns: {', '.join(header)}); the table is "
                                     "tab-separated")
-    actions = {a.dest: a for a in parser._actions}
+    actions = {**{a.dest: a for a in parser._actions}, **(engine or {})}
     dests = [h.replace("-", "_").lstrip("_") for h in header]
     allowed = sorted(d for d in actions if d not in _NOT_PER_UNIT)
     unknown = [h for h, d in zip(header, dests) if h != "unit" and (d not in actions or d in _NOT_PER_UNIT)]
@@ -188,7 +197,8 @@ def main(parser, command, keywords, step_name, step, args, extra, argv, state, n
                                     "axis of its own to split")
     if not args.out:
         raise core_cli.CommandError(f"{label} --each needs --out (a directory for the units)")
-    rows, digest = read_table(args.each, parser)
+    engine = engine_actions(parser, step)
+    rows, digest = read_table(args.each, parser, engine)
     out = args.out.rstrip("/")
     if os.path.exists(out) and not os.path.isdir(out):
         raise core_cli.CommandError(f"--out {out} is a file; with --each it is the directory of the units")
@@ -200,7 +210,7 @@ def main(parser, command, keywords, step_name, step, args, extra, argv, state, n
     chosen = rows if part is None else rows[part[0] - 1::part[1]]
     if args.dump_spec:
         translate._dump_spec(args, extra, command, keywords)
-    contexts = [(unit, _unit_context(parser, command, keywords, step_name, step, args, extra, values, out, unit))
+    contexts = [(unit, _unit_context(parser, command, keywords, step_name, step, args, extra, values, out, unit, engine))
                 for unit, values in chosen]
     if args.dry_run:
         lines = [f"{len(rows)} unit(s) in {args.each}" + (f"; this part ({args.part}) runs {len(chosen)}"
@@ -221,7 +231,7 @@ def main(parser, command, keywords, step_name, step, args, extra, argv, state, n
     for i, (unit, ctx) in enumerate(contexts, 1):
         if not args.quiet:
             print(f"[summit {command}] unit {unit} ({i} of {len(contexts)})", file=sys.stderr)
-        entries.append(_run_unit(translate, command, keywords, step_name, ctx, extra, argv, state, note, unit))
+        entries.append(_run_unit(translate, command, keywords, step_name, ctx, argv, state, note, unit))
     index = os.path.join(out, "units.json" if part is None else f"units.{part_label(part)}.json")
     _write_index(index, command, keywords, step_name, step, args.each, digest, part, entries)
     done = sum(e["status"] in ("done", "done before") for e in entries)
@@ -239,11 +249,19 @@ def main(parser, command, keywords, step_name, step, args, extra, argv, state, n
     return 1 if failed else 0
 
 
-def _unit_context(parser, command, keywords, step_name, step, args, extra, values, out, unit) -> Context:
+def _unit_context(parser, command, keywords, step_name, step, args, extra, values, out, unit, engine=None) -> Context:
+    from .translate import merge_options
+    engine = engine or {}
     unit_args = copy.copy(args)
     actions = {a.dest: a for a in parser._actions}
+    own = []                                         # options of the program that runs the step
     for dest, text in values.items():
-        setattr(unit_args, dest, _convert(actions[dest], text, args.each, unit))
+        if dest in engine:
+            value, flag = _convert(engine[dest], text, args.each, unit), engine[dest].option_strings[-1]
+            own += [flag] * (value is True) if isinstance(value, bool) else [flag, *(text.split() if engine[dest].nargs in ("+", "*") else [text])]
+        else:
+            setattr(unit_args, dest, _convert(actions[dest], text, args.each, unit))
+    extra = merge_options(extra, own)
     unit_args.out = os.path.join(out, unit)
     unit_args.each = unit_args.part = None
     unit_args.merge = False
@@ -251,8 +269,8 @@ def _unit_context(parser, command, keywords, step_name, step, args, extra, value
     return Context(command, keywords, step_name, step, unit_args, list(extra))
 
 
-def _run_unit(translate, command, keywords, step_name, ctx, extra, argv, state, note, unit) -> dict:
-    key = unit_key(command, keywords, step_name, ctx.args, extra)
+def _run_unit(translate, command, keywords, step_name, ctx, argv, state, note, unit) -> dict:
+    key = unit_key(command, keywords, step_name, ctx.args, ctx.extra)
     entry = dict(unit=unit, status="failed", seconds=0.0, message="", unit_key=key)
     previous = finished_key(ctx.args.out, unit)
     if previous is not None and not ctx.args.overwrite:

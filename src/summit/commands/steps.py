@@ -37,9 +37,10 @@ class Step:
     split: str = ""                         # the axis --part K/N splits without --each ("" when it cannot); the
                                             # builder reads ctx.args.part, and --out is then OUT.part-K-of-N
     merge: Callable | None = None           # for a step with a split: (ctx) -> exit status, merging the parts
+    further: str = ""                       # the flag form that further options go to, where it is not the engine of the step
     parser: str = ""                        # "module:step", the parser of the engine (module.build_parser), for --help to list
                                             # its options beside the shared ones; "" leaves them to --help-all
-
+    helps: dict = field(default_factory=dict)      # option (argparse dest) -> its help in this step, where the shared text is too general
 
 
 @dataclass

@@ -33,6 +33,8 @@ collect` writes.
 | `OUT.run.json` | every command ([below](#run-records)) |
 | the directory of a run with `--each` | [many units](Commands-and-options.md#many-units) |
 
+`FILE` can also be the `--out` of the command that wrote the output, without the ending of the file.
+
 ## Summary statistics
 
 ```bash

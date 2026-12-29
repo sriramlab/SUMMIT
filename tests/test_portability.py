@@ -183,13 +183,28 @@ def test_numactl_reexecution_keeps_its_own_log(tmp_path, monkeypatch) -> None:
     out = str(tmp_path / "ref")
     ctx = SimpleNamespace(args=SimpleNamespace(out=out, overwrite=False), step=SimpleNamespace(replaces=True, resumes=False))
     assert translate.existing_outputs_error(ctx) is None         # the first process passes the check
-    (tmp_path / "ref.gxe.log").write_text("[io] ...\n")         # and opens its log before the engine re-executes
+    (tmp_path / "ref.gxe.log").write_text("[io] ...\n")         # and opens its files before the engine re-executes
+    (tmp_path / "ref.gxe.tsv").write_text("")
     assert "already start with" in translate.existing_outputs_error(ctx)
     monkeypatch.setenv("SUMMIT_NUMACTL_WRAPPED", "1")            # the numactl re-execution of the same command
     assert translate.existing_outputs_error(ctx) is None
     other = SimpleNamespace(args=SimpleNamespace(out=str(tmp_path / "ref.gxe"), overwrite=False), step=ctx.step)
     (tmp_path / "ref.gxe.x").write_text("")
     assert "already start with" in translate.existing_outputs_error(other)   # another --out is still checked
+
+
+def test_the_log_of_a_failed_run_does_not_block_the_next(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from summit.commands import translate
+
+    monkeypatch.delenv("SUMMIT_CHECKED_OUT", raising=False)
+    ctx = SimpleNamespace(args=SimpleNamespace(out=str(tmp_path / "f"), overwrite=False), step=SimpleNamespace(replaces=True, resumes=False))
+    for name in ("f.log", "f.factor.log", "f.run.json"):
+        (tmp_path / name).write_text("{}")
+    assert translate.existing_outputs_error(ctx) is None
+    (tmp_path / "f.results.tsv").write_text("")
+    assert "1 file(s) already start with" in translate.existing_outputs_error(ctx)
 
 
 def test_inputs_that_start_with_the_output_prefix_are_never_offered_for_overwriting(tmp_path, monkeypatch) -> None:
@@ -199,7 +214,7 @@ def test_inputs_that_start_with_the_output_prefix_are_never_offered_for_overwrit
 
     monkeypatch.delenv("SUMMIT_CHECKED_OUT", raising=False)
     out = str(tmp_path / "study")
-    for name in ("study.bed", "study.contexts.tsv", "study.old.log"):
+    for name in ("study.bed", "study.contexts.tsv", "study.old.tsv"):
         (tmp_path / name).write_text("")
     def told(**options):
         return translate.existing_outputs_error(SimpleNamespace(args=SimpleNamespace(out=out, overwrite=False, **options),

@@ -192,9 +192,12 @@ The command stops when outputs with the same prefix exist, unless `--overwrite` 
 
 SUMMIT aligns alleles by default. It handles allele swaps and strand complements
 and changes the second trait's effect sign when required. Invalid or incompatible
-alleles are excluded. A/T and C/G SNPs are excluded by default because their strand
-is ambiguous. `--keep-ambiguous` uses the supplied allele orientation as listed. Use
-`--no-align-alleles` only after harmonizing the inputs independently.
+alleles are excluded.
+
+The alleles of A/T and C/G SNPs do not show the strand. These SNPs are used when all traits come from one output
+of `summit sumstats`, where every trait has the same alleles. They are excluded by default when the traits come
+from different files. `--keep-ambiguous` uses them with the alleles as listed, and `--drop-ambiguous` always
+excludes them. Use `--no-align-alleles` only after harmonizing the inputs independently.
 
 ## Standard errors
 

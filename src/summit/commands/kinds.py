@@ -168,25 +168,27 @@ def _print_sumstats(d: dict, out) -> None:
 
 def _print_survival(traits: dict, out) -> None:
     """The null model of each event-time trait: who was at risk, the events, and how common the event was at the events."""
+    from ..gwas.survival import earlier_events
+
     print("event times (the linear statistics of each trait and of the thirds of its event times are those of the residual of "
-          "its null Cox model; summit fit survival states what their heritability means):", file=out)
-    print(f"  {'trait':<20} {'at risk':>9} {'events':>8} {'before entry':>13} {'implied':>8} {'baselines':>10} "
-          f"{'with the event at the events':>29}  thirds of the event times", file=out)
-    flagged = []
+          "its null Cox model; summit fit survival converts their heritability):", file=out)
+    print(f"  {'trait':<20} {'at risk':>9} {'events':>8} {'earlier events':>15} {'recorded':>9} {'expected':>9} {'by the event':>13} "
+          f"{'hazards':>8}  thirds of the event times", file=out)
+    notes = []
     for name, t in traits.items():
         cuts = [x["window"][1] for x in t["thirds"][:-1] if x.get("window")]
-        thirds = ("cut at " + " and ".join(f"{c:.4g}" for c in cuts) if cuts else "three") if t["thirds"] else "none (few events)"
-        recorded, implied = t["share_with_event_before_entry_mean"], t.get("share_with_event_before_entry_from_hazards_mean", 0.0)
-        if recorded < 0.9 * implied:
-            flagged.append(name)
-        print(f"  {name:<20} {t['people_at_risk']:>9} {t['events']:>8} {t['events_before_entry']:>13} {100 * implied:>7.1f}% "
-              f"{t['strata'] * t.get('risk_groups', 1):>10} {100 * t['share_with_event_at_events_mean']:>28.1f}%  {thirds}", file=out)
-    print("implied: the share of people with the event before entry that the hazards during follow-up imply, counting no event "
-          "before the first entry time", file=out)
-    if flagged:
-        print(f"check: {', '.join(flagged)}: fewer events are recorded before entry than the hazards during follow-up imply; "
-              "earlier events may be missing, which makes the heritability on every scale too small (a rate of diagnosis that "
-              "rose over the years gives the same pattern)", file=out)
+        thirds = ("cut at " + " and ".join(f"{c:.4g}" for c in cuts) if cuts else "three") if t["thirds"] else "none"
+        recorded, implied, note = earlier_events(t)
+        if note:
+            notes.append(f"{name}: {note}")
+        print(f"  {name:<20} {t['people_at_risk']:>9} {t['events']:>8} {t['events_before_entry']:>15} {100 * recorded:>8.1f}% "
+              f"{100 * implied:>8.1f}% {100 * t['share_with_event_at_events_mean']:>12.1f}% "
+              f"{t['strata'] * t.get('risk_groups', 1):>8}  {thirds}", file=out)
+    print("recorded: share of people with the event before entry. expected: the smallest such share that agrees with the hazards "
+          "during follow-up. by the event: share of people with the same covariates who have the event by the time of a person's "
+          "event, on average. hazards: number of baseline hazards of the null model", file=out)
+    for note in notes:
+        print(f"check: {note}", file=out)
 
 
 def _survival_counts(traits: dict) -> list[Count]:
@@ -198,6 +200,16 @@ def _survival_counts(traits: dict) -> list[Count]:
         if t.get("never_at_risk_without_event"):
             rows.append(Count(f"{name}: people never at risk without an event", int(t["never_at_risk_without_event"])))
         rows += [Count(f"{x['name']}: events", int(x["events"])) for x in t["thirds"]]
+    return rows
+
+
+def _fitted_survival_counts(d: dict) -> list[Count]:
+    rows = []
+    for name, t in d["traits"].items():
+        rows += [Count(f"{name}: events", int(t["events"])), Count(f"{name}: people", int(t["people"]))]
+        if t["events_before_entry"]:
+            rows.append(Count(f"{name}: events before entry", int(t["events_before_entry"])))
+        rows += [Count(f"{third}: events", int(x["events"])) for third, x in t["thirds"].items()]
     return rows
 
 
@@ -574,13 +586,6 @@ def _model_kind(name: str, label: str, detect, load, *, resolve=None, read_as: s
                 model=load, resolve=resolve)
 
 
-def _resolve_model(path: Path) -> Path | None:
-    from ..core.model import SUFFIX
-
-    candidate = Path(str(path) + SUFFIX)
-    return candidate if candidate.is_file() else None
-
-
 def _first_line(path: Path) -> str:
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
@@ -944,19 +949,24 @@ def _region_rare(suffix: str):
 
 
 # ------------------------------------------------------------------------------------------------ registry
+def _after(suffix: str):
+    """The output of a command from its --out: the prefix with the suffix."""
+    return lambda prefix: Path(str(prefix) + suffix)
+
+
 def _register() -> None:
     register(Kind("sumstats", "summit sumstats output (PREFIX.sumstats)", _is_bundle, describe_sumstats,
                   _show_sumstats, content=_sumstats_content, counts=_sumstats_counts, rare=_sumstats_rare,
-                  resolve=lambda p: Path(str(p) + ".sumstats")))
+                  resolve=_after(".sumstats")))
     register(Kind("genes", "summit sumstats genes output (PREFIX.genes)", _is_genes, _describe_genes, _show_genes,
-                  content=_sumstats_content, counts=_genes_counts, rare=_genes_rare, resolve=lambda p: Path(str(p) + ".genes")))
+                  content=_sumstats_content, counts=_genes_counts, rare=_genes_rare, resolve=_after(".genes")))
     register(Kind("loco", "predictors by chromosome (PREFIX.loco)", _is_loco, _describe_loco, _show_loco,
-                  content=_participant, resolve=lambda p: Path(str(p) + ".loco")))
+                  content=_participant, resolve=_after(".loco")))
     register(Kind("gwas-parts", "the PREFIX of a GWAS run in parts (summit sumstats --part K/N)", _is_gwas_parts,
                   _describe_gwas_parts, _show_gwas_parts))
     register(Kind("run", "run record (OUT.run.json)", lambda p: p.name.endswith(".run.json") and p.is_file(),
                   _describe_run_record, _show_run_record))
-    register(_model_kind("model", "model file (OUT.model.npz)", _is_model, _load_model, resolve=_resolve_model))
+    register(_model_kind("model", "model file (OUT.model.npz)", _is_model, _load_model, resolve=_after(".model.npz")))
     register(Kind("units", "a directory of units (summit COMMAND --each TABLE --out DIR)", _is_units, _describe_units,
                   _show_units))
     register(Kind("pgs", "polygenic-score weights", _is_pgs, _describe_pgs, _show_by_engine, counts=_pgs_counts,
@@ -967,30 +977,30 @@ def _register() -> None:
     register(_model_kind("gxe-fit-npz", "SUMMIT-GxE fit.npz", _is_fit_file, _load_fit_file,
                          read_as="a SUMMIT-GxE fit.npz"))
     register(_model_kind("quantile-matrix", "cross-quantile matrix (OUT.gmat.npz)", _is_matrix_file, _load_matrix,
-                         read_as="a cross-quantile matrix"))
+                         read_as="a cross-quantile matrix", resolve=_after(".gmat.npz")))
     register(_model_kind("h2-dump", "h2 replicate dump (OUT.TRAIT.jack)", _is_h2_dump, _load_h2,
                          read_as="an h2 replicate dump"))
     register(_model_kind("rg-dump", "rg replicate dump (OUT.rg.jack)", _is_rg_dump, _load_rg,
-                         read_as="an rg replicate dump"))
+                         read_as="an rg replicate dump", resolve=_after(".rg.jack")))
     register(_model_kind("gxe-fit", "G×E fit (OUT.gxe.fit.json)", _is_gxe_fit_json, _load_gxe_fit,
-                         read_as="a G×E fit"))
+                         read_as="a G×E fit", resolve=_after(".gxe.fit.json")))
     register(Kind("ldmatrix", "LD matrix of a region (OUT.matrix.json)", _is_json_file(".matrix.json", "ldmatrix"),
-                  _describe_region_file, _show_ldmatrix, counts=_ldmatrix_counts, rare=_region_rare(".snps.tsv")))
+                  _describe_region_file, _show_ldmatrix, counts=_ldmatrix_counts, rare=_region_rare(".snps.tsv"), resolve=_after(".matrix.json")))
     register(Kind("finemap", "fine-mapping of a region (OUT.finemap.json)", _is_json_file(".finemap.json", "finemap"),
-                  _describe_region_file, _show_finemap, rare=_region_rare(".pip.tsv")))
+                  _describe_region_file, _show_finemap, rare=_region_rare(".pip.tsv"), resolve=_after(".finemap.json")))
     register(Kind("ldregions", "LD of the regions of a genome (OUT.ldregions)",
                   lambda p: p.is_dir() and _is_json_file("manifest.json", "ldregions")(p / "manifest.json"), _describe_ldregions,
                   _show_ldregions, counts=lambda d: [Count("people", d["people"])], rare=_ldregions_rare,
-                  resolve=lambda p: Path(str(p) + ".ldregions")))
+                  resolve=_after(".ldregions")))
     register(Kind("local", "local heritability and genetic correlation (OUT.local.json)", _is_json_file(".local.json", "local"),
-                  _describe_region_file, _show_local, counts=lambda d: [Count(f"{t['trait']} people", t["people"]) for t in d["traits"]]))
+                  _describe_region_file, _show_local, counts=lambda d: [Count(f"{t['trait']} people", t["people"]) for t in d["traits"]],
+                  resolve=_after(".local.json")))
     register(Kind("longitudinal", "record of longitudinal phenotypes (OUT.longitudinal.json)",
                   _is_json_file(".longitudinal.json", "longitudinal"), _describe_longitudinal, _show_longitudinal,
-                  counts=_record_counts))
+                  counts=_record_counts, resolve=_after(".longitudinal.json")))
     register(Kind("survival", "heritability of event times (OUT.survival.json)", _is_json_file(".survival.json", "survival"),
-                  _describe_survival, _show_survival,
-                  counts=lambda d: [c for name, t in d["traits"].items()
-                                    for c in (Count(f"{name}: events", int(t["events"])), Count(f"{name}: people", int(t["people"])))]))
+                  _describe_survival, _show_survival, resolve=_after(".survival.json"),
+                  counts=_fitted_survival_counts))
     register(Kind("epistasis-direction", "frozen interaction direction (summit epistasis train-direction, "
                   "direction.json)", _is_direction, _describe_direction, _show_direction, content=_direction_content,
                   counts=_direction_counts))

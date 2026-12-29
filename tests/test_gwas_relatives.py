@@ -154,7 +154,7 @@ def test_command_and_messages(data, capsys):
             "--out", str(t / "cli")]
     assert main(argv + ["--pairs", str(t / "pairs.txt")]) == 0
     log = (t / "cli.log").read_text()
-    assert "pair(s) of related people among those analysed" in log and "p1 " not in log
+    assert "pair(s) of related people among those analyzed" in log and "p1 " not in log
     entry = json.loads((t / "cli.sumstats" / "manifest.json").read_text())["relatives"]
     assert entry["pairs"] == (data["S"] > 0).sum() // 2 and list(entry["inflation"]) == ["q1"]
     # relatedness under the name of kinship

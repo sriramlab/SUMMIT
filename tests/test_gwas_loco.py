@@ -249,7 +249,7 @@ def test_command_and_what_reads_its_output(data, capsys):
 def test_input_errors(data):
     people = np.arange(data["X"].shape[0])
     _predictors(data["tmp"] / "few", data, people=people[50:])
-    with pytest.raises(TableError, match=r"\d+ of the \d+ people analysed are not in"):
+    with pytest.raises(TableError, match=r"\d+ of the \d+ people analyzed are not in"):
         _run(data, "e1", "few")
     _predictors(data["tmp"] / "one", data, traits=["q1"])
     with pytest.raises(TableError, match="no predictor of q2, q3"):

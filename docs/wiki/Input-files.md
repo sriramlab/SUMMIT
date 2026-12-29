@@ -251,7 +251,8 @@ row per reading, and a person can have many rows ([Longitudinal traits](Longitud
 
 An event-time trait of `summit sumstats survival` has two or three columns in the phenotype table. `NAME` is 1
 for a person with the event and 0 for a person without it, `NAME_time` is the time of the event or the end of
-follow-up, and the optional `NAME_entry` is the time at which follow-up began ([Event times](Event-times.md)).
+follow-up, and the optional `NAME_entry` is the time from which the person is followed
+([Event times](Event-times.md)).
 
 Keep IDs as strings. `summit sumstats` and `summit pgs loco` code the covariate columns named with
 `--categorical` as indicator columns. The other commands need numeric covariates,
@@ -259,7 +260,7 @@ and categorical fixed effects must be coded as indicator columns before use. The
 contextual Python and PGS interfaces can apply saved categorical coding.
 
 Missing values differ by command. `summit sumstats` with no keyword or with
-`binary`, `longitudinal` or `genes`, and `summit pgs loco`, read `NA`, `N/A`, `na`, `nan`,
+`binary`, `survival`, `longitudinal` or `genes`, and `summit pgs loco`, read `NA`, `N/A`, `na`, `nan`,
 `NaN`, `-9` and empty fields as missing, and `--missing-values` changes the list.
 The G×E commands use the list of `--gxe-missing-values`, and the overlapping
 covariance from phenotype files uses those of `--pheno-rg-missing-values` and
@@ -278,7 +279,7 @@ in some of them with `--gxe-population-reference`, with a row for every person a
 ([A different study cohort](GxE-models.md#a-different-study-cohort)).
 
 A keep file (`--keep`) lists the people to analyze. `summit sumstats` with no
-keyword or with `binary`, `longitudinal` or `genes`, `summit pgs loco`, `summit ldmatrix` and
+keyword or with `binary`, `survival`, `longitudinal` or `genes`, `summit pgs loco`, `summit ldmatrix` and
 `summit relatives find` read `FID IID` or `IID` per line, with an optional header
 line. `summit pgs --step scale`
 reads a table with a `FID IID` header. The other steps read `FID IID` per line

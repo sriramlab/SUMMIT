@@ -33,7 +33,7 @@ def _whole(ctx: Context) -> int:
 
 
 route("ldmatrix", "local", {
-    "": Step(("local", "matrix"), "the LD of every region of the genome and between neighbours (OUT.ldregions); regions from "
+    "": Step(("local", "matrix"), "the LD of every region of the genome and between neighbors (OUT.ldregions); regions from "
                                   "--regions, or cut where the LD across the cut is small",
              MATRIX, ("geno", "out"), build=_matrix, replaces=False, resumes=True, split="regions", merge=_whole, parser="local.cli:matrix")},
       status=EXPERIMENTAL, note=NOTE)

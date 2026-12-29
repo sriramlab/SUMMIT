@@ -12,7 +12,7 @@ genotypes here can be fewer than those tested, such as the variants of an array 
 PREFIX.loco/ holds values for individual people.
 
 With --pairs FILE, a table of the related people, no one's prediction uses the trait values of the person's relatives. The tests
-need this when relatives are analysed together. summit sumstats --loco PREFIX then takes the pairs from PREFIX.loco/.
+need this when relatives are analyzed together. summit sumstats --loco PREFIX then takes the pairs from PREFIX.loco/.
 """
 from __future__ import annotations
 

@@ -263,11 +263,12 @@ with the LD-score file of each trait. `--require statistic,cells` (any of curve,
 background) stops with an error when one of them would be missing, for example in a pipeline.
 
 **Genetic correlation.** Fit traits of the same GWAS sample with `--keep-ambiguous`. Without this option,
-`summit fit` drops A/T and C/G SNPs. These SNPs can be kept because two GWAS of the same people have the same
-strand. When both traits are in one `summit sumstats` output, `summit fit` uses the covariance of their
-phenotypes stored there. For text tables, `--overlap-covariance-rg` gives this covariance, and without it SUMMIT
-estimates it from the summary statistics. A genetic-correlation fit uses the LD-score file given for both
-traits, and `--ldscores ld/cohort` selects the file for the traits' median N.
+`summit fit` drops A/T and C/G SNPs unless both traits are in one output of `summit sumstats`. These SNPs can be
+kept because two GWAS of the same people have the same strand. When both traits are in one `summit sumstats`
+output, `summit fit` uses the covariance of their phenotypes stored there. For text tables,
+`--overlap-covariance-rg` gives this covariance, and without it SUMMIT estimates it from the summary statistics.
+A genetic-correlation fit uses the LD-score file given for both traits, and `--ldscores ld/cohort` selects the
+file for the traits' median N.
 
 ## Traits measured in part of the cohort
 

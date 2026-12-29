@@ -60,6 +60,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--method NAME` | estimator of `summit fit binary`, `pcgc` (default), `liability`, `pcgc-inverse`, `pcgc-basis` or `pcgc-ld` ([PCGC methods](PCGC-methods.md)) |
 | `--matrix` | in `summit fit`, h² of each trait and rg of every pair ([`summit fit`](Heritability-and-genetic-correlation.md#many-traits)) |
 | `--no-overlap` | with `--matrix` and in `summit fit factor`, the GWAS of different outputs or files have no people in common ([Batch analyses](Batch-analyses.md)) |
+| `--keep-ambiguous`, `--drop-ambiguous` | use or exclude A/T and C/G SNPs in fits of several traits ([Allele alignment](Heritability-and-genetic-correlation.md#allele-alignment)) |
 | `--write-model` | also write the estimates and their jackknife replicates as `OUT.model.npz`, in `summit fit --matrix`, `summit fit gxe` and `summit fit genes` ([Reports](Reports.md#model-files)) |
 | `--njack N` | number of jackknife blocks (default 200; `chr` for `summit fit gxe`), or `chr` for one block per chromosome |
 | `--nxe-se auto\|on\|off` | in `summit sumstats gxe` and `summit fit gxe`, the [person-level term](Methods.md#person-level-variance) of the standard errors of N×E, the residual variance that depends on the context (default `auto`); `off` saves the time of two more phenotypes per trait and leaves the N×E standard errors blank ([G×E models](GxE-models.md#the-fit-summit-fit-gxe)) |
@@ -76,7 +77,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--step NAME` | the step to run, for commands with several |
 | `--threads N` | threads, which also caps BLAS and OpenMP threads (default every CPU the process may use) |
 | `--memory-gib X` | memory budget in GiB; the default depends on the workflow ([Defaults](#defaults)), and a step that does not use it refuses it |
-| `--overwrite` | replace existing outputs; without it, a command stops when files with its `--out` prefix exist. `summit ldscore binary`, `summit sumstats gxe`, `summit fit binary`, `summit fit binary gxe` and `summit fit binary --step cross` never replace existing files and refuse it ([Troubleshooting](Troubleshooting.md#an-output-already-exists)) |
+| `--overwrite` | replace existing outputs; without it, a command stops when files with its `--out` prefix exist, except for logs and run records. `summit ldscore binary`, `summit sumstats gxe`, `summit fit binary`, `summit fit binary gxe` and `summit fit binary --step cross` never replace existing files and refuse it ([Troubleshooting](Troubleshooting.md#an-output-already-exists)) |
 | `--quiet` | write the log to the file only |
 | `--dry-run` | print the steps, the equivalent older command lines, the inputs with their sizes and the status, and run nothing |
 | `--dump-spec FILE` | write every option of the run to a TOML file |
@@ -104,7 +105,7 @@ summit fit --spec fit.toml --out fits/traits2
 
 `--each TABLE` runs one step once for each row of a table, for example one G×E fit per trait or one heritability
 per subgroup. Each row is called a unit. The table is tab-separated, and its first line names the columns, which
-are `unit` and then options of the step such as `trait`, `sumstats`, `context` or `pheno`. Each row runs the
+are `unit` and then options of the step such as `trait`, `sumstats`, `context`, `pheno` or `model`. Each row runs the
 step with its values in place of those on the command line, and an empty cell keeps the command line's value.
 `--out` is then a directory, and unit `u` writes under `OUT/u`.
 

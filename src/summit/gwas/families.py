@@ -155,9 +155,22 @@ class Family:
         """Trait values given its companion columns (suffix -> values): NaN where the person lacks the trait."""
         return values
 
+    def examine(self, trait: str, values: np.ndarray, columns: dict) -> list:
+        """What the user should know of the companion columns of a trait among the people analyzed: sentences for the log. Raises
+        TableError when the columns cannot be what they should."""
+        return []
+
     def extra_traits(self, trait: str, values: np.ndarray, columns: dict) -> list:
         """Suffixes of the traits that the family adds beside a trait, for the same people, with the linear model."""
         return []
+
+    @staticmethod
+    def _triggered(valid, z, opts):
+        """The statistics whose normal P value is replaced by a saddlepoint approximation."""
+        return valid & opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER)
+
+    def warm_up(self, pool) -> None:
+        """Compute, with the threads of the pool, what `derive` needs for every trait."""
 
     def derive(self, trait: str, covariates: np.ndarray, names: Sequence[str], values: np.ndarray, columns: dict,
                extra: Sequence[str], strata: np.ndarray | None, options: dict):
@@ -401,10 +414,6 @@ class Logistic(Family):
     def device_counts(self, calibrated, failed):
         return {"spa": int(calibrated.sum()), "spa_failed": int(failed.sum())}
 
-    @staticmethod
-    def _triggered(valid, z, opts):
-        return valid & opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER)
-
     def calibrate(self, block):
         opts = block.opts
         vv, jj = np.nonzero(self._triggered(block.valid, block.z, opts) & ~block.calibrated)
@@ -523,6 +532,28 @@ class Survival(Family):
             out[~np.isfinite(column)] = np.nan
         return out
 
+    def examine(self, trait, values, columns):
+        coded, event = np.isfinite(values), values == 1
+        time, entry = columns["time"], columns.get("entry")
+        timed = np.isfinite(time)
+        if (coded & ~event).any() and not (coded & ~event & timed).any():
+            raise core_tables.TableError(f"{trait}_time is missing for everyone without the event; give the time at which their follow-up ends")
+        if entry is None and (time[coded & timed] < 0).any():
+            raise core_tables.TableError(f"{trait}_time has values below 0 and there is no column {trait}_entry; give the time from which "
+                                         f"each person is followed in {trait}_entry")
+        said = []
+        lacking = coded & ~timed
+        if lacking.any():
+            said.append(f"{int(lacking.sum())} people have no {trait}_time ({int((lacking & event).sum())} of them with the event) and are left out")
+        if entry is not None:
+            unknown = coded & timed & ~np.isfinite(entry)
+            if unknown.any():
+                said.append(f"{int(unknown.sum())} people have no {trait}_entry ({int((unknown & event).sum())} of them with the event) and are left out")
+            early = coded & ~event & (time < entry)
+            if early.any():
+                said.append(f"{int(early.sum())} people without the event have {trait}_time before {trait}_entry, and are never at risk")
+        return said
+
     @staticmethod
     def _times(values, columns):
         have = np.isfinite(values)
@@ -539,6 +570,10 @@ class Survival(Family):
     def annotate(self, design, y):
         pass
 
+    def warm_up(self, pool):
+        from . import survival
+        list(pool.map(survival.profile_table, survival.GRID[1:]))
+
     def derive(self, trait, covariates, names, values, columns, extra, strata, options):
         from . import survival
         entry = columns.get("entry")
@@ -548,6 +583,7 @@ class Survival(Family):
         if list(made.names) != list(extra):
             raise RuntimeError(f"trait {trait!r}: the thirds of the event times changed between two steps")
         coefficients = np.r_[0.0, made.fit.coefficients]                   # the baseline hazard takes the intercept's place
+        coefficients[1 + np.array(made.fit.lost, dtype=int)] = 0.0         # arbitrary: they ran away until the information was gone
         return _Derived(made.residuals, made.fit.status, NullFit(coefficients, made.fit.H, made.fit.H, made.fit.iterations),
                         made.record, tuple(made.names), made.tail)
 
@@ -562,8 +598,9 @@ class Survival(Family):
         from . import survival
         thirds = "; ".join(f"{t['name']} {t['events']} events {survival.window_text(t['window'])}" for t in r["thirds"])
         lost = r.get("covariates_without_information") or []
-        return (f"trait {trait!r}: {r['events']} events among {r['people_at_risk']} people at risk, {r['events_before_entry']} "
-                f"people with the event before entry" + (f"; thirds of the event times: {thirds}" if thirds else
+        return (f"trait {trait!r}: {r['events']} events among {r['people_at_risk']} people at risk, "
+                + (f"followed from time 0 (there is no column {trait}_entry)" if r["entry"] == "the time origin" else
+                   f"{r['events_before_entry']} people with the event before entry") + (f"; thirds of the event times: {thirds}" if thirds else
                                                         "; too few events or too many tied times for thirds")
                 + (f"; the covariate(s) {', '.join(map(repr, lost))} set apart people without events, so their coefficients in "
                    "the null model are arbitrary (the statistics do not depend on them)" if lost else ""))
@@ -582,10 +619,6 @@ class Survival(Family):
 
     def candidates(self, valid, z, p, calibrated, opts):
         return self._triggered(valid, z, opts) & ~calibrated
-
-    @staticmethod
-    def _triggered(valid, z, opts):
-        return valid & opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER)
 
     @staticmethod
     def _moments(block, rows, weights):

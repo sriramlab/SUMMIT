@@ -103,7 +103,7 @@ class Predictions:
         self.store, self.at = store, store.find(np.asarray(fid, dtype=object), np.asarray(iid, dtype=object))
         lost = int((self.at < 0).sum())
         if lost:
-            raise core_tables.TableError(f"{lost} of the {self.at.size} people analysed are not in {store.path}; make the predictors with "
+            raise core_tables.TableError(f"{lost} of the {self.at.size} people analyzed are not in {store.path}; make the predictors with "
                                          "the same genotype samples, --covar and --keep")
         index = [store.traits.index(name) for name in traits]
         self.used = np.array(index + [t for t in range(len(store.traits)) if t not in index])

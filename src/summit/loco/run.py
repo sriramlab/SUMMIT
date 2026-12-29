@@ -41,7 +41,7 @@ def run_loco(*, geno: str, pheno: str, out: str, traits: Sequence[str] | None = 
         if relatives is not None:
             near = relatives.among(setup.rows)
             related = near.people.size
-            log.info(f"{near.pairs} pair(s) of related people among those analysed, {related} people; no one's prediction uses the "
+            log.info(f"{near.pairs} pair(s) of related people among those analyzed, {related} people; no one's prediction uses the "
                      "trait values of the person's relatives")
         else:
             kinship.look(setup.files, setup.rows, None, log)

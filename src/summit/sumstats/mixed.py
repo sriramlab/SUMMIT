@@ -117,8 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sumstats", required=True, metavar="FILE", help="the statistics of one trait by BOLT-LMM, REGENIE, fastGWA or SAIGE, "
                                                                           "for unrelated people")
     parser.add_argument("--variance", type=float, required=True,
-                        help="the variance of the trait after the covariates, in the units of BETA (about 1 for a rank-normalised or "
-                             "standardised trait whose covariates explain little)")
+                        help="the variance of the trait after the covariates, in the units of BETA (about 1 for a rank-normalized or "
+                             "standardized trait whose covariates explain little)")
     parser.add_argument("--n", type=float, help="people of the analysis, for a file without a column N (BOLT-LMM)")
     parser.add_argument("--out", required=True, help="output prefix: OUT.scaled.tsv.gz, for summit fit --sumstats")
     parser.add_argument("--overwrite", action="store_true", help="replace an existing output")

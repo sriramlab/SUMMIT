@@ -1464,8 +1464,10 @@ hazard of group k. The cumulative hazard and the residual of a person in group k
 H_i=\exp(z_i'\hat\gamma)\,\{\Lambda_k(X_i)-\Lambda_k(l_i)\},\qquad r_i=d_i-H_i ,
 ```
 
-and both are 0 for a person who is never at risk. The residuals sum to zero in every group and are orthogonal
-to the covariates.
+and both are 0 for a person who is never at risk. The residuals sum to zero in every group and are orthogonal to
+the covariates. If no one with a certain value of a covariate has the event, for example no one of one sex, the
+estimate of its effect is infinite. The hazard of these people is then 0, and the model is that of the other
+people.
 
 **Score test.** Let `x_i` be the allele count of person i at a variant, with missing genotypes set to the mean.
 The score and its variance are
@@ -1481,8 +1483,8 @@ between the risk sets.
 
 **P values in the tails.** For a variant with few carriers, `U/√I` has heavier tails than a normal distribution,
 because a carrier with an early event has a large residual and a small `H_i`. If the normal P value is below
-0.05, SUMMIT computes the P value from a different variance of the score and from its approximate distribution.
-The variance of the residual of person i given the covariates is estimated by
+0.05, SUMMIT therefore uses another estimate of the variance of the score and a saddlepoint approximation to its
+distribution. The variance of the residual of person i given the covariates is estimated by
 
 ```math
 w_i=b_i^{\rho}\,\frac{\sum_{i'\in k}r_{i'}^2}{\sum_{i'\in k}b_{i'}^{\rho}},\qquad
@@ -1510,12 +1512,14 @@ generating function is
 K(u)=n_0K_0(-mu)+n_1K_0((1-m)u)+n_2K_0((2-m)u),\qquad K_0(u)=\log\frac1N\sum_i e^{u r_i},
 ```
 
-where N is the number of people of the trait. This is the function used by
-[SPACox](https://doi.org/10.1016/j.ajhg.2020.06.003). The P value is the probability of a score at least
-`|U|/√V` standard deviations from zero in either direction, computed with the saddlepoint formula of
-Barndorff-Nielsen. When the skewness and kurtosis of the score change the normal P value by less than 2%, an
-Edgeworth expansion is used instead. `K_0` is computed from a histogram of the residuals with about 2,300 cells,
-which are narrowest in the tails.
+where N is the number of people of the trait. `K_0` is the function used by
+[SPACox](https://doi.org/10.1016/j.ajhg.2020.06.003). It is estimated from all people and does not depend on the
+covariates of the carriers. The P value of a rare variant that is more frequent among people with a low risk is
+therefore too small, and that of one that is more frequent among people with a high risk is too large. The P
+value is the probability of a score at least `|U|/√V` standard deviations from zero in either direction,
+computed with the saddlepoint formula of Barndorff-Nielsen. When the skewness and kurtosis of the score change
+the normal P value by less than 2%, an Edgeworth expansion is used instead. `K_0` is computed from a histogram
+of the residuals with about 2,300 cells, which are narrowest in the tails.
 
 **The residual as a trait.** SUMMIT also computes linear-regression statistics of r for all people of the trait.
 `summit fit` estimates the heritability `h_r²` of the residual from these statistics.
@@ -1539,17 +1543,17 @@ s=\frac{v}{v+\pi^2/6},\qquad h^2=\frac{\sigma_g^2}{v+\pi^2/6}.
 ```
 
 **Conversion.** Consider the people with the same covariates, and let `L(a) = E[exp(-a e^y)]` for a normal
-variable y with mean 0 and variance v. The proportion of them who are free of the event at time t is
-`S = L(a)`, where a is their cumulative baseline hazard `Λ_0(t) e^c`. If their genetic values increase by a small
-amount δ, the logarithm of the hazard among those who are free of the event increases by `δ B(S; v)`, where
+variable y with mean 0 and variance v. The proportion of them who are free of the event at time t is `S = L(a)`,
+where a is their cumulative baseline hazard `Λ_0(t) e^c`. If their genetic values increase by a small amount δ,
+the logarithm of the hazard among those who are free of the event increases by `δ B(S; v)`, where
 
 ```math
 B(S;v)=1+\frac{aL''(a)}{L'(a)}-\frac{aL'(a)}{L(a)},\qquad a=L^{-1}(S).
 ```
 
 B is 1 when v = 0 and is smaller otherwise, because people at high risk have the event early. As v increases,
-`√v B` approaches `τ + φ(τ)/Φ(τ)` with `τ = Φ⁻¹(S)`, which is the effect of the liability on the log hazard in the
-liability-threshold model. Here φ and Φ are the density and the distribution function of the standard normal
+`√v B` approaches `τ + φ(τ)/Φ(τ)` with `τ = Φ⁻¹(S)`, which is the effect of the liability on the log hazard in
+the liability-threshold model. Here φ and Φ are the density and the distribution function of the standard normal
 distribution. Because g is normal, the covariance of `r_i` with `g_i` is `σ_g²` times the expected value of
 `d_i B(S_i; v)`, where `S_i` is the proportion free of the event at `T_i` among people with the covariates of
 person i. Let `G(v)` be the sum of `B(S_i; v)` over the events and `σ_r²` the variance of the residual after
@@ -1560,34 +1564,39 @@ therefore
 h^2=h_r^2\,A(s),\qquad A(s)=\frac{\sigma_r^2\,N^2}{(v+\pi^2/6)\,G(v)^2}.
 ```
 
-`h2_liability` is `h_r² A(1)`. `h2_hazards` is the smallest s for which `h_r² A(s) = s`, which is the heritability
-when `σ_f² = 0`, and `log_hazard_variance` is the corresponding `σ_g² = (π²/6) s/(1 - s)`.
+`h2_liability` is `h_r² A(1)`. `h2_hazards` is the smallest s for which `h_r² A(s) = s`, which is the
+heritability when `σ_f² = 0`, and `log_hazard_variance` is the corresponding `σ_g² = (π²/6) s/(1 - s)`. If no s
+below 1 satisfies the equation, `h2_hazards` is 1 and `log_hazard_variance` is missing. If `h_r²` is negative,
+both are minus the values for `-h_r²`.
 
 **Proportion free of the event.** `S_i` is the proportion who are free of the event at entry, multiplied by the
-proportion of these who remain free until `T_i`. The first factor is estimated by logistic regression of the
+proportion of these who remain free until `T_i`. The first proportion is estimated by logistic regression of the
 indicator of an event before entry on the covariates and on a natural cubic spline of the entry time with five
-knots, and it is 1 if the trait has no entry times. The second factor is computed from the cumulative hazard of
-the null model, as the average of its values immediately before and after the increase of the baseline hazard at
-`T_i`.
+knots, and it is 1 if the trait has no entry times. If no one with a certain value of a covariate had an earlier
+event, the covariates are replaced by `z_i'γ̂` in this regression. The second proportion is computed from the
+cumulative hazard of the null model, as the average of its values immediately before and after the increase of
+the baseline hazard at `T_i`.
 
 **Earlier events.** The proportion of people with an event before entry that is expected from the null model is
-the mean of `1 - exp(-exp(z_i'γ̂) {Λ_k(l_i) - Λ_k(l_k)})`, where `l_k` is the earliest entry time of group k. It
-assumes that the hazard at each age was the same in earlier years as during follow-up, and it does not include
-events before `l_k`.
+the mean of `1 - exp(-exp(z_i'γ̂) Λ_k(l_i))`. Here `Λ_k` contains only the event times at which at least 100
+people of group k are at risk. The proportion is computed under the assumption that the hazard at each age was
+the same in earlier years as during follow-up, and it does not include events at ages at which fewer than 100
+people were followed.
 
 **Risk groups.** The conversion requires that the null model describes the hazard for each value of the
-covariates at every time. If the hazards are not proportional, as in the liability-threshold model, a Cox model
-with a single baseline hazard does not do so. SUMMIT therefore fits the null model twice. After the first
-fit, the people at risk are divided at the quantiles of `z_i'γ̂` into the number of groups given with
-`--risk-groups`, or into fewer groups if a group in a stratum would have fewer than 300 events on average. Each
-group has its own baseline hazard in the second fit, from which all results are computed.
+covariates at every time. A Cox model with a single baseline hazard does not meet this requirement when the
+hazards are not proportional, as in the liability-threshold model. SUMMIT therefore fits the null model twice.
+After the first fit, the people at risk are divided at the quantiles of `z_i'γ̂` into the number of groups given
+with `--risk-groups`, or into fewer groups if a group in a stratum would have fewer than 300 events on average.
+People whose estimated hazard is 0 are not counted in the quantiles. Each group has its own baseline hazard in
+the second fit, from which all results are computed.
 
 **Risk share.** We divide the events of a trait at the tertiles of their times. For each third j, a person is at
 risk only between the limits of that third, and only an event within them is counted. The residuals of the null
 model fitted to these data have the heritability `h_j²` and the conversion `A_j(s)`. At the true s,
-`h_1² A_1(s)`, `h_2² A_2(s)` and `h_3² A_3(s)` estimate the same `h²`. Let θ be the vector of the three estimates
-`h_j²`, C its jackknife covariance matrix, `q(s)` the vector with the elements `1/A_j(s)`, and `ω²` the jackknife
-variance of `h_r²`. We estimate s and `h²` by minimizing
+`h_1² A_1(s)`, `h_2² A_2(s)` and `h_3² A_3(s)` estimate the same `h²`. Let θ be the vector of the three
+estimates `h_j²`, C its jackknife covariance matrix, `q(s)` the vector with the elements `1/A_j(s)`, and `ω²`
+the jackknife variance of `h_r²`. We estimate s and `h²` by minimizing
 
 ```math
 J(s,h^2)=\min_{\eta\ge0}\,\{\theta-\eta\,q(s)\}'\,C^{-1}\{\theta-\eta\,q(s)\}
@@ -1596,24 +1605,28 @@ J(s,h^2)=\min_{\eta\ge0}\,\{\theta-\eta\,q(s)\}'\,C^{-1}\{\theta-\eta\,q(s)\}
 
 subject to `h² ≤ s`, because the variants cannot explain more than all lasting differences in risk. The first
 term measures the disagreement of the thirds and depends only on s. The second term determines `h²` from the
-analysis of all events, which is more precise. The minimum is found on a grid of s. The 95% confidence interval
-of s contains the values for which the minimum of J over `h²` exceeds its overall minimum by at most 3.84, and
-the interval of `h²` is defined in the same way.
+analysis of all events, which is more precise. Here η is the heritability of the thirds and is chosen separately
+for each s. Because the inverse of an estimated covariance matrix is too large on average, `C⁻¹` is multiplied
+by `(B - 5)/(B - 1)`, where B is the effective number of jackknife blocks. The minimum is found on a grid of s.
+The 95% confidence interval of s contains the values for which the minimum of J over `h²` exceeds its overall
+minimum by at most 3.84, and the interval of `h²` is defined in the same way.
 
 `test_hazards` is the minimum of J for `h² = s` minus the overall minimum, and `test_liability` is the minimum
 for s = 1 minus the overall minimum. Both hypotheses are on the boundary of the parameter space. The statistics
 are therefore compared with a distribution that is 0 with probability 1/2 and chi-square with one degree of
 freedom otherwise. `test_fit` is the overall minimum of J. It is compared with a chi-square distribution whose
 degrees of freedom are 1, plus 1 if the minimum is at `h² = s`, plus 1 if it is at s = 1. The risk share is not
-estimated if `h_r²` is not positive or if the minimum over η is at 0 for every s.
+estimated if `h_r²` is not positive, if the minimum over η is at 0 for every s, or if B is less than 10.
 
 In simulations that used the jackknife covariances of real traits, the intervals of s and `h²` contained the
 true value in 93% to 99% of replicates. At a significance level of 5%, `test_fit` rejected 4% to 5% of true
-models, and `test_hazards` and `test_liability` rejected 3% to 4%.
+models, and `test_hazards` and `test_liability` rejected 3% to 4%. The results were similar when the jackknife
+blocks were the 22 chromosomes or 10 blocks of equal size.
 
 **Standard errors.** The traits derived from one event-time trait are analyzed with the same SNPs and jackknife
-blocks. The standard errors of `h2_residual`, `h2_liability`, `h2_hazards`, `log_hazard_variance` and the genetic
-correlations between the thirds are from the delete-one-block jackknife. They treat `G(v)` and `σ_r²` as known.
+blocks. The standard errors of `h2_residual`, `h2_liability`, `h2_hazards`, `log_hazard_variance` and the
+genetic correlations between the thirds are from the delete-one-block jackknife. They treat `G(v)` and `σ_r²` as
+known.
 
 ## Rare variants
 
@@ -1999,10 +2012,10 @@ residuals of the model. We refer `r'r` to a scaled chi-square distribution with 
 ([Satterthwaite](https://doi.org/10.2307/3002019)). Its degrees of freedom are the column `EFFECTIVE_DF`. The
 estimate of the sum of the squared eigenvalues is corrected for the finite number of blocks.
 
-**Number of factors.** For each block, the squared differences between the matrix estimated from this block
-alone and the model fitted to the other blocks are divided by the jackknife variances and summed. `GAIN` is the
-mean decrease of this sum when a factor is added, and its standard error is computed from the variation of the
-decrease among the blocks.
+**Number of factors.** For each block, we compare the matrix estimated from this block alone with the model
+fitted to the other blocks. The prediction error is the sum of the squared differences of their entries, divided
+by the jackknife variances. `GAIN` is the mean decrease of the prediction error when a factor is added, and its
+standard error is computed from the variation of the decrease among the blocks.
 
 **Statistics of a factor.** For a variant, let `b` be the vector of its estimated effects on the K standardized
 traits and `N` the covariance matrix of their errors. The errors of two traits are correlated when their GWAS
@@ -2018,31 +2031,32 @@ W = O⁻¹ L (L' O⁻¹ L)⁻¹,     O = N + Ψ/M_e
 where `N` is computed for a typical variant, and negative specific variances are replaced by 0. Because `W'L` is
 the identity matrix, the statistic of a factor does not respond to effects that act through the other factors.
 The same `W` is used for all variants with statistics for the same traits. Apart from the additional error
-described below, the statistics of a factor are therefore those of a GWAS of the weighted sum of the traits, and
-heritabilities and genetic correlations can be estimated from them.
+described below, the statistics of a factor are therefore those of a GWAS of the weighted sum of the traits.
+Heritabilities and genetic correlations estimated from them refer to this sum.
 
 The error variance of the statistic is `W'N W`, computed with the standard errors of the variant. Errors in the
-loadings of the traits on the other factors add a term. For factor g, it is `Σ_hl f_h f_l w_g' Cov(L_h, L_l)
-w_g` over the factors h and l other than g, where `w_g` is column g of `W`, `L_h` is column h of `L`, and the
-covariance is that of the jackknife. The effects `f_h` are the estimates of the same variant, reduced so that
-their squares do not contain their own error variance. This term is negligible except for variants with strong
-effects on the other factors. In simulations with a standard error of 0.02 for each loading, 20% of the tests of
-one factor had P values below 0.05 without this term when the effect on the other factor was 100 standard
-errors, and 5% had such P values with it.
+loadings of the traits on the other factors add a term. For factor g, it is
+`Σ_hl f_h f_l w_g' Cov(L_h, L_l) w_g` over the factors h and l other than g, where `w_g` is column g of `W`,
+`L_h` is column h of `L`, and the covariance is that of the jackknife. The effects `f_h` are the estimates of
+the same variant, reduced so that their squares do not contain their own error variance. This term is negligible
+except for variants with strong effects on the other factors. In simulations with a standard error of 0.02 for
+each loading, 20% of the tests of one factor had P values below 0.05 without this term when the effect on the
+other factor was 100 standard errors, and 5% had such P values with it.
 
 After whole-genome predictors, `N` differs between chromosomes, and with `--pairs` it includes the covariance
 between related people.
 
 **P value without one trait.** For each trait, `W` is computed again without the trait, and the largest of the
 resulting P values is reported. A pair in `--same` is left out together. If the variant affects at most one
-trait directly, the statistic without this trait has mean 0 when the variant has no effect on the factor.
-Because the largest P value is at least the P value of this statistic, it is below a threshold no more often
-than the threshold allows, whatever the size of the effect on the single trait. When the remaining traits do not
-determine a factor, its P value without the trait is 1. This property refers to all variants. Among variants
-selected because the P value of the factor is below 5 × 10⁻⁸, errors that increased the statistic of the factor
-have often also increased the statistic without the trait. In simulations of variants with an effect on one of 4
-or 10 traits, the proportion of the selected variants with a P value without one trait below 0.0002 was about 1
-to 11 times this value. None of the 5 million selected variants had a P value without one trait below 5 × 10⁻⁸.
+trait directly, the statistic without this trait has mean 0 when the variant has no effect on the factor. The
+largest P value is at least the P value of this statistic. For any size of the effect on the single trait, the
+probability that it is below a threshold is therefore at most the threshold. When the remaining traits do not
+determine a factor, its P value without the trait is 1. The bound on the probability holds for all variants
+together. Among variants selected because the P value of the factor is below 5 × 10⁻⁸, errors that increased the
+statistic of the factor have often also increased the statistic without the trait. In simulations of variants
+with an effect on one of 4 or 10 traits, the proportion of the selected variants with a P value without one
+trait below 0.0002 was about 1 to 11 times this value. None of the 5 million selected variants had a P value
+without one trait below 5 × 10⁻⁸.
 
 **Heterogeneity.** The test statistic is the squared distance of `b` from the nearest vector of the form `L f`,
 
@@ -2062,6 +2076,7 @@ is the factor model in which each other trait has its own factor and the remaini
 factor, without specific variances. The standard errors include the term for the errors in `γ`, as above. In
 simulations of variants with effects of 10 to 100 standard errors on another trait, 4% to 5% of the P values
 were below 0.05. For effects of 40 or more standard errors, about 0.25% were below 0.001.
+
 ## Whole-genome predictors
 
 `summit pgs loco` ([Whole-genome predictors](Whole-genome-predictors.md)) fits, for every trait `y` scaled to

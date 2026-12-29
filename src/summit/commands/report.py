@@ -69,6 +69,10 @@ def _error(message: str) -> int:
 def _unknown(path: str) -> int:
     from ..core import artifacts
 
+    if not os.path.exists(path):
+        beside = sorted(p.name for p in Path(path).parent.glob(Path(path).name.replace("[", "[[]") + ".*"))
+        return _error(f"{path}: no such file, and no SUMMIT output has this --out"
+                      + (f"; the files that start with it are {', '.join(beside[:5])}{' ...' if len(beside) > 5 else ''}" if beside else ""))
     readable = ", ".join(k.label for k in artifacts.KINDS if k.name != "participant")
     return _error(f"{path} is not a file this version of summit report reads (it reads {readable}; summit report "
                   "quantile and summit report gxe take their own inputs)")

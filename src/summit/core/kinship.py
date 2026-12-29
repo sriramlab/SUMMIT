@@ -413,7 +413,7 @@ def look(files, rows: np.ndarray, threads: int | None, log) -> int | None:
     both = b < some.size
     related = np.unique(np.r_[a, b[both]]).size
     shared = (np.square(2.0 * kinship) * (1.0 + both)).sum() / some.size
-    text = f"{related} of {some.size} people compared with everyone analysed have a relative among them (a kinship above {reach:.3f})"
+    text = f"{related} of {some.size} people compared with everyone analyzed have a relative among them (a kinship above {reach:.3f})"
     if shared > SHARED:
         log.warn(f"{text}, and no table of relatives was given. Standard errors and P values then take them for unrelated, and "
                  "heritability takes in what relatives share. Give --pairs auto to find the related people and allow for them, or "
@@ -421,5 +421,5 @@ def look(files, rows: np.ndarray, threads: int | None, log) -> int | None:
     elif related:
         log.info(f"{text}, too few or too distant to change the results")
     else:
-        log.info(f"no sign of relatives: none of {some.size} people compared with everyone analysed has one among them")
+        log.info(f"no sign of relatives: none of {some.size} people compared with everyone analyzed has one among them")
     return related

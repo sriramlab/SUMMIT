@@ -214,6 +214,12 @@ def test_release_check_of_handoffs(tmp_path, capsys):
 def test_unknown_files(tmp_path, capsys):
     assert main(["report", str(tmp_path / "nothing_here")]) == 2
     err = capsys.readouterr().err
+    assert "nothing_here: no such file, and no SUMMIT output has this --out" in err
+    (tmp_path / "fits.log").write_text("x")
+    assert main(["report", str(tmp_path / "fits")]) == 2
+    assert "the files that start with it are fits.log" in capsys.readouterr().err
+    assert main(["report", str(tmp_path / "fits.log")]) == 2
+    err = capsys.readouterr().err
     assert "is not a file this version of summit report reads" in err and "model file (OUT.model.npz)" in err
 
 

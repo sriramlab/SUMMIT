@@ -319,8 +319,8 @@ def _select_h2_matrices(trace_view, ld_kind: str):
         raise ValueError(f"LD-score matrix must be 2D; got {L.shape}")
     if L.shape != A.shape:
         raise ValueError(
-            f"For h2, annotation and LD-score matrices must have identical shape; "
-            f"got A.shape={A.shape}, L.shape={L.shape}."
+            f"the LD scores have {L.shape[1] if L.shape[0] == A.shape[0] else L.shape} SNP class(es) and the annotation "
+            f"{A.shape[1] if L.shape[0] == A.shape[0] else A.shape}; give the --annot that the LD scores were made with"
         )
     return A, L
 

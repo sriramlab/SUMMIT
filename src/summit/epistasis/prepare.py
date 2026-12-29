@@ -60,7 +60,7 @@ def weights_of_varying(annotations, scale):
     result = {name: np.where(flat, 0.0, weight) for name, weight in annotations.items()}
     empty = [name for name, weight in result.items() if not np.any(weight > 0)]
     if empty:
-        raise ValueError(f"no variant of the annotation(s) {', '.join(empty)} varies among the analysed people")
+        raise ValueError(f"no variant of the annotation(s) {', '.join(empty)} varies among the analyzed people")
     return result
 
 
@@ -70,7 +70,7 @@ def require_variation(names, variants, scale):
     flat = without_variation(scale.mean, scale.inverse_scale)
     fixed = [name for name in dict.fromkeys(names) if name in lookup and flat[lookup[name]]]
     if fixed:
-        raise ValueError(f"{', '.join(fixed)} cannot be tested: the genotype does not vary among the analysed people")
+        raise ValueError(f"{', '.join(fixed)} cannot be tested: the genotype does not vary among the analyzed people")
 
 
 @dataclass(frozen=True)

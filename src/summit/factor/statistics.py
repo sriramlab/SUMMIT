@@ -99,7 +99,8 @@ def combine(b: np.ndarray, se: np.ndarray, C: np.ndarray, w: Weights, L: np.ndar
             other = np.where(np.isnan(W).any(axis=0), 0.0, value / spread)
         nearer = np.abs(other) < np.abs(without)
         without, left_out = np.where(nearer, other, without), np.where(nearer, g, left_out)
-    return Found(effect, error, without, left_out, heterogeneity(b, se, C, L, L_variance))
+    known = np.isfinite(z)                           # a factor that the traits of a variant do not determine has no statistic at all
+    return Found(effect, error, np.where(known, without, np.nan), np.where(known, left_out, -1).astype(np.int16), heterogeneity(b, se, C, L, L_variance))
 
 
 def noise_variance(se: np.ndarray, C: np.ndarray, W: np.ndarray) -> np.ndarray:

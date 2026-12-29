@@ -122,9 +122,10 @@ summit fit --sumstats gwas/cohort.sumstats:height gwas/cohort.sumstats:bmi --lds
   `summit sumstats` stored, and the log reports this with `source=sumstats`. Text tables of summary statistics
   from other software do not contain this value. For such tables, give the value obtained from the data holder
   with `--overlap-covariance-rg`. Without it, SUMMIT estimates the covariance from the summary statistics.
-- `summit fit` drops A/T and C/G SNPs by default, and `--keep-ambiguous` keeps them. Because compose also keeps
-  these SNPs, the fit then uses the same SNPs as compose. Keeping them is valid here, because the summary
-  statistics and the release come from the cohort's own genotypes and have the same strand.
+- `--keep-ambiguous` keeps A/T and C/G SNPs, which `summit fit` drops by default when the traits come from
+  different files. Because compose also keeps these SNPs, the fit then uses the same SNPs as compose. Keeping
+  them is valid here, because the summary statistics and the release come from the cohort's own genotypes and
+  have the same strand.
 - `release/cohort.bins8.annot.gz` contains the eight MAF and LD bins, `release/cohort.bins24.annot.gz` the 24
   unpooled bins and `release/cohort.maf2.annot.gz` the two MAF classes. [Annotations](#annotations) describes
   when to use each.

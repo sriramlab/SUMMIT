@@ -84,7 +84,7 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
                        help="P value below which Firth estimates are computed (default 1e-4)")
     model.add_argument("--no-spa", action="store_true", help=hidden("normal P values only, no saddlepoint"))
     model.add_argument("--min-mac", type=int, default=5,
-                       help=hidden("smallest minor-allele count tested in a binary trait (default 5)"))
+                       help=hidden("smallest minor-allele count tested in a binary or event-time trait (default 5)"))
     events = parser.add_argument_group("event times (keyword survival)")
     events.add_argument("--strata", action="append", metavar="NAME",
                         help="covariate(s) whose levels have their own baseline hazard, such as sex (default: one baseline)")
@@ -167,6 +167,14 @@ def _plan(keywords, args, state, note) -> list[str]:
     absent = [t for t in traits if t not in pheno_cols]
     if absent:
         raise core_cli.CommandError(f"--pheno {args.pheno}: no column named {', '.join(map(repr, absent))}")
+    timed = {}
+    if "survival" in keywords:
+        from ..gwas.setup import companion_columns
+
+        families = {"survival": True}
+        own = companion_columns(args.pheno, core_cli.split_list(args.trait), families)[1]
+        timed = {name: [c for c, (of, _) in own.items() if of == name] for name in families["survival"]}
+        traits = [t for t in traits if t not in own]
     covs = []
     if args.covar:
         cols = core_cli.table_columns(args.covar)
@@ -178,12 +186,12 @@ def _plan(keywords, args, state, note) -> list[str]:
     memory = memory_budget(args.memory_gib)
     devices = resolve_devices(args.device)
     block = args.block if devices else choose_block(n, memory, args.block)
-    P = len(traits)
-    T = P if "binary" in keywords else 0
+    P = len(traits) + 3 * len(timed)                               # an event time has linear statistics of its thirds too
+    T = len(traits) - len(timed) if "binary" in keywords else 0
     k = len(covs)
-    setup_bytes = 8 * n * (3 * P + 2 * (k + 1) + T * (k + 6))
+    setup_bytes = 8 * n * (3 * P + 2 * (k + 1) + (T + len(timed)) * (k + 6))
     block_bytes = 0 if devices else 4 * n * block * 1.25
-    out_bytes = m * (P * 16 + T * 20)
+    out_bytes = m * (P * 16 + (T + len(timed)) * 20)
     threads = args.threads or len(allowed_cpus())
     words = " ".join(keywords) if keywords else "(no keyword)"
     lines = [
@@ -191,9 +199,12 @@ def _plan(keywords, args, state, note) -> list[str]:
         "inputs",
         f"  genotypes   {data[0] if len(data) == 1 else args.geno}: {n} samples, {m} variants "
         f"({core_cli.human_bytes(sum(map(os.path.getsize, data)))}{'' if len(data) == 1 else f' in {len(data)} files'})",
-        f"  phenotypes  {args.pheno}: {P} trait(s): {', '.join(traits[:8])}{' ...' if P > 8 else ''}",
+        f"  phenotypes  {args.pheno}: {len(traits)} trait(s): {', '.join(traits[:8])}{' ...' if len(traits) > 8 else ''}",
         f"  covariates  {args.covar}: {k} column(s)" if args.covar else "  covariates  none (intercept only)",
     ]
+    if timed:
+        lines.insert(-1, f"  event times {', '.join(f'{name} ({chr(44).join(columns)})' for name, columns in list(timed.items())[:8])}"
+                         f"{' ...' if len(timed) > 8 else ''}")
     if args.keep:
         lines.append(f"  keep        {args.keep}: {core_cli.count_lines(args.keep)} line(s)")
     if args.pairs:
@@ -220,10 +231,11 @@ def _plan(keywords, args, state, note) -> list[str]:
     lines += [
         "steps",
         "  1. read the tables; per trait, the people with the trait and every covariate, and the covariates kept"
-        + ("; null logistic fits of the traits coded 0/1" if T else ""),
+        + ("; null logistic fits of the traits coded 0/1" if T else "") + ("; null Cox models of the event times" if timed else ""),
         "  2. one pass over the genotypes in blocks of " + (f"{block} variants" if block else "as many variants as fit")
         + f" on {', '.join(devices) if devices else f'{threads} thread(s)'}: least squares for every trait"
         + ("; score tests, saddlepoint P values and Firth fits for the binary traits" if T else "")
+        + ("; score tests of the Cox model with saddlepoint P values for the event times" if timed else "")
         + (f" (the last two on {threads} thread(s))" if T and devices else ""),
         f"  3. write {output}/ " + ("and the same with .loco before .sumstats " if args.loco else "") + f"(about {core_cli.human_bytes(out_bytes)})" + (" and text tables" if args.text else ""),
         "resources",
@@ -252,6 +264,7 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
     parser = build_parser()
     try:
         keywords, args = registry.parse(parser, "sumstats", argv)
+        keywords = list(registry.canonical("sumstats", keywords))              # the order of the keywords has no meaning
         unknown = [w for w in keywords if w not in NATIVE]
         state, note = registry.status("sumstats", keywords)
         if state == core_cli.REFUSED or unknown:
@@ -264,6 +277,7 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
                    if not value]
         if missing:
             raise core_cli.CommandError(f"summit sumstats needs {', '.join(missing)}")
+        _survival(keywords, args)                                              # its options, before anything is written
         if args.dump_spec:
             core_cli.write_spec(args.dump_spec, "sumstats", keywords, core_cli.spec_options(args))
         if args.dry_run:

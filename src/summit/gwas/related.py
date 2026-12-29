@@ -85,7 +85,7 @@ class Related:
         self.linear = inflation(setup, self.relatives, setup.Ytilde)
         self.scores = {models.family.name: ScoreCorrection(setup, models, self.relatives, threads) for models in setup.score}
         if log:
-            log.info(f"{self.relatives.pairs} pair(s) of related people among those analysed, {self.relatives.people.size} people; the "
+            log.info(f"{self.relatives.pairs} pair(s) of related people among those analyzed, {self.relatives.people.size} people; the "
                      f"squared statistics are divided by {np.median(self.linear):.4f} (median over the traits; {self.linear.min():.4f} "
                      f"to {self.linear.max():.4f})")
 

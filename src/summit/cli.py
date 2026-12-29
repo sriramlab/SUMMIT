@@ -691,9 +691,12 @@ def build_parser() -> argparse.ArgumentParser:
     cross.add_argument("--no-align-alleles", dest="align_alleles", action="store_false",
                               help="Assume both rg inputs are already identically oriented; skip allele validation/alignment.")
     parser.set_defaults(align_alleles=True)
-    cross.add_argument("--keep-ambiguous", action="store_true", default=False,
+    cross.add_argument("--keep-ambiguous", action="store_true", default=None,
                         help=("Keep strand-ambiguous A/T and C/G SNPs during allele alignment. "
-                              "Their orientation then follows literal A1/A2 labels because strand is unresolved."))
+                              "Their orientation then follows literal A1/A2 labels because strand is unresolved. "
+                              "This is the default when every trait is from one summit sumstats output."))
+    cross.add_argument("--drop-ambiguous", dest="keep_ambiguous", action="store_false",
+                        help="Leave out A/T and C/G SNPs. This is the default when the traits are from different files.")
 
     # LD-score generation mode
     inputs.add_argument("--geno", default=None, type=str,
@@ -2429,9 +2432,11 @@ def _dispatch_h2(args, log):
     args.ldscores = _resolve_ldscore_prefix(args.ldscores)            # a compose output given by its prefix
     _refuse_partner_ldscores(args.ldscores)
     try:
-        _warn_missing_cov_rank(args, utils._parse_sumdir(args.h2), args.ldscores, log)
-    except ValueError:
-        pass                                                         # --h2 errors are reported where they are read
+        inputs = utils._parse_sumdir(args.h2)
+    except ValueError:                                               # --h2 errors are reported where they are read
+        inputs = []
+    _warn_missing_cov_rank(args, inputs, args.ldscores, log)
+    _look_at_outputs(inputs, log)
     grp = _ldscore_groups(args.ldscores) if getattr(args, "ldscore_groups", "auto") == "auto" else None
     if grp is not None:
         if args.h2_batch_fast:
@@ -2633,6 +2638,37 @@ def _cross_h2_ldscores(args, log):
     return (a, b)
 
 
+def _look_at_outputs(sumstats, log):
+    """For the inputs that are traits of a summit sumstats output: a part of a GWAS is refused, and the log says what the
+    heritability of an event time is."""
+    from .gwas.bundle import Bundle, parse_trait_spec
+
+    traits = {}
+    for spec in dict.fromkeys(str(spec) for spec in sumstats):
+        found = parse_trait_spec(spec)
+        if found is not None:
+            traits.setdefault(str(found[0]), []).append(found[1])
+    for path, names in traits.items():
+        bundle = Bundle(path)
+        if bundle.part:
+            raise ValueError(f"{path} holds one part of the variants of a GWAS; join the parts with summit sumstats --merge first")
+        times = [name for name in (bundle.manifest.get("survival") or {}).get("traits", {}) if name in names]
+        if times:
+            log._log(f"note: {', '.join(times)}: event time{'s' if len(times) > 1 else ''}. The heritability in this fit is that of the "
+                     "residual of the null Cox model, which depends on the number of events; summit fit survival converts it.")
+
+
+def _settle_ambiguous_alleles(args, sumstats, log):
+    """--keep-ambiguous or --drop-ambiguous, when neither is given: the traits of one output of summit sumstats share one list
+    of alleles, whose strand is the same for all of them, so their A/T and C/G SNPs stay."""
+    from .gwas.bundle import one_output
+
+    if args.keep_ambiguous is None:
+        args.keep_ambiguous = one_output(sumstats)
+        if args.keep_ambiguous:
+            log._log("[rg] every trait is from one summit sumstats output: A/T and C/G SNPs are kept.")
+
+
 def _refuse_jk_traces_for_rg(args, log):
     if getattr(args, "jk_traces", None) is not None:
         log._log("!!! --jk-traces rescales h2 SEs only (--h2); for rg use --long-range-se. !!!")
@@ -2648,9 +2684,12 @@ def _dispatch_rg(args, log):
     args.ldscores = _resolve_ldscore_prefix(args.ldscores)            # a compose output given by its prefix, as --h2
     _refuse_partner_ldscores(args.ldscores)
     try:
-        _warn_missing_cov_rank(args, utils._parse_rg_pair(args.rg), args.ldscores, log)
-    except ValueError:
-        pass
+        pair = utils._parse_rg_pair(args.rg)
+    except ValueError:                                                # reported by the fit
+        pair = []
+    _warn_missing_cov_rank(args, pair, args.ldscores, log)
+    _look_at_outputs(pair, log)
+    _settle_ambiguous_alleles(args, pair, log)
     if getattr(args, "ldscore_groups", "auto") == "auto" and _ldscore_groups(args.ldscores) is not None:
         log._log(f"[rg] note: {args.ldscores} has compose LD-score groups (n_groups.tsv); --rg uses the file given for "
                  "both traits. For traits of different GWAS samples pass the LD scores of the pair's sample.")
@@ -3135,6 +3174,9 @@ def _dispatch_rg_manifest(args, log):
         log=log,
         require_intercept=False,
     )
+    inputs = pd.unique(manifest_df[["sumstats1", "sumstats2"]].to_numpy().ravel())
+    _look_at_outputs(inputs, log)
+    _settle_ambiguous_alleles(args, inputs, log)
     has_rel = bool(manifest_df["rel_m12"].notna().any())
     if bool(getattr(args, "rg_manifest_fast", False)) and (has_rel or getattr(args, "long_range_se", None) is not None):
         log._log("!!! The rel_m12 manifest column and --long-range-se are not available with --rg-manifest-fast; use "

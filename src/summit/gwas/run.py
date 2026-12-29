@@ -67,7 +67,7 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
     try:
         devices = choose_devices(opts.device, (), log.info)
         setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, binary, missing,
-                        anchor_min=anchor_min, log=log, families=families, family_options=family_options)
+                        anchor_min=anchor_min, log=log, families=families, family_options=family_options, threads=opts.threads)
         if setup.derived and (predictors is not None or pairs is not None):
             raise core_tables.TableError(f"{'--loco' if predictors is not None else '--pairs'} is not available yet for event-time "
                                          "traits; run them without it")

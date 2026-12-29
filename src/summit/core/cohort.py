@@ -73,7 +73,7 @@ def read_cohort(geno: str, pheno: str | None, traits: Sequence[str] | None = Non
             raise tables.TableError(f"{ph.source} has no trait columns")
         Y_all, counts = ph.align(people.fid, people.iid)
         if log:
-            log.info(f"phenotypes: {len(trait_names)} trait(s); {counts['matched']} of {ph.n_rows} people are in the "
+            log.info(f"phenotypes: {len(trait_names)} column(s); {counts['matched']} of {ph.n_rows} people are in the "
                      f"genotype files")
         use = use & np.any(np.isfinite(Y_all), axis=1)
     if not use.any():

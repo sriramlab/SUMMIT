@@ -389,6 +389,8 @@ class Model:
                  if g.role == GENETIC_COVARIANCE and (g.component or "total") == component]
         if len(found) != 1:
             have = sorted({g.component or "total" for g in self.groups.values() if g.role == GENETIC_COVARIANCE})
+            if not have and self.keywords == ["factor"]:
+                raise ModelError(f"{self.path or 'the model'} is a factor model; give the genetic covariance matrix, the --out of summit fit --matrix --write-model")
             if not have:
                 raise ModelError("the model has no genetic covariance group (an Omega or a matrix over traits)")
             raise ModelError(f"the model has no genetic covariance for component {component!r}; it has "
@@ -574,7 +576,7 @@ def read_model(path: str | os.PathLike) -> Model:
     """Read and check a model file; a file that does not follow the format raises ModelError saying what is wrong."""
     p = Path(path)
     if not p.is_file():
-        raise FileNotFoundError(f"{path}: no such model file")
+        raise FileNotFoundError(f"{path}: no such model file (summit fit writes OUT.model.npz with --write-model)")
     if not zipfile.is_zipfile(p):
         raise ModelError(f"{path}: not a SUMMIT model file (not an .npz archive)")
     with np.load(p, allow_pickle=False) as archive:

@@ -120,7 +120,7 @@ class RelatedPairs:
         if listed.size:
             found = float(listed @ self.kernels[additive] / (listed @ listed))
             if log:
-                log(f"{self.relatives.pairs} pair(s) of related people among those analysed, {self.relatives.people.size} people; the "
+                log(f"{self.relatives.pairs} pair(s) of related people among those analyzed, {self.relatives.people.size} people; the "
                     f"genotypes show {found:.2f} times the relatedness listed")
                 if not 0.8 < found < 1.25:
                     log("WARNING: the genotypes do not show the relatedness that --pairs lists; check that its column holds what its "

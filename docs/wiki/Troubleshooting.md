@@ -93,13 +93,13 @@ The commands do not replace earlier outputs without `--overwrite`. When files al
 prefix, a command stops with a message such as
 
 ```text
-summit fit: error: 3 file(s) already start with fit/height (such as fit/height.log); choose another --out or add --overwrite
+summit fit: error: 1 file(s) already start with fit/height (such as fit/height.results.tsv); choose another --out or add --overwrite
 ```
 
-Add `--overwrite` to replace them, or choose a new prefix. A run that stops leaves its log, and a rerun
-therefore also needs `--overwrite` or a new prefix. `--dry-run` notes existing outputs without running anything.
-Only files named `PREFIX.*`, or a file or folder named `PREFIX`, count. `fit/height` and `fit/height_test` can
-therefore be used in the same folder.
+Add `--overwrite` to replace them, or choose a new prefix. Logs (`.log`) and run records (`.run.json`) do not
+count, and a command that stopped with an error before it wrote a result can therefore be run again as it is.
+`--dry-run` notes existing outputs without running anything. Only files named `PREFIX.*`, or a file or folder
+named `PREFIX`, count. `fit/height` and `fit/height_test` can therefore be used in the same folder.
 
 Five steps refuse `--overwrite`. They are `summit ldscore binary`, `summit sumstats gxe`, `summit fit binary`,
 `summit fit binary --step cross` and `summit fit binary gxe`. Each writes all the files of a run together or none of

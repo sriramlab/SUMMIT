@@ -12,6 +12,8 @@ keyword("factor", "factors shared by several traits, and their association stati
 NOTE = "evaluated in simulations and with published association statistics"
 MATRIX = ("sumstats", "ldscores", "annot", "njack", "seed", "no_overlap")
 RUN = dict(threads="--threads", quiet="--quiet")
+HELPS = dict(sumstats="summary statistics of the traits: outputs of summit sumstats (PREFIX.sumstats, or PREFIX.sumstats:TRAIT for one trait) "
+                      "and text tables (FILE, or TRAIT=FILE to name the trait)")
 
 
 def _fit(ctx: Context) -> list[Call]:
@@ -38,8 +40,7 @@ def _fit(ctx: Context) -> list[Call]:
         # Every pair of traits, each with itself too, on the same SNPs and blocks.
         pairs = [(x, y) for i, x in enumerate(items) for y in items[i + 1:]]
         fits = a.out + ".pairs"
-        ctx.extra = extra
-        calls, model = fit_pairs(ctx, pairs, fits, ldscore_file(a.ldscores), write_model=True), fits + ".model.npz"
+        calls, model = fit_pairs(ctx, pairs, fits, ldscore_file(a.ldscores), write_model=True, extra=extra), fits + ".model.npz"
     else:
         raise core_cli.CommandError("summit fit factor needs --model, the matrix of summit fit --matrix --write-model, or --sumstats and --ldscores to fit it")
     tokens = ["factor", "fit", "--model", model, *shape, "--out", a.out, *tokens_for(ctx, ["trait"], dict(trait="--trait")),
@@ -51,11 +52,11 @@ route("fit", "factor", {
     "": Step(("factor", "fit"), "factors of the genetic covariance matrix of several traits: loadings, test of fit and residual correlations "
                                 "(OUT.factor*.tsv, OUT.model.npz); --factors N, or --factor NAME=TRAIT,... for each factor",
              {n: None for n in (*MATRIX, "trait", "threads", "quiet", "overwrite")}, ("out",), build=_fit, results=("{out}.factor.tsv",),
-             parser="factor.cli:fit")},
+             parser="factor.cli:fit", helps=HELPS)},
       status=EXPERIMENTAL, note=NOTE)
 route("sumstats", "factor", {
     "": Step(("factor", "sumstats"), "association statistics of the factors of --model, the --out of summit fit factor, from the statistics of the "
                                      "traits (OUT.sumstats, OUT.hits.tsv); or, with --adjust NAME=TRAIT,OTHER,... and a matrix as --model, "
                                      "those of one trait given others; no genotypes are read",
-             dict(sumstats="--sumstats", out="--out", overwrite="--overwrite", **RUN), ("sumstats", "out"), parser="factor.cli:sumstats")},
+             dict(sumstats="--sumstats", out="--out", overwrite="--overwrite", **RUN), ("sumstats", "out"), parser="factor.cli:sumstats", helps=HELPS)},
       status=EXPERIMENTAL, note=NOTE)

@@ -69,9 +69,9 @@ class Factors:
         return [sorted(g) for g in {tuple(sorted(g)): g for g in groups}.values()]
 
     def without(self, names: list) -> "Factors":
-        keep = [k for k, t in enumerate(self.traits) if t not in names]
+        keep = np.array([k for k, t in enumerate(self.traits) if t not in names], dtype=int)
         K, F = self.loadings.shape
-        flat = (np.array(keep)[:, None] * F + np.arange(F)).ravel()
+        flat = (keep[:, None] * F + np.arange(F)).ravel()
         new = {old: k for k, old in enumerate(keep)}
         return Factors(self.names, [self.traits[k] for k in keep], self.loadings[keep], self.loading_variance[np.ix_(flat, flat)],
                        self.specific[np.ix_(keep, keep)], self.h2[keep],
@@ -96,7 +96,7 @@ def adjusted(path: str, text: str, log=None) -> Factors:
         raise FactorError(f"--adjust {text!r}: write NAME=TRAIT,OTHER,... for TRAIT given the other traits, with a new NAME")
     m = read_matrix(path, traits, least=2)
     if log is not None:
-        check_heritability(m, log)
+        check_heritability(m, log, tested=False)
 
     def split(G: np.ndarray) -> tuple[np.ndarray, float]:
         slopes = np.linalg.solve(G[1:, 1:], G[1:, 0])
@@ -149,17 +149,23 @@ class Sources:
         for item in given:
             name, sep, path = item.partition("=")
             named = bool(sep) and name in factors.traits
-            for trait, source in sources_mod.trait_sources(path if named else item, [name] if named and parse_trait_spec(path) is None else None).items():
-                trait = name if named else trait
-                if trait in factors.traits:
-                    if trait in found:
-                        raise FactorError(f"--sumstats has {trait} twice")
-                    found[trait] = source
+            offered = sources_mod.trait_sources(path if named else item, [name] if named and parse_trait_spec(path) is None else None)
+            used = {name if named else trait: source for trait, source in offered.items() if named or trait in factors.traits}
+            if not used:
+                raise FactorError(f"--sumstats {item} has none of the traits of the model ({', '.join(factors.traits)}); write TRAIT=FILE for a text table "
+                                  "with another name, or leave it out")
+            for trait, source in used.items():
+                if trait in found:
+                    raise FactorError(f"--sumstats has {trait} twice")
+                found[trait] = source
         absent = [t for t in factors.traits if t not in found]
         if absent:
             raise FactorError(f"--sumstats has no trait {', '.join(absent)} of the model (name a text table as {absent[0]}=FILE, or fit the model without it)")
         self.traits, self.specs = factors.traits, [parse_trait_spec(found[t]) for t in factors.traits]
         self.bundles = {str(s[0]): Bundle(s[0]) for s in self.specs if s is not None}
+        for path, b in self.bundles.items():
+            if b.part:
+                raise FactorError(f"{path} holds one part of the variants; join the parts first (summit sumstats --merge)")
         lead = parse_trait_spec(next(iter(found.values())))                     # the first input that has a trait of the model
         first = None if lead is None else self.bundles[str(lead[0])]
         self.first, self.log, self.from_model = first, log, set()                # from_model: pairs whose noise is that of the model file
@@ -197,8 +203,10 @@ class Sources:
                 self.af[:] = b.array("af")[t]
         else:
             table, counts = sources_mod.align_statistics(source, axis, keep_ambiguous=keep_ambiguous, matched=matched)
+            unclear = counts.get("n_ambiguous_dropped", 0)
             self.log.info(f"{trait}: {len(table)} of {len(axis)} variants in {source} ({counts['n_turned']} on the other allele, "
-                          f"{counts['n_allele_mismatch']} with other alleles left out)")
+                          f"{counts['n_allele_mismatch']} with other alleles left out"
+                          + (f", {unclear} A/T and C/G variants left out, which --keep-ambiguous would use" if unclear else "") + ")")
             at, effect, se, n = table.ROW.to_numpy(), table.BETA.to_numpy(), table.SE.to_numpy(), table.N.to_numpy()
             if spec is None:                         # the scale of the trait is not known: use that of z
                 effect, se, info, factor = effect / (se * np.sqrt(n)), 1.0 / np.sqrt(n), None, 1.0
@@ -318,7 +326,13 @@ def run_gwas(args) -> None:
         raise FactorError(f"--leave-out: no trait {', '.join(absent)}; the model has {', '.join(factors.traits)}")
     if leave:
         factors = factors.without(leave)
+        empty = [name for name, on in zip(factors.names, np.any(factors.loadings != 0, axis=0)) if not on]
+        if empty:
+            raise FactorError(f"--leave-out {', '.join(leave)}: no trait of {', '.join(empty)} is left")
     final, hits = bundle_mod.bundle_path(args.out), args.out.removesuffix(".sumstats") + ".hits.tsv"
+    inputs = {os.path.realpath(found[0]) for item in args.sumstats for found in map(parse_trait_spec, {item, item.partition("=")[2]} - {""}) if found}
+    if os.path.realpath(final) in inputs:
+        raise FactorError(f"--out {args.out} would replace {final}, an input of this command; choose another --out")
     for path in (str(final), hits):
         if os.path.exists(path) and not args.overwrite:
             raise FileExistsError(f"{path} already exists; pass --overwrite to replace it")
@@ -327,7 +341,7 @@ def run_gwas(args) -> None:
                              f"  writes {final} and {hits}"])
         return
     from ..commands.registry import route_status
-    with RunLog(args.out, command="sumstats", argv=args.argv, quiet=args.quiet) as log:
+    with RunLog(args.out, command="factor", argv=args.argv, quiet=args.quiet) as log:
         if args.adjust:
             adjusted(args.model, args.adjust, log)
         s = Sources(args.sumstats, factors, args.keep_ambiguous, log)
@@ -342,7 +356,7 @@ def run_gwas(args) -> None:
         mean_noise = sum(C * len(rows) for (_, rows), C in zip(chromosomes, noises.values())) / M
         excess = np.array([np.mean(np.square(s.effect[k, present[k]].astype(float) / s.se[k, present[k]]) - 1.0) for k in range(K)])
         k_variant = max(float(excess.sum() / (factors.h2 / typical ** 2).sum()), 1.0 / M)
-        log.info(f"{M} variants, {K} traits; the genetic variance behind one variant is 1/{1.0 / k_variant:.0f} of the whole")
+        log.info(f"{M} variants, {K} traits; the weights assume that one variant accounts for 1/{1.0 / k_variant:.0f} of the genetic variance, the mean over the variants")
         patterns, which = np.unique(present.T, axis=0, return_inverse=True)
         which = which.ravel()
         if len(patterns) > 1:
@@ -373,7 +387,7 @@ def run_gwas(args) -> None:
                     out["beta"][:, at], out["se"][:, at], out["z1"][:, at] = found.effect.T, found.se.T, found.without.T
                     out["n"][:, at] = (size / statistics.noise_variance(1.0 / np.sqrt(n), covariance, w.all)).T
                     first = np.array([keep[g[0]] for g in part.groups])
-                    left_out[:, at], heterogeneity[at] = first[found.left_out].T, found.heterogeneity
+                    left_out[:, at], heterogeneity[at] = np.where(found.left_out < 0, -1, first[found.left_out]).T, found.heterogeneity
         if full is None:
             raise FactorError("no variant has the statistics of every trait")
         shown = list(factors.shown)

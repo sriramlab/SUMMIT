@@ -298,6 +298,12 @@ def parse_trait_spec(spec) -> tuple[Path, str | None] | None:
     return None
 
 
+def one_output(specs) -> bool:
+    """Whether all inputs are traits of one summit sumstats output, which lists one pair of alleles for each variant."""
+    found = [parse_trait_spec(spec) for spec in dict.fromkeys(str(spec) for spec in specs)]
+    return bool(found) and None not in found and len({Path(path).resolve() for path, _ in found}) == 1
+
+
 def _one_output(spec1, spec2) -> tuple[Path, str, str] | None:
     """The output and the names of two traits given as PREFIX.sumstats:TRAIT; None unless both are in one output."""
     a, b = parse_trait_spec(spec1), parse_trait_spec(spec2)

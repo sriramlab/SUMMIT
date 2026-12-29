@@ -63,7 +63,7 @@ def run_genes(*, geno: str, pheno: str, out: str, annotations: str, masks: str |
         frequent = int(((np.diff(carriers.ptr) == 0) & (carriers.minor > 0)).sum())
         log.info(f"{int((np.diff(carriers.ptr) > 0).sum())} variants at or below a frequency of {max(max_af):g} have carriers "
                  f"({carriers.ptr[-1]} in all, {carriers.ptr[-1] / setup.n:.0f} per person); {frequent} are more frequent and "
-                 f"{int((carriers.minor == 0).sum())} have no carrier among the people analysed")
+                 f"{int((carriers.minor == 0).sum())} have no carrier among the people analyzed")
         sets = make_sets(genes, chosen, sorted(set(max_af), reverse=True), carriers)
         burden = burdens(sets, carriers, setup.n)
         sets.table.insert(7, "CARRIERS", np.diff(burden.indptr))

@@ -229,7 +229,7 @@ def check_parts(out: str | os.PathLike) -> tuple[int, list[Path], list[dict]]:
                 raise PartError(f"{path.name} and {paths[0].name} were made from different genotype files "
                                 f"(part.{key} differs); run every part on the same files")
         if part.get("inputs_sha256") != ref_part.get("inputs_sha256"):
-            raise PartError(f"{path.name} and {paths[0].name} analysed different people, trait values or covariates; "
+            raise PartError(f"{path.name} and {paths[0].name} analyzed different people, trait values or covariates; "
                             "run every part with the same tables and options")
         if not _same_null(part.get("null_models", []), ref_part.get("null_models", [])):
             raise PartError(f"{path.name} and {paths[0].name} have different null models; run every part with the "

@@ -350,7 +350,7 @@ def test_risk_groups_enter_the_null_model(data):
     noise = survival.survival_trait("d", rng.normal(size=(n, 12)), entry, time, status, risk_groups=1)
     assert noise.record["tail_variances"]["power_of_the_hazard_multiplier"] < 0.5
     bare = survival.fit_cox(np.zeros((n, 0)), entry, time, status)
-    flat = survival.tail_variances(bare, None)[0]
+    flat = survival.tail_variances(bare)[0]
     assert np.ptp(flat[time > entry]) < 1e-15 and abs(flat.sum() - bare.residual @ bare.residual) < 1e-9 * flat.sum()
     assert one.record["risk_groups"] == 1 and survival.risk_groups_of(np.zeros(n), plain.at_risk, events, 1, 10) is None
     assert survival.risk_groups_of(Z @ plain.coefficients, plain.at_risk, 500, 1, 10) is None
@@ -423,8 +423,11 @@ def test_missing_earlier_events_are_reported():
     assert rows["h2_liability"]["note"] == ""
     rows, record, made = _direct("liability", 60000, 0.4, missing=0.6)
     found = record["earlier_events"]
-    assert found["recorded"] < 0.9 * found["implied_by_hazards"] and "earlier events may be missing" in found["note"]
+    assert found["recorded"] < 0.9 * found["implied_by_hazards"] and "Earlier events may be missing" in found["note"]
     assert rows["h2_liability"]["note"] == found["note"] and rows["h2_liability"]["estimate"] < 0.3      # far below 0.4
+    # with few events the same shares are within the sampling error, and are not reported
+    few = {"people": 400, "events": 40, "share_with_event_before_entry_mean": 0.0442, "share_with_event_before_entry_from_hazards_mean": 0.0742}
+    assert survival.earlier_events({**few, "people": 60000, "events": 8000})[2] and survival.earlier_events(few)[2] == ""
     # without entry times nobody has the event before entry
     rng = np.random.default_rng(1)
     time = np.round(rng.exponential(10, 3000), 2) + 0.01
@@ -473,7 +476,13 @@ def test_fit_survival_writes_the_scales(cohort, capsys):
     made = b.manifest["survival"]["traits"]
     assert list(made) == ["d1", "d2"] and b.traits[-1] == "q" and made["d1"]["events_before_entry"] > 0
     table = pd.read_csv(cohort / "fit.results.tsv", sep="\t")
+    assert (cohort / "fit.survival.log").is_file() and list(table.name[table.trait == "d1"])[-1].startswith("h2_residual")
+    assert main(["report", str(cohort / "fit")]) == 0                   # the --out of the fit names its record
+    assert "heritability of event times" in capsys.readouterr().out
     record = json.loads((cohort / "fit.survival.json").read_text())
+    assert main(["report", str(cohort / "fit.survival.json"), "--release-check", "--min-count", "100000"]) == 1
+    said = capsys.readouterr().out                                      # every count of the record, small ones among them
+    assert f"d1: events before entry: {made['d1']['events_before_entry']}" in said and "d1_early: events: " in said
     assert record["summit_file"] == "survival" and record["content"] == "aggregate" and list(record["traits"]) == ["d1", "d2"]
     for trait in ("d1", "d2"):
         rows = table[table.trait == trait].set_index("name")
@@ -493,6 +502,21 @@ def test_fit_survival_writes_the_scales(cohort, capsys):
     assert main(["fit", "survival", "--sumstats", str(cohort / "gw.sumstats"), "--trait", "q", "--ldscores", str(cohort / "ld"),
                  "--out", str(cohort / "no")]) == 2
     assert "no event-time trait q" in capsys.readouterr().err
+
+
+def test_plain_fits_of_event_times(cohort, capsys):
+    """summit fit says that the heritability of an event-time trait is that of the residual; a part of a GWAS is refused."""
+    ld, out = ["--ldscores", str(cohort / "ld"), "--njack", "20"], str(cohort / "plain")
+    assert main(["fit", "--sumstats", str(cohort / "gw.sumstats:d1"), *ld, "--out", out]) == 0
+    assert "d1: event time. The heritability in this fit is that of the residual" in capsys.readouterr().out
+    assert main(["fit", "--sumstats", str(cohort / "gw.sumstats:d1"), str(cohort / "gw.sumstats:q"), *ld, "--out", out + "2"]) == 0
+    assert "d1: event time." in capsys.readouterr().out
+    assert main(["sumstats", "--geno", str(cohort / "g"), "--pheno", str(cohort / "pheno.tsv"), "--trait", "q", "--out", str(cohort / "half"),
+                 "--part", "1/2", "--quiet"]) == 0
+    capsys.readouterr()
+    assert main(["fit", "--sumstats", str(cohort / "half.part-1-of-2.sumstats:q"), *ld, "--out", out + "3"]) == 2
+    captured = capsys.readouterr()
+    assert "holds one part of the variants" in captured.out + captured.err
 
 
 def test_selected_traits_and_binary_traits_beside_event_times(data):
@@ -614,6 +638,215 @@ def test_refusals_before_any_work(data, capsys):
     capsys.readouterr()
     assert main(["survival", "results", "--model", str(t / "none.npz"), "--sumstats", str(t / "events.tsv"), "--out", str(t / "r4")]) == 2
     assert "takes the output of summit sumstats survival" in capsys.readouterr().err
+
+
+def test_times_that_cannot_be_right(data, capsys):
+    """Columns NAME_time and NAME_entry that miss values or contradict each other are reported or refused."""
+    t, n, table = data["tmp"], data["X"].shape[0], data["table"]
+    common = ["sumstats", "survival", "--geno", str(data["prefix"]), "--covar", str(t / "covar.tsv")]
+
+    def run(name, status=0, **changed):
+        columns = {k: table[k] for k in ("e1", "e1_time", "e1_entry")}
+        columns.update(changed)
+        _write(t / f"{name}.tsv", {k: v for k, v in columns.items() if v is not None}, n)
+        assert main([*common, "--pheno", str(t / f"{name}.tsv"), "--out", str(t / name)]) == status
+        return capsys.readouterr().err
+
+    event, coded = table["e1"] == 1, np.isfinite(table["e1"])
+    assert "no e1_time" not in run("times")
+    said = run("times_missing", e1_time=np.where(np.arange(n) % 10 == 0, np.nan, table["e1_time"]),
+               e1_entry=np.where(np.arange(n) % 10 == 1, np.nan, table["e1_entry"]))
+    for k, column in ((0, "e1_time"), (1, "e1_entry")):
+        these = coded & (np.arange(n) % 10 == k)
+        assert f"{these.sum()} people have no {column} ({(these & event).sum()} of them with the event) and are left out" in said
+    early = coded & ~event & (np.arange(n) % 7 == 0)
+    said = run("times_before", e1_time=np.where(early, table["e1_entry"] - 1.0, table["e1_time"]))
+    assert f"{early.sum()} people without the event have e1_time before e1_entry, and are never at risk" in said
+    assert "e1_time is missing for everyone without the event" in run("times_cases", 2, e1_time=np.where(event, table["e1_time"], np.nan))
+    since = np.round(table["e1_time"] - table["e1_entry"], 1)                 # years since entry, below 0 for earlier events
+    assert "e1_time has values below 0 and there is no column e1_entry" in run("times_since", 2, e1_time=since, e1_entry=None)
+    assert (since == -9.0).any()                                              # a time here, and a missing value elsewhere
+    assert "entries are -9, which counts as missing" in run("times_since", 2, e1_time=since, e1_entry=np.zeros(n))
+    common += ["--missing-values", "NA,nan"]
+    run("times_since", e1_time=since, e1_entry=np.zeros(n))                    # time since entry, with 0 for everyone
+    made = bundle_mod.Bundle(t / "times_since.sumstats").manifest["survival"]["traits"]["e1"]
+    first = bundle_mod.Bundle(t / "times.sumstats").manifest["survival"]["traits"]["e1"]
+    assert (made["events"], made["events_before_entry"]) == (first["events"], first["events_before_entry"]) and made["events_before_entry"] > 0
+    assert made["share_with_event_before_entry_mean"] == pytest.approx(first["share_with_event_before_entry_mean"], abs=0.01)
+    assert made["share_with_event_before_entry_from_hazards_mean"] == 0.0
+    assert "event(s) are at the entry time or before it, so the two times may be on different scales" in run("times_scales", 2, e1_time=since)
+    assert "has no column cadd" in _error(main([*common, "--pheno", str(t / "times.tsv"), "--out", str(t / "x"), "--trait", "cadd"]), capsys)
+
+
+def test_columns_that_look_like_event_times(data, capsys):
+    """The order of the keywords has no meaning; a run without the keyword names the columns; a time column with a time column
+    of its own is refused; the log says when everyone is followed from time 0."""
+    t, n, table = data["tmp"], data["X"].shape[0], data["table"]
+    common = ["--geno", str(data["prefix"]), "--covar", str(t / "covar.tsv"), "--pheno", str(t / "events.tsv")]
+    assert main(["sumstats", *common, "--out", str(t / "unasked")]) == 0
+    assert "e1, e2: columns NAME_time are there too; the keyword survival analyzes them" in capsys.readouterr().err
+    _write(t / "both.tsv", {**{k: table[k] for k in ("e2", "e2_time")}, "b": (table["q"] > 1).astype(float)}, n)
+    both = [*common[:-1], str(t / "both.tsv"), "--out", str(t / "swap")]
+    assert main(["sumstats", "survival", "binary", *both, "--part", "1/2"]) == 0
+    assert "followed from time 0 (there is no column e2_entry)" in capsys.readouterr().err
+    assert main(["sumstats", "binary", "survival", *both, "--part", "2/2"]) == 0
+    assert main(["sumstats", "--merge", "--out", str(t / "swap")]) == 0
+    _write(t / "twice.tsv", {"e2": table["e2"], "e2_time": (table["e2_time"] > 5).astype(float), "e2_time_time": table["e2_time"]}, n)
+    capsys.readouterr()
+    assert "rename one" in _error(main(["sumstats", "survival", *common[:-1], str(t / "twice.tsv"), "--out", str(t / "x")]), capsys)
+    assert "belongs to the keyword survival" in _error(main(["sumstats", *common, "--out", str(t / "x"), "--strata", "sex", "--dry-run"]), capsys)
+
+
+def test_traits_fitted_together_and_one_by_one(data):
+    """The null models of several traits at a time give the results of one at a time; coefficients without information are 0."""
+    one, four = (_run(data, f"threads{k}", options=Options(precision="double", block=64, threads=k)) for k in (1, 4))
+    for name in ("beta", "se", "survival_u", "survival_z"):
+        np.testing.assert_array_equal(one.array(name), four.array(name))
+    assert one.manifest["survival"] == four.manifest["survival"]
+    rng = np.random.default_rng(3)
+    values = {k: rng.normal(size=(1000,) + extra) for k, extra in (("one", ()), ("two", (3,)))}
+    entry = np.round(rng.uniform(0, 5, 1000), 1)
+    exit_ = np.sort(entry + np.round(rng.uniform(0.1, 4, 1000), 1))
+    entry = np.minimum(entry, exit_ - 0.1)
+    status = (rng.random(1000) < 0.2).astype(float)
+    strata = np.sort(rng.integers(0, 4, 1000)) + (np.arange(1000) > 500)                 # the last of them after a gap
+    for codes in (None, strata):
+        e, x = survival.on_one_axis(entry, exit_, codes)
+        order = np.argsort(x, kind="stable")
+        e, x, d = e[order], x[order], status[order]
+        risk = survival.RiskSets(e, x, d, None if codes is None else codes[order])
+        for v in values.values():
+            direct = np.array([v[(e < t) & (x >= t)].sum(axis=0) for t in risk.times])
+            np.testing.assert_allclose(risk.at_risk(v), direct, atol=1e-10)
+        step = rng.random(risk.times.size)
+        of_time = risk.strata[risk.at_exit]
+        direct = np.array([step[(of_time == g) & (risk.times <= t)].sum() for g, t in zip(risk.strata, x)])
+        np.testing.assert_allclose(risk.reached(risk.running(step), risk.up_to_exit, risk.strata), direct, atol=1e-10)
+
+
+def _standardized(columns):
+    Z = np.column_stack(columns)
+    return (Z - Z.mean(0)) / Z.std(0)
+
+
+def _follow_up(rng, n, log_hazard, rate):
+    """Entry at ages 40 to 70 and 8 to 15 years of follow-up, with a constant hazard from age 40."""
+    entry = np.round(rng.uniform(40, 70, n), 2)
+    onset, end = 40 + rng.exponential(size=n) * np.exp(-log_hazard) / rate, entry + rng.uniform(8, 15, n)
+    status = (onset <= end).astype(float)
+    return entry, np.round(np.where(status > 0, onset, end), 2), status
+
+
+def test_people_in_several_groups_without_events():
+    """Someone can be in several groups without events: a sex, a center, a batch. Their coefficients run away together, and the
+    fit is that of the other people."""
+    rng = np.random.default_rng(5)
+    n = 6000
+    sex, score, center = (rng.random(n) < 0.5).astype(float), rng.normal(size=n), rng.integers(0, 6, n)
+    entry, time, status = _follow_up(rng, n, 0.3 * score, 0.004)
+    none = (sex == 0) | (center == 5)
+    entry, time, status = entry, np.where(none & (status > 0), entry + 9.0, time), np.where(none, 0.0, status)
+    Z = _standardized([sex, score] + [(center == j).astype(float) for j in range(1, 6)] + [((center == 5) & (sex == 0)).astype(float)])
+    made = survival.survival_trait("d", Z, entry, time, status, columns=["sex", "score", *"12345", "both"], risk_groups=1)
+    assert made.record["events"] > 100 and set(made.record["covariates_without_information"]) >= {"sex", "5"}
+    some = ~none
+    alone = survival.survival_trait("d", _standardized([score[some]] + [(center[some] == j).astype(float) for j in range(1, 5)]),
+                                    entry[some], time[some], status[some], risk_groups=1)
+    np.testing.assert_allclose(made.residuals[some], alone.residuals, atol=1e-6)
+    assert np.abs(made.residuals[none]).max() < 1e-6
+    for key in ("sum_residual_squares", "share_with_event_at_events_mean"):
+        assert made.record[key] == pytest.approx(alone.record[key], rel=1e-5)
+    # the risk groups are cut among the people whose hazard is not 0
+    entry, time, status = _follow_up(rng, 20000, 1.2 * rng.normal(size=20000), 0.01)
+    half = np.arange(20000) % 2 == 0
+    status[half] = 0.0
+    split = survival.survival_trait("d", _standardized([half.astype(float), rng.normal(size=20000)]), entry, time, status)
+    whole = split.record["risk_groups"]
+    assert whole > 2 and np.unique(split.fit.strata[~half]).size >= whole - 1
+    # a covariate that is the time of the event leaves nothing to test
+    with pytest.raises(TableError, match="does not converge"):
+        survival.fit_cox(_standardized([-np.where(status > 0, time, 200.0)]) * 1e6, entry, time, status)
+
+
+@pytest.mark.parametrize("seed", [4018, 4021])
+def test_a_covariate_nearly_constant_in_every_group(seed):
+    """Groups cut by the fitted hazard can hold one sex but for a few people. The coefficient of sex may then run away in a third
+    of the events, and the hazards of the groups differ by many orders of magnitude."""
+    rng = np.random.default_rng(seed)
+    n = 20000
+    entry = rng.uniform(40, 70, n)
+    sex, score = (rng.random(n) < 0.5).astype(float), rng.normal(size=(n, 1))
+    onset = 40 + rng.exponential(size=n) * np.exp(-(0.3 * sex + 0.05 * score[:, 0])) / 0.005
+    end = entry + rng.uniform(8, 15, n)
+    status = (onset <= end).astype(float)
+    Z = _standardized([sex, score])
+    made = survival.survival_trait("d", Z, np.round(entry, 2), np.round(np.where(status > 0, onset, end), 2), status)
+    assert len(made.names) == 3
+    np.testing.assert_allclose(Z.T @ made.residuals, 0.0, atol=1e-5)
+    assert np.abs(made.residuals.sum(axis=0)).max() < 1e-6
+
+
+def test_a_rare_group_with_one_event_beside_a_group_without():
+    """The fit gives the rare group a cumulative hazard of 1. A step that sent its hazard to 0, where the information is gone, is
+    taken back: directions without information are left out only where the score is 0."""
+    back = survival._newton_step(np.diag([1.0, 1e-14]), np.array([0.5, 0.01]))
+    assert back[0] == 0.5 and back[1] > 1e6
+    np.testing.assert_array_equal(survival._newton_step(np.diag([1.0, 1e-14]), np.array([0.5, 1e-9])), [0.5, 0.0])
+    np.testing.assert_array_equal(survival._newton_step(1e-17 * np.eye(2), np.array([1e-12, 0.0])), [0.0, 0.0])
+    rng = np.random.default_rng(12)
+    n = 12000
+    sex, center = (np.arange(n) % 2).astype(float), rng.choice(8, n, p=[0.004] + [0.996 / 7] * 7)
+    entry, time, status = _follow_up(rng, n, np.zeros(n), 0.02)
+    status[(sex == 0) | (center == 0)] = 0.0
+    one = np.flatnonzero((center == 0) & (sex == 1))[0]
+    time[one], status[one] = entry[one] + 0.5, 1.0
+    strata = np.where(sex == 0, 0, rng.integers(0, 5, n))
+    Z = _standardized([sex] + [(center == j).astype(float) for j in range(1, 8)])
+    fit = survival.fit_cox(Z, entry, time, status, strata)
+    use = time > entry
+    np.testing.assert_allclose(Z.T @ fit.residual, 0.0, atol=1e-5)
+    assert fit.residual[center == 0].sum() == pytest.approx(0.0, abs=1e-6) and 0.0 < fit.H[center == 0].sum() == pytest.approx(1.0, abs=1e-6)
+    beta, _, r, _ = cox_oracle(Z[use & (sex == 1)][:, 1:], entry[use & (sex == 1)], time[use & (sex == 1)], status[use & (sex == 1)],
+                               strata=strata[use & (sex == 1)])
+    np.testing.assert_allclose(fit.residual[use & (sex == 1)], r, atol=1e-5)
+
+
+def test_few_jackknife_blocks():
+    """The inverse of a covariance from few blocks is scaled down, and the risk share is not fitted with fewer than ten."""
+    from summit.gwas import survival_results as results
+
+    s = results.FINE
+    A, A_thirds = 9.0 - 3.0 * s, np.array([26.0 - 14.0 * s, 24.0 - 4.0 * s, 20.0 + 10.0 * s])
+    V, thirds = 4e-6 * (np.eye(3) + 0.2), np.array([0.0105, 0.0112, 0.0075])
+    many, some = (results.fit_share(0.03, 1e-6, A, thirds, V, A_thirds, blocks) for blocks in (float("inf"), 21.0))
+    same = results.fit_share(0.03, 1e-6, A, thirds, V / 0.8, A_thirds)
+    assert some == pytest.approx(same) and some["test_fit"] < many["test_fit"]
+
+
+def test_a_few_people_who_enter_early():
+    """A few people who enter long before the others do not decide what the hazards imply for earlier ages."""
+    rng = np.random.default_rng(9)
+    n = 20000
+    entry = np.round(np.r_[rng.uniform(20, 30, 20), rng.uniform(40, 70, n - 20)], 1)
+    onset, end = 20 + 60 * rng.exponential(size=n) ** 0.25 * 1.6, entry + rng.uniform(8, 15, n)
+    onset[:3] = entry[:3] + 1.0
+    status = (onset <= end).astype(float)
+    made = survival.survival_trait("d", rng.normal(size=(n, 2)), entry, np.round(np.where(status > 0, onset, end), 1), status, thirds=False)
+    recorded, implied, note = survival.earlier_events(made.record)
+    assert 0 < implied < 1.1 * recorded and not note
+
+
+def _error(status, capsys) -> str:
+    assert status == 2
+    return capsys.readouterr().err
+
+
+def test_dry_run_names_the_event_times(data, capsys):
+    t = data["tmp"]
+    assert main(["sumstats", "survival", "--geno", str(data["prefix"]), "--pheno", str(t / "events.tsv"), "--covar", str(t / "covar.tsv"),
+                 "--out", str(t / "dry"), "--dry-run"]) == 0
+    said = capsys.readouterr().out
+    assert "3 trait(s): e1, e2, q" in said and "e1 (e1_time,e1_entry), e2 (e2_time)" in said and "score tests of the Cox model" in said
 
 
 def test_pgen_input_gives_the_same_scores(data):

@@ -175,7 +175,7 @@ def model_of(stores: Sequence[GeneStore], result: Explained):
     limits = {limit for _, limit in result.kinds}
     components = [mask if len(limits) == 1 else f"{mask}_{limit:g}" for mask, limit in result.kinds]
     names, estimate, replicates, groups = genetic_matrix(result.traits, components, result.estimate, result.replicates)
-    blocks, weights = block_definition(len(result.sizes), sizes=result.sizes, rule="neighbouring genes", weights_source="genes")
+    blocks, weights = block_definition(len(result.sizes), sizes=result.sizes, rule="neighboring genes", weights_source="genes")
     info = {t: stores[0].trait_info(t)["n"] for t in result.traits}
     return Model(names, estimate, replicates, weights, blocks, groups, keywords=["genes"], status=route_status("fit", ("genes",)),
                  traits=list(result.traits), classes=components, sample={"n": info}, counts={f"{t}: people": n for t, n in info.items()},
