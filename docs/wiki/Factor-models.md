@@ -104,6 +104,13 @@ factor. A correction for only the number of regions in `OUT.hits.tsv` is too len
 were selected with a statistic that uses mostly the same traits
 ([Methods](Methods.md#factor-models)). Traits of a `--same` pair are left out together.
 
+![Statistics of two variants in four GWAS of atherosclerotic diseases, for their factor, and for the factor without coronary artery disease.](assets/factor-two-regions.png)
+
+The two variants in this example have similar statistics for a factor of four atherosclerotic diseases
+([data](#larger-gwas-of-the-other-diseases)). The left one is associated with all four diseases, and its
+association with the factor remains without coronary artery disease. The right one is associated with coronary
+artery disease only, and without this GWAS nothing remains.
+
 **Heterogeneity.** A small `P_HETEROGENEITY` shows that the effects of the variant on the traits differ from
 those expected if it acted through the factors only. The test assumes that the LD is the same in all cohorts.
 
@@ -129,17 +136,58 @@ a variant that acts only through the factor and has the same factor statistic.
 |---|---|---|---|---|
 | [Neuroticism](https://doi.org/10.1038/s41562-019-0566-x) | 12 questionnaire items | 73 | 0% | 0% |
 | [Cognitive ability](https://doi.org/10.1038/s41562-020-00936-2) | 7 tests | 52 | 10% | 0% |
-| [Metabolic syndrome](https://doi.org/10.1038/s41588-024-01933-1) | 7 traits | 991 | 14% | 5% |
-| [Psychiatric disorders](https://doi.org/10.1038/s41562-019-0566-x) | 5 disorders | 125 | 50% | 29% |
-| [Atherosclerotic disease](https://doi.org/10.1161/jaha.126.050689) | 4 diseases | 127 | 81% | 34% |
+| [Metabolic syndrome](https://doi.org/10.1038/s41588-024-01933-1) | 7 traits | 991 | 14% | 3% |
+| [Psychiatric disorders](https://doi.org/10.1038/s41562-019-0566-x) | 5 disorders | 125 | 50% | 32% |
+| [Atherosclerotic disease](https://doi.org/10.1161/jaha.126.050689) | 4 diseases | 127 | 81% | 40% |
 
-The share is large when one GWAS has much more power than the others. All unsupported regions of the psychiatric
+![The GWAS with the largest weight in each factor statistic, and the observed and expected shares of unsupported regions.](assets/factor-five-analyses.png)
+
+The share is large when one GWAS has much more weight than the others. All unsupported regions of the psychiatric
 factor depend on schizophrenia, and all those of the atherosclerotic factor depend on coronary artery disease.
-These regions are associated with that disease, and the data do not show whether they act through the factor.
+Over all variants, the statistic of the psychiatric factor has a correlation of 0.91 with that of schizophrenia,
+and the statistic of the atherosclerotic factor has one of 0.88 with that of coronary artery disease.
+
 The test of heterogeneity at P < 5 × 10⁻⁸ identifies none of the 63 unsupported regions of the psychiatric
 factor and 4 of the 103 of the atherosclerotic factor, because it also depends on the power of the smaller GWAS.
 A variant without significant heterogeneity can therefore still be associated with one trait only. For factors
 of traits with very different sample sizes, `P_WITHOUT_ONE` should be reported for every region.
+
+### Larger GWAS of the other diseases
+
+An unsupported region may act on one disease only, or the GWAS of the other diseases may be too small. To
+distinguish the two, we tested the regions of the last two factors again with larger GWAS of the other diseases.
+For the psychiatric factor, these were GWAS of
+[bipolar disorder](https://doi.org/10.1038/s41586-024-08468-9),
+[depression](https://doi.org/10.1016/j.cell.2024.12.002) and
+[anxiety](https://doi.org/10.6084/m9.figshare.31389910), and we kept the loadings of the first analysis. For the
+atherosclerotic factor, we used a GWAS of
+[peripheral vascular disease](https://doi.org/10.1126/science.adj1182) with 42,552 cases in place of one with
+7,307 cases. We used the published loadings of this factor, because the first analysis estimated a loading above 1
+for peripheral artery disease.
+
+![Effects of the regions on the other diseases, relative to the effects expected through the factor.](assets/factor-larger-gwas.png)
+
+In the figure, a region that acts on one disease only is near 0%, and a region that acts through the factor is
+near 100%.
+
+| Factor | Regions | Same direction | Relative effect (95% CI) | Supported | Expected |
+|---|---|---|---|---|---|
+| Psychiatric disorders | 113 | 110 | 82% (75% to 90%) | 58% | 88% |
+| Atherosclerotic disease | 127 | 120 | 45% (38% to 52%) | 27% | 92% |
+
+The relative effect is the average effect on the other diseases, divided by the effect expected if the regions
+act through the factor. The last two columns are the observed and expected shares of regions with clear support
+of a second disease. Nearly all psychiatric regions also affect the other disorders in the same direction, and 21
+of the 58 that were unsupported now have support. For these, the first GWAS were too small. The atherosclerotic
+regions affect the other diseases less than half as strongly as the factor predicts, and only 19 of the 103 that
+were unsupported now have support. Their association with the factor mainly reflects their effect on coronary
+artery disease.
+
+These averages depend on the loadings. When the loadings are estimated with the larger GWAS, they are 65% and
+42%. The loading of schizophrenia then decreases from 0.77 to 0.49, and depression and anxiety have the largest
+loadings. The factor of the same disorders can thus differ between sets of GWAS.
+
+### Comparison with the published statistics
 
 The results are not exact repetitions of the published ones. We used HapMap3 variants outside the MHC, one
 common factor in every analysis, and lead variants that are more than 500 kb apart and have statistics for all
@@ -148,9 +196,24 @@ additional covariances (`--same`) within three pairs of traits, and each trait w
 peripheral artery disease and several traits of metabolic syndrome, we used another public GWAS than the
 published analysis, and for the psychiatric disorders the files of the Psychiatric Genomics Consortium, which
 may differ from the published inputs. With the published loadings, the expected share for the atherosclerotic
-factor is 48% and the unsupported share 84%. For cognitive ability, the published factor GWAS is available. Its
-statistics have a correlation of 0.99 with ours, and none of its 26 regions is unsupported. We find more regions
-because our statistics are larger at strong loci.
+factor is 51% and the unsupported share 84%.
+
+The published statistics are available for three factors. We counted regions in both sets of statistics with the
+same variants and the same rule, which requires 1 Mb between lead variants.
+
+| Factor | Correlation of the statistics | Regions, published | Regions, SUMMIT |
+|---|---|---|---|
+| Cognitive ability | 0.99 | 26 | 47 |
+| Metabolic syndrome | 0.93 | 758 | 774 |
+| Psychiatric disorders | 0.96 | 104 | 113 |
+
+Of the 104 regions in the published psychiatric statistics, 60% are unsupported. For cognitive ability, none of
+the 26 published regions is unsupported, and the smaller number of regions has a technical reason. When Genomic
+SEM estimates the loadings again with every variant, the standard error of the variant includes the uncertainty of
+the scale of the factor, which the first trait in the list determines. With the matrix pattern test first, which
+was measured in 11,356 people, Genomic SEM reproduces the published statistics from the same input files. With
+verbal-numerical reasoning first, it finds 42 of the 47 regions. SUMMIT does not include the uncertainty of the
+scale in the test, because the scale has no influence when a variant has no effect on the factor.
 
 ## One trait given others
 
