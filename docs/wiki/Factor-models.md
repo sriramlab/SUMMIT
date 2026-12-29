@@ -4,7 +4,7 @@
 which are genetic components that several traits share. `summit sumstats factor` then computes association
 statistics for each factor from the summary statistics of the traits. It can also compute the statistics of one
 trait given others. Neither command reads genotypes. The status is experimental. The method has been evaluated
-in simulations only.
+in simulations and with the summary statistics of [five published analyses](#five-published-analyses).
 
 These commands are not yet part of a numbered version and need an
 [installation from source](Installation.md#install-from-source).
@@ -115,6 +115,42 @@ model file. A variant without statistics for some of the traits uses the others.
 factor, the variant has no statistic for it. When `--sumstats` contains both outputs of `summit sumstats` and
 text tables, variants that are only in the text tables are left out. When a text table contains a variant name
 several times, only the row with the largest N is used.
+
+## Five published analyses
+
+We repeated five published factor GWAS with public summary statistics and counted the regions in which no second
+trait clearly supports the association with the factor. A region is counted as unsupported when `P_WITHOUT_ONE`
+of its lead variant is above 0.05 divided by the number of regions. This can also happen to a variant that acts
+through the factor, because the GWAS of the other traits may be too small to show its effect. The last column is
+the share of unsupported regions expected for this reason alone. We computed it by simulating, for each region,
+a variant that acts only through the factor and has the same factor statistic.
+
+| Factor | Traits | Regions | Unsupported | Expected |
+|---|---|---|---|---|
+| [Neuroticism](https://doi.org/10.1038/s41562-019-0566-x) | 12 questionnaire items | 73 | 0% | 0% |
+| [Cognitive ability](https://doi.org/10.1038/s41562-020-00936-2) | 7 tests | 52 | 10% | 0% |
+| [Metabolic syndrome](https://doi.org/10.1038/s41588-024-01933-1) | 7 traits | 991 | 14% | 5% |
+| [Psychiatric disorders](https://doi.org/10.1038/s41562-019-0566-x) | 5 disorders | 125 | 50% | 29% |
+| [Atherosclerotic disease](https://doi.org/10.1161/jaha.126.050689) | 4 diseases | 127 | 81% | 34% |
+
+The share is large when one GWAS has much more power than the others. All unsupported regions of the psychiatric
+factor depend on schizophrenia, and all those of the atherosclerotic factor depend on coronary artery disease.
+These regions are associated with that disease, and the data do not show whether they act through the factor.
+The test of heterogeneity at P < 5 × 10⁻⁸ identifies none of the 63 unsupported regions of the psychiatric
+factor and 4 of the 103 of the atherosclerotic factor, because it also depends on the power of the smaller GWAS.
+A variant without significant heterogeneity can therefore still be associated with one trait only. For factors
+of traits with very different sample sizes, `P_WITHOUT_ONE` should be reported for every region.
+
+The results are not exact repetitions of the published ones. We used HapMap3 variants outside the MHC, one
+common factor in every analysis, and lead variants that are more than 500 kb apart and have statistics for all
+traits. For metabolic syndrome, the published model has three factors below a common one, which we replaced by
+additional covariances (`--same`) within three pairs of traits, and each trait was left out by itself. For
+peripheral artery disease and several traits of metabolic syndrome, we used another public GWAS than the
+published analysis, and for the psychiatric disorders the files of the Psychiatric Genomics Consortium, which
+may differ from the published inputs. With the published loadings, the expected share for the atherosclerotic
+factor is 48% and the unsupported share 84%. For cognitive ability, the published factor GWAS is available. Its
+statistics have a correlation of 0.99 with ours, and none of its 26 regions is unsupported. We find more regions
+because our statistics are larger at strong loci.
 
 ## One trait given others
 
