@@ -6,6 +6,9 @@ statistics for each factor from the summary statistics of the traits. It can als
 trait given others. Neither command reads genotypes. The status is experimental. The method has been evaluated
 in simulations only.
 
+These commands are not yet part of a numbered version and need an
+[installation from source](Installation.md#install-from-source).
+
 The approach is that of [Genomic SEM](https://doi.org/10.1038/s41562-019-0566-x). For each variant, SUMMIT also
 reports whether its association with a factor remains when any single trait is left out.
 
