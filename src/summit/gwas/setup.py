@@ -65,6 +65,8 @@ class Setup:
     logistic: np.ndarray           # P bool
     log_index: np.ndarray          # indices of logistic traits
     score: list = field(default_factory=list)  # families_mod.ScoreModels of each family with traits, in registry order
+    derived: dict = field(default_factory=dict)        # trait -> what its family made of it (Family.derive), if anything
+    digest_inputs: list = field(default_factory=list)  # arrays that identify the inputs of the derived traits
 
     @property
     def n(self) -> int:
@@ -78,18 +80,26 @@ class Setup:
 def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | None,
             covariates: Sequence[str] | None = None, categorical: Sequence[str] = (), keep: str | None = None,
             binary: bool | Sequence[str] | None = False, missing: Sequence[str] = core_tables.DEFAULT_MISSING,
-            anchor_min: int = 512, log=None, families: dict | None = None) -> Setup:
+            anchor_min: int = 512, log=None, families: dict | None = None, family_options: dict | None = None) -> Setup:
     """binary: False (linear model only), True (the logistic model too for every trait coded 0/1 or 1/2), or the
     names of the traits that get it; None is False for a command without tests. families: {family name: trait names} for other registered score-test families
-    (every trait keeps its linear model too)."""
-    cohort = read_cohort(geno, pheno, traits, covar, covariates, categorical, keep, missing, log, "summit sumstats")
+    (every trait keeps its linear model too). A family whose traits have companion columns (NAME_time for an event time) takes
+    True for every trait of the table that has them. family_options: {family name: {option: value}}."""
+    families, family_options = dict(families or {}), family_options or {}
+    read, companion_of = companion_columns(pheno, traits, families)
+    cohort = read_cohort(geno, pheno, read, covar, covariates, categorical, keep, missing, log, "summit sumstats")
     files, bim, n_fam, trait_names, cov_names = (cohort.files, cohort.bim, cohort.n_fam, cohort.traits,
                                                  cohort.covariates)
     ph, Y_all, C_all, rows0 = cohort.table, cohort.Y, cohort.C, cohort.rows
+    companions, extra_of = {}, {}
+    if companion_of:
+        trait_names, Y_all, rows0, companions, extra_of = with_companions(trait_names, Y_all, rows0, companion_of, families)
+        ph = ph.select([name for name in ph.columns if name in trait_names and name not in companions])
     if rows0.size < 10:
         raise core_tables.TableError(f"only {rows0.size} people have every covariate and at least one trait")
     model_of = {}
-    chosen = [("logistic", select_binary(ph, binary, log))] + [(f, list(v)) for f, v in (families or {}).items()]
+    chosen = [("logistic", select_binary(ph, binary, log, others=any(bool(v) for v in families.values())))]
+    chosen += [(f, list(v)) for f, v in families.items()]
     for family_name, names_f in chosen:
         family = families_mod.get(family_name)
         for name in names_f:
@@ -176,11 +186,30 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
             raise core_tables.TableError(f"trait {name!r} has {int(n_trait[t])} people, too few for {K} covariate columns")
     designs = [None] * P
     first_of, pattern = missing_patterns(obs)
+    derived, digest_inputs = {}, []
+    strata = strata_codes(C, cov_names, {key for options in family_options.values() for key in options.get("strata") or ()})
     for d, first in enumerate(first_of):                       # the traits of one pattern share the design
         s, sharing = obs[:, first], np.flatnonzero(pattern == d)
         Zs = Z[s]
         kept = core_design.independent_columns(Zs, first=0)
         Zk = Zs if kept.size == K else Zs[:, kept]
+        for t in sharing:                                      # traits whose linear model reads what their family makes of them
+            name = trait_names[t]
+            if name not in companions:
+                continue
+            family = families_mod.get(model_of[name])
+            columns = {key: values[rows][s] for key, values in companions[name].items()}
+            digest_inputs += family.digest(Y[s, t], columns) + [_options_array(family_options.get(family.name, {}))]
+            made = family.derive(name, Zs[:, kept[1:]], [names[c] for c in kept[1:]], Y[s, t], columns, extra_of[name],
+                                 None if strata is None else np.unique(strata[s], return_inverse=True)[1],
+                                 family_options.get(family.name, {}))
+            if made is None:
+                continue
+            derived[name] = made
+            for q, suffix in enumerate([None, *extra_of[name]]):
+                Y[s, t if suffix is None else trait_names.index(f"{name}_{suffix}")] = made.residuals[:, q]
+            if log:
+                log.info(family.derived_message(name, made))
         gram = Zk.T @ Zk
         Ht = np.eye(K)
         Ht[np.ix_(kept, kept)] = gram
@@ -205,12 +234,97 @@ def prepare(geno: str, pheno: str, traits: Sequence[str] | None, covar: str | No
     setup = Setup(files, bim, n_fam, rows, (rows >> 2).astype(np.uint32), ((rows & 3) << 1).astype(np.uint8),
                   trait_names, designs, Y, obs, atom_start, O, group_start, OG, corr_ptr, corr_trait, corr_sign,
                   corr_rows, tuple(cov_names), Cc, np.ascontiguousarray(Z), colmask, H, Hinv, Ytilde, yPy, n_trait,
-                  logistic, np.flatnonzero(logistic))
+                  logistic, np.flatnonzero(logistic), derived=derived, digest_inputs=digest_inputs)
     for family in families_mod.registered():
         index = np.array([t for t, name in enumerate(trait_names) if model_of.get(name) == family.name], dtype=np.int64)
         if index.size:
             setup.score.append(families_mod.prepare_models(setup, family, index, names, log))
     return setup
+
+
+def companion_columns(pheno: str, traits: Sequence[str] | None, families: dict) -> tuple:
+    """For families whose traits have companion columns: the columns to read (None for all), and {companion column: (trait,
+    suffix)}. `families` is changed in place: True becomes the list of the traits that have the family's required columns."""
+    with_columns = {name: families_mod.get(name) for name in families if families_mod.get(name).companions}
+    if not with_columns:
+        return traits, {}
+    header = core_tables._header(pheno, f"table {pheno}")[0]              # as the table reader takes it
+    companion_of = {}
+    for name_f, family in with_columns.items():
+        required = [suffix for suffix, needed in family.companions if needed]
+        if families[name_f] is True:
+            families[name_f] = [c for c in header if all(f"{c}_{suffix}" in header for suffix in required)
+                                and (traits is None or c in traits)]
+            if not families[name_f]:
+                wanted = " and ".join(f"NAME_{suffix}" for suffix in required)
+                raise core_tables.TableError(f"{family.name} traits were asked for, but no trait NAME of {pheno} has a column {wanted}")
+        families[name_f] = list(families[name_f])
+        for name in families[name_f]:
+            for suffix, needed in family.companions:
+                column = f"{name}_{suffix}"
+                if column in header:
+                    companion_of[column] = (name, suffix)
+                elif needed:
+                    raise core_tables.TableError(f"{family.name} trait {name!r} needs the column {column} in {pheno}")
+    read = traits if traits is None else [*traits, *(c for c in companion_of if c not in traits)]
+    return read, companion_of
+
+
+def with_companions(trait_names: list, Y_all: np.ndarray, rows0: np.ndarray, companion_of: dict, families: dict) -> tuple:
+    """Take the companion columns out of the traits, make a person lack a trait whose companions they lack, and add the
+    traits that a family makes beside a trait (for the same people; filled in later). Returns the trait names, their values,
+    the people analysed, {trait: {suffix: values}} and {trait: suffixes of the traits added beside it}."""
+    position = {name: i for i, name in enumerate(trait_names)}
+    companions: dict = {}
+    for column, (name, suffix) in companion_of.items():
+        companions.setdefault(name, {})[suffix] = Y_all[:, position[column]]
+    family_of = {name: families_mod.get(f) for f, names_f in families.items() for name in names_f if name in companions}
+    absent = [name for name in companions if name not in position]
+    if absent:
+        raise core_tables.TableError(f"trait {absent[0]!r} is not among the traits analysed")
+    kept = [name for name in trait_names if name not in companion_of]
+    values = {name: Y_all[:, position[name]] for name in kept}
+    for name, family in family_of.items():
+        values[name] = family.with_companions(family.code(values[name], name), name, companions[name])
+    rows0 = rows0[np.isfinite(np.column_stack([values[name] for name in kept])[rows0]).any(axis=1)]
+    names, columns, extra_of = [], [], {}
+    for name in kept:
+        names.append(name)
+        columns.append(values[name])
+        if name in family_of:
+            extra_of[name] = family_of[name].extra_traits(name, values[name][rows0], {k: v[rows0] for k, v in companions[name].items()})
+            for suffix in extra_of[name]:
+                if f"{name}_{suffix}" in kept:
+                    raise core_tables.TableError(f"the table has a column {name}_{suffix}, the name of a trait that is made from {name!r}")
+                names.append(f"{name}_{suffix}")
+                columns.append(np.where(np.isfinite(values[name]), 0.0, np.nan))
+    return names, np.column_stack(columns), rows0, companions, extra_of
+
+
+def _options_array(options: dict) -> np.ndarray:
+    """The options of a family as numbers, so that parts made with other options do not merge."""
+    import hashlib
+    import json
+
+    return np.frombuffer(hashlib.sha256(json.dumps(options, sort_keys=True, default=str).encode()).digest(), dtype=np.uint8).astype(float)
+
+
+def strata_codes(C: np.ndarray, cov_names: Sequence[str], wanted) -> np.ndarray | None:
+    """One code per person for the levels of the covariates named in `wanted` (a column NAME, or the columns NAME[level] of a
+    categorical covariate); None when no covariate is named."""
+    if not wanted:
+        return None
+    columns = []
+    for name in sorted(wanted):
+        found = [j for j, c in enumerate(cov_names) if c == name or c.startswith(f"{name}[")]
+        if not found:
+            raise core_tables.TableError(f"--strata {name}: not among the covariates ({', '.join(cov_names[:8])}"
+                                         f"{' ...' if len(cov_names) > 8 else ''})")
+        columns += found
+    levels, codes = np.unique(C[:, columns], axis=0, return_inverse=True)
+    if len(levels) > 50:
+        raise core_tables.TableError(f"--strata gives {len(levels)} groups of people; name covariates with a few levels")
+    return codes.ravel()
 
 
 def missing_patterns(obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -220,8 +334,8 @@ def missing_patterns(obs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return first, of.ravel()
 
 
-def select_binary(table: core_tables.ParticipantTable, binary: bool | Sequence[str], log=None) -> list:
-    """Traits that get the logistic model (see prepare)."""
+def select_binary(table: core_tables.ParticipantTable, binary: bool | Sequence[str], log=None, others: bool = False) -> list:
+    """Traits that get the logistic model (see prepare). `others`: another family has traits, so none here is no error."""
     if binary is not True and binary:
         return list(binary)
     coded = []
@@ -235,6 +349,8 @@ def select_binary(table: core_tables.ParticipantTable, binary: bool | Sequence[s
             log.info(f"{len(coded)} trait(s) coded as case/control ({', '.join(coded[:5])}"
                      f"{', ...' if len(coded) > 5 else ''}) get the linear-probability model only; add the keyword "
                      "binary for logistic tests")
+        return []
+    if not coded and others:
         return []
     if not coded:
         raise core_tables.TableError("binary was asked for, but no trait is coded 0/1 (or PLINK's 1/2)")

@@ -15,6 +15,7 @@ of the family x variants). A new family is one class registered with `register`.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import time
 from typing import Sequence
@@ -91,6 +92,16 @@ class ScoreBlock:
     p: np.ndarray                 # P values; the calibration replaces some
     output: np.ndarray            # block: output index of each row
     calibrated: np.ndarray        # block x T: pairs whose P value a GPU has replaced already (see device_pairs)
+    counts: tuple | None = None   # block x T each: people with a call, their minor alleles and the squares (None after a GPU)
+    unexplained: np.ndarray | None = None       # block x T: unexplained_share of the linear model of each trait's people
+
+
+def unexplained_share(xp, xpx, centered, called, rank):
+    """The share of the allele count's spread that the covariates of the linear model leave, over the share that covariates
+    unrelated to the allele count leave on average. `xpx` and `centered` are the sums of squares of the allele count among
+    the people called, after the covariates and about its mean; `rank` counts the intercept. 1 where it is not defined."""
+    ok = (centered > 0) & (called > rank)
+    return xp.where(ok, xpx / xp.where(ok, centered, 1.0) * (called - 1.0) / xp.where(ok, called - rank, 1.0), 1.0)
 
 
 def score_statistics(xp, U, I, spread, s, n, centered, opts):
@@ -127,6 +138,8 @@ class Family:
     calibration_timing = None     # timing key of its calibration, if any
     refit_timing = None           # timing key of its refit, if any
     refit_table = None            # file name of the refit table in the output, if any
+    companions: tuple = ()        # (suffix, required): columns NAME_suffix of the phenotype table that belong to trait NAME
+    always_counted = True         # False: the family's counts and timings are in a run's summary only when it has traits
 
     @property
     def arrays(self) -> dict:
@@ -138,6 +151,32 @@ class Family:
 
     def annotate(self, design, y: np.ndarray) -> None:
         """Add the family's counts (cases and controls, say) to a trait's design entry."""
+
+    def with_companions(self, values: np.ndarray, trait: str, columns: dict) -> np.ndarray:
+        """Trait values given its companion columns (suffix -> values): NaN where the person lacks the trait."""
+        return values
+
+    def extra_traits(self, trait: str, values: np.ndarray, columns: dict) -> list:
+        """Suffixes of the traits that the family adds beside a trait, for the same people, with the linear model."""
+        return []
+
+    def derive(self, trait: str, covariates: np.ndarray, names: Sequence[str], values: np.ndarray, columns: dict,
+               extra: Sequence[str], strata: np.ndarray | None, options: dict):
+        """For a family whose linear model is not fitted to the coded values: an object with `residuals` (people x
+        (1 + extra traits), the traits that the linear model gets), `outcome` (the values that the score test reads)
+        and `null` (its NullFit on an intercept and `covariates`). None (default): the coded values are used."""
+        return None
+
+    def record(self, derived: dict) -> dict:
+        """What the manifest keeps of the objects of `derive` (trait -> object): aggregates only."""
+        return {}
+
+    def derived_message(self, trait: str, made) -> str:
+        return f"trait {trait!r}: the linear model reads what the {self.name} model makes of it"
+
+    def digest(self, values: np.ndarray, columns: dict) -> list:
+        """The arrays that identify the inputs of a trait with companion columns, for the digest of a part."""
+        return [values] + [columns[key] for key in sorted(columns)]
 
     def fit_null(self, design: np.ndarray, y: np.ndarray, names: Sequence[str], *, trait: str) -> NullFit:
         raise NotImplementedError
@@ -221,6 +260,22 @@ def weighted_covariates(setup, models: "ScoreModels", j: int) -> np.ndarray:
     return out
 
 
+def independent_columns(H: np.ndarray, tol: float = 1e-10) -> np.ndarray:
+    """The columns of a Gram matrix, taken in order, that the earlier ones do not determine (the first is the intercept)."""
+    scale = np.sqrt(np.maximum(np.diag(H), 0.0))
+    free: list = []
+    for c in range(H.shape[0]):
+        if scale[c] <= 0.0:
+            continue
+        if free:
+            inner = H[np.ix_(free, free)] / np.outer(scale[free], scale[free])
+            cross = H[free, c] / (scale[free] * scale[c])
+            if 1.0 - cross @ np.linalg.solve(inner, cross) <= tol:
+                continue
+        free.append(c)
+    return np.asarray(free, dtype=np.int64)
+
+
 def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str], log=None,
                    predictor: np.ndarray | None = None) -> ScoreModels:
     """Null fits of the family's traits. `predictor` (people x traits of the family) enters the null model of each trait with
@@ -239,9 +294,13 @@ def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str
         s = setup.obs[:, t]
         kept = np.flatnonzero(setup.colmask[t])
         Zt = setup.Z[np.ix_(s, kept)]
-        y = setup.Y[s, t]
+        made = setup.derived.get(setup.traits[t])
+        y = setup.Y[s, t] if made is None else made.outcome
         columns = [names[c] for c in kept]
-        null = None
+        null = None if made is None else made.null
+        if made is not None and predictor is not None:
+            raise core_tables.TableError(f"whole-genome predictors are not available yet for {family.name} traits "
+                                         f"(trait {setup.traits[t]!r})")
         if predictor is not None and np.ptp(predictor[s, j]) > 0:
             x = (predictor[s, j] - predictor[s, j].mean()) / predictor[s, j].std()
             x = np.column_stack([x, x * x - 1.0])
@@ -263,6 +322,10 @@ def prepare_models(setup, family: Family, index: np.ndarray, names: Sequence[str
         weight[s, j] = w
         yv[s, j] = y
         Hw = (Zt * w[:, None]).T @ Zt
+        if made is not None:                    # a covariate can be constant among the people with weight (a group without events)
+            free = independent_columns(Hw)
+            if free.size < kept.size:
+                kept, Hw = kept[free], Hw[np.ix_(free, free)]
         L = linalg.cholesky(Hw, lower=True)
         L_list.append(L)
         kept_list.append(kept)
@@ -421,3 +484,178 @@ class Logistic(Family):
 
 
 LOGISTIC = register(Logistic())
+
+
+# ------------------------------------------------------------------------------------------------ survival family
+@dataclass
+class _Derived:
+    residuals: np.ndarray         # people x (1 + extra traits)
+    outcome: np.ndarray           # 1 for an event while at risk
+    null: NullFit
+    record: dict
+    names: tuple = ()             # suffixes of the extra traits made
+    tail: np.ndarray | None = None      # people: the variance of the residual given the covariates, for the tail P values
+
+
+class Survival(Family):
+    """Event times: the Cox score test from the null model with late entry (summit.gwas.survival). A trait NAME is 1 for an
+    event and 0 for none, NAME_time is the time of the event or the end of follow-up, and NAME_entry, if present, the time
+    from which the person is followed. The linear model is fitted to the residual of the null model, d - H, and to the
+    residuals of the thirds of the event times (NAME_early, NAME_middle, NAME_late); heritability and genetic correlation
+    are estimated from those. P values below normal P 0.05 come from a saddlepoint approximation to the law of the score,
+    with the variance that the score has given the covariates (calibrate)."""
+    name = "survival"
+    always_counted = False
+    counts = ("survival_spa", "survival_spa_failed")
+    calibration_timing = "survival_spa"
+    companions = (("time", True), ("entry", False))
+    PAIRS = 400                   # pairs per saddlepoint batch
+
+    def code(self, values, trait):
+        seen = values[np.isfinite(values)]
+        if seen.size and not np.isin(seen, (0.0, 1.0)).all():
+            raise core_tables.TableError(f"event-time trait {trait!r} must be 1 (an event) or 0 (none); its time is in "
+                                         f"the column {trait}_time")
+        return values
+
+    def with_companions(self, values, trait, columns):
+        out = np.array(values, dtype=np.float64)
+        for key, column in columns.items():
+            out[~np.isfinite(column)] = np.nan
+        return out
+
+    @staticmethod
+    def _times(values, columns):
+        have = np.isfinite(values)
+        exit_ = columns["time"][have]
+        entry = columns["entry"][have] if "entry" in columns else None
+        return have, entry, exit_, values[have] > 0
+
+    def extra_traits(self, trait, values, columns):
+        from . import survival
+        _, entry, exit_, status = self._times(values, columns)
+        event = status if entry is None else status & (exit_ > entry)
+        return [label for label, _, _ in survival.thirds_of(exit_, event)]
+
+    def annotate(self, design, y):
+        pass
+
+    def derive(self, trait, covariates, names, values, columns, extra, strata, options):
+        from . import survival
+        entry = columns.get("entry")
+        made = survival.survival_trait(trait, covariates, entry, columns["time"], values > 0, columns=list(names), strata=strata,
+                                       ties=options.get("ties", "efron"), thirds=bool(extra),
+                                       risk_groups=int(options.get("risk_groups", survival.RISK_GROUPS)))
+        if list(made.names) != list(extra):
+            raise RuntimeError(f"trait {trait!r}: the thirds of the event times changed between two steps")
+        coefficients = np.r_[0.0, made.fit.coefficients]                   # the baseline hazard takes the intercept's place
+        return _Derived(made.residuals, made.fit.status, NullFit(coefficients, made.fit.H, made.fit.H, made.fit.iterations),
+                        made.record, tuple(made.names), made.tail)
+
+    def record(self, derived):
+        return {trait: made.record for trait, made in derived.items()}
+
+    def null_message(self, trait, design, fit):
+        return f"trait {trait!r}: null Cox model converged in {fit.iterations} iterations"
+
+    def derived_message(self, trait, made):
+        r = made.record
+        from . import survival
+        thirds = "; ".join(f"{t['name']} {t['events']} events {survival.window_text(t['window'])}" for t in r["thirds"])
+        lost = r.get("covariates_without_information") or []
+        return (f"trait {trait!r}: {r['events']} events among {r['people_at_risk']} people at risk, {r['events_before_entry']} "
+                f"people with the event before entry" + (f"; thirds of the event times: {thirds}" if thirds else
+                                                        "; too few events or too many tied times for thirds")
+                + (f"; the covariate(s) {', '.join(map(repr, lost))} set apart people without events, so their coefficients in "
+                   "the null model are arbitrary (the statistics do not depend on them)" if lost else ""))
+
+    def prepare(self, models, setup):
+        from . import survival
+        models.extra["law"] = [survival.ResidualLaw(models.resid[setup.obs[:, t], j]) for j, t in enumerate(models.index)]
+        # for the variance of a score in the tail (see calibrate): the variance of each person's residual given the covariates
+        models.extra["tail"] = []
+        for j, t in enumerate(models.index):
+            given = np.zeros((models.weight.shape[0], 1))
+            given[setup.obs[:, t], 0] = setup.derived[setup.traits[t]].tail
+            models.extra["tail"].append(given)
+
+    def candidates(self, valid, z, p, calibrated, opts):
+        return self._triggered(valid, z, opts) & ~calibrated
+
+    @staticmethod
+    def _triggered(valid, z, opts):
+        return valid & opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER)
+
+    @staticmethod
+    def _spreads(block, rows, weights):
+        """For each variant of `rows`: sum of w (x - mean)^2 with the mean weighted by w, for each column w of `weights`
+        (people x columns). x is the minor-allele count, with missing calls at the variant's mean as in the score."""
+        totals = weights.sum(axis=0)
+        out = np.empty((rows.size, weights.shape[1]))
+        for k, b in enumerate(rows):
+            if block.slot[b] >= 0:
+                x = block.dense[block.slot[b]].astype(np.float64)
+                first, second = x @ weights, (x * x) @ weights
+            else:
+                a, e = block.car_ptr[b], block.car_ptr[b + 1]
+                x, of = np.asarray(block.car_val[a:e], dtype=np.float64), weights[block.car_idx[a:e]]
+                first, second = x @ of, (x * x) @ of
+            a, e = block.mis_ptr[b], block.mis_ptr[b + 1]
+            if e > a:
+                missing = weights[block.mis_idx[a:e]].sum(axis=0)
+                first, second = first + block.mean_x[b] * missing, second + block.mean_x[b] ** 2 * missing
+            out[k] = second - first * first / totals
+        return out
+
+    def calibrate(self, block):
+        from . import survival
+        vv, jj = np.nonzero(self._triggered(block.valid, block.z, block.opts) & ~block.calibrated)
+        if not vv.size:
+            return {}
+        m, setup = block.models, block.setup
+        failed = np.zeros(vv.size, dtype=bool)
+        for j in np.unique(jj):
+            sel = np.flatnonzero(jj == j)
+            rows = vv[sel]
+            if block.counts is not None:
+                called, alleles, squares = (value[rows, j] for value in block.counts)
+                two = 0.5 * (squares - alleles)
+                one = alleles - 2.0 * two
+            else:                                                          # after a GPU: the counts that the frequency implies
+                called = np.full(rows.size, float(setup.n_trait[m.index[j]]))
+                q = block.maf[rows, j]
+                one, two = 2.0 * q * (1.0 - q) * called, q * q * called
+            # The variance of the score for the tail. The model's information weights each carrier by the cumulative hazard
+            # accrued up to the carrier's own event or exit, which is small when the event came early and the residual is
+            # large: with few carriers a score over its square root has heavier tails than normal. Here each person's weight
+            # is the variance of the residual given the covariates (survival.tail_variances), and the spread of the allele
+            # count under these weights is multiplied by the share that the covariates of the linear model leave of it.
+            law, zero = m.extra["law"][j], called - one - two
+            variance = self._spreads(block, rows, m.extra["tail"][j])[:, 0]
+            if block.unexplained is not None:
+                variance = variance * block.unexplained[rows, j]
+            at = block.U[rows, j] / np.sqrt(np.where(variance > 0, variance, np.nan))
+            parts = [slice(a, a + self.PAIRS) for a in range(0, sel.size, self.PAIRS)]
+            with ThreadPoolExecutor(max(1, min(int(block.opts.threads), len(parts)))) as pool:
+                values = list(pool.map(lambda part: survival.saddlepoint_p(law, at[part], zero[part], one[part], two[part]),
+                                       parts))
+            found = np.concatenate(values)
+            good = np.isfinite(found)
+            block.p[rows[good], j] = found[good]
+            failed[sel] = ~good
+        inside = block.inside[vv]
+        return {"survival_spa": int(inside.sum()), "survival_spa_failed": int(failed[inside].sum())}
+
+    def describe(self, opts):
+        return {**super().describe(opts),
+                "model": "Cox proportional hazards; the linear model of each trait is fitted to the residual of its null model",
+                "spa": ("below normal P 0.05, a saddlepoint approximation to the law of the score, with the variance that the "
+                        "score has given the covariates"
+                        if opts.spa else "off")}
+
+    def summary_message(self, summary):
+        return (f"saddlepoint P values of event-time traits {summary['survival_spa']} "
+                f"({summary['survival_spa_failed']} fell back to normal)")
+
+
+SURVIVAL = register(Survival())

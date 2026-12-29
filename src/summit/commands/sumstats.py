@@ -18,6 +18,8 @@ from ..gwas.parts import PartError
 USER_ERRORS = (core_cli.CommandError, FileExistsError, FileNotFoundError, TableError, GenotypeError, SeparationError,
                PartError, DeviceError, MemoryError)
 
+NATIVE = ("binary", "survival")          # the keywords that this command computes itself
+
 DESCRIPTION = """\
 Association statistics of every trait in a phenotype table, from PLINK 1 genotype files (or the hard calls of PLINK 2
 files), in one pass over the genotypes. Each trait keeps its own missing values and its own covariates (a covariate
@@ -76,6 +78,14 @@ def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
     model.add_argument("--no-spa", action="store_true", help=hidden("normal P values only, no saddlepoint"))
     model.add_argument("--min-mac", type=int, default=5,
                        help=hidden("smallest minor-allele count tested in a binary trait (default 5)"))
+    events = parser.add_argument_group("event times (keyword survival)")
+    events.add_argument("--strata", action="append", metavar="NAME",
+                        help="covariate(s) whose levels have their own baseline hazard, such as sex (default: one baseline)")
+    events.add_argument("--risk-groups", type=int, default=None, metavar="K",
+                        help="the null model has its own baseline hazard for each of K groups of people by the fitted "
+                             "effect of their covariates, as many as the events allow (default 10; 1: one baseline)")
+    events.add_argument("--ties", choices=("efron", "breslow"), default=None,
+                        help=hidden("how tied event times enter the null Cox model (default efron, as R's coxph)"))
     output = parser.add_argument_group("output")
     output.add_argument("--text", action="store_true", help="also write one table per trait (zstd- or gzip-compressed)")
     output.add_argument("--part", metavar="K/N",
@@ -226,7 +236,7 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
         words, _ = registry.split_keywords(argv)
     except core_cli.CommandError:
         words = []
-    if any(w != "binary" for w in words):
+    if any(w not in NATIVE for w in words):
         from .translate import main as translate_main
         return translate_main("sumstats", argv)
     if "--help-all" in argv:
@@ -235,12 +245,12 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
     parser = build_parser()
     try:
         keywords, args = registry.parse(parser, "sumstats", argv)
-        unknown = [w for w in keywords if w != "binary"]
+        unknown = [w for w in keywords if w not in NATIVE]
         state, note = registry.status("sumstats", keywords)
         if state == core_cli.REFUSED or unknown:
             raise core_cli.CommandError(
                 f"summit sumstats {' '.join(keywords)}: not available yet from genotypes; this version computes "
-                "summary statistics with no keyword or with binary")
+                "summary statistics with no keyword or with binary or survival")
         if args.merge:
             return _merge(keywords, args, argv)
         missing = [name for name, value in (("--geno", args.geno), ("--pheno", args.pheno), ("--out", args.out))
@@ -258,6 +268,24 @@ def main(argv: Sequence[str] | None = None, record_keywords: Sequence[str] | Non
         return 2
 
 
+def _survival(keywords, args) -> dict:
+    """The arguments of run_sumstats for the event-time traits: every trait NAME of the table with a column NAME_time."""
+    if "survival" not in keywords:
+        for option, value in (("--strata", args.strata), ("--risk-groups", args.risk_groups), ("--ties", args.ties)):
+            if value is not None:
+                raise core_cli.CommandError(f"{option} belongs to the keyword survival")
+        return {}
+    for option, value in (("--loco", args.loco), ("--pairs", args.pairs)):
+        if value:
+            raise core_cli.CommandError(f"{option} is not available yet for event-time traits; run them without it")
+    if args.risk_groups is not None and args.risk_groups < 1:
+        raise core_cli.CommandError("--risk-groups takes a number of groups, 1 or more")
+    options = {"strata": core_cli.split_list(args.strata) or [], "ties": args.ties or "efron"}
+    if args.risk_groups is not None:
+        options["risk_groups"] = args.risk_groups
+    return {"families": {"survival": True}, "family_options": {"survival": options}}
+
+
 def _run(keywords, args, state, note, argv, record_keywords=None, made_by=None) -> int:
     from ..core import runtime
     from ..core.genotype import dimensions, resolve_genotypes
@@ -265,6 +293,7 @@ def _run(keywords, args, state, note, argv, record_keywords=None, made_by=None) 
     from ..gwas.engine import Options
     from ..gwas.run import choose_block, run_sumstats
 
+    event_times = _survival(keywords, args)                                # refuses what the keyword cannot do before any work
     threads = runtime.configure_threads(args.threads)
     n = dimensions(resolve_genotypes(args.geno, "summit sumstats"))[0]
     block = (args.block or 0 if resolve_devices(args.device) else
@@ -293,5 +322,5 @@ def _run(keywords, args, state, note, argv, record_keywords=None, made_by=None) 
                  missing=missing, anchor_min=args.anchor_min,
                  keywords=list(record_keywords) if record_keywords else keywords, status=state, warnings=warnings,
                  argv=["sumstats", *argv], quiet=args.quiet, part=part, made_by=made_by, predictors=args.loco,
-                 pairs=pairs)
+                 pairs=pairs, **event_times)
     return 0

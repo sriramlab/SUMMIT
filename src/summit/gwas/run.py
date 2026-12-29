@@ -32,12 +32,13 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
                  anchor_min: int = 512, keywords: Sequence[str] = (), status: str = "validated",
                  warnings: Sequence[str] = (), argv: Sequence[str] = (), quiet: bool = False,
                  part: tuple[int, int] | None = None, families: dict | None = None, made_by: dict | None = None,
-                 predictors: str | None = None, pairs: str | None = None) -> Path:
+                 predictors: str | None = None, pairs: str | None = None, family_options: dict | None = None) -> Path:
     """Summary statistics of every trait from genotypes, written to OUT.sumstats/. Returns that path.
 
     ``binary`` selects the traits with the logistic score test (see setup.prepare); ``families`` = {family name: trait
-    names} gives traits to other registered score-test families (summit.gwas.families). ``made_by``: the aggregate
-    record of the step that made the traits, kept in the manifest for the fits that read it.
+    names} gives traits to other registered score-test families (summit.gwas.families), and ``family_options`` = {family
+    name: {option: value}} their options. ``made_by``: the aggregate record of the step that made the traits, kept in the
+    manifest for the fits that read it.
 
     ``predictors``: the output of summit pgs loco. The statistics on the residuals of the other chromosomes' predictors then
     go to OUT.loco.sumstats/, with the score tests (see summit.gwas.loco), and OUT.sumstats/ has the least-squares ones.
@@ -66,7 +67,10 @@ def run_sumstats(*, geno: str, pheno: str, out: str, traits: Sequence[str] | Non
     try:
         devices = choose_devices(opts.device, (), log.info)
         setup = prepare(geno, pheno, traits, covar, covariates, categorical, keep, binary, missing,
-                        anchor_min=anchor_min, log=log, families=families)
+                        anchor_min=anchor_min, log=log, families=families, family_options=family_options)
+        if setup.derived and (predictors is not None or pairs is not None):
+            raise core_tables.TableError(f"{'--loco' if predictors is not None else '--pairs'} is not available yet for event-time "
+                                         "traits; run them without it")
         if made_by:
             _check_made_by(setup, made_by)
         P, T, M_all = setup.P, setup.log_index.size, len(setup.bim)
@@ -259,6 +263,11 @@ def score_entries(setup, opts) -> dict:
     binary traits), as in outputs written before other families existed."""
     entries = {"logistic": None}
     entries.update({models.family.name: models.family.describe(opts) for models in setup.score})
+    for models in setup.score:
+        record = models.family.record({name: made for name, made in setup.derived.items()
+                                       if name in [setup.traits[t] for t in models.index]})
+        if record:
+            entries[models.family.name]["traits"] = record
     return entries
 
 

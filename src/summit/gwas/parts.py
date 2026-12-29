@@ -93,7 +93,16 @@ def inputs_digest(setup) -> str:
             "models": [d.model for d in setup.designs]}
     digest.update(json.dumps(head, sort_keys=True).encode("utf-8"))
     digest.update(np.ascontiguousarray(setup.rows, dtype="<i8").tobytes())
-    digest.update(np.ascontiguousarray(np.where(np.isfinite(setup.Y), setup.Y, np.nan), dtype="<f8").tobytes())
+    values = np.where(np.isfinite(setup.Y), setup.Y, np.nan)
+    if setup.derived:
+        # a trait that its family made (the residual of a null model) is identified by what it was made from, since its
+        # own last digits depend on the machine
+        names = {d if suffix is None else f"{d}_{suffix}" for d, of in setup.derived.items() for suffix in (None, *of.names)}
+        made = [t for t, name in enumerate(setup.traits) if name in names]
+        values[:, made] = np.where(np.isfinite(values[:, made]), 0.0, np.nan)
+        for array in setup.digest_inputs:
+            digest.update(np.ascontiguousarray(np.where(np.isfinite(array), array, np.nan), dtype="<f8").tobytes())
+    digest.update(np.ascontiguousarray(values, dtype="<f8").tobytes())
     digest.update(np.ascontiguousarray(setup.Z, dtype="<f8").tobytes())
     digest.update(np.ascontiguousarray(setup.colmask, dtype=np.uint8).tobytes())
     return digest.hexdigest()
@@ -401,7 +410,8 @@ def _merged_manifest(manifests: list[dict], paths: list[Path], fingerprint: str)
     fields = {k: v for k, v in ref.items()
               if k not in ("summit_file", "schema", "content", "summit_version", "command", "created", "part",
                            "variants_sha256", "summary")}
-    summary = {key: sum(int(m["summary"][key]) for m in manifests) for key in ref["summary"]}
+    keys = dict.fromkeys(key for m in manifests for key in m["summary"])       # the first part's order, then any other key
+    summary = {key: sum(int(m["summary"].get(key, 0)) for m in manifests) for key in keys}
     ordered = {}
     for key, value in fields.items():
         ordered[key] = value

@@ -1,0 +1,797 @@
+"""Event-time traits in the association engine (synthetic data only): the null Cox model, score and information against
+an explicit computation over risk sets, the residual traits of the linear model, the thirds of the event times, the
+saddlepoint tail, the manifest record, parts, and the command line."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+from scipy import stats
+
+from summit.core.tables import TableError
+from summit.entrypoint import main
+from summit.gwas import bundle as bundle_mod
+from summit.gwas import survival
+from summit.gwas.engine import Options
+from summit.gwas.parts import merge_parts
+from summit.gwas.run import run_sumstats
+
+import gwas_helpers as H
+
+
+def cox_oracle(Z, entry, exit_, status, strata=None, efron=True, X=None):
+    """The null Cox model by explicit sums over each risk set: coefficients, H, the residual, and for the columns of X the
+    exact efficient information of the partial likelihood."""
+    n, k = Z.shape
+    groups = np.zeros(n, int) if strata is None else strata
+    followed = exit_ > entry
+    d = (status > 0) & followed
+    beta = np.zeros(k)
+
+    def terms(beta):
+        a = np.exp(Z @ beta)
+        for g in np.unique(groups):
+            for t in np.unique(exit_[d & (groups == g)]):
+                risk = followed & (groups == g) & (entry < t) & (exit_ >= t)
+                tied = d & (groups == g) & (exit_ == t)
+                m = int(tied.sum())
+                for j in range(m):
+                    w = a * (risk.astype(float) - (j / m if efron else 0.0) * tied)
+                    yield w, w.sum()
+
+    for _ in range(60):
+        score, info = Z.T @ d.astype(float), np.zeros((k, k))
+        for w, s0 in terms(beta):
+            s1 = Z.T @ w
+            score -= s1 / s0
+            info += (Z * w[:, None]).T @ Z / s0 - np.outer(s1, s1) / s0 ** 2
+        step = np.linalg.solve(info, score)
+        beta += step
+        if np.abs(step).max() < 1e-13:
+            break
+    Hc = np.zeros(n)
+    Ixx = Ixz = Izz = None
+    if X is not None:
+        Ixx, Ixz, Izz = np.zeros(X.shape[1]), np.zeros((X.shape[1], k)), np.zeros((k, k))
+    for w, s0 in terms(beta):
+        Hc += w / s0
+        if X is not None:
+            x1, z1 = X.T @ w / s0, Z.T @ w / s0
+            Ixx += (X * X).T @ w / s0 - x1 ** 2
+            Ixz += X.T @ (Z * w[:, None]) / s0 - np.outer(x1, z1)
+            Izz += (Z * w[:, None]).T @ Z / s0 - np.outer(z1, z1)
+    exact = None if X is None else Ixx - np.einsum("jk,jk->j", Ixz, np.linalg.solve(Izz, Ixz.T).T)
+    return beta, Hc, d.astype(float) - Hc, exact
+
+
+@pytest.fixture(scope="module")
+def data(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("survival")
+    d = H.synthetic(tmp, n=900, m=240, seed=11)
+    rng = np.random.default_rng(31)
+    n = d["X"].shape[0]
+    age, sex, pc1 = d["covar"][:, 0], d["covar"][:, 1], d["covar"][:, 2]
+    g = np.nan_to_num(d["X"][:, :20] - np.nanmean(d["X"][:, :20], 0)) @ rng.normal(0, 0.25, 20)
+    # e1: age is the time axis; people enter at their age and are followed for 5 to 15 years; ages to one decimal, so some tie
+    onset = 20 + 60 * (-np.log(rng.uniform(size=n)) * np.exp(-(g + 0.5 * sex + 0.2 * pc1))) ** (1 / 3.0)
+    entry = np.round(age, 1)
+    end = np.round(entry + rng.uniform(5, 15, n), 1)           # rounded after the sum: the table holds these very numbers
+    e1 = (onset <= end).astype(float)
+    e1_time = np.where(e1 > 0, np.round(onset, 1), end)
+    e1[rng.random(n) < 0.05] = np.nan
+    # e2: followed from the time origin, whole years: many ties
+    onset2 = 10 * (-np.log(rng.uniform(size=n)) * np.exp(-(0.8 * g - 0.4 * sex))) ** 0.7
+    end2 = rng.integers(4, 15, n).astype(float)
+    e2 = (onset2 <= end2).astype(float)
+    e2_time = np.where(e2 > 0, np.maximum(np.ceil(onset2), 1.0), end2)
+    e2_time[rng.random(n) < 0.03] = np.nan
+    q = 0.02 * age + g + rng.normal(size=n)
+    table = {"e1": e1, "e1_time": e1_time, "e1_entry": entry, "e2": e2, "e2_time": e2_time, "q": q}
+    table = {k: np.array([float(f"{x:.10g}") for x in v]) for k, v in table.items()}       # as the file gives them
+    d.update(table=table, tmp=tmp, strata=sex.astype(int))
+    _write(tmp / "events.tsv", table, n)
+    return d
+
+
+def _write(path, columns: dict, n: int) -> None:
+    with open(path, "w") as fh:
+        fh.write("FID IID " + " ".join(columns) + "\n")
+        for i in range(n):
+            fh.write(f"fp{i} p{i} " + " ".join("NA" if not np.isfinite(v[i]) else f"{v[i]:.10g}" for v in columns.values()) + "\n")
+
+
+def _run(data, out, pheno="events.tsv", **kw):
+    t = data["tmp"]
+    kw.setdefault("families", {"survival": True})
+    return bundle_mod.Bundle(run_sumstats(geno=str(data["prefix"]), pheno=str(t / pheno), covar=str(t / "covar.tsv"),
+                                          out=str(t / out), quiet=True, **kw))
+
+
+def _people(data, name):
+    """The people analysed, those of them with the trait, and its columns."""
+    table, covar = data["table"], data["covar"]
+    status, time = table[name], table[f"{name}_time"]
+    entry = table.get(f"{name}_entry")
+    has = {"e1": np.isfinite(table["e1"]) & np.isfinite(table["e1_time"]) & np.isfinite(table["e1_entry"]),
+           "e2": np.isfinite(table["e2"]) & np.isfinite(table["e2_time"])}
+    use = np.isfinite(covar).all(1) & (has["e1"] | has["e2"] | np.isfinite(table["q"]))
+    use[3] = False                                          # this person's covariate row has a missing age
+    s = use & has[name]
+    return use, s, status[s], time[s], (np.full(int(s.sum()), -1.0) if entry is None else entry[s])
+
+
+def cox_loglik(Z, entry, exit_, status, beta, strata=None, efron=True):
+    """The partial log likelihood at beta, by explicit sums over each risk set."""
+    groups = np.zeros(len(exit_), int) if strata is None else strata
+    followed = exit_ > entry
+    d = (status > 0) & followed
+    a = np.exp(Z @ beta)
+    total = float((Z[d] @ beta).sum())
+    for g in np.unique(groups):
+        for t in np.unique(exit_[d & (groups == g)]):
+            risk = followed & (groups == g) & (entry < t) & (exit_ >= t)
+            tied = d & (groups == g) & (exit_ == t)
+            m = int(tied.sum())
+            for j in range(m):
+                total -= np.log((a * (risk.astype(float) - (j / m if efron else 0.0) * tied)).sum())
+    return total
+
+
+def tail_power(Z, entry, exit_, status, beta, strata=None, efron=True):
+    """1 - k / chi-square of the covariates in the null model, not below 0."""
+    gained = 2.0 * (cox_loglik(Z, entry, exit_, status, beta, strata, efron) - cox_loglik(Z, entry, exit_, status, 0 * beta, strata, efron))
+    return max(0.0, 1.0 - Z.shape[1] / gained)
+
+
+def score_oracle(data, name, strata=False, efron=True):
+    X, covar = data["X"], data["covar"]
+    use, s, status, time, entry = _people(data, name)
+    Xa = np.where(np.isfinite(X), X, np.nanmean(X[use], 0))
+    C = covar[s]
+    Zc = (C - covar[use].mean(0)) / covar[use].std(0)
+    groups = data["strata"][s] if strata else None
+    x = Xa[s]
+    beta, Hc, r, exact = cox_oracle(Zc[:, [0, 2, 3]] if strata else Zc, entry, time, status, groups, efron, X=x)
+    Z1 = np.column_stack([np.ones(len(Zc)), Zc])
+    U = x.T @ r
+    B = (Z1 * Hc[:, None]).T @ x
+    info = (x * x * Hc[:, None]).sum(0) - (B * np.linalg.solve((Z1 * Hc[:, None]).T @ Z1, B)).sum(0)
+    xo = X[s]
+    nobs, cnt = np.isfinite(xo).sum(0), np.nansum(xo, 0)
+    mac = np.minimum(cnt, 2 * nobs - cnt)
+    centered = np.nansum(xo * xo, 0) - cnt ** 2 / np.maximum(nobs, 1)
+    Vw = (x * x * Hc[:, None]).sum(0) - (Hc @ x) ** 2 / Hc.sum()
+    valid = (mac >= 5) & (centered > 1e-8) & (info > 0) & (Vw <= 50 * info)
+    # the variance of the score for the tail: each person's variance given the covariates is a power of the hazard multiplier
+    # times the squared residuals per unit of it in the stratum; of the spread of the allele count under these weights, the
+    # share that the covariates leave among the people called, over the share that unrelated covariates would leave
+    Zfit = Zc[:, [0, 2, 3]] if strata else Zc
+    power = tail_power(Zfit, entry, time, status, beta, groups, efron)
+    multiplier = np.where(time > entry, np.exp(power * (Zfit @ beta)), 0.0)
+    g = np.zeros(len(r), int) if groups is None else groups
+    given = multiplier * (np.bincount(g, weights=r * r) / np.bincount(g, weights=multiplier))[g]
+    Vg = (x * x * given[:, None]).sum(0) - (given @ x) ** 2 / given.sum()
+    left = np.ones(x.shape[1])
+    for v in np.flatnonzero(valid):
+        c = np.isfinite(xo[:, v])
+        xc = xo[c, v] - xo[c, v].mean()
+        rest = xc - Z1[c] @ np.linalg.lstsq(Z1[c], xc, rcond=None)[0]
+        left[v] = (rest @ rest) / (xc @ xc) * (c.sum() - 1.0) / (c.sum() - Z1.shape[1])
+    counts = [(xo == v).sum(0).astype(float) for v in (0, 1, 2)]
+    tail_variance = np.where(valid, Vg * left, np.nan)
+    return {"U": U, "I": info, "valid": valid, "exact": exact, "r": r, "H": Hc, "s": s, "status": status, "time": time, "entry": entry,
+            "Z": Zc, "groups": groups, "tail_variance": tail_variance, "counts": counts, "power": power}
+
+
+def tail_oracle(o, p):
+    """The P values of the pairs well beyond the trigger against the saddlepoint at the score over its tail variance."""
+    far = o["valid"] & np.isfinite(p)
+    far[far] = np.abs(o["U"][far] / np.sqrt(o["I"][far])) > 2.0
+    want = survival.saddlepoint_p(survival.ResidualLaw(o["r"]), (o["U"] / np.sqrt(o["tail_variance"]))[far], *(c[far] for c in o["counts"]))
+    assert far.sum() >= 5 and np.isfinite(want).all()
+    np.testing.assert_allclose(p[far], want, rtol=1e-6)
+    return int(far.sum())
+
+
+@pytest.mark.parametrize("precision, tol", [("double", 3e-6), ("single", 2e-4)])
+def test_cox_score_matches_risk_sets(data, precision, tol):
+    b = _run(data, f"cox_{precision}", options=Options(precision=precision, block=64))
+    assert b.families == {"survival": ["e1", "e2"]} and b.logistic == []
+    assert b.traits == ["e1", "e1_early", "e1_middle", "e1_late", "e2", "e2_early", "e2_middle", "e2_late", "q"]
+    assert [b.trait_info(t)["model"] for t in b.traits] == ["survival", "linear", "linear", "linear"] * 2 + ["linear"]
+    for j, name in enumerate(("e1", "e2")):
+        o = score_oracle(data, name)
+        u, info = (np.asarray(b.array(f"survival_{role}")[j], float) for role in ("u", "info"))
+        valid = o["valid"]
+        assert np.array_equal(np.isfinite(u), valid) and valid.sum() > 150
+        np.testing.assert_allclose(u[valid], o["U"][valid], rtol=tol, atol=tol * np.abs(o["U"]).max())
+        np.testing.assert_allclose(info[valid], o["I"][valid], rtol=tol)
+        z = np.asarray(b.array("survival_z")[j], float)
+        np.testing.assert_allclose(z[valid], o["U"][valid] / np.sqrt(o["I"][valid]), rtol=tol, atol=tol)
+        if precision == "double":
+            tail_oracle(o, np.asarray(b.array("survival_p")[j], float))
+        # the engine's information is never below the exact one of the partial likelihood, and close to it
+        excess = o["I"][valid] / o["exact"][valid] - 1.0
+        assert excess.min() > -1e-9 and np.median(excess) < 0.02
+        record = b.manifest["survival"]["traits"][name]
+        assert record["events"] == int((o["status"] > 0).sum() - ((o["status"] > 0) & (o["time"] <= o["entry"])).sum())
+        assert abs(record["sum_residual_squares"] - float(o["r"] @ o["r"])) < 1e-6 * float(o["r"] @ o["r"])
+        assert len(record["event_sums"]["profile"]) == len(survival.GRID) and record["event_sums"]["profile"][0] == record["events"]
+        assert sum(t["events"] for t in record["thirds"]) == record["events"]
+    assert b.manifest["survival"]["traits"]["e1"]["events_before_entry"] > 0
+    assert b.manifest["survival"]["traits"]["e2"]["tied_event_times"] > 5
+    frame = b.frame("e1")
+    assert list(frame.columns)[:11] == ["CHR", "POS", "SNP", "A1", "A2", "AF1", "N", "BETA", "SE", "Z", "P"]
+
+
+def test_linear_model_reads_the_residuals(data):
+    """The linear statistics of an event-time trait and of its thirds are those of the residuals given as quantitative traits."""
+    b = _run(data, "cox_lin", options=Options(precision="double", block=64))
+    columns = dict(data["table"])
+    n = data["X"].shape[0]
+    for name in ("e1", "e2"):
+        o = score_oracle(data, name)
+        made = np.full(n, np.nan)
+        made[o["s"]] = o["r"]
+        columns[f"r_{name}"] = made
+        event = (o["status"] > 0) & (o["time"] > o["entry"])
+        edges = np.r_[-np.inf, np.quantile(o["time"][event], [1 / 3, 2 / 3]), np.inf]
+        for k, label in enumerate(survival.BANDS):
+            inside = event & (o["time"] > edges[k]) & (o["time"] <= edges[k + 1])
+            _, _, r, _ = cox_oracle(o["Z"], np.maximum(o["entry"], edges[k]), np.minimum(o["time"], edges[k + 1]), inside)
+            made = np.full(n, np.nan)
+            made[o["s"]] = r
+            columns[f"r_{name}_{label}"] = made
+    plain = {k: v for k, v in columns.items() if k.startswith("r_") or k == "q"}
+    _write(data["tmp"] / "residuals.tsv", plain, n)
+    r = _run(data, "cox_res", pheno="residuals.tsv", families={}, options=Options(precision="double", block=64))
+    for name in b.traits:
+        if name == "q":
+            continue
+        i, j = b.traits.index(name), r.traits.index("r_" + name)
+        for array in ("beta", "se"):
+            x, y = np.asarray(b.array(array)[i], float), np.asarray(r.array(array)[j], float)
+            assert np.array_equal(np.isfinite(x), np.isfinite(y))
+            np.testing.assert_allclose(x[np.isfinite(x)], y[np.isfinite(y)], rtol=2e-5, atol=1e-9)
+        np.testing.assert_array_equal(b.array("n")[i], r.array("n")[j])
+        assert abs(b.trait_info(name)["residual_variance"] / r.trait_info("r_" + name)["residual_variance"] - 1) < 1e-7
+    np.testing.assert_array_equal(b.array("beta")[b.traits.index("q")], r.array("beta")[r.traits.index("q")])
+    c = np.load(b.path / "overlap_c.npy")
+    assert 0.5 < c[b.traits.index("e1"), b.traits.index("e1_late")] < 1 and abs(c[0, 0] - 1) < 1e-12
+
+
+def test_strata_and_breslow(data):
+    b = _run(data, "cox_strata", family_options={"survival": {"strata": ["sex"], "ties": "breslow"}},
+             options=Options(precision="double", block=64))
+    for j, name in enumerate(("e1", "e2")):
+        o = score_oracle(data, name, strata=True, efron=False)
+        u, info = (np.asarray(b.array(f"survival_{role}")[j], float) for role in ("u", "info"))
+        valid = np.isfinite(u)
+        assert valid.sum() > 150
+        np.testing.assert_allclose(u[valid], o["U"][valid], rtol=3e-6, atol=3e-6 * np.abs(o["U"]).max())
+        np.testing.assert_allclose(info[valid], o["I"][valid], rtol=3e-6)
+        tail_oracle(o, np.asarray(b.array("survival_p")[j], float))
+        assert b.manifest["survival"]["traits"][name]["strata"] == 2 and b.manifest["survival"]["traits"][name]["ties"] == "breslow"
+    with pytest.raises(TableError, match="--strata batch: not among the covariates"):
+        _run(data, "cox_bad", family_options={"survival": {"strata": ["batch"]}})
+
+
+def test_parts_merge_bitwise(data):
+    kw = dict(options=Options(block=32))
+    whole = _run(data, "sw", **kw)
+    for k in (1, 2, 3):
+        _run(data, "sp", part=(k, 3), **kw)
+    merged = bundle_mod.Bundle(merge_parts(data["tmp"] / "sp", quiet=True))
+    for name in sorted(p.name for p in whole.path.iterdir() if p.suffix in (".npy", ".tsv")):
+        assert (whole.path / name).read_bytes() == (merged.path / name).read_bytes(), name
+    assert merged.manifest["summary"] == whole.manifest["summary"]
+    assert merged.manifest["survival"]["traits"] == whole.manifest["survival"]["traits"]
+
+
+def test_command_line_and_refusals(data, capsys):
+    t = data["tmp"]
+    common = ["--geno", str(data["prefix"]), "--pheno", str(t / "events.tsv"), "--covar", str(t / "covar.tsv"), "--quiet"]
+    assert main(["sumstats", "survival", *common, "--out", str(t / "cli"), "--strata", "sex"]) == 0
+    b = bundle_mod.Bundle(t / "cli.sumstats")
+    assert b.manifest["keywords"] == ["survival"] and b.manifest["survival"]["traits"]["e1"]["strata"] == 2
+    assert main(["report", str(b.path)]) == 0
+    assert "survival model: score test for 2 trait(s)" in capsys.readouterr().out
+    assert main(["sumstats", *common, "--out", str(t / "cli2"), "--strata", "sex"]) == 2
+    assert "--strata belongs to the keyword survival" in capsys.readouterr().err
+    with pytest.raises(TableError, match="not available yet for event-time traits"):
+        _run(data, "pairs", pairs=str(t / "none.tsv"))              # the function refuses too, for callers other than the command
+    columns = dict(data["table"])
+    columns["e1"] = np.where(np.isfinite(columns["e1"]), columns["e1"] + 1, np.nan)
+    _write(t / "coded.tsv", columns, data["X"].shape[0])
+    with pytest.raises(TableError, match="must be 1 .an event. or 0"):
+        _run(data, "coded", pheno="coded.tsv")
+    _write(t / "plain.tsv", {"q": data["table"]["q"]}, data["X"].shape[0])
+    with pytest.raises(TableError, match="no trait NAME of .* has a column NAME_time"):
+        _run(data, "plain", pheno="plain.tsv")
+
+
+def test_risk_groups_enter_the_null_model(data):
+    """With enough events the null model has a baseline for each group of the covariates' fitted log hazard."""
+    rng = np.random.default_rng(8)
+    n = 6000
+    Z = np.column_stack([rng.normal(size=n), (rng.random(n) < 0.5).astype(float)])
+    entry = np.round(rng.uniform(40, 60, n), 1)
+    onset = 75 * (rng.exponential(size=n) * np.exp(-(1.2 * Z[:, 0] + 0.5 * Z[:, 1]))) ** 0.2
+    end = np.round(entry + 12, 1)
+    status = (onset <= end).astype(float)
+    time = np.where(status > 0, np.round(onset, 1), end)
+    made = survival.survival_trait("d", Z, entry, time, status)
+    events = made.record["events"]
+    assert events > 1200 and made.record["risk_groups"] == min(10, events // 300) and made.record["strata"] == 1
+    plain = survival.fit_cox(Z, entry, time, status)
+    groups = survival.risk_groups_of(Z @ plain.coefficients, plain.at_risk, events, 1, 10)
+    counts = np.bincount(groups[plain.at_risk])
+    assert counts.size == made.record["risk_groups"] and counts.min() > 0.8 * counts.max()
+    beta, _, r, _ = cox_oracle(Z, entry, time, status, strata=groups)
+    np.testing.assert_allclose(made.residuals[:, 0], r, atol=2e-7)
+    assert np.abs(np.bincount(groups, made.residuals[:, 0])).max() < 1e-7            # the residuals sum to 0 in each group
+    # the variance of a residual given the covariates, for the tail P values: the squared residuals of each group, shared
+    # among its people in proportion to their hazard multipliers, which are raised to a power that is near 1 here because
+    # the covariates explain far more than their number
+    power = tail_power(Z, entry, time, status, beta, groups)
+    made_power = made.record["tail_variances"]
+    assert 0.9 < power < 1.0 and abs(made_power["power_of_the_hazard_multiplier"] - power) < 1e-6 and made_power["covariates"] == 2
+    multiplier = np.where(time > entry, np.exp(power * (Z @ beta)), 0.0)
+    want = multiplier * (np.bincount(groups, weights=r * r) / np.bincount(groups, weights=multiplier))[groups]
+    np.testing.assert_allclose(made.tail, want, rtol=1e-5, atol=1e-9)
+    np.testing.assert_allclose(np.bincount(groups, made.tail), np.bincount(groups, r * r), rtol=1e-6)
+    assert made.tail[time <= entry].max(initial=0.0) == 0.0 and made.tail.min() >= 0.0
+    one = survival.survival_trait("d", Z, entry, time, status, risk_groups=1)
+    np.testing.assert_allclose(one.residuals[:, 0], plain.residual, atol=1e-12)
+    lone = np.where(plain.at_risk, plain.multiplier ** one.record["tail_variances"]["power_of_the_hazard_multiplier"], 0.0)
+    np.testing.assert_allclose(one.tail, lone * (plain.residual @ plain.residual) / lone.sum(), rtol=1e-12)
+    # covariates without effect: the chi-square is near their number, the power near 0, and everyone has the same variance
+    noise = survival.survival_trait("d", rng.normal(size=(n, 12)), entry, time, status, risk_groups=1)
+    assert noise.record["tail_variances"]["power_of_the_hazard_multiplier"] < 0.5
+    bare = survival.fit_cox(np.zeros((n, 0)), entry, time, status)
+    flat = survival.tail_variances(bare, None)[0]
+    assert np.ptp(flat[time > entry]) < 1e-15 and abs(flat.sum() - bare.residual @ bare.residual) < 1e-9 * flat.sum()
+    assert one.record["risk_groups"] == 1 and survival.risk_groups_of(np.zeros(n), plain.at_risk, events, 1, 10) is None
+    assert survival.risk_groups_of(Z @ plain.coefficients, plain.at_risk, 500, 1, 10) is None
+
+
+def _direct(truth, n, vg, vf=0.0, effect=1.5, seed=3, missing=0.0):
+    """Event times with covariates that act on them and a drawn genetic value g; the heritability of each residual trait is
+    its squared correlation with g. Returns the rows and record of trait_results, and the conversion curves."""
+    from summit.gwas import survival_results as results
+
+    rng = np.random.default_rng(seed)
+    Z = np.column_stack([(rng.random(n) < 0.5).astype(float), rng.normal(size=n)])
+    lin = effect * (0.6 * (Z[:, 0] - 0.5) + 0.4 * Z[:, 1])
+    g = rng.normal(0.0, np.sqrt(vg), n)
+    scale = 80.0 / (-np.log(0.7)) ** 0.2
+    if truth == "liability":
+        onset = scale * (-np.log(stats.norm.cdf(lin + g + rng.normal(0.0, np.sqrt(1.0 - vg), n)))) ** 0.2
+    else:
+        onset = scale * (rng.exponential(size=n) * np.exp(-(lin + g + rng.normal(0.0, np.sqrt(vf), n)))) ** 0.2
+    entry = np.round(rng.uniform(40, 70, n), 2)
+    end = np.round(entry + rng.uniform(10, 15, n), 2)
+    status = (onset <= end).astype(float)
+    time = np.where(status > 0, np.round(onset, 2), end)
+    lost = (onset <= entry) & (rng.random(n) < missing)        # earlier events without a record: the person looks free of the event
+    status[lost], time[lost] = 0.0, end[lost]
+    made = survival.survival_trait("d", Z, entry, time, status)
+    r = made.residuals
+    names = ["d"] + [t["name"] for t in made.record["thirds"]]
+    blocks = 40
+    label = rng.integers(0, blocks, n)
+
+    def share(keep):
+        c = np.corrcoef(np.column_stack([r[keep], g[keep]]), rowvar=False)[-1, :-1]
+        return c * c
+
+    h = share(np.ones(n, bool))
+    reps = np.array([np.diag(share(label != b)) for b in range(blocks)])
+    variances = {name: float(r[:, k] @ r[:, k]) / n for k, name in enumerate(names)}
+    rows, record = results.trait_results("d", names, made.record, variances, np.diag(h), reps, np.bincount(label) / n)
+    return {x["name"]: x for x in rows}, record, made.record
+
+
+def test_conversions_recover_the_models():
+    """Direct calculation with covariates of strong effect: each truth is recovered on its own scale, and told from the other."""
+    rows, record, made = _direct("liability", 80000, 0.4)
+    assert made["risk_groups"] == 10 and made["events"] > 5000 and made["events_before_entry"] > 2000
+    assert rows["h2_liability"]["estimate"] == pytest.approx(0.4, rel=0.08)
+    assert record["risk_share"] > 0.6 and record["risk_share_high"] == 1.0 and record["p_liability"] > 0.01
+    assert record["p_hazards"] < 1e-3 and rows["h2_fitted"]["estimate"] == pytest.approx(0.4, rel=0.12)
+    rows, record, made = _direct("hazards", 80000, 0.6)
+    target = 0.6 / (0.6 + survival.EULER)
+    assert rows["h2_hazards"]["estimate"] == pytest.approx(target, rel=0.08)
+    assert rows["log_hazard_variance"]["estimate"] == pytest.approx(0.6, rel=0.12)
+    assert record["p_liability"] < 1e-3 and record["p_hazards"] > 0.01
+    assert rows["h2_fitted"]["estimate"] == pytest.approx(target, rel=0.12) and record["risk_share_low"] < target * 1.1
+    assert rows["h2_liability"]["estimate"] > 1.08 * target                # the liability figure is not the answer here
+    for name in ("h2_residual", "h2_liability", "h2_hazards", "log_hazard_variance", "h2_fitted"):
+        assert 0 < rows[name]["se"] < 0.2 * abs(rows[name]["estimate"])
+
+
+def test_missing_earlier_events_are_reported():
+    """The recorded share of people with the event before entry beside the share that the hazards during follow-up imply."""
+    rows, record, made = _direct("liability", 60000, 0.4)
+    found = record["earlier_events"]
+    assert found["recorded"] == pytest.approx(made["events_before_entry"] / made["people"], rel=1e-6)
+    assert 0.6 * found["recorded"] < found["implied_by_hazards"] < found["recorded"] and found["note"] == ""
+    assert rows["h2_liability"]["note"] == ""
+    rows, record, made = _direct("liability", 60000, 0.4, missing=0.6)
+    found = record["earlier_events"]
+    assert found["recorded"] < 0.9 * found["implied_by_hazards"] and "earlier events may be missing" in found["note"]
+    assert rows["h2_liability"]["note"] == found["note"] and rows["h2_liability"]["estimate"] < 0.3      # far below 0.4
+    # without entry times nobody has the event before entry
+    rng = np.random.default_rng(1)
+    time = np.round(rng.exponential(10, 3000), 2) + 0.01
+    status = (time < 8).astype(float)
+    origin = survival.survival_trait("d", rng.normal(size=(3000, 1)), None, np.minimum(time, 8.0), status).record
+    assert origin["share_with_event_before_entry_mean"] == 0.0 and origin["share_with_event_before_entry_from_hazards_mean"] == 0.0
+
+
+@pytest.fixture(scope="module")
+def cohort(tmp_path_factory):
+    """2,500 people and 1,200 variants; two event-time traits that share half of their genetic value, and a quantitative one."""
+    t = tmp_path_factory.mktemp("survival_fit")
+    rng = np.random.default_rng(12)
+    n, m = 2500, 1200
+    X = rng.binomial(2, rng.uniform(0.1, 0.5, m), size=(n, m)).astype(float)
+    H.write_bed(t / "g", X)
+    Zx = (X - X.mean(0)) / X.std(0)
+    shared, own1, own2 = (Zx @ rng.normal(size=m) / np.sqrt(m) for _ in range(3))
+    sex = (rng.random(n) < 0.5).astype(float)
+    age = np.round(rng.uniform(40, 65, n), 1)
+    columns = {}
+    for name, g, rate in (("d1", shared + own1, 0.5), ("d2", shared + own2, 0.25)):
+        onset = 80 * (rng.exponential(size=n) * np.exp(-(0.9 * g + 0.5 * sex)) / rate) ** 0.25
+        end = np.round(age + 12, 1)
+        status = (onset <= end).astype(float)
+        columns.update({name: status, f"{name}_time": np.where(status > 0, np.round(onset, 1), end), f"{name}_entry": age})
+    columns["q"] = shared + rng.normal(size=n)
+    _write(t / "pheno.tsv", columns, n)
+    with open(t / "covar.tsv", "w") as fh:
+        fh.write("FID IID sex pc\n" + "".join(f"fp{i} p{i} {sex[i]:g} {v:.6g}\n" for i, v in enumerate(rng.normal(size=n))))
+    run = lambda tokens: main([str(x) for x in tokens])
+    assert run(["ldscore", "--geno", t / "g", "--out", t / "ld", "--nvecs", 50, "--seed", 1, "--quiet"]) == 0
+    assert run(["sumstats", "survival", "--geno", t / "g", "--pheno", t / "pheno.tsv", "--covar", t / "covar.tsv", "--out",
+                t / "gw", "--quiet"]) == 0
+    assert run(["fit", "survival", "--sumstats", t / "gw.sumstats", "--ldscores", t / "ld", "--njack", 20, "--out", t / "fit",
+                "--quiet"]) == 0
+    return t
+
+
+def test_fit_survival_writes_the_scales(cohort, capsys):
+    import pandas as pd
+
+    from summit.gwas import survival_results as results
+
+    b = bundle_mod.Bundle(cohort / "gw.sumstats")
+    made = b.manifest["survival"]["traits"]
+    assert list(made) == ["d1", "d2"] and b.traits[-1] == "q" and made["d1"]["events_before_entry"] > 0
+    table = pd.read_csv(cohort / "fit.results.tsv", sep="\t")
+    record = json.loads((cohort / "fit.survival.json").read_text())
+    assert record["summit_file"] == "survival" and record["content"] == "aggregate" and list(record["traits"]) == ["d1", "d2"]
+    for trait in ("d1", "d2"):
+        rows = table[table.trait == trait].set_index("name")
+        assert {"h2_residual", "h2_liability", "h2_hazards", "log_hazard_variance", "risk_share", "h2_fitted", "test_hazards",
+                "test_liability", "test_fit", "rg_early_late", "h2_liability_early", "h2_residual_late"} <= set(rows.index)
+        A = results.conversion(made[trait]["event_sums"], made[trait]["people"], b.trait_info(trait)["residual_variance"])
+        h = rows.loc["h2_residual", "estimate"]
+        assert rows.loc["h2_liability", "estimate"] == pytest.approx(h * A[-1], rel=1e-5)
+        point = rows.loc["h2_hazards", "estimate"]
+        assert h * results.at(A, point) == pytest.approx(point, rel=1e-3)                    # h2 = risk share there
+        assert rows.loc["log_hazard_variance", "estimate"] == pytest.approx(survival.EULER * point / (1 - point), rel=1e-5)
+        assert 0 <= rows.loc["risk_share", "ci_low"] <= rows.loc["risk_share", "estimate"] <= rows.loc["risk_share", "ci_high"] <= 1
+        assert rows.loc["h2_residual", "se"] > 0 and 0 <= rows.loc["test_fit", "p"] <= 1
+        assert record["traits"][trait]["events"] == made[trait]["events"]
+    pairs = pd.read_csv(cohort / "fit.pairs" / "manifest.results.tsv", sep="\t")
+    assert {("d1", "d2"), ("d1", "d1_early"), ("d2_middle", "d2_late")} <= set(zip(pairs.phen1, pairs.phen2))
+    assert main(["fit", "survival", "--sumstats", str(cohort / "gw.sumstats"), "--trait", "q", "--ldscores", str(cohort / "ld"),
+                 "--out", str(cohort / "no")]) == 2
+    assert "no event-time trait q" in capsys.readouterr().err
+
+
+def test_selected_traits_and_binary_traits_beside_event_times(data):
+    """--trait picks event-time traits with their time and entry columns; with binary, a 0/1 column without a time is binary."""
+    one = _run(data, "pick", traits=["e2", "q"], options=Options(precision="double", block=64))
+    assert one.traits == ["e2", "e2_early", "e2_middle", "e2_late", "q"] and one.families == {"survival": ["e2"]}
+    whole = _run(data, "pick_all", options=Options(precision="double", block=64))
+    np.testing.assert_array_equal(one.array("survival_u")[0], whole.array("survival_u")[1])
+    np.testing.assert_array_equal(one.array("beta")[one.traits.index("e2_late")], whole.array("beta")[whole.traits.index("e2_late")])
+    columns = dict(data["table"])
+    rng = np.random.default_rng(4)
+    columns["b"] = (rng.random(data["X"].shape[0]) < 0.3).astype(float)
+    _write(data["tmp"] / "mixed.tsv", columns, data["X"].shape[0])
+    both = _run(data, "mixed", pheno="mixed.tsv", binary=True, options=Options(precision="double", block=64))
+    assert both.families == {"survival": ["e1", "e2"], "logistic": ["b"]} or both.families == {"logistic": ["b"], "survival": ["e1", "e2"]}
+    assert both.logistic == ["b"] and both.trait_info("e1")["model"] == "survival"
+    np.testing.assert_array_equal(both.array("survival_u"), whole.array("survival_u"))
+    with pytest.raises(TableError, match="NAME_time"):
+        _run(data, "none", traits=["q"])
+
+
+def test_a_stratum_without_events_and_a_covariate_without_events(data):
+    """A stratum without events leaves its covariate constant among the people with weight: the test is the one of the
+    other stratum alone. A covariate that sets apart people without events is named in the record."""
+    t, n = data["tmp"], data["X"].shape[0]
+    sex, table = data["strata"], data["table"]
+    one = {"e2": np.where(sex == 0, 0.0 * table["e2"], table["e2"]), "e2_time": table["e2_time"]}
+    only = {"e2": np.where(sex == 0, np.nan, table["e2"]), "e2_time": table["e2_time"], "q": table["q"]}
+    _write(t / "onesex.tsv", one, n)
+    _write(t / "onlysex.tsv", only, n)
+    common = ["--geno", str(data["prefix"]), "--covar", str(t / "covar.tsv"), "--quiet", "--precision", "double"]
+    assert main(["sumstats", "survival", *common, "--pheno", str(t / "onesex.tsv"), "--out", str(t / "onesex"), "--strata", "sex"]) == 0
+    assert main(["sumstats", "survival", *common, "--pheno", str(t / "onlysex.tsv"), "--out", str(t / "onlysex"), "--trait", "e2"]) == 0
+    both, alone = bundle_mod.Bundle(t / "onesex.sumstats"), bundle_mod.Bundle(t / "onlysex.sumstats")
+    assert both.manifest["survival"]["traits"]["e2"]["events"] == alone.manifest["survival"]["traits"]["e2"]["events"]
+    complete = np.isfinite(data["X"]).all(0)                    # a missing call is set to the mean of the trait's people
+    z1, z2 = both.array("survival_z")[0][complete], alone.array("survival_z")[0][complete]
+    tested = np.isfinite(z1) & np.isfinite(z2)
+    assert tested.sum() > 10
+    np.testing.assert_allclose(z1[tested], z2[tested], rtol=1e-6, atol=1e-8)
+
+    rng = np.random.default_rng(12)
+    m = 3000
+    x, batch = rng.normal(size=m), (rng.random(m) < 0.03).astype(float)
+    onset = rng.exponential(size=m) * np.exp(-0.5 * x) * 8
+    onset[batch > 0] = 1e9                                       # nobody of the batch has the event
+    end = rng.uniform(2, 6, m)
+    status = (onset <= end).astype(float)
+    made = survival.survival_trait("d", np.column_stack([x, batch]), None, np.where(status > 0, onset, end), status,
+                                   columns=["x", "batch"], thirds=False)
+    assert made.record["covariates_without_information"] == ["batch"]
+    assert made.record["tail_variances"]["covariates"] == 2         # the batch is behind the likelihood ratio, as x is
+    assert np.abs(made.residuals[batch > 0, 0]).max() < 1e-6
+    plain = survival.survival_trait("d", x[:, None], None, np.where(status > 0, onset, end), status, columns=["x"], thirds=False)
+    assert plain.record["covariates_without_information"] == []
+    # a covariate that the strata determine has no information from the start, apart from rounding of either sign: it is
+    # neither counted among the fitted covariates nor named as one that lost its information, in every data set
+    for seed in range(40):
+        draw = np.random.default_rng(100 + seed)
+        m = 400
+        z, group = draw.normal(size=(m, 2)), (draw.random(m) < 0.45).astype(float)
+        onset = draw.exponential(size=m) * np.exp(-0.4 * z[:, 0] - 0.5 * group) * 6
+        end = draw.uniform(2, 6, m)
+        status = (onset <= end).astype(float)
+        columns = np.column_stack([z[:, 0], group, z[:, 1]])
+        columns = (columns - columns.mean(0)) / columns.std(0)
+        made = survival.survival_trait("d", columns, None, np.where(status > 0, onset, end), status, columns=["a", "sex", "b"],
+                                       strata=group.astype(int), thirds=False, risk_groups=1)
+        assert made.record["covariates_without_information"] == [] and made.record["tail_variances"]["covariates"] == 2, seed
+
+
+def test_runs_without_the_keyword_and_the_record(data, capsys):
+    """A run without event-time traits has no key of the family; the record holds no single person's time; the table can
+    be compressed; a trait whose name starts with an event-time trait's name counts in the digest of the inputs."""
+    import gzip
+    from summit.gwas.parts import inputs_digest
+    from summit.gwas.setup import prepare
+
+    t, n = data["tmp"], data["X"].shape[0]
+    _write(t / "quant.tsv", {"q": data["table"]["q"]}, n)
+    plain = _run(data, "quant", pheno="quant.tsv", families=None)
+    assert not [key for key in plain.manifest["summary"] if "survival" in key]
+    assert not [key for key in json.loads((t / "quant.run.json").read_text())["timings"] if "survival" in key]
+    assert main(["report", str(plain.path), "--json"]) == 0
+    assert "survival" not in json.loads(capsys.readouterr().out)
+
+    whole = _run(data, "record")
+    record = whole.manifest["survival"]["traits"]["e1"]
+    assert "event_time_range" not in record and len(record["event_time_quantiles_5_50_95"]) == 3
+    windows = [x["window"] for x in record["thirds"]]
+    assert windows[0][0] is None and windows[2][1] is None and windows[0][1] == windows[1][0] and windows[1][1] == windows[2][0]
+    assert not [x for x in record["thirds"] if "event_times" in x]
+    assert [key for key in whole.manifest["summary"] if "survival" in key] == ["survival_spa", "survival_spa_failed"]
+
+    (t / "events.tsv.gz").write_bytes(gzip.compress((t / "events.tsv").read_bytes()))
+    packed = _run(data, "packed", pheno="events.tsv.gz")
+    np.testing.assert_array_equal(packed.array("survival_u"), whole.array("survival_u"))
+
+    digests = []
+    for k, shift in enumerate((0.0, 1.0)):
+        columns = dict(data["table"])
+        columns["e1_score"] = columns["q"] + shift
+        _write(t / f"named{k}.tsv", columns, n)
+        setup = prepare(str(data["prefix"]), str(t / f"named{k}.tsv"), None, str(t / "covar.tsv"), families={"survival": True})
+        digests.append(inputs_digest(setup))
+    assert digests[0] != digests[1]
+
+
+def test_refusals_before_any_work(data, capsys):
+    t, n = data["tmp"], data["X"].shape[0]
+    common = ["--geno", str(data["prefix"]), "--covar", str(t / "covar.tsv"), "--quiet"]
+    assert main(["sumstats", *common, "--pheno", str(t / "events.tsv"), "--out", str(t / "r1"), "--ties", "breslow"]) == 2
+    assert "--ties belongs to the keyword survival" in capsys.readouterr().err
+    for option in ("--loco", "--pairs"):
+        assert main(["sumstats", "survival", *common, "--pheno", str(t / "events.tsv"), "--out", str(t / "r2"), option, str(t / "x")]) == 2
+        assert f"{option} is not available yet for event-time traits" in capsys.readouterr().err
+    _write(t / "eventsonly.tsv", {k: data["table"][k] for k in ("e2", "e2_time")}, n)
+    assert main(["sumstats", "binary", "survival", *common, "--pheno", str(t / "eventsonly.tsv"), "--out", str(t / "r3")]) == 0
+    capsys.readouterr()
+    assert main(["survival", "results", "--model", str(t / "none.npz"), "--sumstats", str(t / "events.tsv"), "--out", str(t / "r4")]) == 2
+    assert "takes the output of summit sumstats survival" in capsys.readouterr().err
+
+
+def test_pgen_input_gives_the_same_scores(data):
+    pytest.importorskip("pgenlib")
+    from test_gwas_pgen import write_pgen
+
+    t, n = data["tmp"], data["X"].shape[0]
+    write_pgen(t / "written", data["X"], [f"p{i}" for i in range(n)])
+    options = Options(precision="double", block=64)
+    bed = _run(data, "frombed", options=options)
+    pgen = bundle_mod.Bundle(run_sumstats(geno=str(t / "written.pgen"), pheno=str(t / "events.tsv"), covar=str(t / "covar.tsv"),
+                                          out=str(t / "frompgen"), quiet=True, families={"survival": True}, options=options))
+    for name in ("survival_u", "survival_z", "survival_p", "beta", "se"):
+        np.testing.assert_array_equal(bed.array(name), pgen.array(name))
+
+
+def test_device_pass_gives_the_same_scores(data, monkeypatch):
+    """The pass that runs on a GPU, here on the host: the same scores and the same variance of the tail law, with a covariate
+    that the genotypes of some variants predict. Its tail P values take the genotype counts from the allele frequency, so
+    they differ a little in the shape of the law."""
+    from summit.gwas import families as families_mod
+    from summit.gwas import run as gwas_run
+
+    t, n, X = data["tmp"], data["X"].shape[0], data["X"]
+    rng = np.random.default_rng(5)
+    load = np.nan_to_num(X[:, :6] - np.nanmean(X[:, :6], 0)).sum(1)
+    with open(t / "covar_geno.tsv", "w") as fh:
+        fh.write("FID IID age sex pc1 pc2 load\n")
+        for i in range(n):
+            row = "NA 1 0 0 0" if i == 3 else " ".join(f"{v:.10g}" for v in [*data["covar"][i], load[i] / load.std() + rng.normal()])
+            fh.write(f"fp{i} p{i} {row}\n")
+    seen = {}
+    calibrate = families_mod.Survival.calibrate
+
+    def recording(self, block):
+        vv, jj = np.nonzero(self._triggered(block.valid, block.z, block.opts) & ~block.calibrated)
+        for v, j in zip(vv, jj):
+            if block.inside[v]:
+                spread = self._spreads(block, np.array([v]), block.models.extra["tail"][j])[0, 0]
+                seen[current[0]][int(block.output[v]), int(j)] = (float(block.unexplained[v, j]), float(spread))
+        return calibrate(self, block)
+
+    monkeypatch.setattr(families_mod.Survival, "calibrate", recording)
+    current = ["host"]
+    runs = {}
+    for current[0] in ("host", "device"):
+        seen[current[0]] = {}
+        if current[0] == "device":
+            monkeypatch.setattr(gwas_run, "choose_devices", lambda name, unsupported, log: ("cpu",))
+        options = Options(precision="double", block=64, **({"device": "cuda"} if current[0] == "device" else {}))
+        runs[current[0]] = bundle_mod.Bundle(run_sumstats(
+            geno=str(data["prefix"]), pheno=str(t / "events.tsv"), covar=str(t / "covar_geno.tsv"), out=str(t / f"dev_{current[0]}"),
+            quiet=True, families={"survival": True}, options=options))
+    cpu, got = runs["host"], runs["device"]
+    for role in ("u", "info", "z"):
+        a, b = (np.asarray(run.array(f"survival_{role}"), float) for run in (got, cpu))
+        assert np.array_equal(np.isnan(a), np.isnan(b)), role
+        np.testing.assert_allclose(a[np.isfinite(b)], b[np.isfinite(b)], rtol=1e-6, atol=1e-6 * np.nanmax(np.abs(b)))
+    # the two factors of the variance of the tail law, pair by pair: the share that the covariates leave of the allele count
+    # (well below 1 for the variants behind the covariate, and different between the two traits, whose people differ) and
+    # the spread of the allele count under the weights of the trait
+    assert seen["host"].keys() == seen["device"].keys() and len(seen["host"]) > 20
+    keys = sorted(seen["host"])
+    host, device = (np.array([seen[which][key] for key in keys]) for which in ("host", "device"))
+    np.testing.assert_allclose(device, host, rtol=1e-9)
+    assert host[:, 0].min() < 0.95 and host[:, 0].max() > 0.99
+    both = [v for v, j in keys if j == 0 and (v, 1) in seen["host"]]
+    assert both and max(abs(seen["host"][v, 0][0] - seen["host"][v, 1][0]) for v in both) > 1e-4
+    a, b = (np.asarray(run.array("survival_p"), float) for run in (got, cpu))
+    z = np.abs(np.asarray(cpu.array("survival_z"), float))
+    far, near = np.isfinite(b) & (z > 2.0), np.isfinite(b) & (z < 1.9)
+    assert far.sum() > 20 and got.manifest["summary"]["survival_spa"] == cpu.manifest["summary"]["survival_spa"] == len(keys)
+    np.testing.assert_allclose(np.log(a[far]), np.log(b[far]), atol=0.02)
+    np.testing.assert_allclose(a[near], b[near], rtol=1e-6)
+
+
+def test_risk_share_is_never_below_the_heritability_it_gives():
+    from summit.gwas import survival_results as results
+
+    A = np.linspace(8.0, 4.0, results.FINE.size)                    # a conversion that falls with the risk share
+    raised = results.admissible_share(0.05, 0.02, A)                # 0.02 x 7.8 = 0.156 is more than 0.05
+    assert raised > 0.05 and 0.02 * results.at(A, raised) <= raised
+    assert 0.02 * results.at(A, raised - 2e-3) > raised - 2e-3      # and it is the first such risk share
+    assert results.admissible_share(0.9, 0.02, A) == 0.9 and results.admissible_share(0.05, -0.01, A) == 0.05
+    assert results.admissible_share(0.5, 0.5, A) == 1.0             # no risk share holds a heritability above 1
+
+
+def test_fit_test_counts_what_is_free_at_the_fitted_point():
+    """The criterion of the thirds is referred to chi-square with 1 degree of freedom inside the allowed range, 2 on an
+    edge of it (proportional hazards, or risk share 1) and 3 when the thirds show no positive heritability."""
+    from summit.gwas import survival_results as results
+
+    s = results.FINE
+    A = np.array([6.0 - 2.0 * s, 5.0 + 0.0 * s, 4.0 + 3.0 * s])         # three thirds that change differently with s
+    c, V = 1.0 / A, np.eye(3) * 1e-6
+    j = int(np.searchsorted(s, 0.6))
+    inside = results.fit_thirds(0.2 * c[:, j], V, A)                    # heritability 0.2 at risk share 0.6
+    assert inside["fit_df"] == 1 and abs(inside["risk_share"] - 0.6) < 0.01 and inside["criterion"] < 1e-6
+    none = results.fit_thirds(np.array([-2e-3, -1e-3, -3e-3]), V, A)    # no positive heritability: every s fits alike
+    assert none["fit_df"] == 3 and none["h2_thirds"] == 0.0 and none["p_hazards"] == 1.0 and not none["informative"]
+    np.testing.assert_allclose([none["criterion"], none["p_fit"]], [14.0, stats.chi2.sf(14.0, 3)])
+    # thirds that go on changing as they do towards s = 1: the fit stops at the liability model
+    beyond = 0.2 * (c[:, -1] + 0.5 * (c[:, -1] - c[:, int(np.searchsorted(s, 0.8))]))
+    edge = results.fit_thirds(beyond, V, A)
+    assert edge["fit_df"] == 2 and edge["risk_share"] == 1.0 and 0 < edge["h2_thirds"] < 1 and edge["p_liability"] == 1.0
+    np.testing.assert_allclose(edge["p_fit"], stats.chi2.sf(edge["criterion"], 2))
+    # a heritability above the risk share that fits best: the fit stops where the two are equal
+    over = results.fit_thirds(0.3 * c[:, int(np.searchsorted(s, 0.2))], V, A)
+    assert over["fit_df"] == 2 and over["h2_thirds"] == over["risk_share"] < 1.0 and over["criterion"] > 0
+    np.testing.assert_allclose(over["p_fit"], stats.chi2.sf(over["criterion"], 2))
+    assert [x["fit_point"] for x in (inside, none, edge, over)] == ["inside", "none", "edge", "edge"]
+    # thirds above what a heritability of 1 gives at risk share 1: the corner of the range, where nothing is free
+    corner = results.fit_thirds(1.2 * c[:, -1], V, A)
+    assert corner["fit_point"] == "corner" and corner["fit_df"] == 3 and corner["risk_share"] == corner["h2_thirds"] == 1.0
+    np.testing.assert_allclose(corner["p_fit"], stats.chi2.sf(corner["criterion"], 3))
+    # two thirds and two free quantities leave nothing to test: the reference keeps 1 degree of freedom
+    two = results.fit_thirds(0.2 * c[:2, j], V[:2, :2], A[:2])
+    assert two["fit_df"] == 1 and two["criterion"] < 1e-6 and two["p_fit"] > 0.99
+
+
+def test_profile_limits():
+    S = np.array([0.999, 0.95, 0.8, 0.5])
+    np.testing.assert_allclose(survival.profile(S, 0.0), 1.0)
+    np.testing.assert_allclose(np.sqrt(256.0) * survival.profile(S, 256.0), survival.liability_profile(S), rtol=0.012)
+    # a small variance takes the hazard ratio down by about the variance times the cumulative hazard
+    np.testing.assert_allclose(1 - survival.profile(S, 0.05), 0.05 * -np.log(S), rtol=0.12)
+    assert np.all(np.diff([survival.profile(np.array([0.7]), v)[0] for v in survival.GRID]) < 0)
+
+
+def _draws(rng, r, n, n1, count=2_000_000, batch=200_000):
+    """The score of a variant with n1 heterozygous carriers among n people when everyone draws a residual from r."""
+    m = n1 / n
+    parts = [(1 - m) * rng.choice(r, size=(batch, int(n1))).sum(axis=1) +
+             rng.normal(0.0, np.sqrt(m * m * (n - n1) * r.var()), batch) for _ in range(count // batch)]     # many small terms
+    return np.concatenate(parts), np.sqrt(((n - n1) * m * m + n1 * (1 - m) ** 2) * r.var())
+
+
+def _saddle(law, z, n, n1):
+    return survival.saddlepoint_p(law, np.atleast_1d(float(z)), np.array([n - n1]), np.array([n1]), np.array([0.0]))[0]
+
+
+def test_saddlepoint_tail_against_draws():
+    """The tail of the score of a rare variant, where the normal law is far off, against direct draws of the same model."""
+    rng = np.random.default_rng(5)
+    n, n1 = 4000, 12.0
+    # a skewed continuous law: the saddlepoint tail is that of the draws
+    r = rng.exponential(1.0, n)
+    r -= r.mean()
+    law = survival.ResidualLaw(r)
+    assert abs(law.variance - r.var()) < 1e-9 * r.var() and abs(law.mean) < 1e-12
+    score, sd = _draws(rng, r, n, n1)
+    for z in (3.0, 4.0):
+        exact = (np.abs(score) >= z * sd).mean()
+        assert abs(np.log(_saddle(law, z, n, n1) / exact)) < 0.06 and abs(np.log(2 * stats.norm.sf(z) / exact)) > 0.7
+    # the residuals of a rare event: the score of 12 carriers takes one value per number of them with the event, and the
+    # saddlepoint P value lies between the probability of more events and that of as many or more
+    events = 60
+    hazard = rng.gamma(2.0, 0.0075, n)
+    r = -hazard
+    r[:events] += 1.0
+    r -= r.mean()
+    law = survival.ResidualLaw(r)
+    score, sd = _draws(rng, r, n, n1)
+    m = n1 / n
+    for k in (2, 3):
+        at = (1 - m) * (k - n1 * events / n)                    # k carriers with the event, the others' hazards at the mean
+        more, as_many = (score >= at + 0.4).mean(), (score >= at - 0.4).mean()
+        found = _saddle(law, at / sd, n, n1)
+        assert more < found < as_many and 2 * stats.norm.sf(at / sd) < 0.05 * more
+    # many carriers and a symmetric residual: the normal law
+    sym = np.r_[np.ones(2000), -np.ones(2000)] * 0.3
+    found = survival.saddlepoint_p(survival.ResidualLaw(sym), np.array([2.5, 4.0]), np.full(2, 1000.0), np.full(2, 2000.0), np.full(2, 1000.0))
+    np.testing.assert_allclose(found, 2 * stats.norm.sf([2.5, 4.0]), rtol=0.02)
+
+
+def test_report_reads_both_outputs(cohort, capsys):
+    assert main(["report", str(cohort / "gw.sumstats")]) == 0
+    text = capsys.readouterr().out
+    assert "event times (the linear statistics" in text and "survival model: score test for 2 trait(s)" in text
+    assert main(["report", str(cohort / "fit.survival.json")]) == 0
+    text = capsys.readouterr().out
+    assert "heritability of event times" in text and "risk share" in text and "d2" in text
+    assert main(["report", str(cohort / "gw.sumstats"), "--release-check", "--min-count", "100000"]) != 0
+    assert "d1: events" in capsys.readouterr().out

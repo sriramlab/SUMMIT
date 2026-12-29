@@ -68,12 +68,15 @@ class Outputs:
                 flush()
 
 
-def new_summary() -> tuple[dict, dict]:
-    """The counts and timings of a pass at 0, with the keys of every registered family in a fixed order, whether or not
-    it has traits here."""
+def new_summary(setup=None) -> tuple[dict, dict]:
+    """The counts and timings of a pass at 0, with the keys of the registered families in a fixed order. A family that is
+    always counted has its keys whether or not it has traits here; the others only when `setup` has traits of theirs."""
     counts = {"variants": 0, "dense": 0, "sparse": 0, "downdates": 0}
     timing = {"count": 0.0, "fill": 0.0, "products": 0.0, "assemble": 0.0, "downdate": 0.0}
+    used = set() if setup is None else {models.family.name for models in setup.score}
     for family in families_mod.registered():
+        if not family.always_counted and family.name not in used:
+            continue
         counts.update({key: 0 for key in family.counts})
         timing.update({key: 0.0 for key in (family.calibration_timing, family.refit_timing) if key})
     return counts, timing
@@ -197,7 +200,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
     pivots = np.ascontiguousarray(inverse_factors(np, setup.H)[1])
     rank = np.array([d.design_rank for d in setup.designs], np.float64)
     whole = np.array([0, n], np.int32)
-    stats_out, timing = new_summary()
+    stats_out, timing = new_summary(setup)
     M = len(setup.bim)
     first, stop = (0, M) if variants is None else (int(variants[0]), int(variants[1]))
     if not 0 <= first < stop <= M:
@@ -316,7 +319,8 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
             families_mod.calibrate_and_refit(
                 families_mod.ScoreBlock(setup, models, opts, dense, slot, car_ptr, car_idx, car_val, mis_ptr, mis_idx,
                                         mean_x, f, maf_l, U, safe_I, cx, valid, inside, z, p, np.arange(b) + j0 - first,
-                                        np.zeros_like(valid)),
+                                        np.zeros_like(valid), (nobs_t[:, L_idx], s_t[:, L_idx], ss_t[:, L_idx]),
+                                        families_mod.unexplained_share(np, xPx, centered, nobs_t, rank - lost)[:, L_idx]),
                 outputs.refits[family.name], stats_out, timing)
             sgn = np.where(f, -1.0, 1.0)[:, None]
             arrays = outputs.score[family.name]

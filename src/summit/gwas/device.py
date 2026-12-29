@@ -96,6 +96,7 @@ class _Scores:
     rows: np.ndarray
     packed: np.ndarray
     adjusted: list                      # per trait: rows x covariates, C'x of the minor-allele count
+    unexplained: np.ndarray | None = None       # families.unexplained_share of the linear model, traits x variants
 
 
 class _Family:
@@ -199,6 +200,7 @@ class _Worker:
             self._drop(block, at, cross, centred, u, xpx, ypy, rank)
         of = self.of
         beta, se, spread = linear_statistics(xp, u, xpx[of], ypy, called[of], s[of], ss[of], rank[of], inputs.opts.vif)
+        left = families_mod.unexplained_share(xp, xpx[of], spread, called[of], rank[of])
         out = {"beta": p.to_host(beta.astype(xp.float32)), "se": p.to_host(se.astype(xp.float32)),
                "called": p.to_host(called), "alleles": p.to_host(alleles)}
         if inputs.pairs:                                                  # what summit.gwas.related.PairProducts.add takes
@@ -206,7 +208,7 @@ class _Worker:
             out["pairs"] = packed, block.mean, squares, p.to_host(cross[0] if self.whole is None else over).T
         del beta, se, u, xpx, ypy, rank, cross
         out["scores"] = [self._score(family, *test, 2.0 * next(doubled)[0] + (1.0 - 2.0 * mean) * test[1][0], block, packed,
-                                     flip, minor_mean, s, called, spread[family.index])
+                                     flip, minor_mean, s, called, spread[family.index], left[family.index])
                          for family, test in zip(self.families, tests)]
         return out
 
@@ -267,7 +269,7 @@ class _Worker:
             u[rows, at] += (x * y).sum(axis=1).reshape(width, -1).T
             ypy[rows, at] -= xp.square(y).sum(axis=1).reshape(width, -1).T
 
-    def _score(self, family: _Family, u, weighted, squares, block, packed, flip, minor_mean, s, called, spread) -> _Scores:
+    def _score(self, family: _Family, u, weighted, squares, block, packed, flip, minor_mean, s, called, spread, left) -> _Scores:
         """`weighted` is sum w x z (covariate x trait x variant) and `squares` sum w x^2 (trait x variant)."""
         p, xp, models, opts = self.p, self.xp, family.models, self.inputs.opts
         adjusted = family.factors @ weighted.transpose(1, 0, 2)           # trait x covariate x variant
@@ -292,7 +294,7 @@ class _Worker:
                 part = (value[kept] * sign).T
                 part[:, 0] += minor_mean[rows] * lower[0, 0]              # C'1 is the first row of L' (the intercept is kept)
                 parts.append(np.ascontiguousarray(part))
-        return _Scores(z, values, u, info, valid, maf, calibrated, failed, rows, packed[rows], parts)
+        return _Scores(z, values, u, info, valid, maf, calibrated, failed, rows, packed[rows], parts, p.to_host(left))
 
 
 def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, progress_every: float = 30.0,
@@ -303,7 +305,7 @@ def run(inputs: Inputs, outputs: Outputs, devices: Sequence[str], log=None, prog
     first, stop = (0, total) if variants is None else (int(variants[0]), int(variants[1]))
     if not 0 <= first < stop <= total:
         raise ValueError(f"variant range {first}..{stop} is outside the {total} variants")
-    summary, timing = new_summary()
+    summary, timing = new_summary(setup)
     began = last = time.perf_counter()
     of, people = inputs.of, inputs.people
 
@@ -364,9 +366,11 @@ def _finish(setup, opts, models, scores: _Scores, offset: int, inside: tuple[int
     sign = np.where(d.flip, -1.0, 1.0)[:, None]
     u, info, z, p, valid, maf, calibrated = (np.ascontiguousarray(value[:, rows].T) for value in (
         scores.u, scores.info, scores.z, scores.p, scores.valid, scores.maf, scores.calibrated))
+    unexplained = None if scores.unexplained is None else np.ascontiguousarray(scores.unexplained[:, rows].T)
     families_mod.calibrate_and_refit(
         families_mod.ScoreBlock(setup, models, opts, d.dense, d.slot, d.car_ptr, d.car_idx, d.car_val, d.mis_ptr, d.mis_idx,
                                 d.mean_x, d.flip, maf, u * sign, info, scores.adjusted, valid,
-                                (rows >= inside[0]) & (rows < inside[1]), z * sign, p, rows + offset, calibrated),
+                                (rows >= inside[0]) & (rows < inside[1]), z * sign, p, rows + offset, calibrated,
+                                unexplained=unexplained),
         outputs.refits[models.family.name], summary, timing)
     scores.p[:, rows] = p.T
