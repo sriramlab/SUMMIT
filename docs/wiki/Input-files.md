@@ -41,6 +41,7 @@ The table lists the formats that each command reads.
 | `summit ldscore admixed`, `summit ldmatrix admixed` | yes | yes |
 | `summit ldmatrix` with no keyword | yes | yes, as hard calls |
 | `summit sumstats` with no keyword, `binary`, `quantile`, `longitudinal` or `genes` | yes | yes, as hard calls |
+| `summit sumstats survival` | yes | yes, as hard calls |
 | `summit sumstats gxe`, `summit sumstats relatives` | yes | no |
 | `summit sumstats ancestry` | no | phased PGEN with local-ancestry calls |
 | `summit fit --geno` (through `summit sumstats`) | yes | yes |
@@ -247,6 +248,10 @@ name, stops the command.
 
 A table of repeated readings (`--readings` of `summit sumstats longitudinal`) follows the same rules with one
 row per reading, and a person can have many rows ([Longitudinal traits](Longitudinal-traits.md)).
+
+An event-time trait of `summit sumstats survival` takes three columns of the phenotype table. `NAME` is 1 for
+an event and 0 for none, `NAME_time` is the time of the event or the end of follow-up, and the optional
+`NAME_entry` is the time from which the person was followed ([Event times](Event-times.md)).
 
 Keep IDs as strings. `summit sumstats` and `summit pgs loco` code the covariate columns named with
 `--categorical` as indicator columns. The other commands need numeric covariates,

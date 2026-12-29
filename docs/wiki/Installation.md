@@ -35,6 +35,7 @@ These pages describe version 1.7.0 and the features added to the source since th
 
 | Version | Features |
 | --- | --- |
+| source only | [event times](Event-times.md), `summit sumstats survival` and `summit fit survival` |
 | source only | [factor models](Factor-models.md), `summit fit factor` and `summit sumstats factor` |
 | 1.7.0 | [local heritability and genetic correlation](Local-genetic-correlation.md), `summit ldmatrix local` and `summit fit local` |
 | 1.6.0 | the option `--pairs` for samples with [related individuals](Related-individuals.md), `summit relatives find`, `summit sumstats mixed` for [statistics of mixed-model programs](Input-files.md#statistics-of-mixed-model-programs), and [G×E after whole-genome predictors](GxE-models.md#after-whole-genome-predictors) |

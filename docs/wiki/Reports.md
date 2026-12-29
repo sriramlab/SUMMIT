@@ -22,6 +22,7 @@ collect` writes.
 | `PREFIX.genes`, a directory | [`summit sumstats genes`](Rare-variants.md) |
 | `PREFIX.loco`, a directory | [`summit pgs loco`](Whole-genome-predictors.md) |
 | `PREFIX.phenotypes.longitudinal.json` | [`summit sumstats longitudinal`](Longitudinal-traits.md) |
+| `OUT.survival.json` | [`summit fit survival`](Event-times.md) |
 | `OUT.matrix.json` | [`summit ldmatrix`](LD-matrices.md) |
 | `OUT.finemap.json` | [`summit finemap`](Fine-mapping.md) |
 | `OUT.ldregions`, a directory, and `OUT.local.json` | [`summit ldmatrix local` and `summit fit local`](Local-genetic-correlation.md) |

@@ -39,6 +39,7 @@ the previous form ([below](#options-of-the-previous-form)).
 | `--covar FILE` | covariate table, `FID IID` then one column per covariate; `summit sumstats` also accepts `IID` alone |
 | `--readings FILE` | repeated readings, one row per reading with `FID IID`, the time and one column per trait ([Longitudinal traits](Longitudinal-traits.md)) |
 | `--time NAME`, `--source NAME` | columns of `--readings` with the time and the source of each reading |
+| `--strata NAME`, `--risk-groups K`, `--ties` | with the keyword `survival`, the baseline hazards and the handling of tied times in the null model of an event-time trait ([Event times](Event-times.md)) |
 | `--annotations FILE`, `--masks FILE` | variant, gene and class of each rare variant, and the classes of each mask ([Rare variants](Rare-variants.md)) |
 | `--max-af LIST`, `--mask NAME` | largest minor-allele frequencies of the sets of rare variants, and the masks to use in `summit fit genes` |
 | `--contexts FILE` | context table, `FID IID` then one column per context, an exposure such as age, sex or a treatment |

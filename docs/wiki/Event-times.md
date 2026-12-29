@@ -8,6 +8,9 @@ heritability of each event time on scales with a stated meaning, and estimates f
 which of them applies. The status is experimental. The method has been evaluated in simulations only, and
 its results should be compared with a second cohort.
 
+These commands are not yet part of a numbered version and need an
+[installation from source](Installation.md#install-from-source).
+
 | Command | Output |
 |---|---|
 | `summit sumstats survival` | the Cox score test of each event-time trait, and the summary statistics of the traits from which heritability and genetic correlation are estimated, in one pass over the genotypes |
