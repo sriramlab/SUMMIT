@@ -22,7 +22,7 @@ from ..core import variants as core_variants
 from ..core.genotype import canonical_chromosome, chromosome_group
 from ..core.jackknife import delete_one_se
 from ..core.log import RunLog
-from ..core.model import Model, model_path, read_model
+from ..core.model import Model, given_model, read_model
 from ..finemap import statistics as sources_mod
 from ..gwas import bundle as bundle_mod
 from ..gwas.bundle import Bundle, parse_trait_spec
@@ -120,9 +120,9 @@ def adjusted(path: str, text: str, log=None) -> Factors:
 
 
 def read_factors(path: str) -> Factors:
-    m: Model = read_model(model_path(path) if not os.path.isfile(path) else path)
+    m: Model = read_model(given_model(path))
     if m.keywords != ["factor"] or "loading" not in m.groups:
-        raise FactorError(f"{path} is not a model of summit fit factor")
+        raise FactorError(f"{path} is not a model of summit fit factor; a genetic covariance matrix goes with --adjust")
     def array(name, theta, fill=np.nan):
         values = m.groups[name].values(theta)
         return np.where(np.isfinite(values), values, fill)
@@ -311,7 +311,7 @@ class Sources:
 
 # ------------------------------------------------------------------------------------------------------- the run
 def run_gwas(args) -> None:
-    factors = adjusted(args.model, args.adjust) if args.adjust else read_factors(args.factor)
+    factors = adjusted(args.model, args.adjust) if args.adjust else read_factors(args.model)
     leave = core_cli.split_list(args.leave_out) or []
     absent = [t for t in leave if t not in factors.traits]
     if absent:
@@ -396,7 +396,7 @@ def run_gwas(args) -> None:
                 effect_allele="A1 of variants.tsv", covariates=[], logistic=None, **entry["fields"],
                 columns={"P_WITHOUT_ONE": {"array": "p_without_one"}, "WITHOUT": {"array": "without", "labels": factors.traits},
                          "P_HETEROGENEITY": {"array": "p_heterogeneity"}} if factors.tested else {},
-                factor={"model": os.path.basename(args.model if args.adjust else args.factor), "traits": factors.traits, "left_out": leave, "adjust": args.adjust,
+                factor={"model": os.path.basename(args.model), "traits": factors.traits, "left_out": leave, "adjust": args.adjust,
                         "effects": "per copy of A1" if s.per_allele else "per standard deviation of the genotype",
                         "weights": {name: dict(zip(factors.traits, map(float, full[:, f]))) for f, name in enumerate(names)}}))
         b = Bundle(final)

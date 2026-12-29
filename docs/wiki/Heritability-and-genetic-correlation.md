@@ -19,6 +19,7 @@ the other models in the table.
 | `binary gxe` | liability-scale G×E by PCGC | experimental | [Generalized G×E PCGC](Generalized-GxE-PCGC.md) |
 | `quantile` | genetic correlations among 11 phenotypes derived from the ranks of a trait | validated | [Quantile genetics](Quantile-genetics.md) |
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, and their correlation | experimental | [Longitudinal traits](Longitudinal-traits.md) |
+| `survival` | heritability of event times under a liability-threshold model, under proportional hazards, and under a model fitted to the event times | experimental | [Event times](Event-times.md) |
 | `genes` | variance and genetic correlations that rare variants explain gene by gene, from the output of `summit sumstats genes` | experimental | [Rare variants](Rare-variants.md) |
 | `local` | h² and rg in every region of the genome, from summary statistics and the LD matrices of `summit ldmatrix local` | experimental | [Local genetic correlation](Local-genetic-correlation.md) |
 | `factor` | factors behind the genetic covariance matrix of several traits | experimental | [Factor models](Factor-models.md) |
@@ -26,7 +27,7 @@ the other models in the table.
 | `ancestry` | rg between the effects of alleles inherited from different source populations; `--step test` tests for variance tagged by local ancestry beyond the SNPs | experimental | [Local ancestry](Local-ancestry.md), [Admixed samples, details](SUMMIT-MIX-details.md) |
 
 PCGC is phenotype-correlation genotype-correlation regression. The experimental models have been evaluated in
-simulations only. SUMMIT refuses `gxe` with `relatives` or `ancestry`, whose models it does not define, and
+simulations only, except `factor`, which has also been evaluated with published summary statistics. SUMMIT refuses `gxe` with `relatives` or `ancestry`, whose models it does not define, and
 `quantile` with `binary`, because ranks of a 0/1 trait are not defined.
 
 ## Inputs

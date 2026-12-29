@@ -34,15 +34,15 @@ def _fit(ctx: Context) -> list[Call]:
 
 keyword("genes", "rare variants, gene by gene: burden tests and the variance they explain", rank=10)
 
-NOTE = "checked in simulations and against known genes; compare with a second cohort before relying on it"
+NOTE = "evaluated in simulations and against known genes; compare with a second cohort before relying on it"
 for words in ("genes", "binary genes"):
     route("sumstats", words, {
         "": Step(("genes", "sumstats"), "burden tests of every gene, mask and frequency limit, and sums over pairs of people "
                                         "with different variants of the gene (OUT.genes)",
-                 {n: None for n in SUMSTATS if n != "out"}, ("geno", "pheno", "annotations", "out"), build=_sumstats)},
+                 {n: None for n in SUMSTATS if n != "out"}, ("geno", "pheno", "annotations", "out"), build=_sumstats, parser="genes.cli:sumstats")},
           status=EXPERIMENTAL, note=NOTE)
 route("fit", "genes", {
     "": Step(("genes", "fit"), "variance explained by the burdens of rare variants (OUT.results.tsv) and, with "
                                    "--matrix, the correlation of the genes' effects on two traits (OUT.rg.tsv)",
-             {n: None for n in FIT if n != "out"}, ("sumstats", "out"), build=_fit, results=("{out}.results.tsv",))},
+             {n: None for n in FIT if n != "out"}, ("sumstats", "out"), build=_fit, results=("{out}.results.tsv",), parser="genes.cli:fit")},
       status=EXPERIMENTAL, note=NOTE)

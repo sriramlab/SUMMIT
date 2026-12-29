@@ -38,4 +38,4 @@ EPISTASIS_STEPS = {name: Step(("epistasis", name), text, _epistasis_options(name
 
 command("epistasis", "tests of gene-by-gene interaction", rank=7, legacy_words=tuple(EPISTASIS_STEPS))
 route("epistasis", "", EPISTASIS_STEPS, status=EXPERIMENTAL,
-      note="genotype-by-genotype interaction tests; checked in simulations only")
+      note="genotype-by-genotype interaction tests; evaluated in simulations only")

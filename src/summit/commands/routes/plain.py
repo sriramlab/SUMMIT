@@ -153,7 +153,7 @@ def _fit_from_genotypes(ctx: Context) -> list[Call]:
 
 
 
-SIM = "checked in simulations only"
+SIM = "evaluated in simulations only"
 
 command("sumstats", "GWAS summary statistics from genotypes and phenotypes", rank=1,
         handler="summit.commands.sumstats:main")

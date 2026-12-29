@@ -17,7 +17,7 @@ from ..core import cli as core_cli
 from ..core import io as core_io
 from ..core.jackknife import block_contributions, delete_one_se
 from ..core.log import RunLog
-from ..core.model import Model, identifier, matrix_group, model_path, read_model, unique_identifiers, write_model, Group
+from ..core.model import Model, given_model, identifier, matrix_group, model_path, read_model, unique_identifiers, write_model, Group
 from . import model as factor_model
 from .model import Design, FactorError
 
@@ -59,7 +59,7 @@ class Matrix:
 
 
 def read_matrix(path: str, wanted=None, least: int = 3) -> Matrix:
-    source = read_model(path)
+    source = read_model(given_model(path))
     name, group = source.genetic_covariance()
     if len(group.axes) != 2 or group.axes[0] != group.axes[1]:
         raise FactorError(f"{path}: {name} is not a matrix over one set of traits")
@@ -345,6 +345,7 @@ def report(s: Solution, row: dict, log) -> None:
 
 def run_fit(args) -> None:
     low, high = number_range(args.factors) if args.factors else (0, 0)
+    args.model = str(given_model(args.model))
     paths = {name: args.out + suffix for name, suffix in OUTPUTS.items()}
     paths["model"] = str(model_path(args.out))
     if high > low:

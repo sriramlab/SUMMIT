@@ -319,7 +319,7 @@ def run(setup: Setup, opts: Options, outputs: Outputs, log=None, progress_every:
             families_mod.calibrate_and_refit(
                 families_mod.ScoreBlock(setup, models, opts, dense, slot, car_ptr, car_idx, car_val, mis_ptr, mis_idx,
                                         mean_x, f, maf_l, U, safe_I, cx, valid, inside, z, p, np.arange(b) + j0 - first,
-                                        np.zeros_like(valid), (nobs_t[:, L_idx], s_t[:, L_idx], ss_t[:, L_idx]),
+                                        np.zeros_like(valid),
                                         families_mod.unexplained_share(np, xPx, centered, nobs_t, rank - lost)[:, L_idx]),
                 outputs.refits[family.name], stats_out, timing)
             sgn = np.where(f, -1.0, 1.0)[:, None]

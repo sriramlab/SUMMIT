@@ -31,6 +31,11 @@ saddlepoint P values when the normal P value is below 0.05 and Firth-penalized o
 The linear estimates of a 0/1 trait are kept as well, since heritability and genetic correlation are estimated from
 them.
 
+With the keyword survival, every column NAME of the phenotype table that has a column NAME_time is an event-time trait.
+NAME is 1 for an event and 0 for none, NAME_time is the time of the event or the end of follow-up, and the optional
+NAME_entry is the time from which the person was followed. Each variant gets the score test of the Cox model, and
+`summit fit survival` estimates the heritability of the event times.
+
 With --loco, each variant is also tested on the trait less what the variants of the other chromosomes predict
 (summit pgs loco), which leaves less noise and so gives more power. These results go to PREFIX.loco.sumstats/, to report
 associations from. PREFIX.sumstats/ keeps the least-squares statistics, from which heritability and genetic correlation
@@ -46,6 +51,7 @@ were made from the same inputs and options, and joins them into PREFIX.sumstats,
 examples:
   summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out out/gwas
   summit sumstats binary --geno data/chr1-22 --pheno diseases.tsv --covar covar.tsv --out out/diseases --text
+  summit sumstats survival --geno data/chr1-22 --pheno events.tsv --covar covar.tsv --out out/events
   summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --out out/gwas --part 3/10
   summit sumstats --merge --out out/gwas
   summit sumstats --geno data/chr1-22 --pheno pheno.tsv --covar covar.tsv --loco out/pred --out out/gwas
@@ -54,10 +60,11 @@ examples:
 
 def build_parser(show_all: bool = False) -> argparse.ArgumentParser:
     hidden = (lambda text: text) if show_all else (lambda text: argparse.SUPPRESS)
+    others = [words[0] for _, words in registry.routes("sumstats") if len(words) == 1 and words[0] not in NATIVE]
     parser = argparse.ArgumentParser(
-        prog="summit sumstats [binary]", description=DESCRIPTION,
+        prog="summit sumstats [binary] [survival]", description=DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="--help-all lists every option. The keywords gxe, quantile, relatives and ancestry make other kinds of "
+        epilog=f"--help-all lists every option. The keywords {', '.join(others[:-1])} and {others[-1]} make other kinds of "
                "summary statistics; see summit sumstats KEYWORD --help.")
     core_cli.add_cohort_options(parser, hidden)
     parser.add_argument("--loco", metavar="PREFIX",

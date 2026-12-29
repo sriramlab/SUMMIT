@@ -560,10 +560,10 @@ def _allele_weights(n0, n1, n2) -> tuple[np.ndarray, np.ndarray]:
 def saddlepoint_p(law: ResidualLaw, z: np.ndarray, n0: np.ndarray, n1: np.ndarray, n2: np.ndarray,
                   edgeworth: float = EDGEWORTH) -> np.ndarray:
     """Two-sided P values of scores z, in standard deviations of the score, from the saddlepoint approximation to the law
-    that the score has when alleles fall on people at random (Lugannani and Rice's form). The caller chooses the standard
-    deviation; this law gives the shape. Where the law is so near the normal one that its
-    third and fourth cumulants change the P value by less than `edgeworth` of itself, the value is the normal one with
-    those terms. NaN where the approximation fails; the caller keeps a normal P value there."""
+    that the score has when alleles fall on people at random (Barndorff-Nielsen's formula). The caller chooses the standard
+    deviation; this law gives the shape. Where the law is so near the normal one that its third and fourth cumulants change the
+    P value by less than `edgeworth` of itself, the value is the normal one with those terms. NaN where the approximation
+    fails; the caller keeps a normal P value there."""
     z = np.asarray(z, dtype=float)
     counts, weights = _allele_weights(n0, n1, n2)
     centre = (counts * weights).sum(axis=-1) * law.mean                        # 0 when the residuals sum to 0

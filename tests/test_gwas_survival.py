@@ -407,8 +407,11 @@ def test_conversions_recover_the_models():
     assert record["p_liability"] < 1e-3 and record["p_hazards"] > 0.01
     assert rows["h2_fitted"]["estimate"] == pytest.approx(target, rel=0.12) and record["risk_share_low"] < target * 1.1
     assert rows["h2_liability"]["estimate"] > 1.08 * target                # the liability figure is not the answer here
-    for name in ("h2_residual", "h2_liability", "h2_hazards", "log_hazard_variance", "h2_fitted"):
+    for name in ("h2_residual", "h2_liability", "h2_hazards", "log_hazard_variance"):
         assert 0 < rows[name]["se"] < 0.2 * abs(rows[name]["estimate"])
+    fitted = rows["h2_fitted"]                                            # an interval and no standard error
+    assert np.isnan(fitted["se"]) and fitted["ci_low"] < 1.05 * target and fitted["ci_high"] > 0.95 * target
+    assert 0.02 < fitted["ci_high"] - fitted["ci_low"] < 0.06
 
 
 def test_missing_earlier_events_are_reported():
@@ -480,7 +483,7 @@ def test_fit_survival_writes_the_scales(cohort, capsys):
         h = rows.loc["h2_residual", "estimate"]
         assert rows.loc["h2_liability", "estimate"] == pytest.approx(h * A[-1], rel=1e-5)
         point = rows.loc["h2_hazards", "estimate"]
-        assert h * results.at(A, point) == pytest.approx(point, rel=1e-3)                    # h2 = risk share there
+        assert h * np.interp(point, results.FINE, A) == pytest.approx(point, rel=1e-3)       # h2 = risk share there
         assert rows.loc["log_hazard_variance", "estimate"] == pytest.approx(survival.EULER * point / (1 - point), rel=1e-5)
         assert 0 <= rows.loc["risk_share", "ci_low"] <= rows.loc["risk_share", "estimate"] <= rows.loc["risk_share", "ci_high"] <= 1
         assert rows.loc["h2_residual", "se"] > 0 and 0 <= rows.loc["test_fit", "p"] <= 1
@@ -629,8 +632,7 @@ def test_pgen_input_gives_the_same_scores(data):
 
 def test_device_pass_gives_the_same_scores(data, monkeypatch):
     """The pass that runs on a GPU, here on the host: the same scores and the same variance of the tail law, with a covariate
-    that the genotypes of some variants predict. Its tail P values take the genotype counts from the allele frequency, so
-    they differ a little in the shape of the law."""
+    that the genotypes of some variants predict."""
     from summit.gwas import families as families_mod
     from summit.gwas import run as gwas_run
 
@@ -649,8 +651,8 @@ def test_device_pass_gives_the_same_scores(data, monkeypatch):
         vv, jj = np.nonzero(self._triggered(block.valid, block.z, block.opts) & ~block.calibrated)
         for v, j in zip(vv, jj):
             if block.inside[v]:
-                spread = self._spreads(block, np.array([v]), block.models.extra["tail"][j])[0, 0]
-                seen[current[0]][int(block.output[v]), int(j)] = (float(block.unexplained[v, j]), float(spread))
+                moments = self._moments(block, np.array([v]), block.models.extra["tail"][j])
+                seen[current[0]][int(block.output[v]), int(j)] = (float(block.unexplained[v, j]), *np.concatenate(moments, axis=1)[0])
         return calibrate(self, block)
 
     monkeypatch.setattr(families_mod.Survival, "calibrate", recording)
@@ -671,7 +673,7 @@ def test_device_pass_gives_the_same_scores(data, monkeypatch):
         np.testing.assert_allclose(a[np.isfinite(b)], b[np.isfinite(b)], rtol=1e-6, atol=1e-6 * np.nanmax(np.abs(b)))
     # the two factors of the variance of the tail law, pair by pair: the share that the covariates leave of the allele count
     # (well below 1 for the variants behind the covariate, and different between the two traits, whose people differ) and
-    # the spread of the allele count under the weights of the trait
+    # the sums over the people under the weights of the trait
     assert seen["host"].keys() == seen["device"].keys() and len(seen["host"]) > 20
     keys = sorted(seen["host"])
     host, device = (np.array([seen[which][key] for key in keys]) for which in ("host", "device"))
@@ -681,54 +683,101 @@ def test_device_pass_gives_the_same_scores(data, monkeypatch):
     assert both and max(abs(seen["host"][v, 0][0] - seen["host"][v, 1][0]) for v in both) > 1e-4
     a, b = (np.asarray(run.array("survival_p"), float) for run in (got, cpu))
     z = np.abs(np.asarray(cpu.array("survival_z"), float))
-    far, near = np.isfinite(b) & (z > 2.0), np.isfinite(b) & (z < 1.9)
-    assert far.sum() > 20 and got.manifest["summary"]["survival_spa"] == cpu.manifest["summary"]["survival_spa"] == len(keys)
-    np.testing.assert_allclose(np.log(a[far]), np.log(b[far]), atol=0.02)
-    np.testing.assert_allclose(a[near], b[near], rtol=1e-6)
+    assert (z > 2.0).sum() > 20 and got.manifest["summary"]["survival_spa"] == cpu.manifest["summary"]["survival_spa"] == len(keys)
+    np.testing.assert_allclose(a, b, rtol=1e-6)
 
 
-def test_risk_share_is_never_below_the_heritability_it_gives():
-    from summit.gwas import survival_results as results
-
-    A = np.linspace(8.0, 4.0, results.FINE.size)                    # a conversion that falls with the risk share
-    raised = results.admissible_share(0.05, 0.02, A)                # 0.02 x 7.8 = 0.156 is more than 0.05
-    assert raised > 0.05 and 0.02 * results.at(A, raised) <= raised
-    assert 0.02 * results.at(A, raised - 2e-3) > raised - 2e-3      # and it is the first such risk share
-    assert results.admissible_share(0.9, 0.02, A) == 0.9 and results.admissible_share(0.05, -0.01, A) == 0.05
-    assert results.admissible_share(0.5, 0.5, A) == 1.0             # no risk share holds a heritability above 1
-
-
-def test_fit_test_counts_what_is_free_at_the_fitted_point():
-    """The criterion of the thirds is referred to chi-square with 1 degree of freedom inside the allowed range, 2 on an
-    edge of it (proportional hazards, or risk share 1) and 3 when the thirds show no positive heritability."""
+def test_risk_share_fit_against_a_direct_search():
+    """The estimates, the statistics and the intervals of fit_share against a search over a grid of both quantities."""
     from summit.gwas import survival_results as results
 
     s = results.FINE
-    A = np.array([6.0 - 2.0 * s, 5.0 + 0.0 * s, 4.0 + 3.0 * s])         # three thirds that change differently with s
-    c, V = 1.0 / A, np.eye(3) * 1e-6
-    j = int(np.searchsorted(s, 0.6))
-    inside = results.fit_thirds(0.2 * c[:, j], V, A)                    # heritability 0.2 at risk share 0.6
-    assert inside["fit_df"] == 1 and abs(inside["risk_share"] - 0.6) < 0.01 and inside["criterion"] < 1e-6
-    none = results.fit_thirds(np.array([-2e-3, -1e-3, -3e-3]), V, A)    # no positive heritability: every s fits alike
-    assert none["fit_df"] == 3 and none["h2_thirds"] == 0.0 and none["p_hazards"] == 1.0 and not none["informative"]
-    np.testing.assert_allclose([none["criterion"], none["p_fit"]], [14.0, stats.chi2.sf(14.0, 3)])
+    A, A_thirds = 9.0 - 3.0 * s, np.array([26.0 - 14.0 * s, 24.0 - 4.0 * s, 20.0 + 10.0 * s])
+    V = 4e-6 * (np.eye(3) + 0.2)
+    rng = np.random.default_rng(3)
+    grid = np.linspace(-0.05, 1.0, 4201)
+    points = set()
+    for share, h2 in ((0.2, 0.2), (0.6, 0.15), (1.0, 0.3), (0.3, 0.25), (1.0, 0.1), (0.25, 0.25)):
+        thirds = rng.multivariate_normal([h2 / np.interp(share, s, a) for a in A_thirds], V)
+        h = h2 / np.interp(share, s, A) + 1e-3 * rng.normal()
+        got = results.fit_share(h, 1e-6, A, thirds, V, A_thirds)
+        c = 1.0 / A_thirds
+        W = np.linalg.inv(V)
+        level = np.array([np.linalg.lstsq(np.linalg.cholesky(W).T @ c[:, [f]], np.linalg.cholesky(W).T @ thirds, rcond=None)[0][0]
+                          for f in range(s.size)])
+        level = np.maximum(level, 0.0)
+        r = thirds[:, None] - level * c
+        J = np.einsum("kf,kl,lf->f", r, W, r)[None] + (h - grid[:, None] / A) ** 2 / 1e-6
+        J = np.where(grid[:, None] <= s, J, np.inf)
+        least = J.min()
+        assert got["test_fit"] <= least + 1e-9 and got["test_fit"] == pytest.approx(least, abs=0.05)
+        inside = J <= got["test_fit"] + results.CHI2_95
+        shares, values = s[inside.any(axis=0)], grid[inside.any(axis=1)]
+        assert got["risk_share_low"] == pytest.approx(shares.min(), abs=0.002) and got["risk_share_high"] == pytest.approx(shares.max(), abs=0.002)
+        assert got["h2_fitted_low"] == pytest.approx(values.min(), abs=0.001) and got["h2_fitted_high"] == pytest.approx(values.max(), abs=0.001)
+        assert got["h2_fitted_low"] <= got["h2_fitted"] <= got["h2_fitted_high"] and got["h2_fitted"] <= got["risk_share"]
+        assert got["test_liability"] == pytest.approx(J[:, -1].min() - least, abs=0.05)
+        on_edge = [J[int(np.argmin(np.abs(grid - x))), f] for f, x in enumerate(s) if J[int(np.argmin(np.abs(grid - x))), f] < np.inf]
+        assert got["test_hazards"] == pytest.approx(min(on_edge) - least, abs=0.35)
+        for name in ("hazards", "liability"):
+            t = got[f"test_{name}"]
+            assert got[f"p_{name}"] == pytest.approx(0.5 * stats.chi2.sf(t, 1) if t > 0 else 1.0)
+        points.add(got["fit_df"])
+    assert points == {1, 2}
+
+
+def test_fit_test_counts_what_is_free_at_the_fitted_point():
+    """Four heritabilities less the free quantities: chi-square with 1 degree of freedom inside the allowed range, 2 on an
+    edge of it (proportional hazards, or risk share 1), 3 at the corner of both."""
+    from summit.gwas import survival_results as results
+
+    s = results.FINE
+    A, A_thirds = 6.0 - 2.0 * s, np.array([6.0 - 2.0 * s, 5.0 + 0.0 * s, 4.0 + 3.0 * s])
+    c, V = 1.0 / A_thirds, np.eye(3) * 1e-6
+
+    def fit(share, h2, thirds=None):
+        f = int(np.searchsorted(s, share))
+        return results.fit_share(h2 / A[f], 1e-6, A, h2 * c[:, f] if thirds is None else thirds, V, A_thirds)
+
+    inside = fit(0.6, 0.2)
+    assert inside["fit_df"] == 1 and abs(inside["risk_share"] - 0.6) < 0.01 and inside["test_fit"] < 1e-4
+    assert inside["h2_fitted"] == pytest.approx(0.2, abs=1e-3) and inside["informative"]
     # thirds that go on changing as they do towards s = 1: the fit stops at the liability model
-    beyond = 0.2 * (c[:, -1] + 0.5 * (c[:, -1] - c[:, int(np.searchsorted(s, 0.8))]))
-    edge = results.fit_thirds(beyond, V, A)
-    assert edge["fit_df"] == 2 and edge["risk_share"] == 1.0 and 0 < edge["h2_thirds"] < 1 and edge["p_liability"] == 1.0
-    np.testing.assert_allclose(edge["p_fit"], stats.chi2.sf(edge["criterion"], 2))
-    # a heritability above the risk share that fits best: the fit stops where the two are equal
-    over = results.fit_thirds(0.3 * c[:, int(np.searchsorted(s, 0.2))], V, A)
-    assert over["fit_df"] == 2 and over["h2_thirds"] == over["risk_share"] < 1.0 and over["criterion"] > 0
-    np.testing.assert_allclose(over["p_fit"], stats.chi2.sf(over["criterion"], 2))
-    assert [x["fit_point"] for x in (inside, none, edge, over)] == ["inside", "none", "edge", "edge"]
-    # thirds above what a heritability of 1 gives at risk share 1: the corner of the range, where nothing is free
-    corner = results.fit_thirds(1.2 * c[:, -1], V, A)
-    assert corner["fit_point"] == "corner" and corner["fit_df"] == 3 and corner["risk_share"] == corner["h2_thirds"] == 1.0
-    np.testing.assert_allclose(corner["p_fit"], stats.chi2.sf(corner["criterion"], 3))
-    # two thirds and two free quantities leave nothing to test: the reference keeps 1 degree of freedom
-    two = results.fit_thirds(0.2 * c[:2, j], V[:2, :2], A[:2])
-    assert two["fit_df"] == 1 and two["criterion"] < 1e-6 and two["p_fit"] > 0.99
+    edge = fit(1.0, 0.2, 0.2 * (c[:, -1] + 0.5 * (c[:, -1] - c[:, int(np.searchsorted(s, 0.8))])))
+    assert edge["fit_df"] == 2 and edge["risk_share"] == 1.0 and edge["test_liability"] == 0.0 and edge["p_liability"] == 1.0
+    np.testing.assert_allclose(edge["p_fit"], stats.chi2.sf(edge["test_fit"], 2))
+    # thirds that favor a risk share below the heritability of the trait: the fit stops near where the two are equal
+    over = fit(0.2, 0.3)
+    assert over["fit_df"] == 2 and over["h2_fitted"] == pytest.approx(over["risk_share"], abs=1e-3) and 0.2 < over["risk_share"] < 0.31
+    assert over["test_hazards"] == 0.0 and over["p_hazards"] == 1.0 and over["test_fit"] > 0
+    # a heritability above 1 at every risk share: the corner of the range
+    corner = fit(1.0, 1.2)
+    assert corner["fit_df"] == 3 and corner["risk_share"] == corner["h2_fitted"] == 1.0
+    # no positive heritability: every risk share fits alike, and none is reported
+    assert fit(0.5, 0.2, np.array([-2e-3, -1e-3, -3e-3])) is None and fit(0.5, -0.1, np.full(3, 0.01)) is None
+
+
+def test_model_tests_and_intervals_hold_their_level():
+    """Draws at proportional hazards, at the liability model and between them: the tests reject a true model about 1 time in 20
+    or less, the fit test about 1 time in 20, and the intervals hold the truth."""
+    from summit.gwas import survival_results as results
+
+    s = results.FINE
+    A, A_thirds = 9.0 - 3.0 * s, np.array([26.0 - 14.0 * s, 24.0 - 4.0 * s, 20.0 + 10.0 * s])
+    V = 2.5e-6 * (np.eye(3) + 0.1)
+    rng = np.random.default_rng(8)
+    for share, h2 in ((0.25, 0.25), (0.55, 0.25), (1.0, 0.25)):
+        f = int(np.searchsorted(s, share))
+        fits = [results.fit_share(h2 / A[f] + 2e-3 * rng.normal(), 4e-6, A, rng.multivariate_normal(h2 / A_thirds[:, f], V), V, A_thirds)
+                for _ in range(600)]
+        rate = lambda key: np.mean([x[key] < 0.05 for x in fits])
+        assert 0.02 < rate("p_fit") < 0.085
+        assert np.mean([x["risk_share_low"] - 1e-9 <= s[f] <= x["risk_share_high"] + 1e-9 for x in fits]) > 0.92
+        assert np.mean([x["h2_fitted_low"] <= h2 <= x["h2_fitted_high"] for x in fits]) > 0.92
+        if share == h2:
+            assert rate("p_hazards") < 0.085 and rate("p_liability") > 0.5
+        if share == 1.0:
+            assert rate("p_liability") < 0.085 and rate("p_hazards") > 0.5
 
 
 def test_profile_limits():

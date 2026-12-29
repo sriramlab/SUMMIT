@@ -322,7 +322,7 @@ def _index(gwas, bundle, name="F"):
 @pytest.mark.parametrize("which", ["plain", "pairs"])
 def test_the_statistics_are_those_of_a_gwas_of_the_index(gwas, tmp_path, which, capsys):
     tmp = gwas["tmp"]
-    _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", tmp / f"{which}.sumstats", "--out", tmp_path / "s", "--quiet", "--text")
+    _run("factor", "sumstats", "--model", tmp / "f", "--sumstats", tmp / f"{which}.sumstats", "--out", tmp_path / "s", "--quiet", "--text")
     ours = Bundle(tmp_path / "s.sumstats")
     gwas["people"].assign(F=_index(gwas, ours)).to_csv(tmp_path / "index.tsv", sep="\t", index=False)
     run_sumstats(**gwas["base"], pheno=str(tmp_path / "index.tsv"), out=str(tmp_path / "i"),
@@ -352,7 +352,7 @@ def test_after_whole_genome_predictors(gwas, tmp_path):
     tmp = gwas["tmp"]
     run_loco(geno=gwas["base"]["geno"], covar=gwas["base"]["covar"], pheno=str(tmp / "pheno.tsv"), out=str(tmp_path / "p"), quiet=True, pairs=str(tmp / "pairs.tsv"))
     run_sumstats(**gwas["base"], pheno=str(tmp / "pheno.tsv"), out=str(tmp_path / "g"), predictors=str(tmp_path / "p"))
-    _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", tmp_path / "g.loco.sumstats", "--out", tmp_path / "s", "--quiet")
+    _run("factor", "sumstats", "--model", tmp / "f", "--sumstats", tmp_path / "g.loco.sumstats", "--out", tmp_path / "s", "--quiet")
     source, ours = Bundle(tmp_path / "g.loco.sumstats"), Bundle(tmp_path / "s.sumstats")
     # The variance of the statistic of a chromosome: w' of what the predictors leave of the traits, w.
     w = np.array([ours.manifest["factor"]["weights"]["F"][t] for t in gwas["names"]])
@@ -377,7 +377,7 @@ def test_after_whole_genome_predictors(gwas, tmp_path):
 def test_text_tables_and_variants_that_lack_a_trait(gwas, tmp_path):
     tmp = gwas["tmp"]
     whole = tmp_path / "whole"
-    _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", tmp / "plain.sumstats", "--out", whole, "--quiet")
+    _run("factor", "sumstats", "--model", tmp / "f", "--sumstats", tmp / "plain.sumstats", "--out", whole, "--quiet")
     files = {}
     for name in gwas["names"]:
         frame = Bundle(tmp / "plain.sumstats").linear_frame(name)
@@ -391,27 +391,27 @@ def test_text_tables_and_variants_that_lack_a_trait(gwas, tmp_path):
     e = e + e.transpose(0, 2, 1)
     write_matrix(tmp_path / "g.model.npz", gwas["names"], G, G + (e - e.mean(0)) / 7, np.array(Bundle(tmp / "plain.sumstats").array("overlap_c")))
     _run("factor", "fit", "--model", tmp_path / "g.model.npz", "--factor", "F=a,b,c,d", "--out", tmp_path / "f", "--quiet")
-    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", *(f"{n}={p}" for n, p in files.items()), "--out", tmp_path / "t", "--quiet", "--keep-ambiguous")
+    _run("factor", "sumstats", "--model", tmp_path / "f", "--sumstats", *(f"{n}={p}" for n, p in files.items()), "--out", tmp_path / "t", "--quiet", "--keep-ambiguous")
     a, b = Bundle(tmp_path / "t.sumstats"), Bundle(str(whole) + ".sumstats")
     za, zb = (np.asarray(x.array("beta")[0] / x.array("se")[0], float) for x in (a, b))
     assert np.isfinite(za).all() and np.corrcoef(za[20:], zb[20:])[0, 1] > 0.9999
     np.testing.assert_allclose(za[20:], zb[20:], atol=0.05 + 0.02 * np.abs(zb[20:]).max())
     # A summit sumstats output together with text tables: one scale, the variants of the first file.
-    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "acd"), f"b={files['b']}", "--out", tmp_path / "x",
+    _run("factor", "sumstats", "--model", tmp_path / "f", "--sumstats", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "acd"), f"b={files['b']}", "--out", tmp_path / "x",
          "--quiet", "--keep-ambiguous")
-    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", tmp / "plain.sumstats", "--out", tmp_path / "one", "--quiet")
+    _run("factor", "sumstats", "--model", tmp_path / "f", "--sumstats", tmp / "plain.sumstats", "--out", tmp_path / "one", "--quiet")
     mixed, direct = Bundle(tmp_path / "x.sumstats"), Bundle(tmp_path / "one.sumstats")
     np.testing.assert_allclose(mixed.array("beta")[0, 20:], direct.array("beta")[0, 20:], rtol=0.02, atol=1e-3)
     np.testing.assert_allclose(mixed.array("se")[0, 20:], direct.array("se")[0, 20:], rtol=0.01)
     assert mixed.manifest["factor"]["effects"] == "per copy of A1" and a.manifest["factor"]["effects"] == "per standard deviation of the genotype"
-    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", f"b={files['b']}", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "acd"), "--out", tmp_path / "y",
+    _run("factor", "sumstats", "--model", tmp_path / "f", "--sumstats", f"b={files['b']}", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "acd"), "--out", tmp_path / "y",
          "--quiet", "--keep-ambiguous")
     turned = Bundle(tmp_path / "y.sumstats")
     assert len(turned.variants) == len(direct.variants) - 20 and turned.variants.SNP[0] != direct.variants.SNP[20]
     joined = turned.frame("F").set_index("SNP").Z.reindex(direct.variants.SNP[20:]).to_numpy()
     np.testing.assert_allclose(-joined, mixed.frame("F").Z.to_numpy()[20:], atol=5e-3)
     left_out = tmp_path / "nob"
-    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", *(f"{n}={p}" for n, p in files.items() if n != "b"), "--leave-out", "b", "--out", left_out,
+    _run("factor", "sumstats", "--model", tmp_path / "f", "--sumstats", *(f"{n}={p}" for n, p in files.items() if n != "b"), "--leave-out", "b", "--out", left_out,
          "--quiet", "--keep-ambiguous")
     zc = np.asarray(Bundle(str(left_out) + ".sumstats").array("beta")[0] / Bundle(str(left_out) + ".sumstats").array("se")[0], float)
     np.testing.assert_allclose(za[:20], zc[:20], atol=0.02)
@@ -436,7 +436,7 @@ def test_the_routes_from_summary_statistics_to_factors(tmp_path, capsys):
     assert (loadings.F > 0.75).all() and len(loadings) == 4
     model = read_model(tmp_path / "f.pairs.model.npz")
     np.testing.assert_allclose(model.extra["overlap_covariance"], np.array(Bundle(tmp_path / "gw.sumstats").array("overlap_c")), atol=1e-6)
-    _run("sumstats", "factor", "--factor", tmp_path / "f", "--sumstats", tmp_path / "gw.sumstats", "--out", tmp_path / "s", "--quiet")
+    _run("sumstats", "factor", "--model", tmp_path / "f", "--sumstats", tmp_path / "gw.sumstats", "--out", tmp_path / "s", "--quiet")
     _run("fit", "--sumstats", f"{tmp_path / 's.sumstats'}:F", "--ldscores", tmp_path / "ld", "--njack", 25, "--out", tmp_path / "h", "--quiet")
     # The factor of the matrix again, with the matrix as it is, and three of the traits.
     _run("fit", "factor", "--model", tmp_path / "f.pairs.model.npz", "--factors", "1", "--trait", "a,b,c", "--out", tmp_path / "e", "--quiet")
@@ -475,8 +475,8 @@ def test_one_trait_given_others(gwas, tmp_path, capsys):
     assert np.isnan(beta[:30]).all() and np.isfinite(beta[30:]).all() and (np.array(Bundle(tmp_path / "m.sumstats").array("n")[0, :30]) == 0).all()
     assert "P_WITHOUT_ONE" not in ours.frame("rest") and "WITHOUT" not in pd.read_csv(tmp_path / "r.hits.tsv", sep="\t")
     _run("report", ours.path)
-    for argv, message in ((["--adjust", "a=a,b"], "with a new NAME"), (["--adjust", "x=a"], "NAME=TRAIT,OTHER"), (["--adjust", "x=a,q"], "no trait q"), ([], "needs --sumstats"),
-                          (["--adjust", "x=a,b", "--factor", tmp / "f"], "needs --sumstats"), (["--adjust", "x=a,b", "--leave-out", "b"], "--leave-out goes with")):
+    for argv, message in ((["--adjust", "a=a,b"], "with a new NAME"), (["--adjust", "x=a"], "NAME=TRAIT,OTHER"), (["--adjust", "x=a,q"], "no trait q"), ([], "a genetic covariance matrix goes with --adjust"),
+                          (["--adjust", "x=a,b", "--leave-out", "b"], "--leave-out goes with")):
         _run(*run, *argv, "--out", tmp_path / "z", status=2)
         assert message in capsys.readouterr().err, argv
 
@@ -504,12 +504,12 @@ def test_messages_of_the_statistics(gwas, tmp_path, capsys):
     write_model(tmp_path / "f.model.npz", m, overwrite=True)
     table = tmp_path / "d.tsv"
     Bundle(tmp / "plain.sumstats").linear_frame("d").to_csv(table, sep="\t", index=False)
-    _run("factor", "sumstats", "--factor", tmp_path / "f", "--sumstats", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "abc"), f"d={table}", "--out", tmp_path / "w")
+    _run("factor", "sumstats", "--model", tmp_path / "f", "--sumstats", *(f"{tmp / 'plain.sumstats'}:{t}" for t in "abc"), f"d={table}", "--out", tmp_path / "w")
     assert "standard error of 0.08" in "".join(capsys.readouterr())
-    _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", f"{tmp / 'plain.sumstats'}:a", "--out", tmp_path / "x", "--quiet", status=2)
+    _run("factor", "sumstats", "--model", tmp / "f", "--sumstats", f"{tmp / 'plain.sumstats'}:a", "--out", tmp_path / "x", "--quiet", status=2)
     assert "no trait b, c, d" in capsys.readouterr().err
-    _run("factor", "sumstats", "--factor", tmp / "g.model.npz", "--sumstats", tmp / "plain.sumstats", "--out", tmp_path / "x", "--quiet", status=2)
+    _run("factor", "sumstats", "--model", tmp / "g.model.npz", "--sumstats", tmp / "plain.sumstats", "--out", tmp_path / "x", "--quiet", status=2)
     assert "not a model of summit fit factor" in capsys.readouterr().err
-    _run("factor", "sumstats", "--factor", tmp / "f", "--sumstats", tmp / "plain.sumstats", "--leave-out", "z", "--out", tmp_path / "x", "--quiet", status=2)
+    _run("factor", "sumstats", "--model", tmp / "f", "--sumstats", tmp / "plain.sumstats", "--leave-out", "z", "--out", tmp_path / "x", "--quiet", status=2)
     assert "no trait z" in capsys.readouterr().err
     assert not (tmp_path / "x.sumstats").exists()

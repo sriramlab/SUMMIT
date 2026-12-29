@@ -8,7 +8,7 @@ from ..steps import Call, Context, Step, ldscore_file, one
 
 def _fit(ctx: Context) -> list[Call]:
     """summit fit survival: every pair of an event-time trait's residual traits (the trait and the thirds of its event
-    times), each with itself too, and the pairs of the event-time traits; then the heritability on the stated scales."""
+    times), each with itself too, and the pairs of the event-time traits; then the heritability of the event times."""
     from ...gwas.bundle import Bundle, parse_trait_spec
     from ...gwas.survival_results import chosen
     from .plain import fit_pairs
@@ -33,13 +33,12 @@ def _fit(ctx: Context) -> list[Call]:
     tokens = ["survival", "results", "--model", fits + ".model.npz", "--sumstats", path, "--trait", ",".join(traits),
               "--out", a.out, *(["--quiet"] if a.quiet else [])]
     return [*fit_pairs(ctx, pairs, fits, ldscore_file(a.ldscores), write_model=True),
-            Call(tokens, label="heritability of the event times on the stated scales")]
+            Call(tokens, label="heritability of the event times")]
 
 
 keyword("survival", "event times with censoring and late entry: Cox score tests, heritability and genetic correlation", rank=15)
 
-NOTE = ("checked in simulations; the heritability of an event time depends on a model of how people differ in risk, which "
-        "the output states")
+NOTE = "evaluated in simulations; compare with a second cohort before relying on it"
 route("sumstats", "survival", status=EXPERIMENTAL, note=NOTE)
 route("sumstats", "binary survival", status=EXPERIMENTAL, note=NOTE)
 route("fit", "survival", {

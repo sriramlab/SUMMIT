@@ -7,7 +7,7 @@ from ..steps import ADMIXED, Step, rel
 
 
 
-SIM = "checked in simulations only"
+SIM = "evaluated in simulations only"
 
 keyword("ancestry", "local-ancestry tracks", rank=7)
 keyword("admixed", "admixed samples, with LD composed from source panels", rank=8)

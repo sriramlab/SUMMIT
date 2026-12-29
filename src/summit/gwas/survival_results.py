@@ -1,4 +1,4 @@
-"""Heritability of an event time on stated scales, from the residual traits of ``summit sumstats survival``.
+"""Heritability of an event time under three models, from the residual traits of ``summit sumstats survival``.
 
 The model (``summit.gwas.survival``): the hazard of a person is lambda0(t) exp(covariates + g + f), with g the genetic value
 of the SNPs (variance vg) and f the other lasting differences in risk between people, normal (variance vf). Then
@@ -16,12 +16,13 @@ liability-threshold model, where h2 is the liability-scale heritability. The her
 only once s is given: h2 = h_r A(s), with A(s) = residual variance x people^2 / G(s)^2 and G(s) = sqrt(vg + vf + pi^2/6) times
 the sum over the events of B(S; vg + vf), all recorded by summit sumstats survival.
 
-The thirds of the event times give three estimates of h2 that agree at the true s. The fit is generalized least squares on the
-three h_r with their jackknife covariance, h2 profiled out and held between 0 and s; Q(s) is its criterion. The tests compare
-Q at the proportional-hazards point (the smallest s with h2 = s) and at s = 1 with its minimum (1 degree of freedom each),
-and the minimum itself tells whether the thirds fit at any s. Its degrees of freedom are the number of thirds less the
-quantities free at the fitted point: two inside the allowed range, one on an edge of it (h2 = s, or s = 1), none when the
-thirds show no positive heritability.
+The thirds of the event times give three estimates of h2 that agree at the true s, and the whole trait gives the most precise
+one. ``fit_share`` fits s and h2 by one criterion: the misfit of the thirds to a common heritability, a function of s alone,
+plus the squared distance, in standard errors, of h_r from the value that h2 and s imply. The SNPs cannot explain more than all
+lasting differences in risk do, so h2 <= s. The intervals of s and h2 hold the values that raise the criterion by at most 3.84.
+The tests compare its smallest value under proportional hazards (h2 = s) and at s = 1 with its smallest value anywhere. Both
+models are on the boundary of the allowed range, so a statistic is 0 with probability one half under its own model and
+chi-square with 1 degree of freedom otherwise.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ SCHEMA = 1
 RECORD, TABLE = ".survival.json", ".results.tsv"
 _VU = np.asarray(GRID, dtype=float)
 KNOTS = np.r_[_VU / (_VU + EULER), 1.0]                    # the risk share at each tabulated variance, and its limit
-FINE = np.unique(np.r_[np.linspace(0.0, 1.0, 2001), KNOTS])
+FINE = np.unique(np.r_[np.linspace(0.0, 0.1, 1001), np.linspace(0.1, 1.0, 1801), KNOTS])
 CHI2_95 = 3.841458820694124
 
 
@@ -68,61 +69,56 @@ def hazards_point(h: float, A: np.ndarray) -> float:
     return float(FINE[j - 1] + (FINE[j] - FINE[j - 1]) * excess[j - 1] / (excess[j - 1] - excess[j]))
 
 
-def at(curve: np.ndarray, s: float) -> float:
-    return float(np.interp(s, FINE, curve))
-
-
 def variance_of(s: float) -> float:
     """vg + vf at risk share s."""
     return float(EULER * s / (1.0 - s)) if s < 1.0 else float("inf")
 
 
-def profile(h: np.ndarray, Vinv: np.ndarray, A: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """For each s of FINE: the h2 that fits the thirds best, held between 0 and s, and the criterion Q."""
-    c = 1.0 / A                                                 # thirds x FINE: the expected h_r is h2 c(s)
-    h2 = np.einsum("kf,kl,l->f", c, Vinv, h) / np.einsum("kf,kl,lf->f", c, Vinv, c)
-    h2 = np.clip(h2, 0.0, FINE)
-    res = h[:, None] - h2[None] * c
-    return h2, np.einsum("kf,kl,lf->f", res, Vinv, res)
-
-
-def fit_thirds(h: np.ndarray, V: np.ndarray, A: np.ndarray, replicates: np.ndarray | None = None) -> dict:
-    """The risk share that makes the thirds agree. h: their residual heritabilities; V: its covariance; A: thirds x FINE.
-    ``replicates`` (B x thirds): the same without each jackknife block, for the fit in every replicate."""
+def boundary_p(statistic: float) -> float:
+    """P value of a statistic that is 0 with probability one half and chi-square with 1 degree of freedom otherwise."""
     from scipy.stats import chi2
 
-    Vinv = np.linalg.inv(V)
-    h2, Q = profile(h, Vinv, A)
-    j = int(np.argmin(Q))
-    inside = FINE[Q <= Q[j] + CHI2_95]
-    free = np.einsum("kf,kl,l->f", 1.0 / A, Vinv, h) / np.einsum("kf,kl,lf->f", 1.0 / A, Vinv, 1.0 / A)
-    below = np.flatnonzero(free <= FINE)
-    j_ph = int(below[0]) if below.size else FINE.size - 1
-    # The fitted point has two free quantities inside the allowed range, one on an edge of it (proportional hazards with no
-    # other difference in risk, or risk share 1) and none at the corner where both hold (a heritability of 1) or when the
-    # thirds show no positive heritability, where every risk share gives the same fit. The criterion is referred to
-    # chi-square with the number of thirds minus that many, and never with fewer than 1.
-    edges = int(h2[j] >= FINE[j]) + int(j == FINE.size - 1)
-    place = "none" if h2[j] <= 0.0 else ("inside", "edge", "corner")[edges]
-    df = max(len(h) - {"inside": 2, "edge": 1, "corner": 0, "none": 0}[place], 1)
-    out = {"risk_share": float(FINE[j]), "risk_share_low": float(inside.min()), "risk_share_high": float(inside.max()),
-           "h2_thirds": float(h2[j]), "criterion": float(Q[j]), "p_fit": float(chi2.sf(Q[j], df)), "fit_df": int(df), "fit_point": place,
-           "risk_share_hazards": float(FINE[j_ph]),
-           "p_hazards": float(chi2.sf(max(Q[j_ph] - Q[j], 0.0), 1)), "p_liability": float(chi2.sf(max(Q[-1] - Q[j], 0.0), 1)),
-           "criterion_hazards": float(Q[j_ph]), "criterion_liability": float(Q[-1]),
-           "informative": bool(Q.max() - Q[j] > CHI2_95)}
-    if replicates is not None:
-        out["replicate_shares"] = np.array([FINE[int(np.argmin(profile(row, Vinv, A)[1]))] for row in replicates])
-    return out
+    return 0.5 * float(chi2.sf(statistic, 1)) if statistic > 0 else 1.0
 
 
-def admissible_share(s: float, h: float, A: np.ndarray) -> float:
-    """The risk share s, or the next larger one of FINE at which the heritability h A(s) of the whole trait does not exceed
-    it: the SNPs cannot explain more than all lasting differences in risk do."""
-    if not h > 0 or h * at(A, s) <= s:
-        return float(s)
-    ok = np.flatnonzero((FINE >= s) & (h * A <= FINE))
-    return float(FINE[ok[0]]) if ok.size else 1.0
+def fit_share(h: float, variance: float, A: np.ndarray, thirds: np.ndarray, V: np.ndarray, A_thirds: np.ndarray) -> dict | None:
+    """The risk share s and the heritability h2 of a trait. h, variance and A (on FINE) are the residual heritability of the
+    whole trait, its sampling variance and its conversion; thirds, V and A_thirds (thirds x FINE) those of the thirds, with
+    their covariance. None when the whole trait or its thirds show no positive heritability: every risk share then fits alike.
+
+    The criterion at s and h2 is Q(s) + (h - h2 / A(s))^2 / variance with h2 <= s, where Q(s) is the generalized
+    least-squares misfit of the thirds to one heritability of their own. The thirds tell the risk shares apart by their
+    pattern, and the whole trait, whose estimate is the more precise, fixes the level."""
+    from scipy.stats import chi2
+
+    c, Vinv = 1.0 / A_thirds, np.linalg.inv(V)                  # the expected heritability of a residual is h2 c(s)
+    level = np.maximum(np.einsum("kf,kl,l->f", c, Vinv, thirds) / np.einsum("kf,kl,lf->f", c, Vinv, c), 0.0)
+    if h <= 0 or not (level > 0).any():
+        return None
+    residual = thirds[:, None] - level * c
+    Q = np.einsum("kf,kl,lf->f", residual, Vinv, residual)
+    h2 = h * A                                                  # the best h2 at each s, unless it is larger than s
+    held = h2 > FINE
+    on_edge = Q + (h - FINE / A) ** 2 / variance                # the criterion at h2 = s, proportional hazards
+    J = np.where(held, on_edge, Q)
+    j = int(np.argmin(J))
+    least = float(J[j])
+    at_hazards = bool(held[j] or (j > 0 and held[j - 1]))       # in the second case the minimum lies between j - 1 and j
+    at_liability = j == FINE.size - 1
+    hazards = 0.0 if at_hazards else max(float(on_edge.min()) - least, 0.0)
+    liability = max(float(J[-1]) - least, 0.0)
+    # four heritabilities less the quantities that are free at the fitted point: the level of the thirds, s and h2, of which
+    # an edge of the allowed range takes one
+    df = 1 + int(at_hazards) + int(at_liability)
+    room = least + CHI2_95 - Q                                  # what the interval leaves for the distance of h at each s
+    reach = np.sqrt(np.maximum(room, 0.0) * variance)
+    low, high = A * (h - reach), np.minimum(A * (h + reach), FINE)
+    inside, kept = FINE[J <= least + CHI2_95], (room >= 0) & (low <= high)
+    return {"risk_share": float(FINE[j]), "risk_share_low": float(inside.min()), "risk_share_high": float(inside.max()),
+            "h2_fitted": float(min(h2[j], FINE[j])), "h2_fitted_low": float(low[kept].min()), "h2_fitted_high": float(high[kept].max()),
+            "test_hazards": hazards, "p_hazards": boundary_p(hazards), "test_liability": liability, "p_liability": boundary_p(liability),
+            "test_fit": least, "p_fit": float(chi2.sf(least, df)), "fit_df": df,
+            "informative": bool(Q.max() - Q[j] > CHI2_95)}
 
 
 # ------------------------------------------------------------------------------------------------------- the fits
@@ -158,7 +154,7 @@ def earlier_events(record: dict) -> tuple[float, float, str]:
     note = ""
     if recorded < UNDER_RECORDED * implied:
         note = (f"{100 * recorded:.1f}% of people have the event recorded before entry, and the hazards during follow-up imply "
-                f"{100 * implied:.1f}% or more: earlier events may be missing, which makes the figures on every scale too small "
+                f"{100 * implied:.1f}% or more: earlier events may be missing, which makes the heritability on every scale too small "
                 "(a rate of diagnosis that rose over the years gives the same pattern)")
     return recorded, implied, note
 
@@ -180,7 +176,7 @@ def trait_results(trait: str, names: Sequence[str], record: dict, variances: dic
     labels = ["", *(f"_{n[len(trait) + 1:]}" for n in names[1:])]
     rows, note = [], ""
     if record["events"] < 5000:
-        note = f"{record['events']} events: the scale figures of a trait with fewer than about 5,000 events are imprecise"
+        note = f"{record['events']} events: the heritabilities of a trait with fewer than about 5,000 events are imprecise"
     for k, label in enumerate(labels):
         se = float(jack(h[k], h_reps[:, k]).se[0])
         rows.append(_row(trait, "h2_residual" + label, h[k], se, p=float(2 * norm.sf(abs(h[k] / se))) if se > 0 else float("nan"),
@@ -201,30 +197,23 @@ def trait_results(trait: str, names: Sequence[str], record: dict, variances: dic
         if k == 0:
             out.update(h2_residual=float(h[0]), h2_liability=float(liability), h2_hazards=float(point), log_hazard_variance=float(vg))
     if len(names) == 1 + len(BANDS):
-        V = jack(h[1:], h_reps[:, 1:]).covariance
-        fit = fit_thirds(h[1:], V, A[1:], h_reps[:, 1:])
-        shares = fit.pop("replicate_shares")
-        share = admissible_share(fit["risk_share"], h[0], A[0])
-        if share > fit["risk_share"]:
-            fit.update(risk_share_of_thirds=fit["risk_share"], risk_share=share, risk_share_high=max(fit["risk_share_high"], share))
-        fitted = h[0] * at(A[0], share)
-        fitted_reps = np.array([h_reps[b, 0] * at(A[0], admissible_share(shares[b], h_reps[b, 0], A[0])) for b in range(len(weights))])
-        word = "" if fit["informative"] else "the thirds do not tell the risk shares apart: every value fits"
-        if "risk_share_of_thirds" in fit:
-            word = (word + "; " if word else "") + ("raised from the value that fits the thirds best to the heritability that it "
-                                                     "gives the whole trait, which a risk share cannot be below")
-        rows.append(_row(trait, "risk_share", fit["risk_share"], low=fit["risk_share_low"], high=fit["risk_share_high"], note=word))
-        rows.append(_row(trait, "h2_fitted", fitted, float(jack(fitted, fitted_reps).se[0]),
-                         note="at the fitted risk share; the SE includes the fit of the risk share"))
-        rows.append(_row(trait, "test_hazards", fit["criterion_hazards"] - fit["criterion"], p=fit["p_hazards"],
-                         note="proportional hazards with no other difference in risk, against the fitted risk share (chi-square, 1 df)"))
-        rows.append(_row(trait, "test_liability", fit["criterion_liability"] - fit["criterion"], p=fit["p_liability"],
-                         note="the liability-threshold model (risk share 1), against the fitted risk share (chi-square, 1 df)"))
-        reason = {"inside": "", "edge": ": the fitted point is on an edge of the allowed range",
-                  "corner": ": the fitted point is at the corner of the allowed range, a heritability of 1",
-                  "none": ": the thirds show no positive heritability, so that no risk share is fitted to them"}[fit["fit_point"]]
-        rows.append(_row(trait, "test_fit", fit["criterion"], p=fit["p_fit"],
-                         note=f"whether the thirds agree at the fitted risk share (chi-square, {fit['fit_df']} df{reason})"))
+        V = jack(h, h_reps).covariance
+        fit = fit_share(h[0], float(V[0, 0]), A[0], h[1:], V[1:, 1:], A[1:])
+        if fit is None:
+            fit, note = {}, "not fitted: the trait or its thirds show no positive heritability"
+            out["note"] = note
+        else:
+            note = "" if fit["informative"] else "the thirds of the event times do not distinguish the risk shares"
+        got = lambda key: fit.get(key, float("nan"))
+        rows.append(_row(trait, "risk_share", got("risk_share"), low=got("risk_share_low"), high=got("risk_share_high"), note=note))
+        rows.append(_row(trait, "h2_fitted", got("h2_fitted"), low=got("h2_fitted_low"), high=got("h2_fitted_high"),
+                         note="heritability at the fitted risk share; the interval includes the uncertainty of the risk share"))
+        rows.append(_row(trait, "test_hazards", got("test_hazards"), p=got("p_hazards"),
+                         note="proportional hazards with no other difference in risk, against the fitted risk share"))
+        rows.append(_row(trait, "test_liability", got("test_liability"), p=got("p_liability"),
+                         note="the liability-threshold model (risk share 1), against the fitted risk share"))
+        rows.append(_row(trait, "test_fit", got("test_fit"), p=got("p_fit"),
+                         note="whether the thirds agree at the fitted risk share" + (f" (chi-square, {fit['fit_df']} df)" if fit else "")))
         for i in range(1, len(names)):
             for j in range(i + 1, len(names)):
                 def rg(M, i=i, j=j):
@@ -235,9 +224,9 @@ def trait_results(trait: str, names: Sequence[str], record: dict, variances: dic
                 rows.append(_row(trait, f"rg{labels[i]}{labels[j]}", value, se,
                                  p=float(2 * norm.sf(abs((value - 1.0) / se))) if se > 0 else float("nan"),
                                  note="genetic correlation of two thirds; P against 1"))
-        out.update(fit, h2_fitted=float(fitted))
+        out.update(fit)
     else:
-        out["note"] = f"fewer than {3 * 30} events: no thirds, so the risk share is not fitted"
+        out["note"] = "not fitted: the trait has no thirds (too few events, or too many tied times)"
     return rows, out
 
 
@@ -312,10 +301,13 @@ def describe(trait: str, record: dict, rows: dict) -> str:
             f"liability scale, {shown('h2_hazards')} under proportional hazards (variance of the log hazard ratio "
             f"{shown('log_hazard_variance')})")
     if "risk_share" in record:
-        r = rows["risk_share"]
-        text += (f". From the thirds of the event times: risk share {r['estimate']:.2f} ({r['ci_low']:.2f} to {r['ci_high']:.2f}), "
-                 f"heritability {shown('h2_fitted')} there; proportional hazards P = {record['p_hazards']:.2g}, liability model "
-                 f"P = {record['p_liability']:.2g}, fit of the thirds P = {record['p_fit']:.2g}")
+        text += (f". Risk share fitted from the thirds of the event times {record['risk_share']:.2f} (95% interval "
+                 f"{record['risk_share_low']:.2f} to {record['risk_share_high']:.2f}), and heritability at the fitted risk share "
+                 f"{record['h2_fitted']:.3f} ({record['h2_fitted_low']:.3f} to {record['h2_fitted_high']:.3f}). P values: "
+                 f"proportional hazards {record['p_hazards']:.2g}, liability model {record['p_liability']:.2g}, agreement of the "
+                 f"thirds {record['p_fit']:.2g}")
+    else:
+        text += f". Risk share: {record['note']}"
     if record["earlier_events"]["note"]:
         text += ". " + record["earlier_events"]["note"][0].upper() + record["earlier_events"]["note"][1:]
     return text + "."
@@ -326,7 +318,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="summit survival", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = parser.add_subparsers(dest="step", required=True)
-    fit = steps.add_parser("results", help="heritability of event times on stated scales, from the fits of their residual traits")
+    fit = steps.add_parser("results", help="heritability of event times, from the fits of their residual traits")
     fit.add_argument("--model", required=True, help="the model file of the pairs (summit fit survival writes OUT.pairs.model.npz)")
     fit.add_argument("--sumstats", required=True, help="the output of summit sumstats survival")
     fit.add_argument("--trait", action="append", metavar="NAME", help="event-time trait(s) (default: every one)")

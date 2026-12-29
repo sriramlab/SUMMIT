@@ -17,7 +17,7 @@ def _cross_m12(ctx: Context) -> list[Call]:
 
 
 
-SIM = "checked in simulations only"
+SIM = "evaluated in simulations only"
 
 keyword("relatives", "related people kept in the analysis", rank=5)
 keyword("direct", "direct genetic effects, from sibships", rank=6)

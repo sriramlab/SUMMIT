@@ -11,5 +11,5 @@ route("pgs", "loco", {
              dict(geno="--geno", pheno="--pheno", trait="--trait", covar="--covar", keep="--keep", pairs="--pairs", out="--out",
                   threads="--threads", memory_gib="--memory-gib", seed="--seed", block_size="--block", device="--device",
                   quiet="--quiet", overwrite="--overwrite"),
-             ("geno", "pheno", "out"), content="participant-level")},
-      status=EXPERIMENTAL, note="checked in simulations; compare its tests with those of plain summit sumstats")
+             ("geno", "pheno", "out"), content="participant-level", parser="loco.cli")},
+      status=EXPERIMENTAL, note="evaluated in simulations; compare its tests with those of plain summit sumstats")

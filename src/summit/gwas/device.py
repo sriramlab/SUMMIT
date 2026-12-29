@@ -96,7 +96,7 @@ class _Scores:
     rows: np.ndarray
     packed: np.ndarray
     adjusted: list                      # per trait: rows x covariates, C'x of the minor-allele count
-    unexplained: np.ndarray | None = None       # families.unexplained_share of the linear model, traits x variants
+    unexplained: np.ndarray             # families.unexplained_share of the linear model, traits x variants
 
 
 class _Family:
@@ -364,13 +364,11 @@ def _finish(setup, opts, models, scores: _Scores, offset: int, inside: tuple[int
     rows = scores.rows
     d = decode(setup, opts, scores.packed, timing)
     sign = np.where(d.flip, -1.0, 1.0)[:, None]
-    u, info, z, p, valid, maf, calibrated = (np.ascontiguousarray(value[:, rows].T) for value in (
-        scores.u, scores.info, scores.z, scores.p, scores.valid, scores.maf, scores.calibrated))
-    unexplained = None if scores.unexplained is None else np.ascontiguousarray(scores.unexplained[:, rows].T)
+    u, info, z, p, valid, maf, calibrated, unexplained = (np.ascontiguousarray(value[:, rows].T) for value in (
+        scores.u, scores.info, scores.z, scores.p, scores.valid, scores.maf, scores.calibrated, scores.unexplained))
     families_mod.calibrate_and_refit(
         families_mod.ScoreBlock(setup, models, opts, d.dense, d.slot, d.car_ptr, d.car_idx, d.car_val, d.mis_ptr, d.mis_idx,
                                 d.mean_x, d.flip, maf, u * sign, info, scores.adjusted, valid,
-                                (rows >= inside[0]) & (rows < inside[1]), z * sign, p, rows + offset, calibrated,
-                                unexplained=unexplained),
+                                (rows >= inside[0]) & (rows < inside[1]), z * sign, p, rows + offset, calibrated, unexplained),
         outputs.refits[models.family.name], summary, timing)
     scores.p[:, rows] = p.T

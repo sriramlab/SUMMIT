@@ -40,7 +40,7 @@ options](Commands-and-options.md) lists them.
 | `nxe` | accepted after `gxe` and changes nothing, because `gxe` always lets the residual variance depend on the context | [G×E models](GxE-models.md) |
 | `quantile` | genetic covariance across the quantiles of a trait, measured through 11 phenotypes derived from its ranks | [Quantile genetics](Quantile-genetics.md) |
 | `longitudinal` | the level of a trait and its change within people, from repeated readings | [Longitudinal traits](Longitudinal-traits.md) |
-| `survival` | event times with censoring and late entry, with the Cox score test and heritability on stated scales | [Event times](Event-times.md) |
+| `survival` | event times with censoring and late entry, with the Cox score test and the heritability of the event times | [Event times](Event-times.md) |
 | `genes` | rare variants, gene by gene | [Rare variants](Rare-variants.md) |
 | `local` | heritability and genetic correlation of every region of the genome | [Local genetic correlation](Local-genetic-correlation.md) |
 | `factor` | factors that several traits share, their association statistics, and the statistics of one trait given others | [Factor models](Factor-models.md) |

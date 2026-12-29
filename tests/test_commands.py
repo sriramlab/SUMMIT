@@ -126,6 +126,21 @@ def test_help_shows_common_options_and_help_all_the_rest(capsys):
     assert "--block" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("argv, shown", [
+    (["fit", "factor"], ["--factor NAME=TRAIT,...", "--factors N", "--same", "--sumstats"]),
+    (["sumstats", "factor"], ["--model PREFIX", "--adjust", "--leave-out", "--text"]),
+    (["sumstats", "survival"], ["NAME_time", "NAME_entry", "--strata", "--risk-groups"]),
+    (["fit", "survival"], ["--sumstats", "--ldscores", "experimental"]),
+    (["fit", "local"], ["--ld PREFIX", "--reference-ld"]), (["sumstats", "longitudinal"], ["--readings", "--time"])])
+def test_help_of_a_keyword_lists_the_options_of_its_analysis(argv, shown, capsys):
+    try:
+        assert main([*argv, "--help"]) == 0
+    except SystemExit as end:                 # argparse leaves this way
+        assert end.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert [option for option in shown if option not in text] == []
+
+
 @pytest.mark.parametrize("argv, section, option", [
     (["fit", "gxe"], "GxE preparation and fitting:", "--gxe-max-condition"),
     (["fit"], "Genetic correlation and overlap:", "--pheno-rg-cov"),

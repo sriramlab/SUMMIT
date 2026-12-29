@@ -37,6 +37,8 @@ class Step:
     split: str = ""                         # the axis --part K/N splits without --each ("" when it cannot); the
                                             # builder reads ctx.args.part, and --out is then OUT.part-K-of-N
     merge: Callable | None = None           # for a step with a split: (ctx) -> exit status, merging the parts
+    parser: str = ""                        # "module:step", the parser of the engine (module.build_parser), for --help to list
+                                            # its options beside the shared ones; "" leaves them to --help-all
 
 
 
@@ -126,8 +128,9 @@ OPTION_HELP = {
                              "weights), which summit report --function and summit propagate read; with --matrix it "
                              "holds the genetic covariance matrix of the traits, on the SNPs that every trait keeps"),
     "no_overlap": dict(action="store_true",
-                       help="with --matrix: the GWAS of different outputs or files have no people in common, so that the overlapping "
-                            "covariance of their traits is 0 and is not estimated. Two files made from the same people are not such GWAS"),
+                       help="for several traits (--matrix, or the keyword factor): the GWAS of different outputs or files have no people in "
+                            "common, so that the overlapping covariance of their traits is 0 and is not estimated. Two files made from "
+                            "the same people are not such GWAS"),
 }
 
 FLAG = dict(out="--out", threads="--num-threads", memory_gib="--memory-gib", seed="--seed", block_size="--block-size",

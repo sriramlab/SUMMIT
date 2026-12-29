@@ -24,9 +24,10 @@ correlation. On a synthetic benchmark it ran faster than plink2 and regenie
 | `factor` | statistics of factors that several traits share, or of one trait given others, from the statistics of the traits ([Factor models](Factor-models.md)) | experimental |
 | `ancestry` | effects estimated separately for the alleles inherited from each source population of an admixed sample ([Local ancestry](Local-ancestry.md)) | experimental |
 
-`summit sumstats ancestry` reads phased PGEN files with local-ancestry calls. `summit sumstats ancestry`,
-`summit sumstats longitudinal` and `summit sumstats factor` have been evaluated in simulations only. `gxe` and `relatives` read PLINK 1 files
-only ([Input files](Input-files.md#genotypes)).
+`summit sumstats ancestry` reads phased PGEN files with local-ancestry calls, and `gxe` and `relatives` read
+PLINK 1 files only ([Input files](Input-files.md#genotypes)). The keywords `ancestry`, `longitudinal` and
+`survival` have been evaluated in simulations only, and `factor` in simulations and with published summary
+statistics.
 
 ## Options
 

@@ -84,7 +84,7 @@ def _fit_binary_cross(ctx: Context) -> list[Call]:
 
 
 
-SIM = "checked in simulations only"
+SIM = "evaluated in simulations only"
 
 keyword("binary", "0/1 traits: logistic statistics and liability-scale fits", rank=4)
 refuse("binary quantile", "ranks of a 0/1 trait are not defined; use binary alone")

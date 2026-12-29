@@ -210,17 +210,20 @@ def _show_survival(d: dict, out) -> int:
     if d.get("status"):
         print(f"status: {d['status']}", file=out)
     print(f"made from {d['made_from']}", file=out)
-    print(f"  {'trait':<20} {'events':>8} {'liability':>10} {'hazards':>9} {'log HR var':>11} {'risk share':>22} {'h2 there':>9} "
-          f"{'P hazards':>10} {'P liability':>12}", file=out)
+    print(f"  {'trait':<20} {'events':>8} {'liability':>10} {'hazards':>9} {'log HR var':>11} {'risk share':>22} "
+          f"{'h2 at the risk share':>26} {'P hazards':>10} {'P liability':>12}", file=out)
     for name, t in d["traits"].items():
-        fitted = "risk_share" in t
-        share = f"{t['risk_share']:.2f} ({t['risk_share_low']:.2f} to {t['risk_share_high']:.2f})" if fitted else "not fitted"
-        print(f"  {name:<20} {t['events']:>8} {t['h2_liability']:>10.4f} {t['h2_hazards']:>9.4f} {t['log_hazard_variance']:>11.4f} "
-              f"{share:>22} " + (f"{t['h2_fitted']:>9.4f} {t['p_hazards']:>10.2g} {t['p_liability']:>12.2g}" if fitted else ""),
-              file=out)
+        line = f"  {name:<20} {t['events']:>8} {t['h2_liability']:>10.4f} {t['h2_hazards']:>9.4f} {t['log_hazard_variance']:>11.4f} "
+        if "risk_share" in t:
+            share = f"{t['risk_share']:.2f} ({t['risk_share_low']:.2f} to {t['risk_share_high']:.2f})"
+            there = f"{t['h2_fitted']:.4f} ({t['h2_fitted_low']:.4f} to {t['h2_fitted_high']:.4f})"
+            line += f"{share:>22} {there:>26} {t['p_hazards']:>10.2g} {t['p_liability']:>12.2g}"
+        else:
+            line += f"{'not fitted':>22}"
+        print(line, file=out)
     print("liability: heritability if lasting differences in risk decide the event time (risk share 1). hazards: if hazards are "
-          "proportional and people differ in risk only through the SNPs. risk share: fitted from the thirds of the event times; "
-          "the table OUT.results.tsv has the standard errors.", file=out)
+          "proportional and people differ in risk only through the SNPs. risk share: fitted from the thirds of the event times, "
+          "with 95% intervals. The table OUT.results.tsv has every estimate with its uncertainty.", file=out)
     return 0
 
 

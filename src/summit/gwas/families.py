@@ -92,8 +92,7 @@ class ScoreBlock:
     p: np.ndarray                 # P values; the calibration replaces some
     output: np.ndarray            # block: output index of each row
     calibrated: np.ndarray        # block x T: pairs whose P value a GPU has replaced already (see device_pairs)
-    counts: tuple | None = None   # block x T each: people with a call, their minor alleles and the squares (None after a GPU)
-    unexplained: np.ndarray | None = None       # block x T: unexplained_share of the linear model of each trait's people
+    unexplained: np.ndarray       # block x T: unexplained_share of the linear model of each trait's people
 
 
 def unexplained_share(xp, xpx, centered, called, rank):
@@ -572,12 +571,14 @@ class Survival(Family):
     def prepare(self, models, setup):
         from . import survival
         models.extra["law"] = [survival.ResidualLaw(models.resid[setup.obs[:, t], j]) for j, t in enumerate(models.index)]
-        # for the variance of a score in the tail (see calibrate): the variance of each person's residual given the covariates
+        # for the variance of a score in the tail (see calibrate): the variance of each person's residual given the covariates,
+        # and 1 for the people of the trait, which counts them
         models.extra["tail"] = []
-        for j, t in enumerate(models.index):
-            given = np.zeros((models.weight.shape[0], 1))
-            given[setup.obs[:, t], 0] = setup.derived[setup.traits[t]].tail
-            models.extra["tail"].append(given)
+        for t in models.index:
+            weights = np.zeros((models.weight.shape[0], 2))
+            weights[setup.obs[:, t], 0] = setup.derived[setup.traits[t]].tail
+            weights[setup.obs[:, t], 1] = 1.0
+            models.extra["tail"].append(weights)
 
     def candidates(self, valid, z, p, calibrated, opts):
         return self._triggered(valid, z, opts) & ~calibrated
@@ -587,53 +588,43 @@ class Survival(Family):
         return valid & opts.spa & (np.abs(np.nan_to_num(z)) > Z_TRIGGER)
 
     @staticmethod
-    def _spreads(block, rows, weights):
-        """For each variant of `rows`: sum of w (x - mean)^2 with the mean weighted by w, for each column w of `weights`
-        (people x columns). x is the minor-allele count, with missing calls at the variant's mean as in the score."""
-        totals = weights.sum(axis=0)
-        out = np.empty((rows.size, weights.shape[1]))
+    def _moments(block, rows, weights):
+        """For each variant of `rows` and each column w of `weights` (people x columns): the sums of w x and w x^2 over the
+        people with a call, x being the minor-allele count, and the sum of w over the people without one."""
+        first, second, absent = (np.zeros((rows.size, weights.shape[1])) for _ in range(3))
         for k, b in enumerate(rows):
             if block.slot[b] >= 0:
-                x = block.dense[block.slot[b]].astype(np.float64)
-                first, second = x @ weights, (x * x) @ weights
+                x, of = block.dense[block.slot[b]].astype(np.float64), weights
             else:
                 a, e = block.car_ptr[b], block.car_ptr[b + 1]
                 x, of = np.asarray(block.car_val[a:e], dtype=np.float64), weights[block.car_idx[a:e]]
-                first, second = x @ of, (x * x) @ of
-            a, e = block.mis_ptr[b], block.mis_ptr[b + 1]
-            if e > a:
-                missing = weights[block.mis_idx[a:e]].sum(axis=0)
-                first, second = first + block.mean_x[b] * missing, second + block.mean_x[b] ** 2 * missing
-            out[k] = second - first * first / totals
-        return out
+            first[k], second[k] = x @ of, (x * x) @ of
+            absent[k] = weights[block.mis_idx[block.mis_ptr[b]:block.mis_ptr[b + 1]]].sum(axis=0)
+        return first, second, absent
 
     def calibrate(self, block):
         from . import survival
         vv, jj = np.nonzero(self._triggered(block.valid, block.z, block.opts) & ~block.calibrated)
         if not vv.size:
             return {}
-        m, setup = block.models, block.setup
+        m = block.models
         failed = np.zeros(vv.size, dtype=bool)
         for j in np.unique(jj):
             sel = np.flatnonzero(jj == j)
             rows = vv[sel]
-            if block.counts is not None:
-                called, alleles, squares = (value[rows, j] for value in block.counts)
-                two = 0.5 * (squares - alleles)
-                one = alleles - 2.0 * two
-            else:                                                          # after a GPU: the counts that the frequency implies
-                called = np.full(rows.size, float(setup.n_trait[m.index[j]]))
-                q = block.maf[rows, j]
-                one, two = 2.0 * q * (1.0 - q) * called, q * q * called
             # The variance of the score for the tail. The model's information weights each carrier by the cumulative hazard
             # accrued up to the carrier's own event or exit, which is small when the event came early and the residual is
             # large: with few carriers a score over its square root has heavier tails than normal. Here each person's weight
             # is the variance of the residual given the covariates (survival.tail_variances), and the spread of the allele
             # count under these weights is multiplied by the share that the covariates of the linear model leave of it.
-            law, zero = m.extra["law"][j], called - one - two
-            variance = self._spreads(block, rows, m.extra["tail"][j])[:, 0]
-            if block.unexplained is not None:
-                variance = variance * block.unexplained[rows, j]
+            law, weights, mean = m.extra["law"][j], m.extra["tail"][j], block.mean_x[rows]
+            first, second, absent = self._moments(block, rows, weights)
+            total, people = weights.sum(axis=0)
+            two = 0.5 * (second[:, 1] - first[:, 1])
+            one = first[:, 1] - 2.0 * two
+            zero = people - absent[:, 1] - one - two
+            centre = first[:, 0] + mean * absent[:, 0]                     # a missing call counts as the mean, as in the score
+            variance = (second[:, 0] + mean ** 2 * absent[:, 0] - centre ** 2 / total) * block.unexplained[rows, j]
             at = block.U[rows, j] / np.sqrt(np.where(variance > 0, variance, np.nan))
             parts = [slice(a, a + self.PAIRS) for a in range(0, sel.size, self.PAIRS)]
             with ThreadPoolExecutor(max(1, min(int(block.opts.threads), len(parts)))) as pool:

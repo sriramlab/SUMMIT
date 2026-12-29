@@ -6,9 +6,6 @@ statistics for each factor from the summary statistics of the traits. It can als
 trait given others. Neither command reads genotypes. The status is experimental. The method has been evaluated
 in simulations and with the summary statistics of [five published analyses](#five-published-analyses).
 
-These commands are not yet part of a numbered version and need an
-[installation from source](Installation.md#install-from-source).
-
 The approach is that of [Genomic SEM](https://doi.org/10.1038/s41562-019-0566-x). For each variant, SUMMIT also
 reports whether its association with a factor remains when any single trait is left out.
 
@@ -18,14 +15,15 @@ reports whether its association with a factor remains when any single trait is l
 summit sumstats --geno data/genome --pheno pheno.tsv --covar covar.tsv --out out/gwas
 summit ldscore --geno data/genome --covar covar.tsv --out ld/genome
 summit fit --matrix --write-model --sumstats out/gwas.sumstats --ldscores ld/genome --out out/matrix
-summit fit factor --model out/matrix.model.npz --factor lipid=ldl,apob,tg --factor size=bmi,waist,tg --out out/f
-summit sumstats factor --factor out/f --sumstats out/gwas.sumstats --out out/f_gwas
+summit fit factor --model out/matrix --factor lipid=ldl,apob,tg --factor size=bmi,waist,tg --out out/f
+summit sumstats factor --model out/f --sumstats out/gwas.sumstats --out out/f_gwas
 ```
 
 The third command estimates the genetic covariance matrix of all traits and saves it with its jackknife
 replicates ([many traits](Heritability-and-genetic-correlation.md#many-traits)). The fourth fits two factors to
-this matrix, and the fifth computes their association statistics. `summit fit factor` also accepts `--sumstats`
-and `--ldscores` in place of `--model` and then estimates the matrix first.
+this matrix, and the fifth computes their association statistics. In both commands, `--model` names the output of
+the command before. `summit fit factor` also accepts `--sumstats` and `--ldscores` in place of `--model` and then
+estimates the matrix first.
 
 The traits can come from different GWAS. The noise of traits from different files is correlated when the GWAS
 have people in common. By default, this correlation is estimated from the summary statistics
@@ -109,7 +107,7 @@ were selected with a statistic that uses mostly the same traits
 The two variants in this example have similar statistics for a factor of four atherosclerotic diseases
 ([data](#larger-gwas-of-the-other-diseases)). The left one is associated with all four diseases, and its
 association with the factor remains without coronary artery disease. The right one is associated with coronary
-artery disease only, and without this GWAS nothing remains.
+artery disease only, and its association with the factor disappears without this GWAS.
 
 **Heterogeneity.** A small `P_HETEROGENEITY` shows that the effects of the variant on the traits differ from
 those expected if it acted through the factors only. The test assumes that the LD is the same in all cohorts.
@@ -189,17 +187,8 @@ loadings. The factor of the same disorders can thus differ between sets of GWAS.
 
 ### Comparison with the published statistics
 
-The results are not exact repetitions of the published ones. We used HapMap3 variants outside the MHC, one
-common factor in every analysis, and lead variants that are more than 500 kb apart and have statistics for all
-traits. For metabolic syndrome, the published model has three factors below a common one, which we replaced by
-additional covariances (`--same`) within three pairs of traits, and each trait was left out by itself. For
-peripheral artery disease and several traits of metabolic syndrome, we used another public GWAS than the
-published analysis, and for the psychiatric disorders the files of the Psychiatric Genomics Consortium, which
-may differ from the published inputs. With the published loadings, the expected share for the atherosclerotic
-factor is 51% and the unsupported share 84%.
-
-The published statistics are available for three factors. We counted regions in both sets of statistics with the
-same variants and the same rule, which requires 1 Mb between lead variants.
+The published statistics are available for three of the factors. We counted the regions in both sets of
+statistics with the same variants and the same rule, which requires 1 Mb between lead variants.
 
 | Factor | Correlation of the statistics | Regions, published | Regions, SUMMIT |
 |---|---|---|---|
@@ -208,21 +197,30 @@ same variants and the same rule, which requires 1 Mb between lead variants.
 | Psychiatric disorders | 0.96 | 104 | 113 |
 
 Of the 104 regions in the published psychiatric statistics, 60% are unsupported. For cognitive ability, none of
-the 26 published regions is unsupported, and the smaller number of regions has a technical reason. When Genomic
-SEM estimates the loadings again with every variant, the standard error of the variant includes the uncertainty of
-the scale of the factor, which the first trait in the list determines. With the matrix pattern test first, which
-was measured in 11,356 people, Genomic SEM reproduces the published statistics from the same input files. With
-verbal-numerical reasoning first, it finds 42 of the 47 regions. SUMMIT does not include the uncertainty of the
-scale in the test, because the scale has no influence when a variant has no effect on the factor.
+the 26 published regions is unsupported. The number of published regions is smaller because Genomic SEM estimates
+the loadings again with every variant, and the standard error of the variant then includes the uncertainty of the
+scale of the factor. This scale is determined by the first trait in the list. With the matrix pattern test first,
+which was measured in 11,356 people, Genomic SEM reproduces the published statistics from the same input files.
+With verbal-numerical reasoning first, it finds 42 of the 47 regions. SUMMIT does not include the uncertainty of
+the scale in the test, because the scale has no influence when a variant has no effect on the factor.
+
+Our analyses differ from the published ones in several respects. We used HapMap3 variants outside the MHC, one
+common factor in every analysis, and lead variants that are more than 500 kb apart and have statistics for all
+traits. The published model of metabolic syndrome has three factors below a common one, which we replaced by
+additional covariances (`--same`) within three pairs of traits. For peripheral artery disease and several traits
+of metabolic syndrome, we used other public GWAS than the published analysis. For the psychiatric disorders, we
+used the files of the Psychiatric Genomics Consortium, which may differ from the published inputs. With the
+published loadings of the atherosclerotic factor, 84% of the regions are unsupported and 51% are expected to be.
 
 ## One trait given others
 
 ```bash
-summit sumstats factor --model out/matrix.model.npz --adjust rest=waist,bmi --sumstats out/gwas.sumstats --out out/rest
+summit sumstats factor --model out/matrix --adjust rest=waist,bmi --sumstats out/gwas.sumstats --out out/rest
 ```
 
-`--adjust NAME=TRAIT,OTHER,...` computes the association statistics of the part of a trait's genetic value that
-a linear regression on the genetic values of the other traits does not explain. With two traits, this is
+Here `--model` names the genetic covariance matrix. `--adjust NAME=TRAIT,OTHER,...` computes the association
+statistics of the part of a trait's genetic value that a linear regression on the genetic values of the other
+traits does not explain. With two traits, this is
 [GWAS-by-subtraction](https://doi.org/10.1038/s41588-020-00754-2). The log reports the regression coefficients
 with their standard errors and the share of the heritability that remains.
 
@@ -251,7 +249,7 @@ in `OUT.sumstats/manifest.json` and printed by [`summit report`](Reports.md).
 | Option | Meaning |
 |---|---|
 | `summit fit factor` | |
-| `--model FILE` | the genetic covariance matrix from `summit fit --matrix --write-model` |
+| `--model PREFIX` | the genetic covariance matrix, as the `--out` of `summit fit --matrix --write-model` |
 | `--sumstats FILE ...`, `--ldscores PATH` | in place of `--model`, summary statistics and LD scores to estimate the matrix from |
 | `--no-overlap` | with `--sumstats`, the GWAS of different outputs or files have no people in common |
 | `--trait NAME` | traits to use (default all) |
@@ -260,8 +258,8 @@ in `OUT.sumstats/manifest.json` and printed by [`summit report`](Reports.md).
 | `--uncorrelated` | with `--factor`, no genetic correlation between the factors |
 | `--same TRAIT,TRAIT` | two traits that share more than the factors; repeat for each pair |
 | `summit sumstats factor` | |
-| `--factor PREFIX` | the `--out` of `summit fit factor` |
-| `--model FILE`, `--adjust NAME=TRAIT,OTHER,...` | in place of `--factor`, the statistics of a trait given others |
+| `--model PREFIX` | the factor model, as the `--out` of `summit fit factor`. With `--adjust`, the genetic covariance matrix |
+| `--adjust NAME=TRAIT,OTHER,...` | compute the statistics of a trait given others in place of those of factors |
 | `--sumstats FILE ...` | summary statistics of the traits, as outputs of `summit sumstats` or as `TRAIT=FILE` |
 | `--leave-out TRAIT` | compute the statistics of the factors without this trait |
 | `--keep-ambiguous` | use A/T and C/G variants of different files with their alleles as listed (excluded by default) |

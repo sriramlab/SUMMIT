@@ -19,4 +19,4 @@ route("propagate", "", {
     "predict": Step(("propagate", "predict"), "the genetic covariance the source model implies for the derived "
                                               "phenotypes, and its comparison with a fitted one",
                     dict(out="--out", threads="--threads"), ("out",))},
-      status=EXPERIMENTAL, note="checked in simulations")
+      status=EXPERIMENTAL, note="evaluated in simulations")

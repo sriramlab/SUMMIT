@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib
 import os
 import sys
 import time
@@ -36,7 +37,22 @@ def _routes(command: str, keywords: Sequence[str]) -> dict[str, Step]:
     return registry.steps(command, keywords)
 
 
-def build_parser(command: str, keywords: Sequence[str], show_all: bool = False) -> argparse.ArgumentParser:
+def _engine_options(step: Step, shown: set[str]) -> str:
+    """The options of the program that runs a step, without those `shown` already, as a section of the help."""
+    module, _, name = step.parser.partition(":")
+    parser = importlib.import_module(f"summit.{module}").build_parser()
+    if name:
+        parser = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices[name]
+    formatter = argparse.HelpFormatter(prog="")          # as wide as the rest of the help
+    formatter.start_section("options of this analysis")
+    formatter.add_arguments([a for a in parser._actions if a.help != argparse.SUPPRESS and not shown & set(a.option_strings)])
+    formatter.end_section()
+    return formatter.format_help().rstrip()
+
+
+def build_parser(command: str, keywords: Sequence[str], for_help: bool = False) -> argparse.ArgumentParser:
+    """The parser of a route. `for_help`: it is printed and not used, and lists the options of the engines too where the
+    steps name their parsers."""
     steps = _routes(command, keywords)
     words = " ".join(keywords)
     lines = []
@@ -85,6 +101,9 @@ def build_parser(command: str, keywords: Sequence[str], show_all: bool = False) 
     group.add_argument("--merge", action="store_true",
                        help="with --each, after the parts: check every unit and collect their results")
     parser.add_argument("--help-all", action="store_true", help=argparse.SUPPRESS)
+    if for_help and steps and all(step.parser for step in steps.values()):
+        shown = {flag for action in parser._actions for flag in action.option_strings if action.help != argparse.SUPPRESS}
+        parser.epilog = "\n\n".join(dict.fromkeys(_engine_options(step, shown) for step in steps.values()))
     return parser
 
 
@@ -335,10 +354,12 @@ def main(command: str, argv: Sequence[str] | None = None) -> int:
                 _print_keywords(command)
                 return 0
             raise core_cli.CommandError(registry.unavailable(command, keywords))
-        parser = build_parser(command, keywords, show_all="--help-all" in rest)
-        if "--help-all" in rest:
+        asked = {"-h", "--help", "--help-all"} & set(rest)
+        parser = build_parser(command, keywords, for_help=bool(asked))
+        if asked:
             parser.print_help()
-            _print_further_options(_routes(command, keywords))
+            if "--help-all" in asked:
+                _print_further_options({name: step for name, step in _routes(command, keywords).items() if not step.parser})
             return 0
         args, extra = _parse(parser, command, keywords, rest)
         step_name, step = _select_step(command, keywords, args)

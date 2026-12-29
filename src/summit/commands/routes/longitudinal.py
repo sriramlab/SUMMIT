@@ -110,13 +110,14 @@ def _fit(ctx: Context) -> list[Call]:
 
 keyword("longitudinal", "repeated readings: genetics of a trait's level and of its change within people", rank=9)
 
-NOTE = "checked in simulations; compare with a second cohort before relying on it"
+NOTE = "evaluated in simulations; compare with a second cohort before relying on it"
 route("sumstats", "longitudinal", {
     "": Step(("longitudinal", "phenotypes"), "phenotypes of level, change and start from the readings (OUT.phenotypes.*, "
                                              "participant-level) and their summary statistics (OUT.sumstats)",
              {n: None for n in ("geno", "readings", "time", "source", "trait", "pheno", "covar", "keep", "pairs",
                                 "threads", "memory_gib", "quiet", "overwrite")},
-             ("geno", "out"), content="participant-level", build=_sumstats, split="variants", merge=_merge)},
+             ("geno", "out"), content="participant-level", build=_sumstats, split="variants", merge=_merge,
+             parser="longitudinal.cli:phenotypes")},
       status=EXPERIMENTAL, note=NOTE)
 route("fit", "longitudinal", {
     "": Step(("longitudinal", "results"), "genetic variances of level and change, their correlation and functions of them "

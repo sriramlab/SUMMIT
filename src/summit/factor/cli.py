@@ -12,7 +12,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="summit factor", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     steps = parser.add_subparsers(dest="step", required=True)
     f = steps.add_parser("fit", help="factors of the genetic covariance matrix of several traits")
-    f.add_argument("--model", metavar="FILE", help="the matrix: OUT.model.npz of summit fit --matrix --write-model")
     f.add_argument("--trait", action="append", metavar="NAME", help="trait(s) to use; repeat or separate with commas (default: all)")
     add_model_options(f)
     f.set_defaults(run=_fit)
@@ -27,7 +26,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def add_model_options(parser: argparse.ArgumentParser) -> None:
-    """The options of the fit besides its matrix."""
+    """The options of the fit."""
+    parser.add_argument("--model", metavar="PREFIX", help="the genetic covariance matrix: the --out of summit fit --matrix --write-model, or its "
+                                                          "file OUT.model.npz. Without it, --sumstats and --ldscores")
     parser.add_argument("--factors", metavar="N", help="number of factors, all traits on every one (exploratory); a range such as 1-4 compares the numbers")
     parser.add_argument("--factor", action="append", metavar="NAME=TRAIT,...", help="a factor and the traits that load on it; repeat for more factors")
     parser.add_argument("--same", action="append", metavar="TRAIT,TRAIT",
@@ -37,9 +38,10 @@ def add_model_options(parser: argparse.ArgumentParser) -> None:
 
 def add_gwas_options(parser: argparse.ArgumentParser) -> None:
     """The options of the association statistics besides those of the traits."""
-    parser.add_argument("--factor", metavar="PREFIX", help="the factor model: the --out of summit fit factor")
-    parser.add_argument("--adjust", metavar="NAME=TRAIT,OTHER,...", help="instead of --factor, with --model: the genetic part of TRAIT that the other traits do not explain")
-    parser.add_argument("--model", metavar="FILE", help="with --adjust, the genetic covariance matrix: OUT.model.npz of summit fit --matrix --write-model")
+    parser.add_argument("--model", metavar="PREFIX", help="the factor model: the --out of summit fit factor. With --adjust, the genetic covariance "
+                                                          "matrix: the --out of summit fit --matrix --write-model")
+    parser.add_argument("--adjust", metavar="NAME=TRAIT,OTHER,...", help="the genetic part of TRAIT that the other traits do not explain, in place "
+                                                                         "of factors")
     parser.add_argument("--leave-out", action="append", metavar="TRAIT", help="do not use the statistics of this trait; the factor stays the same")
     parser.add_argument("--keep-ambiguous", action="store_true",
                         help="with statistics from several files, use A/T and C/G variants as their alleles are listed (they are left out by default, "
@@ -65,10 +67,10 @@ def _fit(args) -> int:
 def _sumstats(args) -> int:
     from ..core import runtime
     from .gwas import run_gwas
-    if not (args.sumstats and args.out) or bool(args.factor) == bool(args.adjust) or bool(args.adjust) != bool(args.model):
-        raise core_cli.CommandError("summit sumstats factor needs --sumstats, --out, and --factor PREFIX or --model FILE with --adjust NAME=TRAIT,OTHER,...")
+    if not (args.sumstats and args.out and args.model):
+        raise core_cli.CommandError("summit sumstats factor needs --sumstats, --out and --model, the --out of summit fit factor")
     if args.adjust and args.leave_out:
-        raise core_cli.CommandError("--leave-out goes with --factor")
+        raise core_cli.CommandError("--leave-out goes with the factors of a model, not with --adjust")
     runtime.configure_threads(args.threads)
     core_cli.output_parent_ok(args.out)
     run_gwas(args)

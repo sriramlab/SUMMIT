@@ -9,7 +9,7 @@ from ..steps import Call, Context, Step, ldscore_file, tokens_for
 
 keyword("factor", "factors shared by several traits, and their association statistics", rank=14)
 
-NOTE = "evaluated in simulations only"
+NOTE = "evaluated in simulations and with published association statistics"
 MATRIX = ("sumstats", "ldscores", "annot", "njack", "seed", "no_overlap")
 RUN = dict(threads="--threads", quiet="--quiet")
 
@@ -21,7 +21,6 @@ def _fit(ctx: Context) -> list[Call]:
 
     a = ctx.args
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    parser.add_argument("--model")
     add_model_options(parser)
     own, extra = parser.parse_known_args(ctx.extra)
     shape = [t for flag, value in (("--factors", own.factors),) if value for t in (flag, value)]
@@ -51,11 +50,12 @@ def _fit(ctx: Context) -> list[Call]:
 route("fit", "factor", {
     "": Step(("factor", "fit"), "factors of the genetic covariance matrix of several traits: loadings, test of fit and residual correlations "
                                 "(OUT.factor*.tsv, OUT.model.npz); --factors N, or --factor NAME=TRAIT,... for each factor",
-             {n: None for n in (*MATRIX, "trait", "threads", "quiet", "overwrite")}, ("out",), build=_fit, results=("{out}.factor.tsv",))},
+             {n: None for n in (*MATRIX, "trait", "threads", "quiet", "overwrite")}, ("out",), build=_fit, results=("{out}.factor.tsv",),
+             parser="factor.cli:fit")},
       status=EXPERIMENTAL, note=NOTE)
 route("sumstats", "factor", {
-    "": Step(("factor", "sumstats"), "association statistics of the factors of --factor PREFIX, the --out of summit fit factor, from the statistics of "
-                                     "the traits (OUT.sumstats, OUT.hits.tsv); or, with --model MATRIX --adjust NAME=TRAIT,OTHER,..., those of "
-                                     "one trait given others; no genotypes are read",
-             dict(sumstats="--sumstats", out="--out", overwrite="--overwrite", **RUN), ("sumstats", "out"))},
+    "": Step(("factor", "sumstats"), "association statistics of the factors of --model, the --out of summit fit factor, from the statistics of the "
+                                     "traits (OUT.sumstats, OUT.hits.tsv); or, with --adjust NAME=TRAIT,OTHER,... and a matrix as --model, "
+                                     "those of one trait given others; no genotypes are read",
+             dict(sumstats="--sumstats", out="--out", overwrite="--overwrite", **RUN), ("sumstats", "out"), parser="factor.cli:sumstats")},
       status=EXPERIMENTAL, note=NOTE)

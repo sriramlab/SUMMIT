@@ -34,7 +34,7 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 | `gxe` | genetic effects and residual variance that change with a context such as age, sex or a treatment |
 | `quantile` | genetic covariance across the quantiles of a trait |
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, from repeated readings |
-| `survival` | GWAS of event times with censoring and late entry, and their heritability on stated scales |
+| `survival` | GWAS of event times with censoring and late entry, and the heritability of the event times |
 | `genes` | tests of rare variants gene by gene, and the variance they explain |
 | `local` | heritability and genetic correlation of every region of the genome |
 | `factor` | factors that several traits share, their association statistics, and the statistics of one trait given others |
@@ -122,7 +122,7 @@ are large. The example demonstrates the commands and is too small to assess the 
 
 The [user guide](docs/wiki/Home.md) has one page per
 command, one per model and reference pages for options and input files.
-[docs/README.md](docs/README.md) lists every page. The guide describes version 1.7.0
+[docs/README.md](docs/README.md) lists every page. The guide describes version 1.8.0
 (`summit --version` prints the installed version). Command lines of the previous
 form, such as `summit --h2 ...`, still run, and
 [Previous commands](docs/wiki/Previous-commands.md)

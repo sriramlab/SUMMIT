@@ -249,9 +249,9 @@ name, stops the command.
 A table of repeated readings (`--readings` of `summit sumstats longitudinal`) follows the same rules with one
 row per reading, and a person can have many rows ([Longitudinal traits](Longitudinal-traits.md)).
 
-An event-time trait of `summit sumstats survival` takes three columns of the phenotype table. `NAME` is 1 for
-an event and 0 for none, `NAME_time` is the time of the event or the end of follow-up, and the optional
-`NAME_entry` is the time from which the person was followed ([Event times](Event-times.md)).
+An event-time trait of `summit sumstats survival` has two or three columns in the phenotype table. `NAME` is 1
+for a person with the event and 0 for a person without it, `NAME_time` is the time of the event or the end of
+follow-up, and the optional `NAME_entry` is the time at which follow-up began ([Event times](Event-times.md)).
 
 Keep IDs as strings. `summit sumstats` and `summit pgs loco` code the covariate columns named with
 `--categorical` as indicator columns. The other commands need numeric covariates,

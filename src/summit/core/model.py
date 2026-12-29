@@ -83,6 +83,11 @@ def model_path(out: str | os.PathLike) -> Path:
     return Path(text if text.endswith(SUFFIX) else text + SUFFIX)
 
 
+def given_model(path: str | os.PathLike) -> Path:
+    """The model file that an option names: the file itself, or OUT.model.npz of the prefix OUT of the command that wrote it."""
+    return Path(path) if os.path.isfile(path) else model_path(path)
+
+
 def identifier(*parts: object) -> str:
     """A parameter or group name made from labels: characters other than letters, digits and _ become _."""
     text = "_".join(str(p) for p in parts if str(p) != "")
