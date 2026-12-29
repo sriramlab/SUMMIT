@@ -20,6 +20,7 @@
 - [G×E](GxE-models.md)
 - [Quantile genetics](Quantile-genetics.md)
 - [Longitudinal traits](Longitudinal-traits.md)
+- [Event times](Event-times.md)
 - [Rare variants](Rare-variants.md)
 - [Local genetic correlation](Local-genetic-correlation.md)
 - [Factor models](Factor-models.md)

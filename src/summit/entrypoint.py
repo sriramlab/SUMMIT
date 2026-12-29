@@ -60,6 +60,9 @@ def main(argv=None):
     if tokens[:1] == ["genes"]:
         from .genes.cli import main as genes_main
         return genes_main(tokens[1:])
+    if tokens[:1] == ["survival"]:
+        from .gwas.survival_results import main as survival_main
+        return survival_main(tokens[1:])
     if tokens[:1] == ["local"]:
         from .local.cli import main as local_main
         return local_main(tokens[1:])

@@ -81,6 +81,7 @@ def describe_sumstats(path: Path) -> dict:
         "linear": manifest.get("linear"),
         "logistic": manifest.get("logistic"),
         "families": {family: len(members) for family, members in bundle.families.items() if family != "logistic"},
+        **({"survival": manifest["survival"]["traits"]} if (manifest.get("survival") or {}).get("traits") else {}),
         "firth_rows": int(len(firth)),
         "overlaps": overlaps,
         "text_tables": sorted(p.name for p in text_dir.iterdir()) if text_dir.is_dir() else [],
@@ -146,6 +147,8 @@ def _print_sumstats(d: dict, out) -> None:
               f"{d['firth_rows']} Firth fit(s)", file=out)
     for family, count in (d.get("families") or {}).items():
         print(f"{family} model: score test for {count} trait(s)", file=out)
+    if d.get("survival"):
+        _print_survival(d["survival"], out)
     if d.get("overlaps"):
         shown = d["overlaps"][:_OVERLAPS_SHOWN]
         print(f"overlapping covariance of each trait pair, which summit fit uses for genetic correlation "
@@ -161,6 +164,64 @@ def _print_sumstats(d: dict, out) -> None:
         print(f"check: {line}", file=out)
     for line in d["problems"]:
         print(f"problem: {line}", file=out)
+
+
+def _print_survival(traits: dict, out) -> None:
+    """The null model of each event-time trait: who was at risk, the events, and how common the event was at the events."""
+    print("event times (the linear statistics of each trait and of the thirds of its event times are those of the residual of "
+          "its null Cox model; summit fit survival states what their heritability means):", file=out)
+    print(f"  {'trait':<20} {'at risk':>9} {'events':>8} {'before entry':>13} {'implied':>8} {'baselines':>10} "
+          f"{'with the event at the events':>29}  thirds of the event times", file=out)
+    flagged = []
+    for name, t in traits.items():
+        cuts = [x["window"][1] for x in t["thirds"][:-1] if x.get("window")]
+        thirds = ("cut at " + " and ".join(f"{c:.4g}" for c in cuts) if cuts else "three") if t["thirds"] else "none (few events)"
+        recorded, implied = t["share_with_event_before_entry_mean"], t.get("share_with_event_before_entry_from_hazards_mean", 0.0)
+        if recorded < 0.9 * implied:
+            flagged.append(name)
+        print(f"  {name:<20} {t['people_at_risk']:>9} {t['events']:>8} {t['events_before_entry']:>13} {100 * implied:>7.1f}% "
+              f"{t['strata'] * t.get('risk_groups', 1):>10} {100 * t['share_with_event_at_events_mean']:>28.1f}%  {thirds}", file=out)
+    print("implied: the share of people with the event before entry that the hazards during follow-up imply, counting no event "
+          "before the first entry time", file=out)
+    if flagged:
+        print(f"check: {', '.join(flagged)}: fewer events are recorded before entry than the hazards during follow-up imply; "
+              "earlier events may be missing, which makes the heritability on every scale too small (a rate of diagnosis that "
+              "rose over the years gives the same pattern)", file=out)
+
+
+def _survival_counts(traits: dict) -> list[Count]:
+    rows = []
+    for name, t in (traits or {}).items():
+        rows += [Count(f"{name}: events", int(t["events"])), Count(f"{name}: people at risk", int(t["people_at_risk"]))]
+        if t["events_before_entry"]:
+            rows.append(Count(f"{name}: events before entry", int(t["events_before_entry"])))
+        if t.get("never_at_risk_without_event"):
+            rows.append(Count(f"{name}: people never at risk without an event", int(t["never_at_risk_without_event"])))
+        rows += [Count(f"{x['name']}: events", int(x["events"])) for x in t["thirds"]]
+    return rows
+
+
+def _describe_survival(path: Path) -> dict:
+    return {"path": str(path), "kind": "event-time heritability", **json.loads(path.read_text())}
+
+
+def _show_survival(d: dict, out) -> int:
+    print(f"{d['path']}: heritability of event times, made by summit {d['summit_version']}, {d['created']}", file=out)
+    if d.get("status"):
+        print(f"status: {d['status']}", file=out)
+    print(f"made from {d['made_from']}", file=out)
+    print(f"  {'trait':<20} {'events':>8} {'liability':>10} {'hazards':>9} {'log HR var':>11} {'risk share':>22} {'h2 there':>9} "
+          f"{'P hazards':>10} {'P liability':>12}", file=out)
+    for name, t in d["traits"].items():
+        fitted = "risk_share" in t
+        share = f"{t['risk_share']:.2f} ({t['risk_share_low']:.2f} to {t['risk_share_high']:.2f})" if fitted else "not fitted"
+        print(f"  {name:<20} {t['events']:>8} {t['h2_liability']:>10.4f} {t['h2_hazards']:>9.4f} {t['log_hazard_variance']:>11.4f} "
+              f"{share:>22} " + (f"{t['h2_fitted']:>9.4f} {t['p_hazards']:>10.2g} {t['p_liability']:>12.2g}" if fitted else ""),
+              file=out)
+    print("liability: heritability if lasting differences in risk decide the event time (risk share 1). hazards: if hazards are "
+          "proportional and people differ in risk only through the SNPs. risk share: fitted from the thirds of the event times; "
+          "the table OUT.results.tsv has the standard errors.", file=out)
+    return 0
 
 
 def _print_longitudinal(record: dict, out) -> None:
@@ -200,7 +261,7 @@ def _sumstats_counts(d: dict) -> list[Count]:
     for r in d.get("overlaps") or []:
         if r.get("n") is not None:
             rows.append(Count(f"{r['a']} and {r['b']}: people in both", int(r["n"])))
-    return rows + _record_counts(d.get("made_by") or {})
+    return rows + _record_counts(d.get("made_by") or {}) + _survival_counts(d.get("survival"))
 
 
 def _record_counts(record: dict) -> list[Count]:
@@ -923,6 +984,10 @@ def _register() -> None:
     register(Kind("longitudinal", "record of longitudinal phenotypes (OUT.longitudinal.json)",
                   _is_json_file(".longitudinal.json", "longitudinal"), _describe_longitudinal, _show_longitudinal,
                   counts=_record_counts))
+    register(Kind("survival", "heritability of event times (OUT.survival.json)", _is_json_file(".survival.json", "survival"),
+                  _describe_survival, _show_survival,
+                  counts=lambda d: [c for name, t in d["traits"].items()
+                                    for c in (Count(f"{name}: events", int(t["events"])), Count(f"{name}: people", int(t["people"])))]))
     register(Kind("epistasis-direction", "frozen interaction direction (summit epistasis train-direction, "
                   "direction.json)", _is_direction, _describe_direction, _show_direction, content=_direction_content,
                   counts=_direction_counts))

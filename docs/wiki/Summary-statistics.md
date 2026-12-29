@@ -17,6 +17,7 @@ correlation. On a synthetic benchmark it ran faster than plink2 and regenie
 | `gxe` | additive and interaction statistics for one context per model, a column of the context table such as age or a treatment, with the terms that `summit fit gxe` needs ([G×E models](GxE-models.md)) | validated |
 | `quantile` | GWAS of 11 phenotypes derived from the ranks of one trait ([Quantile genetics](Quantile-genetics.md)) | validated |
 | `longitudinal` | GWAS of the level of a trait and of its change within people, from a table of repeated readings ([Longitudinal traits](Longitudinal-traits.md)) | experimental |
+| `survival` | the Cox score test of event times with censoring and late entry, and the statistics from which `summit fit survival` estimates their heritability ([Event times](Event-times.md)) | experimental |
 | `genes` | tests of rare variants gene by gene, also after `binary` ([Rare variants](Rare-variants.md)) | experimental |
 | `relatives` | the related pairs' part of the statistics of a GWAS made with another program ([Related individuals](Related-individuals.md#summary-statistics-from-other-programs)) | validated |
 | `mixed` | statistics of BOLT-LMM, REGENIE and similar programs, scaled for `summit fit` ([Input files](Input-files.md#statistics-of-mixed-model-programs)) | experimental |

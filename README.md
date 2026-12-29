@@ -34,6 +34,7 @@ Keywords add parts of the model to a command, as in `summit fit gxe` or
 | `gxe` | genetic effects and residual variance that change with a context such as age, sex or a treatment |
 | `quantile` | genetic covariance across the quantiles of a trait |
 | `longitudinal` | genetic variances of the level of a trait and of its change within people, from repeated readings |
+| `survival` | GWAS of event times with censoring and late entry, and their heritability on stated scales |
 | `genes` | tests of rare variants gene by gene, and the variance they explain |
 | `local` | heritability and genetic correlation of every region of the genome |
 | `factor` | factors that several traits share, their association statistics, and the statistics of one trait given others |

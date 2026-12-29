@@ -1446,6 +1446,187 @@ with f the mean follow-up of the people read at two or more times. The jackknife
 the pair fits. The standard errors of the functions of G account for the errors of the GWAS statistics and of
 the LD scores and treat the denominators as known.
 
+## Event times
+
+`summit sumstats survival` and `summit fit survival` ([Event times](Event-times.md)) analyze the time until an
+event. This section defines its own symbols. Person i is followed from the entry time `l_i` to the exit time
+`X_i`, which is the event time `T_i` when the status `d_i` is 1 and the end of follow-up when it is 0. The
+vector `z_i` holds the covariates. A person whose event came at or before entry is never at risk.
+
+**Null model and residual.** The null model is the Cox model `λ_q(t) exp(z_i'γ)` without genotypes, where q is
+the group of person i and each group has its own baseline hazard `λ_q`. The groups are the levels of the
+covariates named with `--strata`, divided further into risk groups as described below. The coefficients γ
+maximize the partial likelihood with late entry, in which person i belongs to the risk set of an event at time t
+when `l_i < t ≤ X_i`, and tied event times are handled by Efron's method. With `Λ_q` the estimated cumulative
+baseline hazard of group q, the fitted cumulative hazard and the residual of person i are
+
+```math
+H_i=\exp(z_i'\hat\gamma)\,\{\Lambda_q(X_i)-\Lambda_q(l_i)\},\qquad r_i=d_i-H_i .
+```
+
+A person who is never at risk has `H_i = 0` and `r_i = 0`. The residuals sum to zero within every group and are
+orthogonal to the covariates.
+
+**Score test.** Let `x_i` be the allele count of person i at a variant, with missing calls set to the mean. The
+score and its variance are
+
+```math
+U=\sum_i x_i r_i,\qquad I=x'Wx-x'WZ\,(Z'WZ)^{-1}Z'Wx,\qquad W=\mathrm{diag}(H_i),
+```
+
+where Z holds the intercept and the covariates, without the columns that the others determine among the people
+with `H_i > 0`, as for a covariate that is constant in the only groups with events. The statistic is `U/√I`, and
+`U/I` estimates the log hazard ratio per allele. I is the information of the Poisson model with means `H_i`. It
+exceeds the information of the partial likelihood by the sum, over the event times, of the squared difference
+between the mean allele count of the risk set and its weighted mean over all events. For a variant that is
+unrelated to the follow-up times this difference is of the order of the number of groups divided by the number
+of people.
+
+**P values in the tails.** For a variant with few carriers, I depends on the follow-up of those carriers. A
+carrier whose event came early has a large residual and a small `H_i`, which makes the tails of `U/√I` heavier
+than normal. For a statistic with a normal P value below 0.05, SUMMIT therefore computes the variance of the
+score with weights that do not depend on a person's own follow-up. Let `a_i = exp(z_i'c)` be the hazard
+multiplier of person i in the null model, with c the coefficients of the covariates, and let g(i) be the group
+of the person's baseline hazard. The weight
+
+```math
+v_i=a_i^{\lambda}\,\frac{\sum_{k\in g(i)}r_k^2}{\sum_{k\in g(i)}a_k^{\lambda}},\qquad
+\lambda=\max\left(0,\;1-\frac{q}{\chi^2}\right)
+```
+
+estimates the variance of `r_i` given the covariates, and the weights sum to `Σ_i r_i²`. Here `χ²` is the
+likelihood-ratio statistic of the q covariates of the null model, without those that the groups or the other
+covariates determine. The fitted effects of q covariates overstate their true effects, and λ is the factor that
+removes this excess on average. With few events the fitted multipliers follow the events themselves. Then λ is
+near 0 and everyone in a group has the same weight. The variance of the score is
+
+```math
+V=S_v(x)\,(1-R^2)\,\frac{n_c-1}{n_c-q_l-1},\qquad S_v(x)=\sum_i v_i\,(x_i-\bar x_v)^2,
+```
+
+where `x̄_v` is the mean of the allele count weighted by v, `R²` is the share of the variance of the allele
+count that the `q_l` covariates of the linear model explain among the `n_c` people with a call, and the last
+factor makes `(1 - R²)` equal to 1 on average for an allele count that is unrelated to the covariates. With one
+group and λ = 0, `v_i` is the mean square `σ_r²` of the residuals and V is close to `σ_r² Σ_i (x_i - m)²`, with
+m the mean allele count. This is the variance of the score when alleles fall on people at random. When the
+carriers of an allele are more common in a group of higher or lower risk, V differs from it, because the
+residuals of people at higher risk vary more. The weights assume that the variance of a residual depends on
+the covariates and the group alone. They do not follow differences between people in the ages under
+observation that the covariates do not describe.
+
+The distribution of the score is taken to have the shape that it has when alleles fall on people at random. For
+a variant with `n_0`, `n_1` and `n_2` people carrying 0, 1 and 2 copies of the allele, that distribution has the
+cumulant generating function
+
+```math
+K(u)=n_0K_0(-mu)+n_1K_0((1-m)u)+n_2K_0((2-m)u),\qquad K_0(u)=\log\frac1n\sum_i e^{u r_i}.
+```
+
+SUMMIT reports the probability, under this distribution, of a score at least `|U|/√V` standard deviations from
+zero on either side. The probability comes from the saddlepoint approximation of Lugannani and Rice. Where the
+third and fourth cumulants of the score change the normal P value by less than 2%, the normal P value with these
+two terms of the Edgeworth series is used. The residuals enter `K_0` through about 2,300 cells. These are the
+128 smallest and the 128 largest values, and 2,048 groups of equal size of the others, divided further until no
+group is wider than 1/128 of the range. The variance within each cell is added to second order. For the people
+without the allele, whose argument is small, `K_0` is computed from its first six cumulants.
+
+**The residual as a trait.** The linear model of an event-time trait is fitted to r, with the covariates of the
+analysis, for all people of the trait. `summit fit` reads these statistics. To first order in the effect of a
+variant, the regression of r on the allele count estimates the log hazard ratio times the average of `H_i`, so
+the statistics of the linear model and the score test nearly coincide, and the heritability `h_r²` of r is that
+of the genetic value on the scale of the residual.
+
+**Scale of the heritability.** We assume that person i has the hazard `λ_0(t) exp(c_i + g_i + f_i)`, where `c_i`
+is the effect of the covariates, `g_i` is the genetic value of the SNPs with variance `σ_g²`, and `f_i` is a
+normal variable with variance `σ_f²` that holds the other lasting differences in risk. Both are independent of
+the covariates, and `v = σ_g² + σ_f²`. With `Λ_0` the cumulative baseline hazard,
+`log Λ_0(T_i) = -(c_i + g_i + f_i) + ε_i`, where `ε_i` is the logarithm of a unit exponential variable, which
+has variance π²/6. The risk share and the heritability are
+
+```math
+s=\frac{v}{v+\pi^2/6},\qquad h^2=\frac{\sigma_g^2}{v+\pi^2/6}.
+```
+
+Among people with covariate effect c, the share free of the event at time t is `S = L(a)` with
+`a = Λ_0(t) e^c` and `L(a) = E[exp(-a e^w)]` for a normal w with variance v. Their hazard is `-d log L(a)/dt`. A
+shift δ of the log hazard of all of them multiplies a by `e^δ` and changes the logarithm of their hazard by δ
+times
+
+```math
+B(S;v)=1+\frac{aL''(a)}{L'(a)}-\frac{aL'(a)}{L(a)},\qquad a=L^{-1}(S).
+```
+
+B is 1 when v is 0, and `√v B` tends to `τ + φ(τ)/Φ(τ)` with `τ = Φ⁻¹(S)` as v grows, which is the effect of a
+unit of liability on the log hazard in the liability-threshold model. Because g is normal, the covariance of
+`r_i` with `g_i` is `σ_g²` times the expected derivative of the residual with respect to the genetic value, and
+that derivative is the one of a shift δ. When the null model gives the hazard of the people with each value of
+the covariates, the expected residual is zero and its derivative is the expected value of `d_i B(S_i; v)`, with
+`S_i` the free share of the people with the covariates of person i at the event time. The SNPs therefore
+explain a variance `σ_g² (G(v)/n)²` of the residual, with `G(v)` the sum of `B(S_i; v)` over the observed
+events and n the number of people of the trait. With `σ_r²` the variance of the residual after adjustment for
+the covariates,
+
+```math
+h^2=h_r^2\,A(s),\qquad A(s)=\frac{\sigma_r^2\,n^2}{(v+\pi^2/6)\,G(v)^2}.
+```
+
+`h2_liability` is `h_r² A(1)`, in which `(v + π²/6) G(v)²` is the square of the sum of `τ + φ(τ)/Φ(τ)` over the
+events. `h2_hazards` is the smallest s that solves `h_r² A(s) = s`, which is the heritability when `σ_f² = 0`,
+and `log_hazard_variance` is the corresponding `σ_g² = (π²/6) s/(1 - s)`. G(v) is computed on a grid of 22
+values of v and interpolated. The functions L, L' and L'' are computed by quadrature.
+
+**Free share at the events.** The share of people with the covariates of person i who are free of the event at
+`T_i` is the product of the share free at entry and the share that stays free from entry to `T_i`. The second
+factor is `exp(-H_i(T_i))`, with the cumulative hazard taken up to the middle of the step of the baseline at
+`T_i`. The first factor is one minus the fitted probability of a logistic regression of the indicator of an
+event at or before entry on a natural cubic spline of the entry time with five knots and on the covariates.
+When no trait has an entry time, the first factor is 1.
+
+**Earlier events.** For a trait with entry times, the share of people with the event before entry that the null
+model implies is the mean over people of `1 - exp(-exp(z_i'γ̂) {Λ_q(l_i) - Λ_q(l_q)})`, with `l_q` the earliest
+entry time of group q. It counts no event before `l_q` and assumes that the hazard at each time was the same in
+earlier years as during follow-up. The output gives this share beside the recorded one, the mean of the fitted
+probabilities of the logistic regression above, and notes a trait whose recorded share is below 0.9 times the
+implied share.
+
+**Risk groups.** The conversion holds when the null model gives the hazard of the people with each value of the
+covariates at every time. A model with proportional effects of the covariates does not when the hazards of
+people are not proportional, as in the liability-threshold model, and the error grows with the effects of the
+covariates. SUMMIT therefore fits the null model twice. After the first fit, the people at risk are divided at
+the quantiles of `z_i'γ` into K groups, and the second fit has a baseline for each group within each stratum.
+K is the number given with `--risk-groups` (10 by default), or fewer when the events are too few for 300 events
+per group and stratum. The residuals, the score test and the free shares all come from the second fit.
+
+**Thirds of the event times.** The events of a trait are divided at the tertiles of their times into three
+windows. For window k with limits `(a_k, b_k]`, a person is followed from the later of `l_i` and `a_k` to the
+earlier of `X_i` and `b_k`, the status is 1 for an event in the window, and the residual `r_i^(k)` comes from a
+null model fitted to these times, with 0 for a person who is not at risk in the window. With `h_k²` the
+heritability of `r^(k)`, and `A_k(s)` computed from the events of the window with the free shares of the whole
+trait, `h_k² A_k(s)` estimates the same `h²` for every k at the true s. Let h be the vector of the three `h_k²`,
+V its jackknife covariance, and `c(s)` the vector of `1/A_k(s)`. The criterion is
+
+```math
+Q(s)=\min_{0\le\eta\le s}\,(h-\eta\,c(s))'\,V^{-1}(h-\eta\,c(s)),
+```
+
+and the fitted risk share ŝ minimizes Q over a grid of 2,001 values from 0 to 1. Its interval holds the values
+with `Q(s) ≤ Q(ŝ) + 3.84`. `h2_fitted` is `h_r² A(ŝ)` for the whole trait. Because `h² ≤ s`, a minimizer at
+which `h_r² A(ŝ) > ŝ` for the whole trait is replaced by the next larger s at which `h_r² A(s) ≤ s`, and the
+tests keep the minimum of Q. `test_hazards` is Q at the smallest s at which the unrestricted minimizer η equals
+s, less Q(ŝ). `test_liability` is `Q(1) - Q(ŝ)`, and `test_fit` is Q(ŝ). `test_hazards` and `test_liability` are
+compared with the chi-square distribution with one degree of freedom. `test_fit` is compared with the chi-square
+distribution with three degrees of freedom less the number of quantities that are free at the fitted point. Both
+η and s are free when `0 < η < ŝ < 1`. One is free on an edge of the allowed range, where `η = ŝ` or `ŝ = 1`.
+None is free when `η = ŝ = 1`, and none when `η = 0`, where Q is the same at every s. A reference with one
+degree of freedom at every fitted point rejects two to four times too often when the truth is at an edge or the
+trait has no heritability.
+
+**Standard errors.** The pairs of the residual traits of an event-time trait are fitted on one set of SNPs and
+jackknife blocks, and the standard errors are those of the delete-one-block jackknife over the replicates of
+the pair fits. For `h2_fitted`, the risk share is fitted again in every replicate with V held fixed. The
+standard errors account for the errors of the GWAS statistics and of the LD scores. They treat the sums `G(v)`
+and the variance of the residual as known.
+
 ## Rare variants
 
 `summit sumstats genes` and `summit fit genes` ([Rare variants](Rare-variants.md)) define a set as the variants
