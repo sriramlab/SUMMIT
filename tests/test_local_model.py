@@ -71,16 +71,48 @@ def test_traits_together_or_one_at_a_time_and_going_on_from_an_earlier_fit():
     assert again.sweeps - whole.sweeps <= 2 and np.allclose(again.total, whole.total, atol=0.05)
 
 
-def test_degrees_of_freedom_that_two_fits_share():
+@pytest.mark.parametrize("slope", [0.0, 0.4])
+def test_degrees_of_freedom_that_two_fits_share(slope):
+    """With the same noise in all directions, and with noise that grows along them by another amount for each trait."""
     values, S = _region(5)
     rng = np.random.default_rng(6)
     u = rng.standard_normal((values.size, 3)) + np.outer(S[30], [6.0, 8.0, 0.0]) + np.outer(S[5], [5.0, 0.0, 6.0])
-    f = signals.fit(S, u, np.ones_like(u), signals.Prior.start(3))
-    R, P = S @ S.T, []
+    D = np.array([1.0, 1.1, 0.9]) + slope * np.outer(values, [1.0, 0.2, 0.0])
+    f = signals.fit(S, u, D, signals.Prior.start(3))
+    J = []
     for t in range(3):
-        P.append(sum(np.diag(f.second[l, :, t]) - np.outer(f.mean[l, :, t], f.mean[l, :, t]) for l in range(len(f.mean))))
-    dense = np.array([[np.trace(a @ R @ b @ R) for b in P] for a in P])
-    np.testing.assert_allclose(f.together(S), dense, atol=2e-2 * dense.max())
+        P = sum(np.diag(f.second[l, :, t]) - np.outer(f.mean[l, :, t], f.mean[l, :, t]) for l in range(len(f.mean)))
+        J.append(S.T @ P @ S / D[:, t])
+    direct = [[[np.trace(a @ b), np.trace(a @ b.T), np.trace((a * values) @ b.T)] for b in J] for a in J]
+    for found, dense in zip(f.together(S, D, values), np.moveaxis(direct, 2, 0)):
+        np.testing.assert_allclose(found, dense, atol=2e-2 * dense.max())
+    # what the products of two linear fits lack of the noise that they share, and of the small effects
+    spent, one = estimates.Spent.of(f, S, D, values), np.eye(values.size)
+    for g, part, held in ((np.ones_like(values), spent.part, spent.df), (values, spent.part_small, spent.df * values[:, None])):
+        lack = g.sum() - np.array([[np.trace((one - a) * g @ (one - b).T) for b in J] for a in J])
+        held = held.sum(axis=0)
+        pairs = np.triu_indices(3, 1)
+        np.testing.assert_allclose((part * (held[:, None] + held))[pairs], lack[pairs], atol=2e-2 * lack.max())
+
+
+def test_shares_of_one_are_no_shares():
+    """The sums over directions for traits with missing statistics, when nothing is missing, with small effects outside the region."""
+    values, S = _region(5)
+    rng, C = np.random.default_rng(4), np.array([[1.0, 0.3], [0.3, 1.0]])
+    outside, small = 0.3 * values, np.array([[0.3, 0.15], [0.15, 0.3]])
+    u, _ = _draw(rng, values + outside, S, C, small, [(20, np.array([15.0, 12.0])), (50, np.array([0.0, 14.0]))])
+    D = estimates.noise_of(values, outside, C, small, np.diag(small))
+    f = signals.fit(S, u, D, signals.Prior.start(2))
+    spent, none = estimates.Spent.of(f, S, D, values + outside), np.zeros((2, 2))
+    found = []
+    for shares in (None, estimates.Shares.of(*np.ones((2, values.size, 2, 2)), values + outside)):
+        moments = estimates.Moments(2)
+        moments.add(u - f.total, spent, values, outside, C, small, shares=shares)
+        own = estimates.regional(u - f.total, spent, values, outside, C, small, f.total, shares)
+        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none, _same_everywhere(np.diag(small)), whole=60.0, shares=shares)
+        found.append(np.stack([moments.product.sum(axis=0), estimates.regional(u - f.total, spent, values, outside, C, small, shares=shares)[0],
+                               e.value, e.variance, e.strong]))
+    np.testing.assert_allclose(found[1], found[0], rtol=1e-5)
 
 
 def test_the_error_of_a_heritability_allows_for_effects_that_were_missed():
@@ -194,7 +226,7 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
         u, truth = _draw(rng, values, S, C, small, strong)
         D = estimates.noise_of(values, outside, C, small, np.diag(small))
         f = signals.fit(S, u, D, w)
-        spent = estimates.Spent.of(f, S, D)
+        spent = estimates.Spent.of(f, S, D, values)
         own = estimates.regional(u - f.total, spent, values, outside, C, small, f.total)
         e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none, _same_everywhere(np.diag(small)))
         error.append(e.value - truth)
@@ -205,6 +237,35 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
     assert (np.abs(error.mean(axis=0)) < 4 * spread / np.sqrt(150) + 0.5).all()
     assert np.allclose(spread / np.sqrt(variance.mean(axis=0)), 1.0, atol=0.2)
     assert (spread < wide.std(axis=0)).all()
+
+
+
+def test_the_covariance_of_small_effects_is_whole_when_the_fits_took_a_part_of_them():
+    """The strong effects of two traits fitted in many regions, each fit holding a part of the small effects too."""
+    C, small = np.array([[1.0, 0.3], [0.3, 1.0]]), np.array([[0.3, 0.15], [0.15, 0.3]])
+    rng, w, none = np.random.default_rng(3), signals.Prior.start(2), np.zeros((2, 2))
+    made = [_region(k, variants=100, people=2000) for k in range(12)]
+    value, truth, taken = [], [], []
+    for r in range(900):
+        values, S = made[r % 12]
+        strong = []
+        for t in range(2):
+            for j in rng.choice(100, rng.integers(1, 4), replace=False):
+                size = rng.normal(0, 9)
+                strong.append((j, size * (np.eye(2)[t] + (0.7 * np.eye(2)[1 - t] if r % 2 else 0.0))))
+        u, real = _draw(rng, values, S, C, small, strong)
+        outside, D = np.zeros_like(values), estimates.noise_of(values, np.zeros_like(values), C, small, np.diag(small))
+        f = signals.fit(S, u, D, w)
+        spent = estimates.Spent.of(f, S, D, values)
+        found, _ = estimates.regional(u - f.total, spent, values, outside, C, small)
+        own = estimates.regional(u - f.total, spent, values, outside, C, small, f.total)
+        e = estimates.estimate(u, f, spent, values, outside, C, small, found, none, own, none, _same_everywhere(np.diag(small)), whole=100)
+        value.append(e.value), truth.append(real), taken.append((spent.df * values[:, None]).sum() / values.sum())
+    value, truth = np.array(value), np.array(truth)
+    error = (value - truth)[:, 0, 1]
+    assert np.mean(taken) > 0.15                     # enough for the test to see the difference: left out, the sum is 4% low
+    assert abs(error.mean()) < 3 * error.std() / 30
+    assert abs(value[:, 0, 0].sum() / truth[:, 0, 0].sum() - 1.0) < 0.02
 
 
 def test_the_score_has_the_tails_of_a_sum_of_products():
@@ -229,7 +290,7 @@ def test_the_score_holds_when_the_variance_of_the_small_effects_is_wrong_and_gai
     rng, P, small = np.random.default_rng(17), 10, 0.8
     in_pairs = lambda r: np.eye(P) + r * np.kron(np.eye(P // 2), np.array([[0.0, 1.0], [1.0, 0.0]]))
     C, none = in_pairs(shared), np.zeros((values.size, P))
-    spent, outside = estimates.Spent(none, none, np.zeros((P, P))), np.zeros(values.size)
+    spent, outside = estimates.Spent(none, none, *np.repeat([[[0.0]], [[1.0]], [[1.0]]], P * P).reshape(3, P, P)), np.zeros(values.size)
 
     def rates(correlation, assumed):
         S, out = small * assumed * np.eye(P), []
@@ -268,7 +329,7 @@ def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
         u = np.concatenate([one[:, at], noise[:, at, 1]], axis=1)
         f = signals.fit(S, u, np.repeat(D, 120, axis=1), w)
         big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
-        spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1))
+        spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1), values)
         none = np.zeros((120, 120))
         e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none, np.zeros((2, 3, 120, 120))), none,
                                _same_everywhere(np.zeros(120)))
@@ -289,7 +350,7 @@ def test_a_fit_that_took_a_part_of_a_direction_moves_with_the_products():
     for _ in range(12):
         u = np.sqrt(D) * rng.standard_normal(D.shape)
         f = signals.fit(S, u, D, prior)
-        spent = estimates.Spent.of(f, S, D)
+        spent = estimates.Spent.of(f, S, D, values)
         own = estimates.regional(u - f.total, spent, values, zero, C, small, f.total)
         e = estimates.estimate(u, f, spent, values, zero, C, small, small, none, own, 0.02 * own[1], _same_everywhere(np.diag(small)))
         scores.append(e.score[:half, half:].ravel())
@@ -319,7 +380,7 @@ def test_a_chance_excursion_of_shared_noise_is_not_held_against_itself():
     rng, P = np.random.default_rng(24), 20
     C = np.eye(P) + 0.9 * np.kron(np.eye(P // 2), np.array([[0.0, 1.0], [1.0, 0.0]]))
     none, zero, still = np.zeros((P, P)), np.zeros(values.size), np.zeros((values.size, P))
-    spent = estimates.Spent(still, still, none)
+    spent = estimates.Spent(still, still, none, none + 1.0, none + 1.0)
     nothing = signals.fit(S, still, np.ones_like(still), signals.Prior.start(P))
     nothing.fitted[:] = 0.0
     p, root = [], np.linalg.cholesky(C).T

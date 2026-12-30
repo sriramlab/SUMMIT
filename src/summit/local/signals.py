@@ -24,6 +24,7 @@ SETTLED = 1e-3                                       # change of the fitted mean
 SWEEPS = 100
 TRAITS_AT_ONCE = 64
 SPARSE = 1e-7                                        # probabilities below this are not kept between rounds
+LITTLE = 0.01                                        # degrees of freedom of a fit below which `together` counts nothing for the trait
 
 
 @dataclass
@@ -45,21 +46,31 @@ class Signals:
         return Signals(*(getattr(self, name).get() for name in ("probability", "mean", "second", "fitted", "evidence", "spread")),
                        self.sweeps, None if self.unsure is None else self.unsure.get())
 
-    def together(self, S: np.ndarray) -> np.ndarray:
-        """traits x traits: tr(P_i R P_j R), P the posterior covariance of a trait's effects and R = SS' the LD: the degrees of
-        freedom that the fits of two traits spend on the same directions."""
-        L, K, T = self.fitted.shape
-        second = self.second.sum(axis=0, dtype=np.float64)
-        rows = np.flatnonzero(second.max(axis=1) > 1e-4)
-        fitted = self.fitted.transpose(2, 0, 1).reshape(T * L, K)
-        used = np.flatnonzero((fitted ** 2).sum(axis=1) > 1e-6)
-        fitted, trait = fitted[used].astype(np.float64), used // L
-        X, second = S[rows].astype(np.float64), second[rows]
-        by_trait = np.zeros((used.size, T))
-        by_trait[np.arange(used.size), trait] = 1.0
-        cross = second.T @ (np.square(X @ fitted.T) @ by_trait)
-        return (second.T @ (np.square(X @ X.T) @ second) - cross - cross.T
-                + by_trait.T @ (np.square(fitted @ fitted.T) @ by_trait))
+    def together(self, S: np.ndarray, D: np.ndarray, level: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """What the fits of two traits spend on the same directions, traits x traits: tr(J_i J_j), tr(J_i J_j') and tr(J_i diag(level) J_j').
+        J_i = S' P_i S diag(1 / D_i) is the derivative of the fitted statistics of trait i in the statistics, P_i the posterior covariance of its
+        effects and D_i the variances around them (directions x traits). It is not symmetric where D_i differs between directions, so the three
+        have different uses (summit.local.estimates)."""
+        K, T = S.shape[1], self.fitted.shape[2]
+        out, D = np.zeros((3, T, T)), np.broadcast_to(D, (K, T))
+        some = np.flatnonzero((self.spread / D).sum(axis=0) > LITTLE)
+        if not some.size:
+            return tuple(out)
+        second, parts = self.second[..., some].sum(axis=0, dtype=np.float32), []
+        for t, one in enumerate(some):                   # S' P_i S = right' left, from the variants and the effects of the trait
+            rows, m = np.flatnonzero(second[:, t] > 1e-5), self.fitted[..., one].astype(np.float32)
+            m, X = m[(m * m).sum(axis=1) > 1e-7], S[rows].astype(np.float32)
+            parts.append((np.concatenate([X * second[rows, t, None], -m]), np.concatenate([X, m])))
+        inverse, level = (1.0 / D[:, some]).T.astype(np.float32), level.astype(np.float32)
+        step = max(1, (1 << 26) // (some.size * K))      # directions at a time
+        held = np.zeros((3, some.size, some.size))
+        for a in range(0, K, step):
+            M = np.stack([left[:, a: a + step].T @ right for left, right in parts])                  # traits x directions here x directions
+            J = M * inverse[:, None]
+            flat, turned = J.reshape(some.size, -1), (M * inverse[:, a: a + step, None]).reshape(some.size, -1)
+            held += flat @ turned.T, flat @ flat.T, (J * level).reshape(some.size, -1) @ flat.T
+        out[np.ix_(range(3), some, some)] = held
+        return tuple(out)
 
     @property
     def total(self):

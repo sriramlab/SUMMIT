@@ -332,3 +332,95 @@ def test_a_gpu_gives_the_same_tables(study, result, tmp_path):
     np.testing.assert_allclose(rg.COV, result[0].COV, atol=1e-5)
     np.testing.assert_allclose(h2.H2, result[1].H2, atol=1e-5)
     np.testing.assert_allclose(rg.P, result[0].P, rtol=0.02, atol=1e-6)
+
+
+def test_covariates_that_explain_genotypes(tmp_path, capsys):
+    """People of varying ancestry and traits that follow it. The estimates are those of the genotypes and traits less the covariates, and
+    statistics and LD with different covariates give a warning."""
+    rng, n, regions, size = np.random.default_rng(8), 4000, 24, 40
+    ancestry, G = rng.beta(1.2, 1.2, n), np.zeros((n, regions * size))
+    apart = rng.normal(0, 1.0, G.shape[1])
+    for _ in range(2):
+        x = np.zeros(n)
+        for j in range(G.shape[1]):
+            if j % size == 0:                        # the ancestry of a haplotype changes between regions, as the covariates cannot tell
+                side = np.where(rng.random(n) < ancestry, 0.5, -0.5)
+            x = (0.85 * x if j % size else 0.0 * x) + (0.527 if j % size else 1.0) * rng.standard_normal(n)
+            G[:, j] += x > 0.4 + apart[j] * side
+    X = (G - G.mean(0)) / G.std(0)
+    effects = np.zeros((G.shape[1], 2))
+    for r in range(regions):
+        effects[r * size + rng.integers(size)] = np.array([0.16, 0.13]) * rng.choice([-1, 1])
+    noise = rng.standard_normal((n, 2)) @ np.linalg.cholesky(np.array([[1, 0.4], [0.4, 1]])).T
+    Y = X @ effects + noise + np.outer(ancestry, [2.0, -2.0])
+    design = np.column_stack([np.ones(n), ancestry])
+    less = lambda a: a - design @ np.linalg.lstsq(design, a, rcond=None)[0]
+    sd = less(Y).std(0)
+    parts = [less(X[:, r * size: (r + 1) * size] @ effects[r * size: (r + 1) * size]) / sd for r in range(regions)]
+    truth = np.array([q.T @ q / n for q in parts])
+    assert 1 - (less(X) ** 2).mean() > 0.03          # of the variance of the genotypes, more than PCs explain in one population
+    write_bed(tmp_path / "g", G, chrom=np.ones(G.shape[1], int), pos=1000 * (1 + np.arange(G.shape[1])))
+    ids = {"FID": [f"fp{i}" for i in range(n)], "IID": [f"p{i}" for i in range(n)]}
+    pd.DataFrame({**ids, "a": Y[:, 0], "b": Y[:, 1]}).to_csv(tmp_path / "pheno.tsv", sep="\t", index=False)
+    pd.DataFrame({**ids, "ancestry": ancestry}).to_csv(tmp_path / "covar.tsv", sep="\t", index=False)
+    pd.DataFrame({"CHR": 1, "START": 1000 * (size * np.arange(regions) + 1), "END": 1000 * size * np.arange(1, regions + 1)}).to_csv(
+        tmp_path / "regions.txt", sep="\t", index=False)
+    assert summit("sumstats", "--geno", tmp_path / "g", "--pheno", tmp_path / "pheno.tsv", "--covar", tmp_path / "covar.tsv", "--out",
+                  tmp_path / "gwas", "--quiet") == 0
+    for name, more in (("ld", ("--covar", tmp_path / "covar.tsv")), ("bare", ())):
+        assert summit("ldmatrix", "local", "--geno", tmp_path / "g", "--regions", tmp_path / "regions.txt", "--out", tmp_path / name,
+                      "--quiet", *more) == 0
+    rg, h2, _ = fit(tmp_path, tmp_path / "x")
+    assert "adjusted for" not in capsys.readouterr().err
+    # the association statistics by hand: those of the partial correlations, with the covariate and the intercept taken off the sample size
+    gwas = {k: np.load(tmp_path / "gwas.sumstats" / f"{k}.npy").astype(float) for k in ("beta", "se")}
+    r = (less(X) / less(X).std(0)).T @ (less(Y) / sd) / n
+    t_of = np.sqrt(n - 3) * r / np.sqrt(1 - r ** 2)
+    given = (gwas["beta"] / gwas["se"]).T
+    assert np.allclose(given * np.sign((given * t_of).sum(1, keepdims=True)), t_of, rtol=1e-3, atol=1e-3)
+    # and the estimates within their errors, over all regions and one by one
+    for value, error, true in [(rg.COV, rg.SE, truth[:, 0, 1])] + [(h2[h2.TRAIT == name].H2, h2[h2.TRAIT == name].SE, truth[:, t, t])
+                                                                   for t, name in enumerate("ab")]:
+        z = (value.to_numpy() - true) / error.to_numpy()
+        assert abs(value.sum() - true.sum()) < 3 * np.sqrt((error ** 2).sum()) and z.std() < 1.5
+    assert summit("fit", "local", "--ld", tmp_path / "bare", "--sumstats", tmp_path / "gwas.sumstats", "--out", tmp_path / "y") == 0
+    text = "".join(capsys.readouterr())
+    assert "adjusted for 1 covariate(s) and the LD for 0" in text
+
+
+def test_effects_given_for_the_other_allele_are_noticed(study, tmp_path, capsys):
+    """A table with the wrong sign at 7% of the variants. Without a word in the log its estimates would look like results."""
+    from summit.gwas.bundle import Bundle
+    frame = Bundle(study[0] / "gwas.sumstats").linear_frame("c").rename(columns={"POS": "BP"})
+    for name in ("right", "wrong"):
+        if name == "wrong":
+            turned = np.random.default_rng(2).choice(len(frame), round(0.07 * len(frame)), replace=False)
+            frame.loc[frame.index[turned], ["BETA", "Z"]] *= -1
+        frame.to_csv(tmp_path / f"{name}.txt", sep="\t", index=False)
+        capsys.readouterr()
+        assert summit("fit", "local", "--ld", study[0] / "ld", "--sumstats", tmp_path / f"{name}.txt", "--out", tmp_path / f"of_{name}") == 0
+        text = "".join(capsys.readouterr())
+        assert ("do not fit the LD" in text) == (name == "wrong") and ("a noise variance of" in text) == (name == "wrong")
+
+
+def test_no_warning_for_a_trait_without_heritability_or_for_a_factor_gwas(monkeypatch):
+    """The total of a trait without heritability is below zero half of the time, by more than the errors of its regions say, because all
+    regions share the variance per variant."""
+    from types import SimpleNamespace as Of
+
+    from summit.local import fit as local_fit
+    said, log = [], Of(warn=lambda text: said.append(text))
+    h2 = pd.DataFrame(dict(TRAIT="t", VARIANTS=100, H2=-1e-5, SE=2e-5), index=range(100))
+    found = Of(traits=["t"], power=np.full((100, 1), 1e4))
+    for shared, warned in ((5e-4 ** 2, False), (1e-5 ** 2, True)):      # the error of the total: 5e-4 or 1e-5 times the variants / power
+        said.clear()
+        local_fit.statistics_that_do_not_fit(found, Of(noise=np.ones((1, 1)), small_variance=np.full((1, 1), shared)), h2, list(range(100)), log)
+        assert bool(said) == warned
+    said.clear()
+    reference = Of(manifest=dict(covariates=["AGE", "PC1"]))
+    for made, warned in ((dict(covariates=["pc_1", "age"]), False), (dict(covariates=[]), True), (dict(covariates=[], keywords=["factor"]), False)):
+        said.clear()
+        monkeypatch.setattr(local_fit, "Bundle", lambda prefix: Of(manifest=made))
+        monkeypatch.setattr(local_fit, "parse_trait_spec", lambda source: (source, "t"))
+        local_fit.same_covariates(reference, {"t": "x.sumstats"}, log)
+        assert bool(said) == warned

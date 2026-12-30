@@ -13,6 +13,7 @@ from ..core import io as core_io
 from ..core.log import RunLog
 from ..finemap.run import SAME_SAMPLE, correlation_scale
 from ..finemap.statistics import align_statistics, trait_sources
+from ..gwas.bundle import Bundle, parse_trait_spec
 from . import estimates, signals
 from .genome import Genome
 from .reference import Reference, ReferenceError
@@ -21,6 +22,7 @@ OUTPUTS = (".local_rg.tsv", ".local_h2.tsv", ".local.json")
 H2_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT", "VARIANTS", "DIRECTIONS", "H2", "SE", "STRONG", "SIGNALS"]
 RG_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT1", "TRAIT2", "COV", "SE", "P", "RG", "RG_LOW", "RG_HIGH", "COV_ALL", "SE_ALL"]
 FEW_PEOPLE = 5000                                    # whose LD is a poor guide to that of others
+MOST_NOISE = 1.2                                     # of statistics that fit their LD: about 1, slightly more with uncorrected structure
 
 
 @dataclass
@@ -66,6 +68,25 @@ def read_statistics(reference: Reference, sources: dict, *, other_people: bool, 
     return Statistics(list(sources), z, people, power, records)
 
 
+def same_covariates(reference: Reference, sources: dict, log) -> None:
+    """Warn when a GWAS by summit sumstats and the LD name different covariates. The model holds for statistics and LD of the same adjusted
+    genotypes: where covariates explain genotypes, as principal components do in some regions, the two differ. Names are compared
+    without case and punctuation; a table of statistics does not say what its GWAS was adjusted for."""
+    plain = lambda names: {"".join(c for c in str(name).lower() if c.isalnum()) for name in names}
+    here, told = plain(reference.manifest.get("covariates") or []), set()
+    for source in sources.values():
+        spec = parse_trait_spec(source)
+        if spec is None or spec[0] in told:
+            continue
+        told.add(spec[0])
+        made = Bundle(spec[0]).manifest
+        there = None if "factor" in (made.get("keywords") or []) else made.get("covariates")       # a factor GWAS has those of its traits
+        if there is not None and plain(there) != here:
+            only = [f"{len(names)} only in {where}" for names, where in ((plain(there) - here, "the GWAS"), (here - plain(there), "the LD")) if names]
+            log.warn(f"{spec[0]} was adjusted for {len(there)} covariate(s) and the LD for {len(here)}, by name {' and '.join(only)}; give both "
+                     "the same covariates, because the two disagree in regions where covariates explain genotypes")
+
+
 def run_fit(args) -> dict:
     names = [args.out + suffix for suffix in OUTPUTS]
     if not args.overwrite:
@@ -94,12 +115,16 @@ def run_fit(args) -> dict:
         if args.reference_ld and reference.people < FEW_PEOPLE:
             log.warn(f"{reference.people} people show the LD of others roughly, and the standard errors here are too small; use the LD of "
                      "several thousand people")
+        if not args.reference_ld:
+            same_covariates(reference, sources, log)
         found = read_statistics(reference, sources, other_people=args.reference_ld, log=log,
                                 keep_ambiguous=args.keep_ambiguous or not args.reference_ld)
         genome = Genome(reference, found.z, ld_error=ld_error(found.people, reference.people, args.reference_ld), threads=_threads(),
                         xp=_arrays(args.device), folder=os.path.dirname(os.path.abspath(args.out)), log=log)
         local = list(genome.fit())
-        h2, rg = tables(reference, found, genome, sorted(local, key=lambda item: item[0]))
+        local.sort(key=lambda item: item[0])
+        h2, rg = tables(reference, found, genome, local)
+        statistics_that_do_not_fit(found, genome.parameters, h2, [item[0] for item in local], log)
         for name, table in zip(names, (rg, h2)):
             core_io.atomic_write_text(name, table.to_csv(sep="\t", index=False, na_rep="NA", float_format="%.6g"))
         header = core_io.make_header("local", 1, command="fit", content=core_io.SHAREABLE, ld=args.ld, people=reference.people,
@@ -109,6 +134,21 @@ def run_fit(args) -> dict:
         for name in names:
             log.info(f"wrote {name}")
     return header
+
+
+def statistics_that_do_not_fit(found: Statistics, parameters, h2: pd.DataFrame, numbers: list, log) -> None:
+    """Warn of traits whose statistics vary more than their N and the LD allow, or whose heritability is below zero by more than its error:
+    that of the regions, and that of the variance of the small effects per variant, which all regions share. numbers: the regions of the rows."""
+    for t, name in enumerate(found.traits):
+        own, noise = h2[h2.TRAIT == name], parameters.noise[t, t]
+        variants = (own.VARIANTS.to_numpy() / found.power[numbers, t])[np.isfinite(own.H2)].sum()
+        shared = variants ** 2 * parameters.small_variance[t, t]
+        total, error = own.H2.sum(), np.sqrt((own.SE ** 2).sum() + shared)
+        said = ([f"a noise variance of {noise:.2f} in place of 1"] if noise > MOST_NOISE else []) + (
+            [f"a total heritability of {total:.2g} (s.e. {error:.2g})"] if total < -3.0 * error else [])
+        if said:
+            log.warn(f"{name} has {' and '.join(said)}. Its statistics do not fit the LD. Look for effects given for the other allele at some of "
+                     "the variants, LD of other people, or an N that is not that of the statistics (mixed models can have a larger effective N)")
 
 
 def ld_error(people: np.ndarray, reference: int, other_people: bool) -> np.ndarray | None:

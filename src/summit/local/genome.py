@@ -211,7 +211,7 @@ class Work:
                             xp=xp).on_host()
         moved = np.inf if grown else float(((found.total - before) ** 2 / D).sum(axis=0).max())
         shares = None if filled is None else filled[1].among(filled[0])
-        return region, u, C, found, estimates.Spent.of(found, S, D), moved, shares
+        return region, u, C, found, estimates.Spent.of(found, S, D, region.values + region.outside), moved, shares
 
     def learn(self, p: Parameters, jobs) -> tuple:
         """One round for the regions of `jobs`, each (region, the variances of its small effects, which traits are known there, what

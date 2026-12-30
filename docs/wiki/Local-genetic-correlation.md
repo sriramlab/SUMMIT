@@ -34,7 +34,12 @@ the correlations with the next region. For regions further away, it stores the c
 are in LD with variants of the region, which occur around some centromeres and between rare variants on the same
 haplotype.
 
-The LD should be computed in the people of the GWAS, with the covariates of the GWAS. The same files can be used
+The LD should be computed in the people of the GWAS, with the covariates of the GWAS. The fit gives a warning when
+the names of the covariates of a `summit sumstats` output differ from those of the LD. The estimates refer to
+genotypes and traits after adjustment for these covariates. The fit also gives a warning when the statistics of a trait do
+not fit the LD, that is when their noise variance is above 1.2 or the total heritability is negative by more than
+three standard errors. The usual causes are effects given for the other allele at some of the variants and an LD
+reference from a different population. The same files can be used
 for a trait that was measured in only some of these people. The fit then accounts for the difference in LD
 between the two sets of people, which matters near very strong signals. With `--reference-ld`, the LD comes from
 other people, such as a reference panel, and this difference is larger. The panel should have the same ancestry
