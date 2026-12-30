@@ -122,7 +122,7 @@ are large. The example demonstrates the commands and is too small to assess the 
 
 The [user guide](docs/wiki/Home.md) has one page per
 command, one per model and reference pages for options and input files.
-[docs/README.md](docs/README.md) lists every page. The guide describes version 1.8.0
+[docs/README.md](docs/README.md) lists every page. The guide describes version 1.8.1
 (`summit --version` prints the installed version). Command lines of the previous
 form, such as `summit --h2 ...`, still run, and
 [Previous commands](docs/wiki/Previous-commands.md)

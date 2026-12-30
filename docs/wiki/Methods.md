@@ -1768,8 +1768,9 @@ estimated from all regions.
 **Model.** Consider a region of p variants with LD matrix `R = V Λ V'`, where the columns `v_k` of `V` are the
 eigenvectors and the diagonal matrix `Λ` contains the eigenvalues `λ_k`. Let `z_i` be the vector of the summary
 statistics of trait i at these variants, defined as `√n` times the partial correlations with the trait given the
-covariates, where n is the sample size less the number of covariates and the intercept. Eigenvectors with `λ_k` below 0.1 are not used. The statistics along the remaining
-eigenvectors (directions), scaled to a noise variance of 1, are `u_i = Λ^(-1/2) V' z_i`, and we model them as
+covariates, where n is the sample size less the number of covariates and the intercept. Eigenvectors with `λ_k`
+below 0.1 are not used. The statistics along the remaining eigenvectors (directions), scaled to a noise variance
+of 1, are `u_i = Λ^(-1/2) V' z_i`, and we model them as
 
 ```text
 u_i = S'β_i + b_i + e_i,     S = V Λ^(1/2)
@@ -1790,16 +1791,17 @@ p. Division by the square root of the product of the two effective sample sizes 
 of the phenotypic standard deviations.
 
 **Covariates.** The model is that of the genotypes and traits after both are adjusted for the covariates of the
-GWAS. Let `X` be the genotypes of the region, `Q` the projection that removes the covariates, and
-`y = Xa + (covariates) + ε` the trait. Then `Qy = QXa + Qε`, the covariate effects are removed whether or not the
-covariates are correlated with the genotypes, and the statistics satisfy the model above with `R` the correlation
-matrix of `QX` and the same `R` in the covariance of the noise. The LD and the GWAS therefore need the same
-covariates. The estimates refer to adjusted genotypes and traits: a local heritability is the variance of `QXa` as a
-share of the variance of `Qy`, and a local covariance is defined in the same way. `summit h2` reports shares that
-refer to the variance of the genotypes before the adjustment, which is larger where covariates such as principal
-components explain part of the genotypes. A covariate that is itself heritable changes the effects `a` of
-each trait that is adjusted for it. They are then effects given the covariate, which include an association that the
-adjustment creates when the covariate and the trait share causes that are not in the model.
+GWAS. Let `X` be the genotypes of the region, `α` their effects on the trait `y`, and `Q` the projection that
+removes the covariates. If `y` is the sum of `Xα`, the covariate effects and a residual `ε`, then `Qy = QXα + Qε`.
+The covariate effects are removed whether or not the covariates are correlated with the genotypes, and the
+statistics satisfy the model above, where `R` is the correlation matrix of `QX` and also determines the covariance
+of the noise. The LD and the GWAS therefore need the same covariates. The estimates refer to adjusted genotypes and
+traits. A local heritability is the variance of `QXα` as a share of the variance of `Qy`, and a local covariance is
+defined in the same way. With LD scores computed with covariates, [`summit fit`](LD-scores.md#covariates-and-snp-variance-weights)
+reports shares that refer to the variance of the genotypes before the adjustment, which is larger when covariates
+such as principal components explain part of the genotypes. A covariate that is itself heritable changes the effects
+`α` of each trait that is adjusted for it. They are then effects given the covariate, and they include an association
+that the adjustment creates when the covariate and the trait share causes that are not in the model.
 
 **Strong effects.** We model `β_i` as a sum of single effects ([SuSiE](https://doi.org/10.1111/rssb.12388)).
 Each single effect is absent or located at one variant, and all variants have the same prior probability. The
@@ -1819,22 +1821,22 @@ matrix of the values `λ_k + o_k`. The products `x_ik x_jk`, summed over the dir
 two traits have in common around the strong effects, because each fit has taken some of it. They lack
 `c_ij (d_i + d_j - t_ij)` of the noise, where `t_ij = tr(J_i J_j')`, and
 `s_ij (tr(L J_i) + tr(L J_j) - tr(J_i L J_j'))` of the small effects. In direction k, we take this to be the
-share `a_k` of the noise and the share `h_k` of the small effects,
+share `φ_k` of the noise and the share `ψ_k` of the small effects,
 
 ```text
-a_k = (1 - t_ij / (d_i + d_j)) (J_i,kk + J_j,kk)
-h_k = (1 - tr(J_i L J_j') / (tr(L J_i) + tr(L J_j))) (J_i,kk + J_j,kk)
+φ_k = (1 - t_ij / (d_i + d_j)) (J_i,kk + J_j,kk)
+ψ_k = (1 - tr(J_i L J_j') / (tr(L J_i) + tr(L J_j))) (J_i,kk + J_j,kk)
 ```
 
 where a share below 0 is set to 0. When no share is set to 0, the two sums are exact if the fits are linear in
-the statistics. The absorbed part `a_k c_ij + h_k (λ_k + o_k) s_ij` is added to each product `x_ik x_jk`, with the
+the statistics. The absorbed part `φ_k c_ij + ψ_k (λ_k + o_k) s_ij` is added to each product `x_ik x_jk`, with the
 parameters of the previous round. For a single trait, the corresponding term is the posterior variance of
 `S'β_i`. The expected value of the result is a linear function of `λ_k + o_k` with intercept `c_ij` and slope
 `s_ij`. We estimate both by weighted least squares over the directions of all regions.
 
 The covariance `σ_ij` of a single region is estimated from its own directions given `c_ij` and `s_ij`. The
-product `x_ik x_jk` contains `(1 - h_k) λ_k σ_ij`, and the weighted sum of the products less their noise is
-divided by the sum of the weights times `(1 - h_k) λ_k`. The estimates are then shrunk. For each pair of traits,
+product `x_ik x_jk` contains `(1 - ψ_k) λ_k σ_ij`, and the weighted sum of the products less their noise is
+divided by the sum of the weights times `(1 - ψ_k) λ_k`. The estimates are then shrunk. For each pair of traits,
 the distribution of the regional values is modeled as a mixture of normal distributions with a common center and
 estimated from all regions by the EM algorithm. A few regions that differ strongly from the others can therefore
 keep values close to their own estimates, while the other regions are shrunk toward the center. The center is
@@ -1848,12 +1850,12 @@ converge, in at most 30 passes. The log lists the regions that have not converge
 **Estimates.** The covariance of the strong effects is estimated by
 
 ```text
-g_ij = m_i'u_j + m_j'u_i - m_i'm_j - Σ_k (a_k c_ij + h_k o_k s_ij)
+g_ij = m_i'u_j + m_j'u_i - m_i'm_j - Σ_k (φ_k c_ij + ψ_k o_k s_ij)
 ```
 
 The error of `g_ij` contains the errors of the two fits only as a product. The shrinkage of a single fit
 therefore does not bias `g_ij` to first order. The local genetic covariance is `g_ij` plus `σ_ij` times the part
-of p that the two fits do not absorb, which is p minus the sum over k of `h_k λ_k`. For the heritability of
+of p that the two fits do not absorb, which is p minus the sum over k of `ψ_k λ_k`. For the heritability of
 trait i, we use `2m_i'u_i - m_i'm_i` minus the posterior variance of `S'β_i` for the strong effects and add
 `σ_ii p`.
 
