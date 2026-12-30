@@ -53,6 +53,7 @@ FEW_AT_RISK = 100                       # people at risk that an event time need
 UNDER_RECORDED = 0.9                    # a recorded share of earlier events below this multiple of the implied one is reported
 STRATUM_GAP = 4.0                       # strata are put this many time ranges apart on one axis
 NO_HAZARD = 15.0                        # a log hazard this far below that of every event is the hazard of people without events
+WIDE_SPREAD = 10.0                      # log hazards further apart than this within a stratum: sums over people at risk without subtraction
 LARGEST_STEP = 6.0                      # change of a log hazard in one step of the fit
 LOST_INFORMATION = 1e-6                 # a covariate whose information fell to this share of its first value has no events to fit
 
@@ -75,7 +76,9 @@ def earlier_events(record: dict) -> tuple[float, float, str]:
 class RiskSets:
     """Sums over the people at risk at each distinct event time. Everyone given must be at risk at some time (entry < exit), and
     the people are in the order of their exit times. The people at risk at t are those with exit >= t less those with entry >= t,
-    and both sums add up what lies between two event times, from the last one back.
+    and both sums add up what lies between two event times, from the last one back. The difference has few correct digits when the
+    people at risk at t have hazards many orders of magnitude below those of others in the stratum. With `exact`, the sums over
+    people and the hazard that a person accrues add up positive terms only (Spans), at several times the cost.
 
     `strata`: the stratum of each person, for times that `on_one_axis` put apart (the people are then also in the order of
     their strata). Every sum stays within a stratum, because the hazards of two strata can differ by many orders of magnitude."""
@@ -97,9 +100,21 @@ class RiskSets:
         labels = np.arange((int(self.strata[-1]) if self.strata.size else 0) + 2)
         self.people = np.searchsorted(self.strata, labels)
         self.start = np.searchsorted(self.strata[self.at_exit], labels)
+        self.late = bool((self.up_to_entry > self.start[self.strata]).any())
+        self.spans = None
 
-    def at_risk(self, values: np.ndarray) -> np.ndarray:
+    def exact(self, eta: np.ndarray) -> bool:
+        """Whether the sums at the linear predictor `eta` need Spans, which are then in place: people enter after the first event
+        of their stratum, and the hazards within a stratum are far apart."""
+        needed = self.late and bool(eta.size) and float(np.max((self.top(eta)[self.strata] - eta))) > WIDE_SPREAD
+        if needed and self.spans is None:
+            self.spans = Spans(self.up_to_entry, self.up_to_exit, self.times.size)
+        return needed
+
+    def at_risk(self, values: np.ndarray, exact: bool = False) -> np.ndarray:
         """Sum of `values` (people, or people x columns) over the people at risk at each event time."""
+        if exact:
+            return self.spans.over_people(values)
         out = np.zeros((self.times.size, *values.shape[1:]))
         for t0, t1, p0, p1 in zip(self.start[:-1], self.start[1:], self.people[:-1], self.people[1:]):
             if t0 == t1:
@@ -135,6 +150,13 @@ class RiskSets:
             np.cumsum(increments[t0:t1], out=out[t0:t1])
         return out
 
+    def accrued(self, step: np.ndarray, exact: bool = False) -> np.ndarray:
+        """The sum of `step` (event times) over the event times at which each person is at risk."""
+        if exact:
+            return self.spans.over_times(step)
+        total = self.running(step)
+        return self.reached(total, self.up_to_exit, self.strata) - self.reached(total, self.up_to_entry, self.strata)
+
     def reached(self, total: np.ndarray, count: np.ndarray, strata: np.ndarray) -> np.ndarray:
         """The entry of `total` (see running) after `count` event times of the axis, for people of `strata`; 0 before the first
         event time of the stratum."""
@@ -146,6 +168,48 @@ class RiskSets:
         out = np.full(self.people.size - 1, -np.inf)
         held = np.flatnonzero(np.diff(self.people))
         out[held] = np.maximum.reduceat(values, self.people[held])
+        return out
+
+
+class Spans:
+    """Sums over people who are each at risk at the event times first <= j < last, without a subtraction. Each span is cut into
+    blocks of 1, 2, 4, ... event times that start at a multiple of their length, at most two of each length. A sum over people
+    adds a person's value to the person's blocks, and an event time gets the sum of the blocks that hold it. A sum over
+    event times adds up the person's blocks."""
+
+    def __init__(self, first: np.ndarray, last: np.ndarray, times: int) -> None:
+        self.spans, self.times, self.cuts = first.size, times, []       # cuts: for each length, the spans that use it and their blocks
+        low, high = np.array(first, dtype=np.int64), np.array(last, dtype=np.int64)
+        while (low < high).any():
+            left = np.flatnonzero((low < high) & (low % 2 == 1))
+            at_left = low[left]
+            low[left] += 1
+            right = np.flatnonzero((low < high) & (high % 2 == 1))
+            high[right] -= 1
+            self.cuts.append((np.r_[left, right], np.r_[at_left, high[right]]))
+            low, high = low // 2, high // 2
+
+    def _blocks(self, level: int) -> int:
+        return (self.times >> level) + 1
+
+    def over_people(self, values: np.ndarray) -> np.ndarray:
+        columns = values.reshape(values.shape[0], -1)
+        total = np.zeros((self._blocks(len(self.cuts)), columns.shape[1]))
+        for level in range(len(self.cuts) - 1, -1, -1):
+            who, block = self.cuts[level]
+            blocks = self._blocks(level)
+            total = total[np.arange(blocks) // 2]                       # each block belongs to one of twice its length
+            for c in range(columns.shape[1]):
+                total[:, c] += np.bincount(block, columns[who, c], minlength=blocks)
+        return total[:self.times].reshape((self.times, *values.shape[1:]))
+
+    def over_times(self, step: np.ndarray) -> np.ndarray:
+        out, block = np.zeros(self.spans), np.r_[step, 0.0]
+        for level, (who, at) in enumerate(self.cuts):
+            out += np.bincount(who, block[at], minlength=self.spans)
+            pairs = np.zeros(2 * self._blocks(level + 1))
+            pairs[:block.size] = block
+            block = pairs.reshape(-1, 2).sum(axis=1)
         return out
 
 
@@ -161,7 +225,8 @@ class Hazards:
 @np.errstate(all="ignore")                  # a step of the fit that goes too far gives infinite values, and is halved
 def hazards(risk: RiskSets, eta: np.ndarray, efron: bool) -> Hazards:
     a = np.exp(eta)
-    s0 = risk.at_risk(a)
+    exact = risk.exact(eta)
+    s0 = risk.at_risk(a, exact)
     if efron:
         own = risk.tied(a)
         den = s0[risk.term] - risk.before * own[risk.term]
@@ -170,8 +235,7 @@ def hazards(risk: RiskSets, eta: np.ndarray, efron: bool) -> Hazards:
     else:
         den = s0[risk.term]
         step = step_tied = risk.deaths / s0
-    total = risk.running(step)
-    H = a * (risk.reached(total, risk.up_to_exit, risk.strata) - risk.reached(total, risk.up_to_entry, risk.strata))
+    H = a * risk.accrued(step, exact)
     if efron:
         H[risk.events] -= a[risk.events] * (step - step_tied)[risk.of]
     return Hazards(den, step, step_tied, H, float(eta[risk.events].sum() - np.log(den).sum()))
@@ -180,7 +244,7 @@ def hazards(risk: RiskSets, eta: np.ndarray, efron: bool) -> Hazards:
 def information(risk: RiskSets, eta: np.ndarray, hz: Hazards, Z: np.ndarray, efron: bool) -> np.ndarray:
     """The information of the partial likelihood for the columns of Z."""
     weighted = Z * np.exp(eta)[:, None]
-    mean = risk.at_risk(weighted)[risk.term]
+    mean = risk.at_risk(weighted, risk.exact(eta))[risk.term]
     if efron:
         mean = mean - risk.before[:, None] * risk.tied(weighted)[risk.term]
     mean /= hz.denominators[:, None]
@@ -206,12 +270,14 @@ class CoxFit:
     entry: np.ndarray | None = None     # the times of everyone on the axis of the fit (on_one_axis), and their strata
     exit: np.ndarray | None = None
     strata: np.ndarray | None = None
+    accrued: np.ndarray | None = None   # the baseline hazard over the event times at which a person is at risk, up to the exit
+    own: np.ndarray | None = None       # the step of it at the person's own event; 0 without an event
 
-    def baseline(self, t: np.ndarray, rows=slice(None), inclusive: bool = True, least: int = 0) -> np.ndarray:
+    def baseline(self, t: np.ndarray, rows=slice(None), least: int = 0) -> np.ndarray:
         """The cumulative baseline hazard, in the stratum of each person of `rows`, up to the time t on the axis of the fit.
         `least`: without the event times at which fewer people are at risk."""
         step = self.step if not least else np.where(self.risk.at_risk(np.ones(self.risk.exit.size)) >= least, self.step, 0.0)
-        count = np.searchsorted(self.risk.times, t, side="right" if inclusive else "left")
+        count = np.searchsorted(self.risk.times, t, side="right")
         return self.risk.reached(self.risk.running(step), count, self.strata[rows])
 
 
@@ -290,8 +356,11 @@ def fit_cox(Z: np.ndarray, entry: np.ndarray, exit_: np.ndarray, status: np.ndar
     # column that the strata determine had none at the start apart from rounding, of either sign, and is not such a column
     gone = 1e-9 * k * scale ** 2                                          # below this the steps above leave a direction out
     lost = tuple(int(c) for c in np.flatnonzero((first > 10.0 * gone) & (last < np.maximum(LOST_INFORMATION * first, gone))))
+    accrued, own = np.zeros(n), np.zeros(n)
+    accrued[use] = risk.accrued(hz.step, risk.exact(eta))
+    own[use[risk.events]] = hz.step[risk.of]
     return CoxFit(beta, H, d.astype(float) - H, d.astype(float), multiplier, at_risk, risk, hz.step, hz.loglik, iteration, ties,
-                  lost, estimable, entry, exit_, strata)
+                  lost, estimable, entry, exit_, strata, accrued, own)
 
 
 def _newton_step(information_: np.ndarray, score: np.ndarray) -> np.ndarray:
@@ -533,10 +602,8 @@ def survival_trait(name: str, Z: np.ndarray, entry: np.ndarray | None, exit_: np
     # through the hazard accrued up to the event, halfway through the step of the event time itself
     prior, how = (np.zeros(n), "none: everyone is followed from the time origin") if origin else before_entry(earlier, entry, Z, predictor, able)
     ev = np.flatnonzero(event)
-    at_entry = fit.baseline(fit.entry[ev], ev)
-    accrued = fit.multiplier[ev] * (fit.baseline(fit.exit[ev], ev, inclusive=False) - at_entry)
-    full = fit.multiplier[ev] * (fit.baseline(fit.exit[ev], ev) - at_entry)
-    after = 0.5 * (np.exp(-accrued) + np.exp(-full))
+    full = fit.multiplier[ev] * fit.accrued[ev]
+    after = 0.5 * (np.exp(fit.multiplier[ev] * fit.own[ev] - full) + np.exp(-full))
     S = (1.0 - prior[ev]) * after
     # what the hazards during follow-up imply for the share before entry: the cumulative hazard of the null model from the first
     # entry time of the person's group to the person's entry, with no event before that time. Without changes of the hazards

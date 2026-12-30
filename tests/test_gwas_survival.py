@@ -1077,3 +1077,40 @@ def test_report_reads_both_outputs(cohort, capsys):
     assert "heritability of event times" in text and "risk share" in text and "d2" in text
     assert main(["report", str(cohort / "gw.sumstats"), "--release-check", "--min-count", "100000"]) != 0
     assert "d1: events" in capsys.readouterr().out
+
+
+def test_spans_add_up_what_direct_sums_do():
+    """Sums over people at risk and over the event times of a person, for values that differ by many orders of magnitude."""
+    rng = np.random.default_rng(5)
+    for _ in range(50):
+        people, times = int(rng.integers(1, 60)), int(rng.integers(1, 40))
+        first = rng.integers(0, times + 1, people)
+        last = np.maximum(first, rng.integers(0, times + 1, people))
+        value, step = np.exp(rng.uniform(-40, 0, (people, 2))), np.exp(rng.uniform(0, 40, times))
+        spans = survival.Spans(first, last, times)
+        at = (np.arange(times)[:, None] >= first) & (np.arange(times)[:, None] < last)
+        np.testing.assert_allclose(spans.over_people(value), at.astype(float) @ value, rtol=1e-13)
+        np.testing.assert_allclose(spans.over_people(value[:, 0]), at.astype(float) @ value[:, 0], rtol=1e-13)
+        np.testing.assert_allclose(spans.over_times(step), at.T.astype(float) @ step, rtol=1e-13)
+
+
+def test_people_who_are_hardly_at_risk_together():
+    """Young women and older men with a brief overlap, in which only men have the event: the estimate of the sex effect has no
+    bound, and the women's hazard ends far below the men's although most events of the women come when no man is at risk."""
+    rng = np.random.default_rng(11)
+    n = 1500
+    men = np.arange(2 * n) >= n
+    entry = np.where(men, rng.uniform(55, 65, 2 * n), rng.uniform(40, 45, 2 * n))
+    end = entry + rng.uniform(8, 12, 2 * n)
+    onset = entry + rng.exponential(30.0, 2 * n)
+    onset = np.where(~men & (onset > 55.0), 1e3, onset)
+    status = (onset <= end).astype(float)
+    time = np.minimum(onset, end)
+    fit = survival.fit_cox(men[:, None].astype(float) - 0.5, entry, time, status)
+    assert fit.coefficients[0] > 12.0                                            # as far as the information goes
+    # each sex alone gives the same residuals: the few men who enter while women are at risk apart, nobody's hazard is shared
+    for own in (men, ~men):
+        alone = survival.fit_cox(np.empty((int(own.sum()), 0)), entry[own], time[own], status[own])
+        np.testing.assert_allclose(fit.residual[own], alone.residual, atol=2e-2)
+    np.testing.assert_allclose(fit.residual.sum(), 0.0, atol=1e-6)
+    np.testing.assert_allclose(fit.residual[men].sum(), 0.0, atol=1e-4)
