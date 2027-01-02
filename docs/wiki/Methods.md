@@ -1843,23 +1843,84 @@ keep values close to their own estimates, while the other regions are shrunk tow
 also estimated by maximum likelihood. With this choice, shrinkage barely changes the sum over regions of the
 values divided by their sampling variances.
 
-The fits of the strong effects and the parameters are updated in turn until the parameters converge. Regions
-whose strong effects still change with those of the regions in LD with them are then refitted until they
-converge, in at most 30 passes. The log lists the regions that have not converged.
+The fits of the strong effects and the parameters are updated in turn until the parameters converge. Regions whose
+strong effects still change with those of the regions in LD with them are then refitted until they converge, in at
+most 30 passes. The log lists the regions that have not converged. The estimates `h_ij` below and their tests use
+only `c_ij` and `s_ij` from this model, and the strong effects of a region only to correct the statistics of the
+regions in LD with it.
 
-**Estimates.** The covariance of the strong effects is estimated by
+**Estimates.** Let M be the number of directions of a region, and let
+
+```text
+f_ij = c_ij + s_ij Σ_k o_k / M
+```
+
+be the covariance per direction of the noise and the small effects outside the region, which we treat as equal in
+all directions. We estimate the local genetic covariance, in units of the summary statistics, by
+
+```text
+h_ij = u_i'u_j - M f_ij
+```
+
+and the local heritability of trait i by `h_ii`. For given `c_ij` and `s_ij`, the expected value of `h_ij` is the
+local genetic covariance from the M directions, whatever the number, sizes and positions of the effects in the region.
+We do not truncate the estimates. In `f_ii`, the noise variance `c_ii` is set to 1, its value in a linear regression
+with unrelated people. With `--fitted-noise` or `--reference-ld`, the estimate of `c_ii` is used when it is above 1.
+The estimated variance can be slightly below 1 when causal variants are not among the variants of the analysis, and it
+would then increase the local heritabilities. The covariance `c_ij` of two traits is always the estimated one.
+
+**Standard errors.** For given effects in the region and normally distributed noise,
+
+```text
+Var(h_ij) = M (f_ii f_jj + f_ij²) + η_ii f_jj + η_jj f_ii + 2 η_ij f_ij
+```
+
+where `η_ij` is the expected value of `h_ij`. The covariances of the errors of `h_ii`, `h_jj` and `h_ij` have the same
+form. We replace `η_ij` by the estimates, with negative variances set to 0 and the covariance limited to the range
+that the two variances allow. The parameters `c_ij` and `s_ij` are treated as known. Their errors are the same in all
+regions. They are small compared with the standard error of a single region, but they accumulate in a sum over the
+genome.
+
+**P value.** The null hypothesis is `η_ij = 0`. It holds when the two traits have causal variants that are not in LD, and
+also when they share causal variants whose contributions cancel. Two different causal variants in LD, one for each
+trait, have a covariance and do not satisfy it. The statistic `u_i'u_j` is a sum of M products of two normally
+distributed variables, and its tails are heavier than those of a normal distribution. Under the null hypothesis,
+
+```text
+log E[exp(t u_i'u_j)] = -(M/2) log δ(t) + t² (η_ii f_jj + η_jj f_ii) / (2 δ(t)),     δ(t) = (1 - t f_ij)² - t² f_ii f_jj
+```
+
+The two-sided P value is computed from this function with the saddlepoint approximation of
+[Barndorff-Nielsen](https://doi.org/10.1093/biomet/73.2.307). The function depends on the two local variances. When
+the noise of the traits is correlated, the errors of `h_ii` and `h_jj` are correlated with the error of `h_ij`. With
+these estimates, the P values of covariances with the opposite sign to `f_ij` would be too small. We therefore use the
+parts of `h_ii` and `h_jj` that are uncorrelated with `h_ij` under the null hypothesis. For trait i, this part is the
+solution of
+
+```text
+η_ii = h_ii - 2 f_ij (M f_ii + η_ii) h_ij / (M (f_ii f_jj + f_ij²) + η_ii f_jj + η_jj f_ii)
+```
+
+with negative values set to 0. The equations of the two traits are solved iteratively.
+
+For a local heritability, `u_i'u_i / f_ii` has a chi-square distribution with M degrees of freedom when `η_ii = 0`,
+which gives its P value.
+
+**Estimates under the model.** The columns `COV_MODEL` and `H2_MODEL` use the model within the region as well. The
+covariance of the strong effects is estimated by
 
 ```text
 g_ij = m_i'u_j + m_j'u_i - m_i'm_j - Σ_k (φ_k c_ij + ψ_k o_k s_ij)
 ```
 
 The error of `g_ij` contains the errors of the two fits only as a product. The shrinkage of a single fit
-therefore does not bias `g_ij` to first order. The local genetic covariance is `g_ij` plus `σ_ij` times the part
+therefore does not bias `g_ij` to first order. The covariance of the region is `g_ij` plus `σ_ij` times the part
 of p that the two fits do not absorb, which is p minus the sum over k of `ψ_k λ_k`. For the heritability of
 trait i, we use `2m_i'u_i - m_i'm_i` minus the posterior variance of `S'β_i` for the strong effects and add
-`σ_ii p`.
+`σ_ii p`. Because `σ_ij` is shrunk toward the values of the other regions, these estimates are not unbiased in a single
+region.
 
-**Standard errors.** For a fit that depends only on the statistics of its own trait, Stein's identity gives
+For a fit that depends only on the statistics of its own trait, Stein's identity gives
 
 ```text
 Var(m_i'e_j - c_ij d_i) = c_jj E[|m_i|²] + c_ij² E[tr J_i²]
@@ -1869,51 +1930,19 @@ Cov(m_i'e_j, m_j'e_i)   = c_ij E[m_i'm_j] + c_ii c_jj E[tr(J_i J_j)]
 and the product of the errors of the two fits adds another `c_ii c_jj tr(J_i J_j)`. In a region without a clear
 signal, `J_i` is near 0 and `tr J_i²` can be much smaller than its expectation, and we therefore also add
 `c_ij² d_i`. The small effects outside the region are included in the terms with `m_i` and `m_j` as additional
-noise with covariance `o_k s_ij`. The variance of the local genetic covariance also includes the sampling
+noise with covariance `o_k s_ij`. The variance of the covariance also includes the sampling
 variance of the estimate of `σ_ij` and the variance of the contribution of normally distributed small effects
-around its expectation `σ_ij p`. The variance of a local heritability further includes the posterior variance of
+around its expectation `σ_ij p`. The variance of a heritability further includes the posterior variance of
 `|S'β_i|²` that is due to effects whose existence is uncertain.
 
-**P value.** The null hypothesis is that the strong effects of the two traits have no covariance in the region,
-`β_i'Rβ_j = 0`, and that their small effects are unrelated there. Two different causal variants in LD, one for
-each trait, have a covariance and do not satisfy this hypothesis.
-
-The test statistic is `g_ij` plus the region's own estimate of `σ_ij` multiplied by a factor `γ`. The estimate
-of `σ_ij` is a weighted sum of products, `Σ_k w_k x_ik x_jk`, minus its expectation from the noise, where `w_k`
-are the weights of the least-squares fit. The factor `γ` converts the estimate to a covariance and gives it less
-weight when its sampling variance is large. The genome-wide covariance `s_ij` of the small effects is not part
-of the statistic.
-
-Under the null hypothesis, `g_ij` is approximately normal, and its variance is the one above without the terms
-in `m_i'm_j`, whose expectation is then 0. However, `g_ij` is not independent of the sum of products. When a fit
-absorbs only a part of a signal, the remaining statistics `x_j` still point in the direction of `m_j`. Given
-trait j, the test statistic contains the sum `Σ_k u_ik (m_jk + γ w_k x_jk)`, whose variance includes the term
-`2γ Σ_k w_k m_jk x_jk Var(u_ik)`. We add this term and the one with the two traits exchanged when their sum is
-positive.
-
-The spread of the sum of products depends on the size of its factors, which can be estimated from the sums of
-squares `Σ_k w_k x_ik²` and `Σ_k w_k x_jk²`. We therefore compute the P value conditional on these two sums.
-Because shared noise changes them together with the sum of products, we first subtract from each its regression
-on the sum of products.
-
-The conditional distribution also depends on `σ_ii` and `σ_jj`. We use the shrunken values, computed from each
-trait's own estimate after its regression on the sum of products is subtracted. A large deviation of the shared
-noise is then not mistaken for large, unrelated small effects of both traits. The regression and the sampling
-variances depend on `σ_ii` and `σ_jj` themselves, and we compute them iteratively. To account for the
-uncertainty in `σ_ii` and `σ_jj`, P values below 0.012 are averaged over the distribution of the two variances
-given the data. This averaging is phased out between 0.012 and 0.13.
-
-Tail probabilities are computed with the double saddlepoint approximation of
-[Skovgaard](https://doi.org/10.2307/3214212). When the traits are strongly correlated in the region, the
-conditional test has more power than a test based on the unconditional distribution of the sum. The
-unconditional distribution is used in regions where only a few directions contribute to the sum of products.
-
 **Confidence interval of the correlation.** Let `v` be the vector of the two local variances and the local
-covariance of a pair of traits, `v̂` its estimate and `W` the covariance matrix of the estimation errors. The
-95% confidence interval contains every correlation `ρ` for which some pair of variances satisfies
-`(v̂ - v)'W^(-1)(v̂ - v) ≤ 3.84`, the 95% quantile of the chi-square distribution with one degree of freedom.
-When a variance of 0 also satisfies this condition, every correlation is possible, and no correlation is
-reported.
+covariance of a pair of traits, `v̂` its estimate from `h_ii`, `h_jj` and `h_ij`, and `W` the covariance matrix of
+the estimation errors. The 95% confidence interval contains every correlation `ρ` for which some pair of variances
+satisfies `(v̂ - v)'W^(-1)(v̂ - v) ≤ 3.84`, the 95% quantile of the chi-square distribution with one degree of
+freedom. The correlation is reported when the P values of both local heritabilities are below 0.05 divided by the
+number of regions and the same condition excludes a variance of 0 for both traits. Its estimate `h_ij / √(h_ii
+h_jj)` can lie outside the range from -1 to 1, while the interval is limited to this range. If no correlation in
+this range satisfies the condition, both limits are set to -1 or to 1.
 
 **Signals near boundaries.** The strong effects of a region also contribute to the statistics of the regions in
 LD with it, and we subtract these contributions using the stored LD between the regions. In the first round, the
@@ -1939,17 +1968,21 @@ Cov(a'Δβ_i, b'Δβ_j) = κ [(a'Rb)(β_i'Rβ_j) + (a'Rβ_j)(b'Rβ_i)]
 ```
 
 where `κ = 1/n - 1/N` if the n people are among the N and `κ = 1/n + 1/N` if the two samples have no people in
-common. The first term is noise in all directions of the region and is added to `c_ij`. The second term acts
-along the strong effects themselves and is added to the variances of their estimates. The strong effects of
-other regions, when subtracted from the statistics of a region, leave an error of the same form, with `β_i'Rβ_j`
-computed in their own region.
+common. The first term is noise in all directions of the region and is added to `c_ij`. The error of `h_ij` that `Δ`
+causes is `β_i'Δβ_j` when the local genetic covariance refers to the LD of the people of the GWAS. For two traits of
+the same people, the first term already gives `h_ij` twice the variance of this error, and we add nothing else.
+Relative to the LD of the population, the error is larger by the sampling of the LD in the GWAS itself. This part is
+not in the standard errors, and it matters only when a region explains a large share of the variance. The second
+term acts along the strong effects themselves and is added to the variances of their estimates under the model. The
+strong effects of other regions, when subtracted from the statistics of a region, leave an error of the same form,
+with `β_i'Rβ_j` computed in their own region.
 
 The eigenvalues `λ̂_k` and eigenvectors `v̂_k` of the LD matrix of a reference panel differ from those of the
 population. The variance `v̂_k'Rv̂_k` of a statistic along `v̂_k`, with `R` the LD matrix of the population, is
 smaller than `λ̂_k` for the largest eigenvalues and larger for the smallest. Let
-`h_k(t) = Σ_l λ̂_l/(λ̂_l - λ̂_k - ιtλ̂_k/√N)`, where `ι` is the imaginary unit and the sum is over all
-eigenvalues of the region, including those below 0.1. With `h_k = 2h_k(1) - h_k(2)`, which extrapolates to t =
-0, and `q_k = 1/(1 - h_k/N)`, we use
+`θ_k(t) = Σ_l λ̂_l/(λ̂_l - λ̂_k - ιtλ̂_k/√N)`, where `ι` is the imaginary unit and the sum is over all
+eigenvalues of the region, including those below 0.1. With `θ_k = 2θ_k(1) - θ_k(2)`, which extrapolates to t =
+0, and `q_k = 1/(1 - θ_k/N)`, we use
 
 ```text
 v̂_k'Rv̂_k                = λ̂_k |q_k|²

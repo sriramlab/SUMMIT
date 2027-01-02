@@ -108,10 +108,9 @@ def test_shares_of_one_are_no_shares():
     for shares in (None, estimates.Shares.of(*np.ones((2, values.size, 2, 2)), values + outside)):
         moments = estimates.Moments(2)
         moments.add(u - f.total, spent, values, outside, C, small, shares=shares)
-        own = estimates.regional(u - f.total, spent, values, outside, C, small, f.total, shares)
-        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none, _same_everywhere(np.diag(small)), whole=60.0, shares=shares)
+        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, whole=60.0, shares=shares)
         found.append(np.stack([moments.product.sum(axis=0), estimates.regional(u - f.total, spent, values, outside, C, small, shares=shares)[0],
-                               e.value, e.variance, e.strong]))
+                               e.value, e.variance, e.with_first, e.variances_together, e.score, e.model, e.model_variance, e.strong]))
     np.testing.assert_allclose(found[1], found[0], rtol=1e-5)
 
 
@@ -202,13 +201,10 @@ def test_the_genome_wide_line_gives_back_noise_and_small_effects():
         half = estimates.Moments(2)
         half.add(u, None, values, np.zeros_like(values))
         moments.merge(half)
-    got_C, got_S, _ = moments.line()
+    got_C, got_S, *errors = moments.line()
     assert np.allclose(got_C, C, atol=0.05) and np.allclose(got_S, small, atol=0.02)
-
-
-def _same_everywhere(variances) -> estimates.Law:
-    """All regions have these variances of small effects."""
-    return estimates.Law(np.asarray(variances, dtype=float), np.zeros((len(variances), 1)), np.ones((len(variances), 1)))
+    for got, true, variance in ((got_S, small, errors[0]), (got_C, C, errors[1])):
+        assert (np.abs(got - true) < 4 * np.sqrt(variance)).all() and (variance < 0.02 ** 2).all()
 
 
 @pytest.mark.parametrize("related", [False, True])
@@ -227,16 +223,14 @@ def test_estimates_are_unbiased_and_their_errors_are_right(related):
         D = estimates.noise_of(values, outside, C, small, np.diag(small))
         f = signals.fit(S, u, D, w)
         spent = estimates.Spent.of(f, S, D, values)
-        own = estimates.regional(u - f.total, spent, values, outside, C, small, f.total)
-        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none, own, none, _same_everywhere(np.diag(small)))
-        error.append(e.value - truth)
-        variance.append(e.variance)
-        wide.append(e.everywhere - truth)
-    error, variance, wide = np.array(error), np.array(variance), np.array(wide)
+        e = estimates.estimate(u, f, spent, values, outside, C, small, small, none)
+        error.append([e.value - truth, e.model - truth])
+        variance.append([e.variance, e.model_variance])
+    error, variance = np.array(error), np.array(variance)
     spread = error.std(axis=0)
-    assert (np.abs(error.mean(axis=0)) < 4 * spread / np.sqrt(150) + 0.5).all()
+    assert (np.abs(error.mean(axis=0)) < 4 * spread / np.sqrt(150) + np.array([0.0, 0.5])[:, None, None]).all()
     assert np.allclose(spread / np.sqrt(variance.mean(axis=0)), 1.0, atol=0.2)
-    assert (spread < wide.std(axis=0)).all()
+    assert (spread[1] < spread[0]).all()             # the model knows where the heritability is
 
 
 
@@ -258,9 +252,8 @@ def test_the_covariance_of_small_effects_is_whole_when_the_fits_took_a_part_of_t
         f = signals.fit(S, u, D, w)
         spent = estimates.Spent.of(f, S, D, values)
         found, _ = estimates.regional(u - f.total, spent, values, outside, C, small)
-        own = estimates.regional(u - f.total, spent, values, outside, C, small, f.total)
-        e = estimates.estimate(u, f, spent, values, outside, C, small, found, none, own, none, _same_everywhere(np.diag(small)), whole=100)
-        value.append(e.value), truth.append(real), taken.append((spent.df * values[:, None]).sum() / values.sum())
+        e = estimates.estimate(u, f, spent, values, outside, C, small, found, none, whole=100)
+        value.append(e.model), truth.append(real), taken.append((spent.df * values[:, None]).sum() / values.sum())
     value, truth = np.array(value), np.array(truth)
     error = (value - truth)[:, 0, 1]
     assert np.mean(taken) > 0.15                     # enough for the test to see the difference: left out, the sum is 4% low
@@ -268,94 +261,112 @@ def test_the_covariance_of_small_effects_is_whole_when_the_fits_took_a_part_of_t
     assert abs(value[:, 0, 0].sum() / truth[:, 0, 0].sum() - 1.0) < 0.02
 
 
-def test_the_score_has_the_tails_of_a_sum_of_products():
-    rng = np.random.default_rng(14)
-    a, n, rho, normal = np.array([[3.0], [2.0], [0.5]]), np.array([[1.0], [1.0], [20.0]]), 0.6, 2.0
-    draws = np.sqrt(normal) * rng.standard_normal(2_000_000)
-    for one, times in zip(a[:, 0], n[:, 0].astype(int)):
-        for _ in range(times):
-            y = rng.standard_normal(draws.size)
-            draws += one * (y * (rho * y + np.sqrt(1 - rho ** 2) * rng.standard_normal(draws.size)) - rho)
-    for level in (1e-4, 1e-2, 0.2, 0.45, 0.55, 0.8, 0.99, 0.9999):
-        x = np.quantile(draws, 1 - level)
-        ones = np.ones((3, 1))
-        r = estimates._saddlepoint(np.array([x + (n * a * rho).sum()]), np.array([normal]), a, rho * ones, ones, ones, n)[0]
-        assert stats.norm.sf(r) == pytest.approx(level, rel=0.12 if level < 1e-3 else 0.05)
+def _sums(rng, n, F, effects, draws):
+    """Products u_i'u_j of `draws` regions with n directions: effects (directions x traits) that stay, and noise F in each direction."""
+    u = np.zeros((draws, n, len(F)))
+    u[:, :len(effects)] = effects
+    u += rng.standard_normal(u.shape) @ np.linalg.cholesky(F).T
+    return np.einsum("rki,rkj->rij", u, u)
 
 
-@pytest.mark.parametrize("shared", [0.0, 0.6])
-def test_the_score_holds_when_the_variance_of_the_small_effects_is_wrong_and_gains_when_the_region_is_correlated(shared, monkeypatch):
-    """Five pairs of traits at a time; the two of a pair share noise, and small effects when `correlation` is not 0."""
-    values = _region(16)[0]
-    rng, P, small = np.random.default_rng(17), 10, 0.8
-    in_pairs = lambda r: np.eye(P) + r * np.kron(np.eye(P // 2), np.array([[0.0, 1.0], [1.0, 0.0]]))
-    C, none = in_pairs(shared), np.zeros((values.size, P))
-    spent, outside = estimates.Spent(none, none, *np.repeat([[[0.0]], [[1.0]], [[1.0]]], P * P).reshape(3, P, P)), np.zeros(values.size)
-
-    def rates(correlation, assumed):
-        S, out = small * assumed * np.eye(P), []
-        for _ in range(400):
-            y = rng.standard_normal(none.shape) @ np.linalg.cholesky(C).T
-            y += np.sqrt(small * values)[:, None] * (rng.standard_normal(none.shape) @ np.linalg.cholesky(in_pairs(correlation)).T)
-            own, _, squares, _ = estimates.regional(y, spent, values, outside, C, S, none)
-            zero, ones = np.zeros((P, P)), np.ones((P, P))
-            found = estimates.score(own, zero, zero, ones, squares, estimates.Pairs.of(values, outside, C, S),
-                                    small * assumed * ones, zero)
-            out.append(found[np.arange(0, P, 2), np.arange(1, P, 2)])
-        p = 2.0 * stats.norm.sf(np.abs(out))
-        return (p < 0.05).mean(), (p < 0.001).mean()
-    for assumed in (0.5, 2.0):
-        often, seldom = rates(0.0, assumed)
-        assert 0.7 < often / 0.05 < 1.6 and seldom < 0.006
-    found = rates(0.9, 1.0)[1]
-    monkeypatch.setattr(estimates, "FEW", np.inf)    # the plain law of the sum of products
-    assert found > 1.3 * rates(0.9, 1.0)[1]
+CANCELLING = np.array([[12.0, 9.0], [8.0, -13.5]])   # two directions that both traits have; their products add up to 0
 
 
-@pytest.mark.parametrize("size", [0.0, 3.5])
-def test_no_covariance_gives_uniform_p_values_with_shared_noise(size):
-    """The hardest case for a fit: a weak signal in one trait at most, and noise that the two traits share."""
-    C = np.array([[1.0, 0.6], [0.6, 1.0]])
-    rng, values_s = np.random.default_rng(15), _region(16, variants=150, people=2000)
-    values, S = values_s
-    draws, small, zero = 6000, np.zeros((2, 2)), np.zeros_like(values)
-    noise = rng.standard_normal((values.size, 2, draws)).transpose(0, 2, 1) @ np.linalg.cholesky(C).T
-    one = noise[..., 0] + np.outer(S[40], np.full(draws, size))
-    w = signals.Prior.start(120)
-    D = np.ones((values.size, 1))
-    scores = []
-    for k in range(draws // 60):                     # traits side by side are independent draws of the first or the second trait
-        at = slice(60 * k, 60 * (k + 1))
-        u = np.concatenate([one[:, at], noise[:, at, 1]], axis=1)
-        f = signals.fit(S, u, np.repeat(D, 120, axis=1), w)
-        big = np.eye(120) + 0.6 * (np.eye(120, k=60) + np.eye(120, k=-60))
-        spent = estimates.Spent.of(f, S, np.repeat(D, 120, axis=1), values)
-        none = np.zeros((120, 120))
-        e = estimates.estimate(u, f, spent, values, zero, big, none, none, none, (none, none + 1.0, none, np.zeros((2, 3, 120, 120))), none,
-                               _same_everywhere(np.zeros(120)))
-        scores.append(e.score[np.arange(60), np.arange(60, 120)])
-    p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
-    assert np.mean(p < 0.05) < 0.065 and np.mean(p < 1e-3) < 0.003
+@pytest.mark.parametrize("effects", [np.zeros((1, 2)), CANCELLING, np.array([[15.0, 11.0]])])
+def test_the_sums_are_unbiased_and_their_errors_are_known(effects):
+    rng, n, F, draws = np.random.default_rng(31), 80, np.array([[1.1, 0.5], [0.5, 1.0]]), 20_000
+    truth, found = effects.T @ effects, []
+    U = _sums(rng, n, F, effects, draws)
+    found = U - n * F
+    at = (0, 1, 0), (0, 1, 1)                        # the two variances and the covariance
+    errors = np.stack([(found - truth)[:, a, b] for a, b in zip(*at)], axis=1)
+    assert (np.abs(errors.mean(axis=0)) < 4 * errors.std(axis=0) / np.sqrt(draws)).all()
+    # the formulas at the truth, which the products n F + truth give
+    value, variance, _, with_first, together, _ = estimates.unbiased(n * F + truth, n, F)
+    np.testing.assert_allclose(value, truth, atol=1e-9)
+    V = np.array([[variance[0, 0], together[0, 1], with_first[0, 1]], [together[0, 1], variance[1, 1], with_first[1, 0]],
+                  [with_first[0, 1], with_first[1, 0], variance[0, 1]]])
+    sd = np.sqrt(np.diag(V))
+    np.testing.assert_allclose(np.cov(errors.T) / np.outer(sd, sd), V / np.outer(sd, sd), atol=0.06)
 
 
-def test_a_fit_that_took_a_part_of_a_direction_moves_with_the_products():
-    """No noise in common: one trait has many small effects, the other the prior of a trait with strong effects in some regions, but none here.
-    Its weak fits leave most of what they were made from in the rest, which enters the products; these count little here."""
-    values, S = _region(16, variants=300, people=3000)
-    rng, half = np.random.default_rng(25), 40
-    small, zero = np.diag(np.repeat([0.05, 0.2], half)), np.zeros_like(values)
-    prior = signals.Prior(np.repeat(np.c_[0.3 * 0.2 ** np.arange(8.0), np.full(8, 1e-6)], half, axis=1), np.tile(np.where(np.arange(9) == 0, 0.92, 0.01)[:, None], (1, 2 * half)))
-    C, none = np.eye(2 * half), np.zeros((2 * half,) * 2)
-    D, scores = estimates.noise_of(values, zero, C, small, np.diag(small)), []
-    for _ in range(12):
-        u = np.sqrt(D) * rng.standard_normal(D.shape)
-        f = signals.fit(S, u, D, prior)
-        spent = estimates.Spent.of(f, S, D, values)
-        own = estimates.regional(u - f.total, spent, values, zero, C, small, f.total)
-        e = estimates.estimate(u, f, spent, values, zero, C, small, small, none, own, 0.02 * own[1], _same_everywhere(np.diag(small)))
-        scores.append(e.score[:half, half:].ravel())
-    p = 2.0 * stats.norm.sf(np.abs(np.concatenate(scores)))
-    assert 0.03 < (p < 0.05).mean() < 0.06 and (p < 0.001).mean() < 0.002
+@pytest.mark.parametrize("n, f12, h1, h2", [(5, 0.3, 0.0, 0.0), (40, -0.7, 60.0, 0.0), (200, 0.9, 30.0, 400.0), (40, 0.5, 90.0, 90.0)])
+def test_the_score_has_the_tails_of_a_sum_of_products(n, f12, h1, h2, monkeypatch):
+    """Against draws, with the variances of the two traits known."""
+    rng, f1, f2 = np.random.default_rng(14), 1.2, 1.0
+    effects = np.zeros((2, 2))
+    effects[0, 0], effects[1, 1] = np.sqrt([h1, h2])
+    draws = np.concatenate([_sums(rng, n, np.array([[f1, f12], [f12, f2]]), effects, 20_000)[:, 0, 1] for _ in range(20)])
+    monkeypatch.setattr(estimates, "unrelated", lambda n, f1, f2, f12, h1, h2, value: (h1, h2))
+    levels = np.array([1e-3, 1e-2, 0.2, 0.45, 0.55, 0.8, 0.99, 0.999])
+    x, ones = np.quantile(draws, 1 - levels), np.ones(levels.size)
+    r = estimates.product_score(x, n, f1 * ones, f2 * ones, f12 * ones, h1 * ones, h2 * ones)
+    found, true = np.minimum(stats.norm.sf(r), stats.norm.cdf(r)), np.minimum(levels, 1 - levels)
+    assert (np.abs(found / true - 1.0) < 0.05 + 4 / np.sqrt(draws.size * true)).all()
+    around = n * f12 + np.array([-1e-2, -1e-4, 0.0, 1e-4, 1e-2])
+    assert np.ptp(estimates.product_score(around, n, *np.array([f1, f2, f12, h1, h2])[:, None] * np.ones(5))) < 0.02      # no jump at the mean
+    assert np.isfinite(estimates.product_score(np.array([-1e6, 0.0, n * f12, 1e6]), n, *np.array([f1, f2, f12, h1, h2])[:, None] * np.ones(4))).all()
+
+
+@pytest.mark.parametrize("shared", [0.0, 0.6, 0.95])
+@pytest.mark.parametrize("effects", [np.zeros((1, 2)), np.array([[9.0, 0.0], [0.0, 6.0]]), CANCELLING])
+def test_no_covariance_gives_uniform_p_values_on_both_sides(effects, shared):
+    """Without heritability, with unrelated effects, and with shared effects that cancel. Shared noise must not make one side more frequent."""
+    rng, n, F, scores = np.random.default_rng(15), 120, np.array([[1.0, shared], [shared, 1.0]]), []
+    for _ in range(8):
+        U = _sums(rng, n, F, effects, 10_000)
+        one = np.ones(len(U))
+        value = U - n * F
+        scores.append(estimates.product_score(U[:, 0, 1], n, one, one, shared * one, value[:, 0, 0], value[:, 1, 1]))
+    scores = np.concatenate(scores)
+    for level in (0.025, 5e-4):
+        for side in (stats.norm.sf(scores), stats.norm.cdf(scores)):
+            assert (side < level).mean() < 1.15 * level + 3 * np.sqrt(level / scores.size)
+    assert (2 * stats.norm.sf(np.abs(scores)) < 0.05).mean() > 0.035
+
+
+def test_traits_with_the_same_noise_have_a_score():
+    """One trait twice, or a noise covariance that was learned slightly above what the variances allow."""
+    rng = np.random.default_rng(16)
+    u = rng.standard_normal((100, 1)) @ np.ones((1, 2))
+    for f12 in (1.0, 1.004, -1.0):
+        _, _, score, *_ = estimates.unbiased(u.T @ u * np.array([[1, np.sign(f12)], [np.sign(f12), 1]]), 100, np.array([[1.0, f12], [f12, 1.0]]))
+        assert np.isfinite(score).all() and abs(score[0, 1]) < 5
+
+
+@pytest.mark.parametrize("correlation", [1.0, 0.95, 0.8, -0.95])
+def test_a_noise_covariance_above_the_variances_moves_no_score(correlation):
+    """The variances are taken to be 1 and are 1.1, and the covariance is learned: for two similar traits it is above 1."""
+    rng, n = np.random.default_rng(19), 400
+    F = 1.1 * np.array([[1.0, correlation], [correlation, 1.0]])
+    U = _sums(rng, n, F + 1e-9 * np.eye(2), np.zeros((1, 2)), 10_000)
+    one = np.ones(len(U))
+    z = estimates.product_score(U[:, 0, 1], n, one, one, F[0, 1] * one, U[:, 0, 0] - n, U[:, 1, 1] - n)
+    assert abs(z.mean()) < 0.12 and (2 * stats.norm.sf(np.abs(z)) < 0.05).mean() < 0.09
+
+
+def test_the_error_of_the_ld_is_in_the_errors_of_the_sums():
+    """LD of few other people: the sums of products of two traits with unrelated strong effects, over many draws of both samples."""
+    rng, p, n, N, draws = np.random.default_rng(18), 12, 4000, 400, 1500
+    R = 0.7 ** np.abs(np.subtract.outer(np.arange(p), np.arange(p)))
+    root, b = np.linalg.cholesky(R), np.zeros((p, 2))
+    b[2, 0] = b[9, 1] = 25.0                         # times the square root of n: the sum of squares of each trait is 625
+    b[:, 1] -= b[:, 0] * (b[:, 0] @ R @ b[:, 1]) / (b[:, 0] @ R @ b[:, 0])
+    M = b.T @ R @ b
+    error = np.full((2, 2), 1.0 / n + 1.0 / N)
+    found = []
+    for _ in range(draws):
+        sample = lambda size: (lambda x: x.T @ x / size)(rng.standard_normal((size, p)) @ root.T)
+        own, other = sample(n), sample(N)
+        z = own @ b + np.linalg.cholesky(own) @ rng.standard_normal((p, 2))
+        values, vectors = np.linalg.eigh(other)
+        u = vectors.T @ z / np.sqrt(values)[:, None]
+        found.append(u.T @ u)
+    found = np.array(found)
+    given, without = (estimates.unbiased(p * C + M, p, C)[1] for C in (np.eye(2) + error * M, np.eye(2)))
+    for i, j in ((0, 0), (1, 1), (0, 1)):
+        seen = found[:, i, j].var()
+        assert 1.3 * without[i, j] < seen < 1.1 * given[i, j]
 
 
 def test_regional_values_are_pulled_to_the_genome_as_far_as_the_regions_say():
@@ -371,29 +382,6 @@ def test_regional_values_are_pulled_to_the_genome_as_far_as_the_regions_say():
         assert between == pytest.approx((truth ** 2).mean(), abs=0.0025) and (0 <= weight).all() and (weight <= 1).all()
     far = truth > 0.2                                # one normal law would leave these at a third of their distance
     assert error[far].mean() > -0.12 and (np.abs(error[far]) < 1.96 * np.sqrt(variance[far])).mean() > 0.6
-
-
-def test_a_chance_excursion_of_shared_noise_is_not_held_against_itself():
-    """Pairs of traits with noise alone, nearly all of it shared, in a genome where a tenth of the regions seem to have small effects. An
-    excursion raises the products and the sums of squares together, and the latter must not pass for effects that are unrelated."""
-    values, S = _region(16, variants=400, people=4000)
-    rng, P = np.random.default_rng(24), 20
-    C = np.eye(P) + 0.9 * np.kron(np.eye(P // 2), np.array([[0.0, 1.0], [1.0, 0.0]]))
-    none, zero, still = np.zeros((P, P)), np.zeros(values.size), np.zeros((values.size, P))
-    spent = estimates.Spent(still, still, none, none + 1.0, none + 1.0)
-    nothing = signals.fit(S, still, np.ones_like(still), signals.Prior.start(P))
-    nothing.fitted[:] = 0.0
-    p, root = [], np.linalg.cholesky(C).T
-    for _ in range(300):
-        u = rng.standard_normal(still.shape) @ root
-        own = estimates.regional(u, spent, values, zero, C, none, still)
-        V = own[1]
-        law = estimates.Law(np.zeros(P), np.outer(np.diag(V), [0.0, 4.0]), np.tile([0.9, 0.1], (P, 1)))
-        small = np.diag(np.maximum(law.given(np.diag(own[0]), np.diag(V))[0], 0.0))
-        e = estimates.estimate(u, nothing, spent, values, zero, C, none, small, none, own, none + V[0, 0], law)
-        p.append(2.0 * stats.norm.sf(np.abs(e.score[np.arange(0, P, 2), np.arange(1, P, 2)])))
-    p = np.concatenate(p)
-    assert 0.035 < (p < 0.05).mean() < 0.065 and (p < 0.001).mean() < 0.0027 and p.min() > 1e-6
 
 
 @pytest.mark.parametrize("sizes, kept", [((12.0, 0.0), 1), ((15.0, 15.0), 2), ((40.0, -30.0), 2)])

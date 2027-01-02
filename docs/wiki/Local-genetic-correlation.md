@@ -42,8 +42,8 @@ people, which matters near very strong signals. With `--reference-ld`, the LD co
 reference panel, and this difference is larger. The panel should have the same ancestry as the GWAS and at least
 about 5,000 people.
 
-The fit also gives a warning when the statistics of a trait do not fit the LD. This is the case when their noise
-variance is above 1.2 or when the total heritability is negative by more than three standard errors. The usual
+The fit also gives a warning when the statistics of a trait do not fit the LD. This is the case when their fitted
+noise variance is above 1.2 or when the total heritability is negative by more than three standard errors. The usual
 causes are effects given for the other allele at some of the variants and an LD reference from a different
 population.
 
@@ -69,10 +69,24 @@ several parts at a time with `--threads 4` each than by one run with all cores.
 An interrupted run continues when the same command is given again. `--merge` in place of `--part` reports
 whether all regions are complete.
 
-## Model
+## Estimates
 
-The summary statistics of a region are modeled as the sum of strong effects, small effects and noise
-([Methods](Methods.md#local-heritability-and-genetic-correlation)).
+The local genetic covariance of two traits is estimated by the sum of the products of their summary statistics over
+independent directions of the region, less the amount that the noise and the small effects of linked regions
+contribute on average ([Methods](Methods.md#local-heritability-and-genetic-correlation)). The local heritability is
+the same quantity for a single trait. When the LD and the noise parameters are correct, these estimates are unbiased
+for any number and any sizes of the effects in the region. They do not include the part of an effect that is not in LD
+with the variants of the analysis, or that lies in directions with very small eigenvalues, which are not used. They are
+not limited to possible values, and the estimate of a small heritability can be negative.
+
+The noise of two traits is correlated when their GWAS have people in common. This correlation is estimated from all
+regions, and the number of people in common does not have to be known. The noise of a single trait has variance 1 in
+a linear regression with unrelated people, and the estimates use this value by default. Related people or population
+structure can increase the noise variance of a published GWAS. With `--fitted-noise`, and always with
+`--reference-ld`, the estimates use the noise variance that is estimated from all regions when it is above 1.
+
+The noise parameters are estimated with a model that also describes the strong effects, which are subtracted from the
+statistics of the regions in LD with them.
 
 - **Strong effects.** A region can have several strong effects on a trait. Each is located at one variant, or
   distributed over several variants in LD when the data cannot distinguish them. The distributions of their
@@ -80,8 +94,6 @@ The summary statistics of a region are modeled as the sum of strong effects, sma
 - **Small effects.** Every variant has a small effect on every trait. The variances of these effects and their
   covariances between traits are estimated from all regions. Each region also has its own values, which are
   shrunk toward those of the genome.
-- **Noise.** The noise of two traits is correlated when their GWAS have people in common. This correlation is
-  estimated from all regions, and the number of people in common does not have to be known.
 
 Because these parameters are estimated from all regions, the summary statistics should cover the whole genome.
 All traits can be given at once. Adding a trait that is unrelated to the others does not change their results.
@@ -93,9 +105,9 @@ All traits can be given at once. Adding a trait that is unrelated to the others 
 | Column | Meaning |
 |---|---|
 | `COV`, `SE` | genetic covariance in the region and its standard error |
-| `P` | P value of the test for a genetic covariance in the region (below) |
-| `RG`, `RG_LOW`, `RG_HIGH` | genetic correlation in the region with a 95% confidence interval; `NA` where the data do not show that both traits have heritability in the region |
-| `COV_ALL`, `SE_ALL` | genetic covariance and its standard error estimated from the products of the summary statistics, without a model of the effects |
+| `P` | P value of the test for a genetic covariance in the region |
+| `RG`, `RG_LOW`, `RG_HIGH` | genetic correlation in the region with a 95% confidence interval; `NA` unless the local heritabilities of both traits have P values below 0.05 divided by the number of regions and are above 0 by more than 1.96 standard errors |
+| `COV_MODEL`, `SE_MODEL` | genetic covariance and its standard error under the model of strong and small effects |
 
 `OUT.local_h2.tsv` has one row for each region and trait.
 
@@ -103,7 +115,9 @@ All traits can be given at once. Adding a trait that is unrelated to the others 
 |---|---|
 | `VARIANTS`, `DIRECTIONS` | number of variants in the region, and number of eigenvectors of their LD matrix that the fit uses |
 | `H2`, `SE` | heritability explained by the region and its standard error |
-| `STRONG` | the part of `H2` explained by strong effects |
+| `P` | P value of the test for a heritability above 0 in the region |
+| `H2_MODEL`, `SE_MODEL` | heritability and its standard error under the model of strong and small effects |
+| `STRONG` | the part of `H2_MODEL` explained by strong effects |
 | `SIGNALS` | expected number of strong effects |
 
 `OUT.local.json` contains the parameters estimated from all regions (the noise, the small effects and the
@@ -111,13 +125,18 @@ distribution of the strong effects) and the sums of the heritabilities and covar
 Heritabilities are proportions of the phenotypic variance, and covariances are in units of the product of the
 phenotypic standard deviations of the two traits.
 
-In a region without clear signals, `COV` is close to the value expected from the genome-wide covariance, because
-the small effects are shrunk toward it. `P` does not use the genome-wide covariance. The test compares the
-statistics of the region with those expected if the two traits had unrelated effects of the same sizes, and a
-small `P` is evidence for a covariance in this region. P values should be corrected for the number of regions
-and pairs tested, for example with the Bonferroni correction. `COV_ALL` makes no assumption about the effects
-and is less precise when a few variants explain most of the heritability. A difference between `COV` and
-`COV_ALL` that is large relative to `SE_ALL` indicates that the model may not fit the region.
+`P` tests whether the genetic covariance of the region is 0. It is also 0 when two traits share causal variants whose
+contributions cancel. P values should be corrected for the number of regions and pairs tested, for example with the
+Bonferroni correction. The estimate `RG` is a ratio and can lie outside the range from -1 to 1 when the data are
+imprecise. The limits of its confidence interval are always within this range.
+
+`COV_MODEL` and `H2_MODEL` also use the model of the effects within the region. Their errors are smaller when a few
+variants explain most of the heritability. In a region without clear signals, they are close to the values expected
+from the genome-wide parameters, because the small effects are shrunk toward them. The output has no P value for these
+estimates.
+
+Until version 1.8.2, `COV`, `SE`, `H2` and `RG` were the estimates under the model, `P` was a test based on them, and
+`COV_ALL` contained the estimate without a model, with the fitted noise variance.
 
 ## Interpretation
 
@@ -140,10 +159,12 @@ without statistics for more than half of the variants of a region has no estimat
 they are imputed from the LD with noise like that of the observed statistics
 ([Methods](Methods.md#local-heritability-and-genetic-correlation)).
 
-**Standard errors in single regions.** The standard errors describe the average error over regions with similar
-data. If a region has an effect that is too weak to be detected, its heritability is often estimated near 0 with
-a small standard error, because most regions with similar data have no such effect. Two signals in strong LD on
-the two sides of a boundary may both be assigned to one of the regions when the data cannot distinguish them.
+**Standard errors under the model.** `SE_MODEL` describes the average error over regions with similar data. If a region
+has an effect that is too weak to be detected, its `H2_MODEL` is often near 0 with a small standard error, because
+most regions with similar data have no such effect.
+
+**Signals near boundaries.** Two signals in strong LD on the two sides of a boundary may both be assigned to one of the
+regions when the data cannot distinguish them.
 
 ## Resources
 
@@ -164,4 +185,5 @@ add little to it. `--device cuda` runs the fits of the strong effects on a GPU (
 | `--sumstats FILE ...` | outputs of `summit sumstats`, or tables with one trait each |
 | `--trait NAME` | traits to use (default all) |
 | `--reference-ld` | the LD comes from other people than the summary statistics, such as a reference panel |
+| `--fitted-noise` | use the noise variance of each trait that is estimated from all regions when it is above 1, instead of 1 (implied by `--reference-ld`) |
 | `--keep-ambiguous` | with `--reference-ld`, use A/T and C/G variants with their alleles as listed (excluded by default) |

@@ -73,6 +73,16 @@ def test_local_variances_and_covariances(study, result):
     assert ab.P[APART + 1] > 1e-3 and ab.RG_LOW[APART + 1] < 0.1 < 0.5 > ab.RG_HIGH[APART + 1] > 0.0
     others = ab.drop([SHARED + 1, APART + 1])
     assert others.RG.isna().all() and (others.P > 1e-3).all()
+    # a correlation where both heritabilities pass the test over all regions, and there only
+    passed = h2.assign(there=h2.P < 0.05 / REGIONS).pivot(index="REGION", columns="TRAIT", values="there")
+    for one, two in (("a", "b"), ("a", "c"), ("b", "c")):
+        rows = rg[(rg.TRAIT1 == one) & (rg.TRAIT2 == two)].set_index("REGION")
+        assert (rows.RG.notna() == (passed[one] & passed[two])).all()
+        given = rows[rows.RG.notna()]
+        assert (given.RG_LOW <= given.RG_HIGH).all() and (given[["RG_LOW", "RG_HIGH"]].abs() <= 1.0).all().all()
+    assert passed.loc[[SHARED + 1, APART + 1], ["a", "b"]].all().all() and not passed.c.any() and record["noise_variance_used"] == [1.0] * 3
+    # the model has smaller errors where one variant explains the heritability, and both agree
+    assert ab.SE_MODEL[SHARED + 1] < ab.SE[SHARED + 1] and abs(ab.COV_MODEL[SHARED + 1] - ab.COV[SHARED + 1]) < 4 * ab.SE[SHARED + 1]
     noise = np.array(record["noise"])
     np.testing.assert_allclose(noise, [[1, noise[0, 1], noise[0, 2]], [noise[0, 1], 1, noise[1, 2]], [noise[0, 2], noise[1, 2], 1]], atol=0.25)
 
@@ -212,12 +222,11 @@ def test_small_effects_count_for_all_variants_of_a_region(study, monkeypatch):
         ld = reference.Reference(study[0] / "ld", of_others=of_others)
         z = np.random.default_rng(33).standard_normal((ld.first_variants()[-1], 2)).astype(np.float32)
         ones, small = np.ones((2, 2)), np.array([[0.02, 0.01], [0.01, 0.03]])
-        p = Parameters(np.eye(2), small, 0.0 * small, Prior.start(2), 0.0 * small)
-        p.laws = estimates.Law(np.diag(small), np.zeros((2, 1)), np.ones((2, 1)))
+        p = Parameters(np.eye(2), small, 0.0 * small, Prior.start(2))
         (_, _, e, _, directions), = Work(ld, z, ld.first_variants(), None).estimate(
             p, [(3, small, 0.0 * ones, np.diag(small), np.array([True, True]), None, None, [])])
         assert directions == 30 and len(ld.region(3)) == 50
-        np.testing.assert_allclose(np.diag(e.value - e.strong), np.diag(small) * len(ld.region(3)), rtol=1e-6)
+        np.testing.assert_allclose(np.diag(e.model - e.strong), np.diag(small) * len(ld.region(3)), rtol=1e-6)
 
 
 def test_the_outputs_can_be_described_and_checked(study, tmp_path, capsys):
@@ -275,7 +284,7 @@ def test_correlation_intervals_cover():
     estimate, low, high = estimates.correlation(*draws.T, np.repeat(V[None], 400, 0))
     covered = np.isnan(estimate) | ((low <= 0.6) & (high >= 0.6))
     assert 0.90 < covered.mean() < 0.99
-    assert np.nanmax(np.abs(np.r_[low, high, estimate])) <= 1.0
+    assert np.nanmax(np.abs(np.r_[low, high])) <= 1.0
     nothing = estimates.correlation(np.array([5.0]), np.array([4.0]), np.array([3.0]), V[None])
     assert np.isnan(nothing).all()
 
@@ -388,6 +397,21 @@ def test_covariates_that_explain_genotypes(tmp_path, capsys):
     assert "adjusted for 1 covariate(s) and the LD for 0" in text
 
 
+@pytest.mark.parametrize("option", [(), ("--fitted-noise",), ("--reference-ld",)])
+def test_the_noise_variance_of_the_estimates(study, tmp_path, option):
+    """Statistics with a noise variance of 1.3: the estimates use 1, or what was learned. Only the latter gives a trait without heritability none."""
+    from summit.gwas.bundle import Bundle
+    frame = Bundle(study[0] / "gwas.sumstats").linear_frame("c").rename(columns={"POS": "BP"})
+    frame[["BETA", "Z"]] *= 1.3 ** 0.5
+    frame.to_csv(tmp_path / "c.txt", sep="\t", index=False)
+    assert summit("fit", "local", "--ld", study[0] / "ld", "--sumstats", tmp_path / "c.txt", "--out", tmp_path / "x", "--quiet", *option) == 0
+    h2, record = pd.read_csv(tmp_path / "x.local_h2.tsv", sep="\t"), json.loads((tmp_path / "x.local.json").read_text())
+    directions, used, learned = h2.DIRECTIONS.sum(), record["noise_variance_used"][0], record["noise"][0][0]
+    assert used == (max(learned, 1.0) if option else 1.0) and learned > 1.1
+    at_one = h2.H2.sum() + directions * (used - 1.0) / (PEOPLE - 1)
+    assert at_one == pytest.approx(0.3 * directions / PEOPLE, abs=5 * np.sqrt(2 * directions) / PEOPLE)
+
+
 def test_effects_given_for_the_other_allele_are_noticed(study, tmp_path, capsys):
     """A table with the wrong sign at 7% of the variants. Without a word in the log its estimates would look like results."""
     from summit.gwas.bundle import Bundle
@@ -405,16 +429,18 @@ def test_effects_given_for_the_other_allele_are_noticed(study, tmp_path, capsys)
 
 def test_no_warning_for_a_trait_without_heritability_or_for_a_factor_gwas(monkeypatch):
     """The total of a trait without heritability is below zero half of the time, by more than the errors of its regions say, because all
-    regions share the variance per variant."""
+    regions share the noise variance that was learned."""
     from types import SimpleNamespace as Of
 
     from summit.local import fit as local_fit
     said, log = [], Of(warn=lambda text: said.append(text))
-    h2 = pd.DataFrame(dict(TRAIT="t", VARIANTS=100, H2=-1e-5, SE=2e-5), index=range(100))
+    h2 = pd.DataFrame(dict(TRAIT="t", DIRECTIONS=100, H2=-1e-5, SE=2e-5), index=range(100))
     found = Of(traits=["t"], power=np.full((100, 1), 1e4))
-    for shared, warned in ((5e-4 ** 2, False), (1e-5 ** 2, True)):      # the error of the total: 5e-4 or 1e-5 times the variants / power
+    # the error of the total: 5e-4 or 1e-5 times the directions / power where the noise was learned, and nothing where it is 1
+    for shared, assumed, warned in ((5e-4 ** 2, 1.01, False), (1e-5 ** 2, 1.01, True), (5e-4 ** 2, 1.0, True)):
         said.clear()
-        local_fit.statistics_that_do_not_fit(found, Of(noise=np.ones((1, 1)), small_variance=np.full((1, 1), shared)), h2, list(range(100)), log)
+        local_fit.statistics_that_do_not_fit(found, Of(noise=np.full((1, 1), assumed), noise_variance=np.full((1, 1), shared), assumed=np.array([assumed])),
+                                             h2, list(range(100)), log)
         assert bool(said) == warned
     said.clear()
     reference = Of(manifest=dict(covariates=["AGE", "PC1"]))

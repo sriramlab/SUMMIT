@@ -34,6 +34,9 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--keep-ambiguous", action="store_true",
                    help="with --reference-ld, use A/T and C/G variants as their alleles are listed. They are left out by default, because the "
                         "alleles do not show the strand; keep them when both files are on the same strand")
+    f.add_argument("--fitted-noise", action="store_true",
+                   help="use the noise variance of each trait that the fit learns from the genome, where it is above 1, in the local estimates. By "
+                        "default it is 1, which holds for a linear regression in unrelated people; --reference-ld implies this option")
     f.add_argument("--device", type=device_name, default="cpu", help=DEVICE_HELP)
     f.set_defaults(run=_fit)
     for step in (m, f):

@@ -90,8 +90,8 @@ class Parameters:
     small: np.ndarray                                # S, per variant
     small_variance: np.ndarray
     effects: signals.Prior                           # of the strong effects
-    between: np.ndarray                              # mean square distance of the regions' covariances of small effects from their centre
-    laws: estimates.Law | None = None                # of the regions' variances of small effects, one for each trait
+    noise_variance: np.ndarray | None = None         # of the estimate of C
+    assumed: np.ndarray | None = None                # noise variances of the traits in the estimates of the regions, in place of those of C
 
 
 class Work:
@@ -239,9 +239,9 @@ class Work:
         out = []
         for r, small, doubt, *job in jobs:
             region, u, C, found, spent, _, shares = self._fit(r, p, *job, unsure=True)
-            own = estimates.regional(u - found.total, spent, region.values, region.outside, C, p.small, found.total, shares)
-            e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, doubt, own, p.between, p.laws,
-                                   self.ld_error, len(region), shares)
+            noise = None if p.assumed is None else np.diag(C) - np.diag(p.noise) + p.assumed      # what the error of the LD adds stays
+            e = estimates.estimate(u, found, spent, region.values, region.outside, C, p.small, small, doubt, self.ld_error, len(region),
+                                   shares, noise)
             out.append((r, Kept.of(found), e, found.real.sum(axis=0), region.values.size))
         return out
 
@@ -285,12 +285,13 @@ def _do(name: str, *arguments):
 
 class Genome:
     """The model of all regions of a reference for the statistics z (see Work). With more than one thread the regions are shared among
-    worker processes; `folder` is where the statistics lie for them while they work."""
+    worker processes; `folder` is where the statistics lie for them while they work. fitted_noise: the estimates of the regions use the
+    noise variances learned from the genome where these are above 1, and not 1 for every trait."""
 
     def __init__(self, reference: Reference, z: np.ndarray, *, ld_error: np.ndarray | None = None, threads: int = 1, xp=np,
-                 folder: str | None = None, log=None) -> None:
+                 folder: str | None = None, log=None, fitted_noise: bool = False) -> None:
         self.reference, self.z, self.log, self.folder = reference, z, log, folder
-        self.first, self.ld_error, self.xp = reference.first_variants(), ld_error, xp
+        self.first, self.ld_error, self.xp, self.fitted_noise = reference.first_variants(), ld_error, xp, fitted_noise
         self.regions, self.traits = len(reference), z.shape[1]
         self.threads = 1 if xp is not np else max(1, min(threads, self.regions // CHUNK + 1))
         self.pairs = [(r, n) for r in range(self.regions) for n in reference.after(r)]
@@ -347,11 +348,11 @@ class Genome:
             if directions < FEW_DIRECTIONS and self.log:
                 self.log.warn(f"the regions have {directions} directions in all; the noise and the small effects are learned from "
                               "them, and that takes the whole genome")
-            C, S, S_variance = moments.line()
+            C, S, S_variance, _ = moments.line()
             for done in run("fill_in", (C,), [r for r in range(R) if missing[r].any()]):
                 for r, *self.filled[r] in done:
                     pass
-            self.parameters = Parameters(C, S, S_variance, signals.Prior.start(P), np.zeros((P, P)))
+            self.parameters = Parameters(C, S, S_variance, signals.Prior.start(P))
             small, moved = np.repeat(np.diag(S)[None], R, axis=0), np.zeros(R)
             for number in range(1, MOST_ROUNDS + 1):
                 before = self.parameters
@@ -363,12 +364,12 @@ class Genome:
                         for r, self.kept[r], moved[r], (own[r], own_variance[r]), evidence[r] in done:
                             pass
                     self._part(turn, moved)
-                C, S, S_variance = moments.line()
+                C, S, S_variance, C_variance = moments.line()
                 pooled = self._pool(run, own, own_variance, S, [(t, t) for t in range(P)])
                 small = np.stack([np.maximum(pooled[t, t][1], 0.05 * S[t, t]) for t in range(P)], axis=1)
                 each = [(before.effects.of([t]), [evidence[r][..., [t]] for r in np.flatnonzero(self.known[:, t])]) for t in range(P)]
                 effects = signals.Prior.join([one for part in run("effects", (None,), each, 1) for one in part])
-                self.parameters = Parameters(C, S, S_variance, effects, before.between)
+                self.parameters = Parameters(C, S, S_variance, effects, C_variance)
                 seen_twice = self._weigh_borders(run) if number == 1 else 0
                 change = np.abs(C - before.noise).max(), (np.abs(S - before.small) / np.sqrt(np.maximum(S_variance, 1e-300))).max()
                 say(f"round {number}: noise {_range(np.diag(C))}, {effects.exists.sum(axis=0).mean():.2f} strong effects per "
@@ -376,13 +377,12 @@ class Genome:
                 if number >= FEWEST_ROUNDS and change[0] < 0.003 and change[1] < 0.5:
                     break
             self._settle(run, small, moved)
-            together, doubt, between = np.empty((R, P, P)), np.empty((R, P, P)), np.empty((P, P))
+            together, doubt = np.empty((2, R, P, P))
             pooled = self._pool(run, own, own_variance, S, list(zip(*np.triu_indices(P))))
             for (i, j), (law, value, variance, weight) in pooled.items():
                 together[:, i, j] = together[:, j, i] = value
                 doubt[:, i, j] = doubt[:, j, i] = variance + (1.0 - weight) ** 2 * S_variance[i, j]
-                between[i, j] = between[j, i] = law.spread
-            self.parameters.between, self.parameters.laws = between, estimates.Law.join([pooled[t, t][0] for t in range(P)])
+            self.parameters.assumed = np.maximum(np.diag(self.parameters.noise), 1.0) if self.fitted_noise else np.ones(P)
             for turn in self.turns:
                 jobs = [self._job(r, together[r], doubt[r], small[r]) for r in turn]
                 for done in run("estimate", (self.parameters,), jobs):

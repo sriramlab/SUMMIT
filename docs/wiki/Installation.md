@@ -30,10 +30,11 @@ conda activate summit
 summit --version
 ```
 
-These pages describe version 1.8.2. The table lists the features that each version added.
+These pages describe version 1.9.0. The table lists the features that each version added.
 
 | Version | Features |
 | --- | --- |
+| 1.9.0 | [`summit fit local`](Local-genetic-correlation.md) reports estimates that are unbiased without a model of the effects in a region, with a new test of the local genetic covariance and a test of the local heritability; the estimates under the model are in the columns that end in `_MODEL`. Local results of earlier versions should be computed again |
 | 1.8.2 | `summit sumstats survival` accepts traits with late entry and hazards that differ by many orders of magnitude between people; the results of all other traits are the same as before |
 | 1.8.1 | the [local genetic covariance](Methods.md#local-heritability-and-genetic-correlation) of two traits includes the small effects that the fits of the strong effects absorb, and `summit fit local` gives warnings for statistics that do not fit the LD; local genetic covariances and correlations of versions 1.7.0 and 1.8.0 should be computed again |
 | 1.8.0 | [event times](Event-times.md), `summit sumstats survival` and `summit fit survival`, and [factor models](Factor-models.md), `summit fit factor` and `summit sumstats factor`; fits of several traits of one GWAS output use [A/T and C/G SNPs](Heritability-and-genetic-correlation.md#allele-alignment) |

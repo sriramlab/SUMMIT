@@ -19,9 +19,11 @@ from .genome import Genome
 from .reference import Reference, ReferenceError
 
 OUTPUTS = (".local_rg.tsv", ".local_h2.tsv", ".local.json")
-H2_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT", "VARIANTS", "DIRECTIONS", "H2", "SE", "STRONG", "SIGNALS"]
-RG_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT1", "TRAIT2", "COV", "SE", "P", "RG", "RG_LOW", "RG_HIGH", "COV_ALL", "SE_ALL"]
+H2_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT", "VARIANTS", "DIRECTIONS", "H2", "SE", "P", "H2_MODEL", "SE_MODEL", "STRONG", "SIGNALS"]
+RG_COLUMNS = ["REGION", "CHR", "START", "END", "TRAIT1", "TRAIT2", "COV", "SE", "P", "RG", "RG_LOW", "RG_HIGH", "COV_MODEL",
+              "SE_MODEL"]
 FEW_PEOPLE = 5000                                    # whose LD is a poor guide to that of others
+LEVEL = 0.05                                         # of the test of a heritability over all regions, for a correlation to be reported
 MOST_NOISE = 1.2                                     # of statistics that fit their LD: about 1, slightly more with uncorrected structure
 
 
@@ -120,7 +122,8 @@ def run_fit(args) -> dict:
         found = read_statistics(reference, sources, other_people=args.reference_ld, log=log,
                                 keep_ambiguous=args.keep_ambiguous or not args.reference_ld)
         genome = Genome(reference, found.z, ld_error=ld_error(found.people, reference.people, args.reference_ld), threads=_threads(),
-                        xp=_arrays(args.device), folder=os.path.dirname(os.path.abspath(args.out)), log=log)
+                        xp=_arrays(args.device), folder=os.path.dirname(os.path.abspath(args.out)), log=log,
+                        fitted_noise=args.reference_ld or args.fitted_noise)
         local = list(genome.fit())
         local.sort(key=lambda item: item[0])
         h2, rg = tables(reference, found, genome, local)
@@ -138,11 +141,12 @@ def run_fit(args) -> dict:
 
 def statistics_that_do_not_fit(found: Statistics, parameters, h2: pd.DataFrame, numbers: list, log) -> None:
     """Warn of traits whose statistics vary more than their N and the LD allow, or whose heritability is below zero by more than its error:
-    that of the regions, and that of the variance of the small effects per variant, which all regions share. numbers: the regions of the rows."""
+    that of the regions, and where a noise variance learned from the genome was used its error, which all regions share. numbers: the
+    regions of the rows."""
     for t, name in enumerate(found.traits):
         own, noise = h2[h2.TRAIT == name], parameters.noise[t, t]
-        variants = (own.VARIANTS.to_numpy() / found.power[numbers, t])[np.isfinite(own.H2)].sum()
-        shared = variants ** 2 * parameters.small_variance[t, t]
+        directions = (own.DIRECTIONS.to_numpy() / found.power[numbers, t])[np.isfinite(own.H2)].sum()
+        shared = directions ** 2 * parameters.noise_variance[t, t] if parameters.assumed[t] > 1.0 else 0.0
         total, error = own.H2.sum(), np.sqrt((own.SE ** 2).sum() + shared)
         said = ([f"a noise variance of {noise:.2f} in place of 1"] if noise > MOST_NOISE else []) + (
             [f"a total heritability of {total:.2g} (s.e. {error:.2g})"] if total < -3.0 * error else [])
@@ -175,26 +179,30 @@ def tables(reference: Reference, found: Statistics, genome: Genome, local: list)
     variants = np.diff(reference.first_variants())[at]
     h2 = where(P).assign(
         TRAIT=np.tile(found.traits, R), VARIANTS=np.repeat(variants, P), DIRECTIONS=np.repeat([item[3] for item in local], P),
-        H2=blank(of("value") / unit ** 2, known), SE=blank(np.sqrt(of("variance")) / unit ** 2, known),
+        H2=blank(of("value") / unit ** 2, known), SE=blank(np.sqrt(of("variance")) / unit ** 2, known), P=blank(every["chance"], known),
+        H2_MODEL=blank(of("model") / unit ** 2, known), SE_MODEL=blank(np.sqrt(of("model_variance")) / unit ** 2, known),
         STRONG=blank(of("strong") / unit ** 2, known), SIGNALS=blank(np.array([item[2] for item in local]), known))
     i, j = np.triu_indices(P, 1)
     if not i.size:
         return h2[H2_COLUMNS], pd.DataFrame(columns=RG_COLUMNS)
     pick = lambda name: every[name][:, i, j]
     scale, ok = unit[:, i] * unit[:, j], known[:, i] & known[:, j]
-    V = np.empty((R, i.size, 3, 3))
-    V[..., 0, 0], V[..., 1, 1], V[..., 2, 2] = every["variance"][:, i, i], every["variance"][:, j, j], pick("variance")
-    V[..., 0, 1] = V[..., 1, 0] = pick("variances_together")
-    V[..., 0, 2] = V[..., 2, 0] = pick("with_first")
-    V[..., 1, 2] = V[..., 2, 1] = every["with_first"][:, j, i]
-    r, low, high = estimates.correlation(every["value"][:, i, i].ravel(), every["value"][:, j, j].ravel(), pick("value").ravel(),
-                                         V.reshape(-1, 3, 3))
+    # a correlation is a ratio, and is given where both heritabilities are above zero by a test over all regions
+    there = every["chance"] < LEVEL / len(reference)
+    a, k = np.nonzero(there[:, i] & there[:, j] & ok)
+    at_i, at_j, V = i[k], j[k], np.empty((a.size, 3, 3))
+    V[:, 0, 0], V[:, 1, 1], V[:, 2, 2] = (every["variance"][a, x, y] for x, y in ((at_i, at_i), (at_j, at_j), (at_i, at_j)))
+    V[:, 0, 1] = V[:, 1, 0] = every["variances_together"][a, at_i, at_j]
+    V[:, 0, 2] = V[:, 2, 0] = every["with_first"][a, at_i, at_j]
+    V[:, 1, 2] = V[:, 2, 1] = every["with_first"][a, at_j, at_i]
+    value, ratio = every["value"], np.full((3, R, i.size), np.nan)
+    ratio[:, a, k] = estimates.correlation(value[a, at_i, at_i], value[a, at_j, at_j], value[a, at_i, at_j], V)
+    r, low, high = ratio.reshape(3, -1)
     names = np.array(found.traits, dtype=object)
     rg = where(i.size).assign(
         TRAIT1=np.tile(names[i], R), TRAIT2=np.tile(names[j], R), COV=blank(pick("value") / scale, ok),
-        SE=blank(np.sqrt(pick("variance")) / scale, ok), P=blank(2.0 * stats.norm.sf(np.abs(pick("score"))), ok), RG=np.where(ok.ravel(), r, np.nan),
-        RG_LOW=np.where(ok.ravel(), low, np.nan), RG_HIGH=np.where(ok.ravel(), high, np.nan),
-        COV_ALL=blank(pick("everywhere") / scale, ok), SE_ALL=blank(np.sqrt(pick("everywhere_variance")) / scale, ok))
+        SE=blank(np.sqrt(pick("variance")) / scale, ok), P=blank(2.0 * stats.norm.sf(np.abs(pick("score"))), ok), RG=r, RG_LOW=low, RG_HIGH=high,
+        COV_MODEL=blank(pick("model") / scale, ok), SE_MODEL=blank(np.sqrt(pick("model_variance")) / scale, ok))
     return h2[H2_COLUMNS], rg[RG_COLUMNS]
 
 
@@ -210,7 +218,7 @@ def parameters(genome: Genome, found: Statistics, h2: pd.DataFrame, rg: pd.DataF
         for (one, two), part in rg.groupby(["TRAIT1", "TRAIT2"], sort=False):
             both = float(np.sqrt(max(total[one], 0.0) * max(total[two], 0.0)))
             pairs.append(dict(traits=[one, two], covariance=float(part.COV.sum()), correlation=float(part.COV.sum() / both) if both else None))
-    return dict(noise=p.noise.tolist(), small_effects=p.small.tolist(), small_effects_between_regions=p.between.tolist(),
+    return dict(noise=p.noise.tolist(), noise_variance_used=p.assumed.tolist(), small_effects=p.small.tolist(),
                 strong_effects=effects, total_h2={name: float(total[name]) for name in names}, totals=pairs)
 
 
